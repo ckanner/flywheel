@@ -190,6 +190,25 @@ export function unwrapStreamingContractMarkdown(raw) {
     }
   }
 
+  // Escape-free Design Protocol (`<<<FLYWHEEL_DESIGN_META>>> ... <<<FLYWHEEL_DESIGN_DOCUMENT>>> ...`)
+  if (trimmed.includes('<<<FLYWHEEL_DESIGN_DOCUMENT>>>') || trimmed.includes('<<<FLYWHEEL_DESIGN_META>>>')) {
+    const firstTagIdx = trimmed.indexOf('<<<FLYWHEEL_DESIGN_');
+    const pre = firstTagIdx > 0 ? trimmed.slice(0, firstTagIdx).trim() : '';
+    const docTag = '<<<FLYWHEEL_DESIGN_DOCUMENT>>>';
+    const docEndTag = '<<<END_FLYWHEEL_DESIGN_DOCUMENT>>>';
+    const docStart = trimmed.indexOf(docTag);
+    if (docStart >= 0) {
+      let bodyStart = docStart + docTag.length;
+      if (trimmed[bodyStart] === '\r') bodyStart += 1;
+      if (trimmed[bodyStart] === '\n') bodyStart += 1;
+      const docEnd = trimmed.indexOf(docEndTag, bodyStart);
+      const docMd = (docEnd >= 0 ? trimmed.slice(bodyStart, docEnd) : trimmed.slice(bodyStart)).trim();
+      if (docMd) {
+        return { markdown: pre ? `${pre}\n\n${docMd}` : docMd, rawJson: raw };
+      }
+    }
+  }
+
   let preamble = '';
   let body = trimmed;
   if (body.startsWith('```')) {
@@ -198,17 +217,44 @@ export function unwrapStreamingContractMarkdown(raw) {
     body = body.slice(nl + 1).trimStart();
   }
   if (!body.startsWith('{')) {
-    // Handle models that emit a brief natural-language preamble before the JSON contract.
-    const embed = /\{\s*"(document|summary)"\s*:/.exec(body);
+    // Handle models that emit a brief natural-language preamble (with or without ```json fence)
+    // before any Flywheel structured contract JSON (`document`, `summary`, `verdict`, `findings`,
+    // `reasons`, `files`, `needs-clarification`, `html`).
+    const embed = /\{\s*"(document|summary|verdict|findings|reasons|files|needs-clarification|html|title)"\s*:/.exec(body);
     if (!embed) return null;
     preamble = body.slice(0, embed.index).replace(/```(?:json)?\s*$/i, '').trim();
     body = body.slice(embed.index);
   }
   const withPreamble = md => (preamble ? `${preamble}\n\n${md}` : md);
 
+  // Extract a single balanced JSON object when trailing prose or closing fence follows `}`.
+  const extractBalancedJson = src => {
+    const clean = src.replace(/\n?```\s*$/, '').trim();
+    if (!clean.startsWith('{')) return clean;
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let idx = 0; idx < clean.length; idx += 1) {
+      const ch = clean[idx];
+      if (inStr) {
+        if (esc) { esc = false; continue; }
+        if (ch === '\\') { esc = true; continue; }
+        if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) return clean.slice(0, idx + 1);
+      }
+    }
+    return clean;
+  };
+
   // Fast path: complete valid JSON object.
   try {
-    const clean = body.replace(/\n?```\s*$/, '');
+    const clean = extractBalancedJson(body);
     const parsed = JSON.parse(clean);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       if (typeof parsed.document === 'string' && parsed.document.trim()) {
@@ -278,15 +324,31 @@ export function unwrapStreamingContractMarkdown(raw) {
         }
         return { markdown: withPreamble(lines.join('\n\n')), rawJson: raw };
       }
-      // Stage 3 packet code-review / judge verdict JSON (`{"verdict": "pass"|"return"|"verification-gap", "score": 0.94, "reasons": [...], "advisory": [...]}`)
-      if (typeof parsed.verdict === 'string' && Array.isArray(parsed.reasons)) {
+      // Stage 3 packet code-review / judge verdict JSON (`{"verdict": "pass"|"return"|"verification-gap", "score": 0.94, "reasons": [...], "findings": [...], "advisory": [...]}`)
+      if (typeof parsed.verdict === 'string' && (Array.isArray(parsed.reasons) || Array.isArray(parsed.findings))) {
         const lines = [];
         const scorePart = typeof parsed.score === 'number' ? ` · **评分**: \`${parsed.score}\`` : '';
         lines.push(`**审查结论**: \`${parsed.verdict}\`${scorePart}`);
-        if (parsed.reasons.length > 0) {
+        if (Array.isArray(parsed.reasons) && parsed.reasons.length > 0) {
           lines.push(`### 审查意见 (${parsed.reasons.length} 项)`);
           for (const r of parsed.reasons) {
             if (typeof r === 'string' && r.trim()) lines.push(`- ${r.trim()}`);
+          }
+        }
+        if (Array.isArray(parsed.findings) && parsed.findings.length > 0) {
+          lines.push(`### 审查发现 (${parsed.findings.length} 项)`);
+          for (const f of parsed.findings) {
+            if (!f || typeof f !== 'object') continue;
+            const idPart = f.id ? `\`${f.id}\` ` : '';
+            const sev = f.severity ? `[${f.severity}] ` : '';
+            const statusPart = f.status && f.status !== 'open' ? `(${f.status}) ` : '';
+            const locPart = f.location ? `(\`${f.location}\`) ` : '';
+            const head = f.title || f.target || f.category || f.id || '';
+            const detail = f.summary || f.impact || f.evidence || '';
+            const fix = f.recommendation || f.suggestion || f.fix || f['suggested-fix'] || '';
+            let bullet = `- ${idPart}${sev}${statusPart}${locPart}**${head}**${detail ? `：${detail}` : ''}`;
+            if (fix) bullet += `\n  - **建议修复**：${fix}`;
+            lines.push(bullet);
           }
         }
         if (Array.isArray(parsed.advisory) && parsed.advisory.length > 0) {
@@ -993,16 +1055,35 @@ function parseJsonLine(rawLine, ts, blocks, sessionRef, activitySteps = []) {
     return;
   }
   if (obj.type === 'progress' && typeof obj.text === 'string' && obj.text.length > 0) {
-    if (isWorkerStatusProgress(obj.text)) {
-      recordActivityStep(activitySteps, truncateText(obj.text.trim().replace(/\s+/g, ' '), 120));
-    } else if (sessionRef.harness === 'codex-pro' && !isStructuredContractText(obj.text)) {
+    const rawProg = obj.text;
+    const trimmedProg = rawProg.trim();
+    if (isWorkerStatusProgress(rawProg)) {
+      recordActivityStep(activitySteps, truncateText(trimmedProg.replace(/\s+/g, ' '), 120));
+    } else if (/^\[(thought|tool)\]\s*/i.test(trimmedProg)) {
+      // Antigravity ACP 0.3.2+ emits single-line redacted `[thought]` and `[tool]`
+      // live progress frames alongside native thinking/tool events. Route them to
+      // thinking / activitySteps so they NEVER pollute the assistant reply or card preview
+      // (and auto-deduplicate when rich native thinking/tool blocks are present).
+      const segRe = /\[(thought|tool)\]\s*([\s\S]*?)(?=\s*\[(?:thought|tool)\]\s*|$)/gi;
+      let m;
+      while ((m = segRe.exec(trimmedProg)) !== null) {
+        const tag = m[1].toLowerCase();
+        const segBody = m[2].trim();
+        if (!segBody) continue;
+        if (tag === 'thought') {
+          pushBlock(blocks, { kind: 'thinking', ts, text: segBody, separate: true });
+        } else {
+          recordActivityStep(activitySteps, truncateText(segBody.replace(/\s+/g, ' '), 120));
+        }
+      }
+    } else if (sessionRef.harness === 'codex-pro' && !isStructuredContractText(rawProg)) {
       // Codex worker emits brief natural-language commentary via `progress` frames
       // before the final structured answer arrives in `result`/`end.text`.
-      pushBlock(blocks, { kind: 'thinking', ts, text: obj.text.trim(), separate: true });
+      pushBlock(blocks, { kind: 'thinking', ts, text: trimmedProg, separate: true });
     } else {
       // Workers stream model output deltas as `progress` frames; coalesce verbatim
       // into continuous assistant markdown rather than emitting per-chunk bullets.
-      pushBlock(blocks, { kind: 'assistant', ts, text: obj.text });
+      pushBlock(blocks, { kind: 'assistant', ts, text: rawProg });
     }
     return;
   }

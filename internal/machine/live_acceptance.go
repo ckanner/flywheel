@@ -309,6 +309,35 @@ func detectRasterMIME(raw []byte) string {
 	}
 }
 
+func isLCUInfraFailureText(s string) bool {
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, "gui resource has unconfirmed cleanup") ||
+		strings.Contains(lower, "capability is not available")
+}
+
+func isTransientLCUInfraFailure(report *prompts.LiveAcceptanceReport) bool {
+	if report == nil || report.Pass || len(report.ConsoleErrors) > 0 || len(report.PageErrors) > 0 {
+		return false
+	}
+	matched := isLCUInfraFailureText(report.Summary)
+	for _, f := range report.Findings {
+		if f.Status == "resolved" || f.Severity == "minor" {
+			continue
+		}
+		if isLCUInfraFailureText(f.Evidence) || isLCUInfraFailureText(f.Fix) || isLCUInfraFailureText(f.Target) {
+			matched = true
+		} else {
+			return false
+		}
+	}
+	for _, j := range report.Journeys {
+		if !j.Pass && isLCUInfraFailureText(strings.Join(j.Evidence, "; ")) {
+			matched = true
+		}
+	}
+	return matched
+}
+
 func extractLiveFindings(scope string, report *prompts.LiveAcceptanceReport) []prompts.RemediationFinding {
 	var out []prompts.RemediationFinding
 	if report == nil {
@@ -324,18 +353,28 @@ func extractLiveFindings(scope string, report *prompts.LiveAcceptanceReport) []p
 		if f.Status == "" {
 			f.Status = "open"
 		}
+		if isLCUInfraFailureText(f.Evidence) || isLCUInfraFailureText(f.Fix) {
+			f.Category = "verification-gap"
+		}
 		out = append(out, f)
 	}
 	for i, j := range report.Journeys {
 		if !j.Pass {
+			evidence := strings.Join(j.Evidence, "; ")
+			category := "behavior-mismatch"
+			fix := "Fix live user journey " + j.ID + " so it passes on the running application"
+			if isLCUInfraFailureText(evidence) {
+				category = "verification-gap"
+				fix = "Re-run live user journey " + j.ID + " in a fresh Chrome/LCU 0.5.1 session without unsupported options or uncaught evaluate exceptions"
+			}
 			out = append(out, prompts.RemediationFinding{
 				ID:       fmt.Sprintf("%s-L4J-%02d", scope, i+1),
 				Source:   "l4-live-lcu",
 				Severity: "blocker",
-				Category: "behavior-mismatch",
+				Category: category,
 				Target:   "journey:" + j.ID,
-				Evidence: strings.Join(j.Evidence, "; "),
-				Fix:      "Fix live user journey " + j.ID + " so it passes on the running application",
+				Evidence: evidence,
+				Fix:      fix,
 				Status:   "open",
 			})
 		}
@@ -376,12 +415,25 @@ func extractLiveFindings(scope string, report *prompts.LiveAcceptanceReport) []p
 // runLiveAcceptance executes L4 Live Runtime & GUI Acceptance (managed app server
 // + LCU 0.5.1 live-verify worker + beforeIdentity == afterIdentity zero-mutation
 // guard + verified screenshot archival for multimodal Judge adjudication).
+// When an attempt fails solely due to a transient LCU GUI lease / capability
+// error (zero console/page errors and zero app defects), it automatically retries
+// once with a fresh LCU session before returning the outcome.
 func (c *Context) runLiveAcceptance(scope string, milestone *contract.Milestone, round int, priorFindings []prompts.RemediationFinding) (liveAcceptanceOutcome, error) {
 	applicable, reason := c.selectL4Applicability(scope, milestone)
 	if !applicable {
 		return liveAcceptanceOutcome{Applicable: false, SkipReason: reason, Pass: true, VisualDelivery: "none"}, nil
 	}
 	defer c.measurePhase("live-verify", scope)()
+	out, err := c.runLiveAcceptanceOnce(scope, milestone, round, 0, reason, priorFindings)
+	if err != nil || out.Stopped || out.Pass || out.ErrorCode != "" || !isTransientLCUInfraFailure(out.Report) {
+		return out, err
+	}
+	c.Log(fmt.Sprintf("live-verify %s: transient LCU infrastructure failure detected; retrying once with a fresh LCU session", scope))
+	retryPrior := append(append([]prompts.RemediationFinding{}, priorFindings...), out.Findings...)
+	return c.runLiveAcceptanceOnce(scope, milestone, round, 1, reason, retryPrior)
+}
+
+func (c *Context) runLiveAcceptanceOnce(scope string, milestone *contract.Milestone, round, infraAttempt int, reason string, priorFindings []prompts.RemediationFinding) (liveAcceptanceOutcome, error) {
 	if err := c.err(); err != nil {
 		return liveAcceptanceOutcome{}, err
 	}
@@ -476,7 +528,7 @@ func (c *Context) runLiveAcceptance(scope string, milestone *contract.Milestone,
 	})
 
 	provider := fallback.ResolveProvider(c.Config, binding.Harness, binding.Provider, binding.Channel)
-	invID := "call-lv" + sessionHash([]any{scope, round, beforeIdentity})[:16]
+	invID := "call-lv" + sessionHash([]any{scope, round, infraAttempt, beforeIdentity})[:16]
 	args := drivers.CallArgs{
 		Subscription:   c.Config.Subscription,
 		TaskDir:        c.TaskDir,

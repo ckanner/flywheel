@@ -249,3 +249,81 @@ test('planning-control validates clarify, approve-prototype, prototype-feedback,
   assert.equal(validPlanningCommand({ action: 'prototype-feedback', revision: 2, 'request-id': 'pf-1', text: '   ' }), false);
   assert.equal(validPlanningCommand({ action: 'skip-prototype', revision: 2, 'request-id': 'sp-1', start: true }), true);
 });
+
+test('OBS-19 & OBS-20: preamble+verdict JSON renders structured findings and Antigravity [thought]/[tool] progress frames never leak into assistant body or preview', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'fw-trace-obs1920-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, '.traces'), { recursive: true });
+
+  // OBS-19: natural-language preamble followed by bare review verdict JSON with findings[]
+  const reviewWithPreamble = [
+    'M01-T03 返修。L1 五项回执均为 exit 0。',
+    '',
+    JSON.stringify({
+      verdict: 'return',
+      score: 0.65,
+      reasons: ['R-01: 对比度断言缺口'],
+      advisory: ['可同步对齐按键文案'],
+      findings: [
+        {
+          id: 'F-1',
+          severity: 'major',
+          target: 'src/storage/storage.ts:171',
+          evidence: '非法手感补丁会覆盖磁盘有效值',
+          fix: '合并前过滤无效字段',
+          status: 'open',
+        },
+      ],
+    }),
+  ].join('\n');
+  const revLines = [
+    JSON.stringify({ kind: 'start', ts: '2026-11-29T06:36:00Z', invocationId: 'inv-obs19', key: 'review/M01-T03', role: 'review', scope: 'M01-T03', harness: 'codex-pro', model: 'gpt-6.2-sol' }),
+    JSON.stringify({ kind: 'end', ts: '2026-11-29T06:36:52Z', exitCode: 0, text: reviewWithPreamble }),
+  ];
+  await writeFile(join(dir, '.traces', 'live-inv-obs19.jsonl'), revLines.join('\n') + '\n', 'utf8');
+  const revDetail = await readTaskTraceDetail(dir, 'inv-obs19');
+  const revOut = revDetail.trace.blocks.find(b => b.kind === 'assistant');
+  assert.ok(revOut);
+  assert.match(revOut.text, /M01-T03 返修/);
+  assert.match(revOut.text, /\*\*审查结论\*\*: `return` · \*\*评分\*\*: `0\.65`/);
+  assert.match(revOut.text, /### 审查发现 \(1 项\)/);
+  assert.match(revOut.text, /`F-1` \[major\] \*\*src\/storage\/storage\.ts:171\*\*/);
+  assert.match(revOut.text, /\*\*建议修复\*\*：合并前过滤无效字段/);
+  assert.doesNotMatch(revOut.text, /"verdict":"return"/);
+
+  // OBS-19b: escape-free design document delimiter protocol
+  const delimitedDesign = [
+    '<<<FLYWHEEL_DESIGN_META>>>',
+    '{"summary":"Design v2"}',
+    '<<<END_FLYWHEEL_DESIGN_META>>>',
+    '<<<FLYWHEEL_DESIGN_DOCUMENT>>>',
+    '# Architecture v2\n\nClean delimited design.',
+    '<<<END_FLYWHEEL_DESIGN_DOCUMENT>>>',
+  ].join('\n');
+  const designLines = [
+    JSON.stringify({ kind: 'start', ts: '2026-11-29T06:37:00Z', invocationId: 'inv-obs19-design', key: 'design-plan/planning:design', role: 'design-plan', scope: 'planning:design', harness: 'antigravity', model: 'gemini-4-carbon-high' }),
+    JSON.stringify({ kind: 'end', ts: '2026-11-29T06:37:10Z', exitCode: 0, text: delimitedDesign }),
+  ];
+  await writeFile(join(dir, '.traces', 'live-inv-obs19-design.jsonl'), designLines.join('\n') + '\n', 'utf8');
+  const designDetail = await readTaskTraceDetail(dir, 'inv-obs19-design');
+  const designOut = designDetail.trace.blocks.find(b => b.kind === 'assistant');
+  assert.ok(designOut);
+  assert.match(designOut.text, /# Architecture v2/);
+  assert.doesNotMatch(designOut.text, /<<<FLYWHEEL_DESIGN_DOCUMENT>>>/);
+
+  // OBS-20: Antigravity ACP [thought] and [tool] progress frames must route to thinking/steps, never assistant/preview
+  const agyLines = [
+    JSON.stringify({ kind: 'start', ts: '2026-11-29T06:40:00Z', invocationId: 'inv-obs20', key: 'execute/M01-T03', role: 'execute', scope: 'M01-T03', harness: 'antigravity', model: 'gemini-4-hydrogen-medium' }),
+    JSON.stringify({ kind: 'event', ts: '2026-11-29T06:40:05Z', line: JSON.stringify({ protocol: 3, type: 'progress', text: '[thought] Detailed review provides six actionable findings.' }) }),
+    JSON.stringify({ kind: 'event', ts: '2026-11-29T06:40:06Z', line: JSON.stringify({ protocol: 3, type: 'progress', text: '[tool] File src/storage/storage.ts (in_progress) [tool] File src/storage/storage.ts (completed)' }) }),
+    JSON.stringify({ kind: 'end', ts: '2026-11-29T06:40:30Z', exitCode: 0, text: '已完成 M01-T03 全部修复并通过测试。' }),
+  ];
+  await writeFile(join(dir, '.traces', 'live-inv-obs20.jsonl'), agyLines.join('\n') + '\n', 'utf8');
+  const agyDetail = await readTaskTraceDetail(dir, 'inv-obs20');
+  const agyAssistant = agyDetail.trace.blocks.filter(b => b.kind === 'assistant').map(b => b.text).join('\n');
+  const agyThinking = agyDetail.trace.blocks.filter(b => b.kind === 'thinking').map(b => b.text).join('\n');
+  assert.doesNotMatch(agyAssistant, /\[thought\]|\[tool\]/);
+  assert.match(agyAssistant, /已完成 M01-T03 全部修复/);
+  assert.match(agyThinking, /Detailed review provides six actionable findings/);
+  assert.doesNotMatch(agyDetail.trace.preview, /\[thought\]|\[tool\]/);
+});

@@ -133,8 +133,13 @@ func (c *Context) executeSessionContextPrompt(role, scope, action, candidate str
 			continue
 		}
 		raw, err := readUnitReport(args.Cwd, ref)
-		if err != nil && c.WorkspaceCwd != "" && c.WorkspaceCwd != args.Cwd && isLedgerRef(ref, ledgerPrefix) {
-			raw, err = readUnitReport(c.WorkspaceCwd, ref)
+		if err != nil && isLedgerRef(ref, ledgerPrefix) {
+			if c.Cwd != "" && c.Cwd != args.Cwd {
+				raw, err = readUnitReport(c.Cwd, ref)
+			}
+			if err != nil && c.WorkspaceCwd != "" && c.WorkspaceCwd != args.Cwd && c.WorkspaceCwd != c.Cwd {
+				raw, err = readUnitReport(c.WorkspaceCwd, ref)
+			}
 		}
 		if err != nil {
 			checkpoint.Reason = "referenced authority is unavailable in the current execution directory"

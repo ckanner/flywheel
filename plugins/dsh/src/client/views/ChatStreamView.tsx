@@ -97,30 +97,51 @@ interface TimelineRound {
   totalDurationMs: number;
 }
 
-function parseReviewStepSignal(tr: TraceSummary): {
+function parseReviewStepSignal(
+  tr: TraceSummary,
+  isZh = true,
+  opts?: { execDidNotAdvance?: boolean },
+): {
   tone: 'pass' | 'fail' | 'warn' | 'running' | 'neutral';
   icon: string;
   scoreLabel: string;
+  verdictLabel: string;
 } {
   if (tr.running || tr.status === 'running') {
-    return { tone: 'running', icon: '●', scoreLabel: '' };
+    return { tone: 'running', icon: '●', scoreLabel: '', verdictLabel: '' };
   }
   const preview = tr.preview || '';
-  const verdictMatch = /(?:\*\*)?审查结论(?:\*\*)?:\s*`?([a-z-]+)`?|"verdict"\s*:\s*"([^"]+)"/i.exec(preview);
+  const verdictMatch = /(?:\*\*)?审查结论(?:\*\*)?:\s*`?([a-z_-]+)`?|"verdict"\s*:\s*"([^"]+)"/i.exec(preview);
   const verdict = (verdictMatch?.[1] || verdictMatch?.[2] || '').toLowerCase();
   const scoreMatch = /(?:\*\*)?评分(?:\*\*)?:\s*`?([0-9.]+)`?|"score"\s*:\s*([0-9.]+)/.exec(preview);
   const score = scoreMatch?.[1] || scoreMatch?.[2] || '';
-  if (tr.role === 'review' || tr.role === 'live-verify') {
-    if (verdict === 'pass') return { tone: 'pass', icon: '✓', scoreLabel: score };
-    if (verdict === 'verification-gap') return { tone: 'warn', icon: '△', scoreLabel: score };
-    if (verdict === 'return' || verdict === 'needs_polish' || verdict === 'fail') {
-      return { tone: 'fail', icon: '✗', scoreLabel: score };
+  const isReviewRole =
+    tr.role === 'review' ||
+    tr.role === 'live-verify' ||
+    tr.role === 'design-review' ||
+    tr.role === 'plan-review' ||
+    tr.role === 'ui-prototype-review';
+  // True invocation/harness errors stay red ✗; normal review loop-back verdicts
+  // (`return` / `revise` / `needs_polish` / `verification-gap`) use amber ↺ so
+  // users never confuse "reviewer caught defects & requested revision" with a crash.
+  if (tr.status === 'failed' || tr.status === 'blocked') {
+    return { tone: 'fail', icon: '✗', scoreLabel: score, verdictLabel: isZh ? '异常' : 'Error' };
+  }
+  if (isReviewRole) {
+    if (verdict === 'pass') return { tone: 'pass', icon: '✓', scoreLabel: score, verdictLabel: '' };
+    if (verdict === 'verification-gap') {
+      return { tone: 'warn', icon: '↺', scoreLabel: score, verdictLabel: isZh ? '待补验' : 'Gap' };
+    }
+    if (verdict === 'return' || verdict === 'revise' || verdict === 'needs_polish' || verdict === 'fail') {
+      return { tone: 'warn', icon: '↺', scoreLabel: score, verdictLabel: isZh ? '返修' : 'Revise' };
     }
   }
-  if (tr.status === 'completed') return { tone: 'pass', icon: '✓', scoreLabel: score };
-  if (tr.status === 'failed' || tr.status === 'blocked') return { tone: 'fail', icon: '✗', scoreLabel: score };
-  if (tr.status === 'cancelled') return { tone: 'warn', icon: '⊘', scoreLabel: score };
-  return { tone: 'neutral', icon: '·', scoreLabel: score };
+  if (tr.role === 'execute' && tr.status === 'completed' && opts?.execDidNotAdvance) {
+    return { tone: 'warn', icon: '↺', scoreLabel: '', verdictLabel: isZh ? '未过L1' : 'L1 retry' };
+  }
+  if (tr.status === 'completed') return { tone: 'pass', icon: '✓', scoreLabel: score, verdictLabel: '' };
+  if (tr.status === 'cancelled') return { tone: 'warn', icon: '⊘', scoreLabel: score, verdictLabel: '' };
+  return { tone: 'neutral', icon: '·', scoreLabel: score, verdictLabel: '' };
 }
 
 function groupPlanningTracesIntoRounds(traces: TraceSummary[], isZh: boolean): TimelineRound[] {
@@ -132,6 +153,8 @@ function groupPlanningTracesIntoRounds(traces: TraceSummary[], isZh: boolean): T
   const rounds: TimelineRound[] = [];
   let current: TimelineRound | null = null;
   let seenReviewInCurrent = false;
+  let protoRevCount = 0;
+  let currentProtoScope = '';
   for (const tr of chronological) {
     const isPlanPhase = tr.role === 'plan' || tr.role === 'plan-review';
     const isProtoPhase = tr.role === 'ui-prototype' || tr.role === 'ui-prototype-review';
@@ -146,6 +169,14 @@ function groupPlanningTracesIntoRounds(traces: TraceSummary[], isZh: boolean): T
       !tr.sessionTitle?.includes(':synthesize') &&
       seenReviewInCurrent;
 
+    const protoScopeNorm = isProtoPhase ? (tr.scope || '').replace(/^rev-?/i, '') : '';
+    const startsNewProtoRound =
+      isProtoPhase &&
+      current !== null &&
+      current.items[0]?.role?.startsWith('ui-prototype') &&
+      ((tr.role === 'ui-prototype' && (seenReviewInCurrent || current.items.some(it => it.role === 'ui-prototype'))) ||
+        (protoScopeNorm !== '' && currentProtoScope !== '' && protoScopeNorm !== currentProtoScope));
+
     const bucketKind = isClarify ? 'clarify' : isProtoPhase ? 'proto' : isPlanPhase ? 'plan' : 'design';
     const prevKind = current
       ? (current.items[0]?.role === 'clarify'
@@ -157,12 +188,24 @@ function groupPlanningTracesIntoRounds(traces: TraceSummary[], isZh: boolean): T
               : 'design')
       : null;
 
-    if (!current || startsNewDesignRound || prevKind !== bucketKind) {
-      const roundNum = rounds.filter(r => r.label.includes('轮') || r.label.includes('Round')).length + 1;
+    if (!current || startsNewDesignRound || startsNewProtoRound || prevKind !== bucketKind) {
+      const roundNum = rounds.filter(r => r.label.includes('架构设计') || r.label.includes('Design & Review')).length + 1;
+      if (isProtoPhase) {
+        protoRevCount += 1;
+        currentProtoScope = protoScopeNorm;
+      } else {
+        currentProtoScope = '';
+      }
       const label = isClarify
         ? (isZh ? 'Stage 0 · 需求澄清与质量指标' : 'Stage 0 · Clarification')
         : isProtoPhase
-          ? (isZh ? 'Stage 1.5 · UI/UX 交互原型' : 'Stage 1.5 · UI/UX Prototype')
+          ? (isZh
+              ? (protoRevCount > 1
+                  ? `Stage 1.5 · UI/UX 交互原型 Rev #${protoRevCount}（人工意见修订）`
+                  : `Stage 1.5 · UI/UX 交互原型 Rev #${protoRevCount}`)
+              : (protoRevCount > 1
+                  ? `Stage 1.5 · UI/UX Prototype Rev #${protoRevCount} (Revision)`
+                  : `Stage 1.5 · UI/UX Prototype Rev #${protoRevCount}`))
           : isPlanPhase
             ? (isZh ? '里程碑拆包与计划审查' : 'Milestone Plan & Review')
             : (isZh ? `第 ${roundNum} 轮 · 架构设计与审查` : `Round ${roundNum} · Design & Review`);
@@ -175,7 +218,7 @@ function groupPlanningTracesIntoRounds(traces: TraceSummary[], isZh: boolean): T
     if (typeof tr.durationMs === 'number' && Number.isFinite(tr.durationMs)) {
       current.totalDurationMs += tr.durationMs;
     }
-    if (tr.role === 'design-review' || tr.role === 'plan-review') {
+    if (tr.role === 'design-review' || tr.role === 'plan-review' || tr.role === 'ui-prototype-review') {
       seenReviewInCurrent = true;
     }
   }
@@ -1955,8 +1998,21 @@ export function ChatStreamView({
                           </summary>
                           <div className={styles.roundStepsList}>
                             {group.items.map(tr => {
-                              const tone = traceTone(tr.status, tr.running);
+                              const baseTone = traceTone(tr.status, tr.running);
+                              const revSig = parseReviewStepSignal(tr, isZh);
+                              const isReviewRevision =
+                                !tr.running &&
+                                (tr.role === 'design-review' || tr.role === 'plan-review' || tr.role === 'ui-prototype-review') &&
+                                revSig.tone === 'warn';
+                              const tone = isReviewRevision
+                                ? { dot: styles.statusDotWarn, pill: styles.pillWarn }
+                                : baseTone;
                               const locStatus = formatLocalizedStepStatus(tr.status, tr.running, isZh);
+                              const badgeText = tr.running
+                                ? t('traces.liveBadge')
+                                : isReviewRevision
+                                  ? (isZh ? `↺ ${revSig.verdictLabel || '需修订'}` : `↺ ${revSig.verdictLabel || 'Revise'}`)
+                                  : locStatus.label;
                               const timeStr = formatClock(tr.startedAt || tr.updatedAt);
                               const stepDur = formatDurationShort(tr.durationMs);
                               return (
@@ -1983,7 +2039,7 @@ export function ChatStreamView({
                                       )}
                                     </span>
                                     <span className={`${styles.pill} ${tone.pill}`}>
-                                      {tr.running ? t('traces.liveBadge') : locStatus.label}
+                                      {badgeText}
                                     </span>
                                   </div>
                                   <div style={{ fontSize: 12, color: 'var(--fw-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -2020,9 +2076,13 @@ export function ChatStreamView({
                   <span className={styles.orchAvatar}>◎</span>
                   <strong style={{ fontSize: 13.5 }}>
                     {planning?.['ui-prototype']
-                      ? (isZh
-                          ? `阶段 1.5 · UI/UX 交互与视觉原型 (Rev #${planning['ui-prototype'].revision})`
-                          : `Stage 1.5 · UI/UX Interactive Prototype (Rev #${planning['ui-prototype'].revision})`)
+                      ? planning.phase === 'prototyping'
+                        ? (isZh
+                            ? `阶段 1.5 · UI/UX 交互与视觉原型 (正在修订 Rev #${planning['ui-prototype'].revision + 1}…)`
+                            : `Stage 1.5 · UI/UX Interactive Prototype (Revising Rev #${planning['ui-prototype'].revision + 1}…)`)
+                        : (isZh
+                            ? `阶段 1.5 · UI/UX 交互与视觉原型 (Rev #${planning['ui-prototype'].revision})`
+                            : `Stage 1.5 · UI/UX Interactive Prototype (Rev #${planning['ui-prototype'].revision})`)
                       : (isZh ? '阶段 1.5 · UI/UX 交互与视觉原型' : 'Stage 1.5 · UI/UX Interactive Prototype')}
                   </strong>
                   <span
@@ -2048,8 +2108,18 @@ export function ChatStreamView({
                             ? (isZh ? '待开始' : 'Pending')
                             : pipelineRoadmap.uiPrototypeStatus === 'paused'
                               ? (isZh ? '生成异常已暂停' : 'Paused')
-                              : (isZh ? '生成原型中…' : 'Generating…')}
+                              : planning?.['ui-prototype']
+                                ? (isZh ? `按人工意见修订 Rev #${planning['ui-prototype'].revision + 1}…` : `Revising Rev #${planning['ui-prototype'].revision + 1}…`)
+                                : (isZh ? '生成原型中…' : 'Generating…')}
                   </span>
+                  {Array.isArray(planning?.['ui-prototype']?.feedback) && planning['ui-prototype']!.feedback!.length > 0 && (
+                    <span
+                      className={`${styles.pill} ${styles.pillWarn}`}
+                      title={planning['ui-prototype']!.feedback!.join(' / ')}
+                    >
+                      💬 {isZh ? `含 ${planning['ui-prototype']!.feedback!.length} 条人工修订意见` : `${planning['ui-prototype']!.feedback!.length} feedback item(s)`}
+                    </span>
+                  )}
                 </div>
                 {snap.uiPrototypeHtml && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -3039,17 +3109,74 @@ export function ChatStreamView({
                                 </span>
                               </div>
                             </button>
-                            {pktTraces.length > 0 && (
+                            {pktTraces.length > 0 && (() => {
+                              // Chronologically interleave execution/review traces with mid-execution
+                              // plan revisions so `计划修订` appears at its true causal slot (e.g.
+                              // `执行 #3 → 计划修订 → 执行 #4`) instead of always appended at the end.
+                              type StripItem =
+                                | { kind: 'trace'; ts: number; order: number; tr: TraceSummary }
+                                | { kind: 'revision'; ts: number; order: number; rev: PlanScopeGroup };
+                              const merged: StripItem[] = [
+                                ...pktTraces.map((stepTr, idx) => ({
+                                  kind: 'trace' as const,
+                                  ts: Date.parse(stepTr.startedAt || stepTr.updatedAt || '') || idx,
+                                  order: idx,
+                                  tr: stepTr,
+                                })),
+                                ...pktRevisions.map((rev, idx) => {
+                                  const firstTr = rev.items[0];
+                                  return {
+                                    kind: 'revision' as const,
+                                    ts: Date.parse(firstTr?.startedAt || firstTr?.updatedAt || '') || (pktTraces.length + idx),
+                                    order: pktTraces.length + idx,
+                                    rev,
+                                  };
+                                }),
+                              ].sort((a, b) => (a.ts - b.ts) || (a.order - b.order));
+                              return (
                               <div className={styles.packetTimelineRow} data-testid={`packet-timeline-${packet.id}`}>
                                 <div className={styles.packetTimelineStrip}>
-                                  {pktTraces.map((stepTr, sIdx) => {
+                                  {merged.map((entry, sIdx) => {
+                                    if (entry.kind === 'revision') {
+                                      const rev = entry.rev;
+                                      const latestRevTr = rev.items[rev.items.length - 1];
+                                      return (
+                                        <span key={rev.scope} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                          {sIdx > 0 && <span className={styles.packetStepArrow} aria-hidden="true">→</span>}
+                                          <button
+                                            type="button"
+                                            className={`${styles.packetStepChip} ${rev.running ? styles.packetStepChipRunning : styles.packetStepChipWarn}`}
+                                            data-testid={`packet-revision-link-${rev.requestId}`}
+                                            onClick={() => {
+                                              if (latestRevTr) {
+                                                store.drillIntoNode(latestRevTr.scope || latestRevTr.role, {
+                                                  traceId: latestRevTr.id,
+                                                  sessionKey: latestRevTr.key,
+                                                });
+                                              }
+                                            }}
+                                          >
+                                            <span>🔄</span>
+                                            <span>{isZh ? '计划修订' : 'Plan Rev'}</span>
+                                          </button>
+                                        </span>
+                                      );
+                                    }
+                                    const stepTr = entry.tr;
+                                    const nextEntry = merged[sIdx + 1];
+                                    const execDidNotAdvance =
+                                      stepTr.role === 'execute' &&
+                                      stepTr.status === 'completed' &&
+                                      nextEntry !== undefined &&
+                                      (nextEntry.kind === 'revision' ||
+                                        (nextEntry.kind === 'trace' && nextEntry.tr.role === 'execute'));
                                     roleCounts[stepTr.role] = (roleCounts[stepTr.role] ?? 0) + 1;
                                     const nth = roleCounts[stepTr.role];
                                     const shortRole =
                                       stepTr.role === 'execute'
                                         ? (isZh ? `执行 #${nth}` : `Exec #${nth}`)
                                         : (isZh ? `审查 #${nth}` : `Review #${nth}`);
-                                    const sig = parseReviewStepSignal(stepTr);
+                                    const sig = parseReviewStepSignal(stepTr, isZh, { execDidNotAdvance });
                                     const chipTone =
                                       sig.tone === 'pass'
                                         ? styles.packetStepChipPass
@@ -3068,7 +3195,7 @@ export function ChatStreamView({
                                           type="button"
                                           className={`${styles.packetStepChip} ${chipTone}`}
                                           data-testid={`packet-step-${stepTr.id}`}
-                                          title={`${shortRole}${stepTr.model ? ` · ${formatModelBadge(stepTr.model, stepTr.thinking, isZh)}` : ''}${dur ? ` · ${dur}` : ''}`}
+                                          title={`${shortRole}${sig.verdictLabel ? ` · ${sig.verdictLabel}` : ''}${stepTr.model ? ` · ${formatModelBadge(stepTr.model, stepTr.thinking, isZh)}` : ''}${dur ? ` · ${dur}` : ''}`}
                                           onClick={() =>
                                             store.drillIntoNode(packet.id, {
                                               traceId: stepTr.id,
@@ -3080,31 +3207,8 @@ export function ChatStreamView({
                                           <span>{sig.icon}</span>
                                           <span>{shortRole}</span>
                                           {sig.scoreLabel && <span style={{ fontFamily: 'var(--fw-mono)', fontSize: 10.5 }}>{sig.scoreLabel}</span>}
+                                          {sig.verdictLabel && <span style={{ fontSize: 10.5, fontWeight: 500 }}>{sig.verdictLabel}</span>}
                                           {dur && <span style={{ opacity: 0.72, fontSize: 10 }}>{dur}</span>}
-                                        </button>
-                                      </span>
-                                    );
-                                  })}
-                                  {pktRevisions.map(rev => {
-                                    const latestRevTr = rev.items[rev.items.length - 1];
-                                    return (
-                                      <span key={rev.scope} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                        <span className={styles.packetStepArrow} aria-hidden="true">→</span>
-                                        <button
-                                          type="button"
-                                          className={`${styles.packetStepChip} ${rev.running ? styles.packetStepChipRunning : styles.packetStepChipWarn}`}
-                                          data-testid={`packet-revision-link-${rev.requestId}`}
-                                          onClick={() => {
-                                            if (latestRevTr) {
-                                              store.drillIntoNode(latestRevTr.scope || latestRevTr.role, {
-                                                traceId: latestRevTr.id,
-                                                sessionKey: latestRevTr.key,
-                                              });
-                                            }
-                                          }}
-                                        >
-                                          <span>🔄</span>
-                                          <span>{isZh ? '计划修订' : 'Plan Rev'}</span>
                                         </button>
                                       </span>
                                     );
@@ -3116,7 +3220,8 @@ export function ChatStreamView({
                                   </div>
                                 )}
                               </div>
-                            )}
+                              );
+                            })()}
                           </div>
                           {pktRevisions.length > 0 && (
                             <div

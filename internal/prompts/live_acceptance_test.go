@@ -30,6 +30,9 @@ func TestBuildAndParseLiveAcceptancePromptAndReport(t *testing.T) {
 		Viewports:   []string{"1280x800", "840x848"},
 	})
 	assert.Contains(t, emptyPrompt, "ZERO CODE MUTATION")
+	assert.Contains(t, emptyPrompt, "NEVER pass `visible`")
+	assert.Contains(t, emptyPrompt, "canvas.getContext")
+	assert.Contains(t, emptyPrompt, "GUI resource has unconfirmed cleanup")
 	assert.Contains(t, emptyPrompt, "http://127.0.0.1:4123/")
 	assert.Contains(t, emptyPrompt, "[]")
 

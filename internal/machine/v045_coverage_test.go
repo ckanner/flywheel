@@ -998,4 +998,98 @@ func TestV045CoverageExactEdgeBranches(t *testing.T) {
 	}, nil)
 	require.NoError(t, err)
 	assert.True(t, jPanel.Pass)
+
+	// 11. OBS-22 & OBS-23: LCU transient infra failure classification, fresh-session retry,
+	//     and pure verification-gap rerun-verification remediation without dummy FIX packet.
+	assert.False(t, isTransientLCUInfraFailure(nil))
+	assert.False(t, isTransientLCUInfraFailure(&prompts.LiveAcceptanceReport{Pass: true}))
+	assert.False(t, isTransientLCUInfraFailure(&prompts.LiveAcceptanceReport{Pass: false, ConsoleErrors: []string{"err"}}))
+	assert.False(t, isTransientLCUInfraFailure(&prompts.LiveAcceptanceReport{
+		Pass:     false,
+		Summary:  "GUI resource has unconfirmed cleanup",
+		Findings: []prompts.RemediationFinding{{ID: "APP-1", Severity: "major", Evidence: "button clipped", Status: "open"}},
+	}))
+	assert.True(t, isTransientLCUInfraFailure(&prompts.LiveAcceptanceReport{
+		Pass:    false,
+		Summary: "blocked",
+		Findings: []prompts.RemediationFinding{
+			{ID: "MIN-1", Severity: "minor", Evidence: "note", Status: "open"},
+			{ID: "L4-1", Severity: "blocker", Evidence: "Capability is not available: visibility", Status: "open"},
+		},
+		Journeys: []prompts.LiveJourneyResult{{ID: "J-1", Pass: false, Evidence: []string{"GUI resource has unconfirmed cleanup"}}},
+	}))
+	lcuFindings := extractLiveFindings("M-01", &prompts.LiveAcceptanceReport{
+		Pass:     false,
+		Findings: []prompts.RemediationFinding{{ID: "L4-1", Severity: "blocker", Category: "runtime-error", Evidence: "GUI resource has unconfirmed cleanup"}},
+		Journeys: []prompts.LiveJourneyResult{{ID: "J-1", Pass: false, Evidence: []string{"Capability is not available: visibility"}}},
+	})
+	require.Len(t, lcuFindings, 2)
+	assert.Equal(t, "verification-gap", lcuFindings[0].Category)
+	assert.Equal(t, "verification-gap", lcuFindings[1].Category)
+
+	// Auto fresh-session retry on transient LCU failure succeeds on attempt 2.
+	_, cL4Retry := newCtx(t)
+	cL4Retry.Config.Acceptance.LiveMode = "required"
+	cL4Retry.Config.Loops["live-verify"] = config.LoopBinding{Harness: "dsh", Model: "gpt-6.2-astra", Channel: "chatgpt"}
+	l4Calls := 0
+	cL4Retry.Drivers.LiveVerify = &mockCallbackDriver{
+		execFn: func(a drivers.CallArgs) drivers.Result {
+			l4Calls++
+			if l4Calls == 1 {
+				return drivers.MockResult(func(r *drivers.Result) {
+					r.Text = `{"pass":false,"summary":"LCU blocked","journeys":[{"id":"J-1","pass":false,"evidence":["GUI resource has unconfirmed cleanup"]}],"findings":[{"id":"L4-01","severity":"blocker","category":"runtime-error","evidence":"Capability is not available: visibility"}]}`
+				})
+			}
+			assert.Contains(t, a.Prompt, "Prior open findings")
+			return drivers.MockResult(func(r *drivers.Result) {
+				r.Text = `{"pass":true,"summary":"all viewports clean","journeys":[{"id":"J-1","pass":true,"evidence":["ok"]}]}`
+			})
+		},
+	}
+	l4Out, l4Err := cL4Retry.runLiveAcceptance("M-01", &cL4Retry.Spec.Milestones[0], 1, nil)
+	require.NoError(t, l4Err)
+	assert.Equal(t, 2, l4Calls)
+	assert.True(t, l4Out.Pass)
+
+	// Pure verification-gap findings route to rerun-verification (no dummy FIX packet).
+	assert.False(t, allFindingsVerificationGaps(nil))
+	assert.False(t, allFindingsVerificationGaps([]prompts.RemediationFinding{{Category: "behavior-mismatch"}}))
+	assert.True(t, allFindingsVerificationGaps([]prompts.RemediationFinding{{Category: "verification-gap"}}))
+	_, cGap := newCtx(t)
+	remGap := &state.RemediationState{Status: "idle"}
+	remediated, stopped, stopReason, gapErr := cGap.runRemediationCycle("M-01", &cGap.Spec.Milestones[0], remGap, []prompts.RemediationFinding{
+		{ID: "L4-01", Severity: "blocker", Category: "verification-gap", Evidence: "LCU session interrupted", Status: "open"},
+	}, nil)
+	require.NoError(t, gapErr)
+	assert.True(t, remediated)
+	assert.False(t, stopped)
+	assert.Empty(t, stopReason)
+	assert.Equal(t, "rerun-verification", remGap.LastTriage)
+	assert.Empty(t, remGap.LastPacketID)
+
+	// 12. OBS-17: validatePlanningFiles field-specific error diagnostics.
+	_, cPlanVal := newCtx(t)
+	digest64 := strings.Repeat("a", 64)
+	designRef := planning.Ref{Revision: 1, Digest: digest64}
+	cPlanVal.State.Planning = &planning.State{
+		Brief:         planning.Brief{Goal: "Approved Goal"},
+		CurrentDesign: &designRef,
+		Designs: []planning.Design{{
+			Ref:          designRef,
+			Requirements: []planning.Requirement{{ID: "R-01", Title: "Req 1", Milestone: "M-01"}},
+			Milestones:   []planning.Milestone{{ID: "M-01", Title: "MS 1"}},
+		}},
+	}
+	baseValidSpec := func(extraFront, goal, reqs, mss string) map[string]string {
+		return map[string]string{
+			"spec.md": "---\nspec-version: 1\ntitle: T\ngoal: \"" + goal + "\"\n" + extraFront + "requirements:\n" + reqs + "milestones:\n" + mss + "---\n# Spec\n",
+		}
+	}
+	reqOne := "  - {id: R-01, title: Req 1, milestone: M-01}\n"
+	msOne := "  - {id: M-01, title: MS 1}\n"
+	planRefYAML := "planning-ref:\n  version: 1\n  design:\n    revision: 1\n    digest: " + digest64 + "\n  plans:\n    - revision: 1\n      digest: " + digest64 + "\n"
+	require.ErrorContains(t, cPlanVal.validatePlanningFiles(baseValidSpec(planRefYAML, "Approved Goal", reqOne, msOne), planning.Request{}), "planning-ref must be omitted")
+	require.ErrorContains(t, cPlanVal.validatePlanningFiles(baseValidSpec("", "Wrong Goal", reqOne, msOne), planning.Request{}), "differs from approved brief.goal")
+	require.ErrorContains(t, cPlanVal.validatePlanningFiles(baseValidSpec("", "Approved Goal", reqOne+"  - {id: R-02, title: Extra, milestone: M-01}\n", msOne), planning.Request{}), "spec.md has 2 requirements")
+	require.ErrorContains(t, cPlanVal.validatePlanningFiles(baseValidSpec("", "Approved Goal", reqOne, msOne+"  - {id: M-02, title: Extra}\n"), planning.Request{}), "spec.md has 2 milestones")
 }

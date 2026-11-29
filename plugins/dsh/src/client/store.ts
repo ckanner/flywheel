@@ -179,7 +179,7 @@ export function normalizeRuns(rawRuns: RunSummary[]): RunSummary[] {
     if (!raw || typeof raw.taskDir !== 'string' || !raw.taskDir) continue;
     const slug = raw.slug || raw.summary?.slug || basenameOf(raw.taskDir);
     const cwd = raw.cwd || raw.workspaceCwd || '';
-    const repoName = raw.repoName || basenameOf(cwd) || basenameOf(raw.taskDir.replace(/\/docs\/[^/]+$/, ''));
+    const repoName = raw.repoName || basenameOf(raw.workspaceCwd || cwd) || basenameOf(raw.taskDir.replace(/\/docs\/[^/]+$/, ''));
     const status = raw.status || raw.summary?.status || 'pending';
     const mode = raw.mode || raw.workflow || undefined;
     const updatedAt = raw.updatedAt || raw.finishedAt || raw.startedAt || undefined;

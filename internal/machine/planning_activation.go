@@ -487,8 +487,17 @@ func (c *Context) validatePlanningFiles(files map[string]string, request plannin
 	if err != nil {
 		return err
 	}
-	if spec.PlanningRef != nil || spec.Goal != c.State.Planning.Brief.Goal || len(spec.Requirements) != len(design.Requirements) || len(spec.Milestones) != len(design.Milestones) {
-		return fmt.Errorf("child plan cannot rewrite the approved goal, root coverage or planning authority")
+	if spec.PlanningRef != nil {
+		return fmt.Errorf("child plan cannot rewrite planning authority (spec.md planning-ref must be omitted)")
+	}
+	if spec.Goal != c.State.Planning.Brief.Goal {
+		return fmt.Errorf("child plan cannot rewrite the approved goal (spec.md goal differs from approved brief.goal)")
+	}
+	if len(spec.Requirements) != len(design.Requirements) {
+		return fmt.Errorf("child plan cannot rewrite root coverage (spec.md has %d requirements, approved design has %d)", len(spec.Requirements), len(design.Requirements))
+	}
+	if len(spec.Milestones) != len(design.Milestones) {
+		return fmt.Errorf("child plan cannot rewrite approved milestones (spec.md has %d milestones, approved design has %d)", len(spec.Milestones), len(design.Milestones))
 	}
 	for i, r := range design.Requirements {
 		if !reflect.DeepEqual(spec.Requirements[i], contract.Requirement{ID: r.ID, Title: r.Title, Milestone: r.Milestone, Verification: r.Verification}) {

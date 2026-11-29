@@ -202,13 +202,13 @@ export function formatModelDisplayName(model?: string | null): { displayName: st
     return { displayName: `GPT-${gpt[1]}${suffix}`, embeddedEffort };
   }
 
-  // Claude series: claude-opus-5-5, claude-sonnet-4-6, claude-4-5-sonnet, etc.
-  const claudeNew = /^claude-(opus|sonnet|haiku)-(\d+)[.-](\d+)(?:-(.+))?$/i.exec(baseLower);
+  // Claude series: claude-opus-5-5, claude-fable-5-2, claude-sonnet-4-6, claude-4-5-sonnet, etc.
+  const claudeNew = /^claude-(opus|sonnet|haiku|fable)-(\d+)[.-](\d+)(?:-(.+))?$/i.exec(baseLower);
   if (claudeNew) {
     const extra = claudeNew[4] && !/^\d{8}$/.test(claudeNew[4]) ? ` ${claudeNew[4].split('-').map(titleWord).join(' ')}` : '';
     return { displayName: `Claude ${titleWord(claudeNew[1]!)} ${claudeNew[2]}.${claudeNew[3]}${extra}`, embeddedEffort };
   }
-  const claudeOld = /^claude-(\d+)[.-](\d+)-(opus|sonnet|haiku)$/i.exec(baseLower);
+  const claudeOld = /^claude-(\d+)[.-](\d+)-(opus|sonnet|haiku|fable)$/i.exec(baseLower);
   if (claudeOld) {
     return { displayName: `Claude ${titleWord(claudeOld[3]!)} ${claudeOld[1]}.${claudeOld[2]}`, embeddedEffort };
   }

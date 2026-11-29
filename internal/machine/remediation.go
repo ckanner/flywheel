@@ -459,6 +459,18 @@ func (c *Context) evaluateRemediationContinuation(rem *state.RemediationState, f
 	return false, dec
 }
 
+func allFindingsVerificationGaps(findings []prompts.RemediationFinding) bool {
+	if len(findings) == 0 {
+		return false
+	}
+	for _, f := range findings {
+		if !strings.EqualFold(strings.TrimSpace(f.Category), "verification-gap") {
+			return false
+		}
+	}
+	return true
+}
+
 // runRemediationCycle runs one convergence-gated remediation action for a
 // milestone or FINAL acceptance failure. Returns (remediated, stopped, stopReason, err).
 func (c *Context) runRemediationCycle(scope string, milestone *contract.Milestone, rem *state.RemediationState, findings []prompts.RemediationFinding, l4 *liveAcceptanceOutcome) (remediated bool, stopped bool, stopReason string, err error) {
@@ -471,7 +483,13 @@ func (c *Context) runRemediationCycle(scope string, milestone *contract.Mileston
 		c.save()
 		return false, false, "remediation halted: " + dec.Reason, c.err()
 	}
-	action, reason := c.triageRemediation(scope, findings, rem.Rounds)
+	var action, reason string
+	if allFindingsVerificationGaps(findings) {
+		action = "rerun-verification"
+		reason = "all open findings are orchestrator-owned verification-gaps; re-running verification without spawning a code packet"
+	} else {
+		action, reason = c.triageRemediation(scope, findings, rem.Rounds)
+	}
 	rem.LastTriage = action
 	rem.LastTriageReason = reason
 	if len(rem.History) > 0 {
@@ -480,6 +498,10 @@ func (c *Context) runRemediationCycle(scope string, milestone *contract.Mileston
 	c.Log(fmt.Sprintf("%s remediation round %d: %s (%s; %s)", scope, rem.Rounds, action, reason, dec.Reason))
 
 	switch action {
+	case "rerun-verification":
+		c.save()
+		return true, false, "", c.err()
+
 	case "escalate-human":
 		rem.Status = "escalated"
 		c.save()

@@ -394,11 +394,17 @@ func TestSpec05SessionContextWorktreeLedgerFallback(t *testing.T) {
 	// Simulate a git worktree directory that does NOT contain untracked ledger files.
 	wt := t.TempDir()
 	ctx.WorkspaceCwd = fx.root
-	// Put an extra ledger file in WorkspaceCwd only (missing from wt) and add to ContextFiles.
+	// Put an extra ledger file in WorkspaceCwd only (missing from wt and ctx.Cwd) and add to ContextFiles.
+	parentDir := t.TempDir()
+	ctx.WorkspaceCwd = parentDir
 	designRel := filepath.Join(ctx.taskDirPrefix(), "planning", "design-000001.md")
-	require.NoError(t, os.MkdirAll(filepath.Join(fx.root, filepath.Dir(designRel)), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(fx.root, designRel), []byte("# Design"), 0o644))
-	ctx.Packets["M01-T01"].ContextFiles = []string{designRel}
+	require.NoError(t, os.MkdirAll(filepath.Join(parentDir, filepath.Dir(designRel)), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(parentDir, designRel), []byte("# Design"), 0o644))
+	// Also put an approved UI prototype in ctx.Cwd (task worktree, missing from both wt and parent WorkspaceCwd).
+	protoRel := filepath.Join(ctx.taskDirPrefix(), "ui-prototypes", "ui-prototype-000002.html")
+	require.NoError(t, os.MkdirAll(filepath.Join(fx.root, filepath.Dir(protoRel)), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(fx.root, protoRel), []byte("<html>proto</html>"), 0o644))
+	ctx.Packets["M01-T01"].ContextFiles = []string{designRel, protoRel}
 
 	cp, _ := ctx.sessionContextPrompt("execute", "M01-T01", "fresh", "cand-1", nil, drivers.CallArgs{
 		Cwd:                    wt,
@@ -407,7 +413,7 @@ func TestSpec05SessionContextWorktreeLedgerFallback(t *testing.T) {
 		ContextTemplateVersion: executeContextVersion,
 	})
 	require.NotNil(t, cp)
-	assert.NotEmpty(t, cp.Identity, "ledger refs must fall back to WorkspaceCwd and produce a valid identity")
+	assert.NotEmpty(t, cp.Identity, "ledger refs must fall back to task Cwd and WorkspaceCwd and produce a valid identity")
 
 	// Non-ledger source code file missing from wt MUST NOT fall back to WorkspaceCwd!
 	require.NoError(t, os.WriteFile(filepath.Join(fx.root, "main-only.go"), []byte("package main"), 0o644))
