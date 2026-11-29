@@ -283,6 +283,11 @@ func (c *Context) createRemediationPacket(scope string, findings []prompts.Remed
 			bodyLines = append(bodyLines, fmt.Sprintf("- `%s` (viewport=%s, sha256=%s)", s.Path, s.Viewport, s.SHA256))
 		}
 	}
+	if scope != "FINAL" {
+		if hg := strings.TrimSpace(c.State.Milestones[scope].HumanGuidance); hg != "" {
+			bodyLines = append(bodyLines, "", "## Human triage guidance (authoritative)", hg)
+		}
+	}
 
 	l1Items := make([]map[string]any, 0, len(l1Cmds))
 	for _, g := range l1Cmds {
@@ -426,6 +431,54 @@ func resetRemediationForRetry(rem *state.RemediationState) {
 	rem.History = nil
 	rem.LastTriage = ""
 	rem.LastTriageReason = ""
+	rem.PendingDirectFix = false
+	rem.PendingDirectCandidate = ""
+}
+
+// extractActionableMilestoneFindings distills concrete open code/behavior/gate
+// defects for a milestone from both Remediation.OpenFindings and the latest
+// Judge/Gate record, suppressing findings already marked resolved or classified
+// as pure verification-gaps.
+func (c *Context) extractActionableMilestoneFindings(scope string, ms state.MilestoneState) []prompts.RemediationFinding {
+	suppressed := map[string]bool{}
+	var judgeFindings []prompts.RemediationFinding
+	var gateLevels map[string]any
+	if gmap, ok := ms.Gate.(map[string]any); ok {
+		gateLevels, _ = gmap["levels"].(map[string]any)
+		if jmap, ok := gmap["judge"].(map[string]any); ok {
+			if rawFindings, ok := jmap["findings"]; ok && rawFindings != nil {
+				b, _ := json.Marshal(rawFindings)
+				_ = json.Unmarshal(b, &judgeFindings)
+			}
+		}
+	}
+	for _, f := range judgeFindings {
+		if id := strings.TrimSpace(f.ID); id != "" &&
+			(strings.EqualFold(strings.TrimSpace(f.Status), "resolved") ||
+				strings.EqualFold(strings.TrimSpace(f.Category), "verification-gap")) {
+			suppressed[id] = true
+		}
+	}
+	var raw []prompts.RemediationFinding
+	raw = append(raw, priorRemediationFindings(ms.Remediation)...)
+	raw = append(raw, judgeFindings...)
+	var out []prompts.RemediationFinding
+	for _, f := range raw {
+		if strings.EqualFold(strings.TrimSpace(f.Status), "resolved") ||
+			strings.EqualFold(strings.TrimSpace(f.Severity), "minor") ||
+			strings.EqualFold(strings.TrimSpace(f.Category), "verification-gap") {
+			continue
+		}
+		if id := strings.TrimSpace(f.ID); id != "" && suppressed[id] {
+			continue
+		}
+		out = append(out, f)
+	}
+	out = dedupeRemediationFindings(out)
+	if len(out) == 0 && len(gateLevels) > 0 {
+		out = c.extractGateFindings(scope, gateLevels)
+	}
+	return out
 }
 
 func dedupeRemediationFindings(findings []prompts.RemediationFinding) []prompts.RemediationFinding {
@@ -682,6 +735,38 @@ func (c *Context) runAcceptanceRemediationLoop(s acceptanceLoopSpec) (bool, judg
 			}
 		}
 		rem := s.ensureRem()
+		if rem.PendingDirectFix {
+			directCandidate := rem.PendingDirectCandidate
+			rem.PendingDirectFix = false
+			rem.PendingDirectCandidate = ""
+			s.saveRem(rem)
+			c.save()
+			directFindings := priorRemediationFindings(rem)
+			candidateUnchanged := true
+			if directCandidate != "" {
+				cur, candErr := c.candidateFingerprint(c.Cwd)
+				candidateUnchanged = candErr == nil && cur == directCandidate
+			}
+			if candidateUnchanged && len(directFindings) > 0 {
+				c.Log(fmt.Sprintf("%s: executing human-authorized direct remediation for %d open defect(s) before re-verification", s.scope, len(directFindings)))
+				remediated, stopped, stopReason, rerr := c.runRemediationCycle(s.scope, s.milestone, rem, directFindings, nil)
+				s.saveRem(rem)
+				if rerr != nil {
+					return false, judgeOutcome{}, rerr
+				}
+				if stopped {
+					return false, judgeOutcome{}, nil
+				}
+				if remediated {
+					c.appendRetro(fmt.Sprintf("- %s %s: direct human-authorized remediation round %d", c.nowISO(), s.scope, rem.Rounds))
+					continue
+				}
+				if s.onEscalate != nil {
+					s.onEscalate()
+				}
+				return false, judgeOutcome{}, c.escalateAcceptance(msID, fmt.Sprintf("%s direct remediation halted (%s)", s.scopeLabel, stopReason))
+			}
+		}
 		remRound := rem.Rounds + 1
 
 		gate, err := s.runGate()

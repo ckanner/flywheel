@@ -132,6 +132,12 @@ func milestoneControlReceipt(st, before *state.State, request *machine.Milestone
 		return receipt
 	}
 	switch request.Action {
+	case "remediate":
+		receipt.Applied = beforeMs.Status != "closed" && st.Status == "paused" && st.Revision > before.Revision &&
+			ms.Remediation != nil && ms.Remediation.PendingDirectFix
+		if !receipt.Applied {
+			receipt.Message = "the milestone was not armed for direct remediation"
+		}
 	case "retry":
 		receipt.Applied = beforeMs.Status != "closed" && st.Status == "paused" && st.Revision > before.Revision
 		if !receipt.Applied {

@@ -169,13 +169,15 @@ type RemediationRound struct {
 // RemediationState tracks bounded convergence-driven self-healing for a
 // milestone gate/judge or system final acceptance loop.
 type RemediationState struct {
-	Rounds           int                `json:"rounds"`
-	Status           string             `json:"status"` // idle | remediating | resolved | escalated
-	LastTriage       string             `json:"last-triage,omitempty"`
-	LastTriageReason string             `json:"last-triage-reason,omitempty"`
-	LastPacketID     string             `json:"last-packet-id,omitempty"`
-	OpenFindings     []any              `json:"open-findings,omitempty"`
-	History          []RemediationRound `json:"history,omitempty"`
+	Rounds                 int                `json:"rounds"`
+	Status                 string             `json:"status"` // idle | remediating | resolved | escalated
+	LastTriage             string             `json:"last-triage,omitempty"`
+	LastTriageReason       string             `json:"last-triage-reason,omitempty"`
+	LastPacketID           string             `json:"last-packet-id,omitempty"`
+	PendingDirectFix       bool               `json:"pending-direct-fix,omitempty"`
+	PendingDirectCandidate string             `json:"pending-direct-candidate,omitempty"`
+	OpenFindings           []any              `json:"open-findings,omitempty"`
+	History                []RemediationRound `json:"history,omitempty"`
 }
 
 // FinalAcceptanceState records Tier 3 task-level system final acceptance

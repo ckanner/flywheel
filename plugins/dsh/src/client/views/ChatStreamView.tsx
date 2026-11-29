@@ -610,6 +610,10 @@ export function ChatStreamView({
       judgeScore: number | null;
       judgeReasons: string[];
       judgeError: string;
+      actionableFindings: Array<Record<string, unknown>>;
+      verificationGapFindings: Array<Record<string, unknown>>;
+      resolvedFindings: Array<Record<string, unknown>>;
+      hasActionableDefects: boolean;
       failedCommands: Array<{ level: string; cmd: string; exitCode: number | null; outputTail: string }>;
       inboxReason: string;
       existingGuidance: string;
@@ -625,6 +629,45 @@ export function ChatStreamView({
         ? (judge!.reasons as unknown[]).filter((r): r is string => typeof r === 'string' && r.trim() !== '')
         : [];
       const judgeError = typeof judge?.error === 'string' ? judge.error : '';
+      const rawJudgeFindings = Array.isArray(judge?.findings)
+        ? (judge!.findings as Array<Record<string, unknown>>).filter(f => f && typeof f === 'object')
+        : [];
+      const remObj = ms.remediation && typeof ms.remediation === 'object' ? (ms.remediation as Record<string, unknown>) : null;
+      const rawRemFindings = Array.isArray(remObj?.['open-findings'])
+        ? (remObj!['open-findings'] as Array<Record<string, unknown>>).filter(f => f && typeof f === 'object')
+        : [];
+      const resolvedIds = new Set<string>();
+      const gapIds = new Set<string>();
+      const resolvedFindings: Array<Record<string, unknown>> = [];
+      for (const f of rawJudgeFindings) {
+        const fid = typeof f.id === 'string' ? f.id.trim() : '';
+        const st = String(f.status ?? '').toLowerCase();
+        const cat = String(f.category ?? '').toLowerCase();
+        if (st === 'resolved') {
+          if (fid) resolvedIds.add(fid);
+          resolvedFindings.push(f);
+        } else if (cat === 'verification-gap' && fid) {
+          gapIds.add(fid);
+        }
+      }
+      const seenActionable = new Map<string, Record<string, unknown>>();
+      const seenGaps = new Map<string, Record<string, unknown>>();
+      let anonIdx = 0;
+      for (const f of [...rawRemFindings, ...rawJudgeFindings]) {
+        const fid = typeof f.id === 'string' ? f.id.trim() : '';
+        const st = String(f.status ?? '').toLowerCase();
+        const sev = String(f.severity ?? '').toLowerCase();
+        const cat = String(f.category ?? '').toLowerCase();
+        if (st === 'resolved' || (fid && resolvedIds.has(fid)) || sev === 'minor') continue;
+        const key = fid || `anon-${++anonIdx}`;
+        if (cat === 'verification-gap' || (fid && gapIds.has(fid))) {
+          seenGaps.set(key, f);
+        } else {
+          seenActionable.set(key, f);
+        }
+      }
+      const actionableFindings = [...seenActionable.values()];
+      const verificationGapFindings = [...seenGaps.values()];
       const latestInbox = [...inboxList].reverse().find(e => e?.milestone === id && !e?.['packet-id'] && !e?.action) ?? null;
       const gateFailed = gate !== null && gate.pass === false;
       const judgeFailed = Boolean(judgeVerdict && judgeVerdict !== 'pass') || Boolean(judgeError);
@@ -651,6 +694,10 @@ export function ChatStreamView({
           }
         }
       }
+      const hasActionableDefects =
+        actionableFindings.length > 0 ||
+        failedCommands.length > 0 ||
+        (judgeVerdict === 'return' && verificationGapFindings.length === 0);
       items.push({
         id,
         gatePassed: gate?.pass === true,
@@ -659,6 +706,10 @@ export function ChatStreamView({
         judgeScore,
         judgeReasons,
         judgeError,
+        actionableFindings,
+        verificationGapFindings,
+        resolvedFindings,
+        hasActionableDefects,
         failedCommands,
         inboxReason: typeof latestInbox?.reason === 'string' ? latestInbox.reason : '',
         existingGuidance: typeof ms['human-guidance'] === 'string' ? String(ms['human-guidance']) : '',
@@ -2865,11 +2916,14 @@ export function ChatStreamView({
                 .reverse()
                 .find(tr => tr.role === 'judge' && tr.scope === msItem.id) ?? null;
 
-              const runMilestoneTriage = async (action: 'retry' | 'accept') => {
-                const defaultReasons: Record<'retry' | 'accept', string> = {
+              const runMilestoneTriage = async (action: 'remediate' | 'retry' | 'accept') => {
+                const defaultReasons: Record<'remediate' | 'retry' | 'accept', string> = {
+                  remediate: isZh
+                    ? '人工授权跳过冗余复验，直接针对已定位代码缺陷生成补漏包修复后再终验'
+                    : 'Human authorized direct remediation packet for located defects before re-verification',
                   retry: isZh
-                    ? '人工确认后重新执行里程碑 L2/L3 门禁与 Judge 终验'
-                    : 'Human requested milestone gate and Judge re-verification',
+                    ? '人工确认后仅重新执行里程碑 L2/L3、L4 与 Judge 终验'
+                    : 'Human requested milestone gate, L4, and Judge re-verification',
                   accept: isZh
                     ? '里程碑确定性 L2/L3 门禁已通过当前 HEAD，人工签核关闭里程碑'
                     : 'Milestone deterministic L2/L3 gate passed on current HEAD; human signed off to accept',
@@ -2877,7 +2931,7 @@ export function ChatStreamView({
                 const reasonText =
                   action === 'accept'
                     ? (guidanceVal.trim() || defaultReasons.accept)
-                    : defaultReasons.retry;
+                    : defaultReasons[action];
                 setMilestoneErrors(prev => {
                   const next = { ...prev };
                   delete next[msItem.id];
@@ -2886,7 +2940,7 @@ export function ChatStreamView({
                 const res = await store.triageMilestone(action, msItem.id, reasonText, guidanceVal);
                 const ctrl = res?.['milestone-control'] ?? res?.milestoneControl;
                 if (res?.ok && (ctrl ? ctrl.applied !== false : true)) {
-                  if (action === 'retry' || res?.state?.status !== 'completed') {
+                  if (action === 'remediate' || action === 'retry' || res?.state?.status !== 'completed') {
                     await store.startRun();
                   }
                 } else {
@@ -2919,6 +2973,11 @@ export function ChatStreamView({
                           {`Judge: ${msItem.judgeVerdict}${msItem.judgeScore !== null ? ` · ${msItem.judgeScore.toFixed(2)}` : ''}`}
                         </span>
                       )}
+                      {msItem.resolvedFindings.length > 0 && (
+                        <span className={`${styles.pill} ${styles.pillSuccess}`}>
+                          {isZh ? `已闭合 ${msItem.resolvedFindings.length} 项` : `${msItem.resolvedFindings.length} resolved`}
+                        </span>
+                      )}
                     </>
                   }
                   headerRight={
@@ -2939,7 +2998,7 @@ export function ChatStreamView({
                   }
                   body={
                     <>
-                      {msItem.inboxReason && msItem.judgeReasons.length === 0 && (
+                      {msItem.inboxReason && msItem.judgeReasons.length === 0 && msItem.actionableFindings.length === 0 && (
                         <div style={{ fontSize: 12.5, color: 'var(--fw-text)', lineHeight: 1.55 }}>
                           {msItem.inboxReason}
                         </div>
@@ -2981,6 +3040,60 @@ export function ChatStreamView({
                         </div>
                       )}
 
+                      {msItem.actionableFindings.length > 0 && (
+                        <div data-testid={`milestone-actionable-findings-${msItem.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+                          <strong style={{ fontSize: 12, color: 'var(--fw-danger)' }}>
+                            {isZh
+                              ? `未闭合代码缺陷 (${msItem.actionableFindings.length} 项)`
+                              : `Open code defects (${msItem.actionableFindings.length})`}
+                          </strong>
+                          {msItem.actionableFindings.map((f, idx) => (
+                            <div key={String(f.id ?? idx)} className={styles.findingItem}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <span className={`${styles.pill} ${f.severity === 'blocker' ? styles.pillDanger : styles.pillWarn}`}>
+                                  {String(f.severity || 'major')}
+                                </span>
+                                {Boolean(f.id) && <code>{String(f.id)}</code>}
+                                {Boolean(f.target) && <code style={{ fontSize: 11 }}>{String(f.target)}</code>}
+                              </div>
+                              {Boolean(f.evidence) && (
+                                <div style={{ color: 'var(--fw-text)', marginTop: 2 }}>{String(f.evidence)}</div>
+                              )}
+                              {Boolean(f.fix) && (
+                                <div style={{ color: 'var(--fw-text-muted)', fontSize: 11.5, marginTop: 2 }}>
+                                  {isZh ? '要求修复：' : 'Fix: '}
+                                  {String(f.fix)}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {msItem.verificationGapFindings.length > 0 && (
+                        <details className={styles.recoveryDetails} data-testid={`milestone-verification-gaps-${msItem.id}`}>
+                          <summary>
+                            {isZh
+                              ? `验证环境 / 沙箱缺口 (${msItem.verificationGapFindings.length} 项，非代码缺陷)`
+                              : `Verification / environment gaps (${msItem.verificationGapFindings.length})`}
+                          </summary>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, fontSize: 12 }}>
+                            {msItem.verificationGapFindings.map((f, idx) => (
+                              <div key={String(f.id ?? idx)} className={styles.findingItem}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                  <span className={`${styles.pill} ${styles.pillWarn}`}>verification-gap</span>
+                                  {Boolean(f.id) && <code>{String(f.id)}</code>}
+                                  {Boolean(f.target) && <code style={{ fontSize: 11 }}>{String(f.target)}</code>}
+                                </div>
+                                {Boolean(f.evidence) && (
+                                  <div style={{ color: 'var(--fw-text-muted)', marginTop: 2 }}>{String(f.evidence)}</div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+
                       {msItem.judgeError && msItem.judgeReasons.length === 0 && (
                         <div style={{ fontSize: 12, color: 'var(--fw-danger)', lineHeight: 1.5 }}>
                           {isZh ? `Judge 错误：${msItem.judgeError}` : `Judge error: ${msItem.judgeError}`}
@@ -2988,16 +3101,29 @@ export function ChatStreamView({
                       )}
 
                       {msItem.judgeReasons.length > 0 && (
-                        <div data-testid={`milestone-judge-reasons-${msItem.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-                          <strong style={{ fontSize: 12, color: 'var(--fw-danger)' }}>
-                            {isZh ? 'Judge 裁决理由' : 'Judge reasons'}
-                          </strong>
-                          {msItem.judgeReasons.map((reason, idx) => (
-                            <div key={idx} className={styles.findingItem}>
-                              {reason}
+                        msItem.actionableFindings.length > 0 ? (
+                          <details className={styles.recoveryDetails} data-testid={`milestone-judge-reasons-${msItem.id}`}>
+                            <summary>{isZh ? `查看完整 Judge 裁决说明 (${msItem.judgeReasons.length} 条)` : `View full Judge reasons (${msItem.judgeReasons.length})`}</summary>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, fontSize: 12 }}>
+                              {msItem.judgeReasons.map((reason, idx) => (
+                                <div key={idx} className={styles.findingItem}>
+                                  {reason}
+                                </div>
+                              ))}
                             </div>
-                          ))}
-                        </div>
+                          </details>
+                        ) : (
+                          <div data-testid={`milestone-judge-reasons-${msItem.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+                            <strong style={{ fontSize: 12, color: 'var(--fw-danger)' }}>
+                              {isZh ? 'Judge 裁决理由' : 'Judge reasons'}
+                            </strong>
+                            {msItem.judgeReasons.map((reason, idx) => (
+                              <div key={idx} className={styles.findingItem}>
+                                {reason}
+                              </div>
+                            ))}
+                          </div>
+                        )
                       )}
                     </>
                   }
@@ -3011,22 +3137,73 @@ export function ChatStreamView({
                       onChange={e => setMilestoneGuidance(prev => ({ ...prev, [msItem.id]: e.target.value }))}
                       placeholder={
                         isZh
-                          ? '可选：补充给 Judge 的范围指导，或直接通过里程碑的签核说明…'
-                          : 'Optional: scope guidance for Judge re-verification or milestone sign-off note…'
+                          ? '可选：补充修复要求（点「按缺陷修复并复验」时直接喂给补漏包），或给 Judge 的范围指导 / 签核说明…'
+                          : 'Optional: fix guidance for remediation packet, scope guidance for Judge, or sign-off note…'
                       }
                     />
                   }
                   actions={
                     <>
-                      <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
-                        data-testid={`milestone-triage-retry-${msItem.id}`}
-                        disabled={snap.busyAction !== null}
-                        onClick={() => void runMilestoneTriage('retry')}
-                      >
-                        {isZh ? '重新验证' : 'Retry Verification'}
-                      </button>
+                      {msItem.hasActionableDefects ? (
+                        <>
+                          <button
+                            type="button"
+                            className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                            data-testid={`milestone-triage-remediate-${msItem.id}`}
+                            title={
+                              isZh
+                                ? '跳过冗余复验，直接针对已定位代码缺陷生成补漏包修复后再重跑终验'
+                                : 'Skip redundant verification and directly spawn a remediation packet for located defects before re-verifying'
+                            }
+                            disabled={snap.busyAction !== null}
+                            onClick={() => void runMilestoneTriage('remediate')}
+                          >
+                            {isZh ? '按缺陷修复并复验' : 'Fix Defects & Re-verify'}
+                          </button>
+                          <button
+                            type="button"
+                            className={`${styles.btn} ${styles.btnSm}`}
+                            data-testid={`milestone-triage-retry-${msItem.id}`}
+                            title={
+                              isZh
+                                ? '不生成补漏包，直接按当前代码与补充指导重跑 L2/L3、L4 与 Judge'
+                                : 'Re-run L2/L3, L4, and Judge on current code without spawning a fix packet'
+                            }
+                            disabled={snap.busyAction !== null}
+                            onClick={() => void runMilestoneTriage('retry')}
+                          >
+                            {isZh ? '仅重新验证' : 'Re-verify Only'}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                            data-testid={`milestone-triage-retry-${msItem.id}`}
+                            title={
+                              isZh
+                                ? '直接重跑 L2/L3、L4 与 Judge（适用于环境修复或补充范围指导后复验）'
+                                : 'Re-run L2/L3, L4, and Judge verification'
+                            }
+                            disabled={snap.busyAction !== null}
+                            onClick={() => void runMilestoneTriage('retry')}
+                          >
+                            {isZh ? '仅重新验证' : 'Re-verify Only'}
+                          </button>
+                          {guidanceVal.trim() !== '' && (
+                            <button
+                              type="button"
+                              className={`${styles.btn} ${styles.btnSm}`}
+                              data-testid={`milestone-triage-remediate-${msItem.id}`}
+                              disabled={snap.busyAction !== null}
+                              onClick={() => void runMilestoneTriage('remediate')}
+                            >
+                              {isZh ? '按指导修复并复验' : 'Fix per Guidance & Re-verify'}
+                            </button>
+                          )}
+                        </>
+                      )}
                       {msItem.gatePassed && (
                         <button
                           type="button"

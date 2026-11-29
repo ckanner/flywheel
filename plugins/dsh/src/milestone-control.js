@@ -1,11 +1,11 @@
 import { z } from 'zod';
 
-// The Go engine owns milestone triage semantics (retry / accept).
+// The Go engine owns milestone triage semantics (remediate / retry / accept).
 // This boundary records the exact human Flywheel command and turns it into a
 // host proof; model tools never receive it.
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value, max = 200) => typeof value === 'string' && value.trim() !== '' && value.length <= max && !value.includes('\0');
-const milestoneActions = new Set(['retry', 'accept']);
+const milestoneActions = new Set(['remediate', 'retry', 'accept']);
 
 export function validMilestoneTriageCommand(value) {
   if (!record(value)) return false;

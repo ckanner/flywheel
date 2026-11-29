@@ -1032,6 +1032,8 @@
         "last-triage": { "type": "string" },
         "last-triage-reason": { "type": "string" },
         "last-packet-id": { "type": "string" },
+        "pending-direct-fix": { "type": "boolean" },
+        "pending-direct-candidate": { "type": "string" },
         "open-findings": { "type": "array", "items": { "type": "object" } },
         "history": {
           "type": "array",

@@ -1390,7 +1390,7 @@ export class FlywheelStore {
   }
 
   async triageMilestone(
-    action: 'retry' | 'accept',
+    action: 'remediate' | 'retry' | 'accept',
     milestoneId: string,
     reason: string,
     guidance?: string,

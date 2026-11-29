@@ -6,15 +6,18 @@ import (
 	"strings"
 
 	"github.com/ckanner/flywheel/internal/contract"
+	"github.com/ckanner/flywheel/internal/prompts"
 	"github.com/ckanner/flywheel/internal/state"
 )
 
 // MilestoneCommand carries a revision-bound human triage decision for a
-// milestone whose L2/L3 gate or Judge escalated: retry (with optional
-// authoritative Judge guidance) or accept (human sign-off when all milestone
-// units are completed and L2/L3 deterministic gate passed on current HEAD).
+// milestone whose L2/L3 gate or Judge escalated: remediate (directly spawn a
+// targeted fix packet for located open defects before re-verifying), retry
+// (re-verify current HEAD with optional Judge guidance), or accept (human
+// sign-off when all milestone units are completed and L2/L3 deterministic gate
+// passed on current HEAD).
 type MilestoneCommand struct {
-	Action      string               `json:"action"` // retry | accept
+	Action      string               `json:"action"` // remediate | retry | accept
 	MilestoneID string               `json:"milestone-id"`
 	Revision    int64                `json:"revision"`
 	Reason      string               `json:"reason"`
@@ -43,9 +46,9 @@ func (m *MilestoneCommand) Validate() error {
 		return fmt.Errorf("missing milestone command")
 	}
 	switch m.Action {
-	case "retry", "accept":
+	case "remediate", "retry", "accept":
 	default:
-		return fmt.Errorf("milestone triage action must be retry or accept")
+		return fmt.Errorf("milestone triage action must be remediate, retry, or accept")
 	}
 	if strings.TrimSpace(m.MilestoneID) == "" || len(m.MilestoneID) > 100 || strings.ContainsAny(m.MilestoneID, "\x00\r\n") {
 		return fmt.Errorf("milestone triage requires a bounded milestone-id")
@@ -110,6 +113,52 @@ func (c *Context) triageMilestone(request MilestoneCommand) (TaskSummary, error)
 	guidance := strings.TrimSpace(request.Guidance)
 	at := c.nowISO()
 	switch request.Action {
+	case "remediate":
+		actionable := c.extractActionableMilestoneFindings(request.MilestoneID, ms)
+		if len(actionable) == 0 && guidance != "" {
+			actionable = []prompts.RemediationFinding{{
+				ID:       request.MilestoneID + "-HUMAN-01",
+				Source:   "human-triage",
+				Severity: "major",
+				Category: "behavior-mismatch",
+				Target:   request.MilestoneID,
+				Evidence: "Human-directed remediation guidance: " + guidance,
+				Fix:      guidance,
+				Status:   "open",
+			}}
+		}
+		if len(actionable) == 0 {
+			return c.summary(), fmt.Errorf("milestone %s has no actionable open defects to remediate; provide guidance or use retry to re-verify", request.MilestoneID)
+		}
+		candidate, _ := c.candidateFingerprint(c.Cwd)
+		if ms.Remediation == nil {
+			ms.Remediation = &state.RemediationState{Status: "idle"}
+		}
+		resetRemediationForRetry(ms.Remediation)
+		ms.Remediation.OpenFindings = remediationOpenFindingsAny(actionable)
+		ms.Remediation.PendingDirectFix = true
+		ms.Remediation.PendingDirectCandidate = candidate
+		ms.HumanGuidance = guidance
+		ms.HumanSignoff = nil
+		c.State.Milestones[request.MilestoneID] = ms
+		c.State.Status = "paused"
+		entry := map[string]any{
+			"at":        at,
+			"action":    "milestone-remediate",
+			"milestone": request.MilestoneID,
+			"reason":    request.Reason,
+			"source":    source,
+			"defects":   len(actionable),
+		}
+		if guidance != "" {
+			entry["guidance"] = guidance
+		}
+		c.State.Inbox = append(c.State.Inbox, entry)
+		c.appendInbox(entry)
+		c.appendRetro(fmt.Sprintf("- %s milestone %s: human-triage direct remediate (%d defect(s); %s)", at, request.MilestoneID, len(actionable), request.Reason))
+		c.Log(fmt.Sprintf("%s: human armed direct remediation for %d defect(s) before re-verification (%s)", request.MilestoneID, len(actionable), request.Reason))
+		return c.finishTriage("milestone-remediate")
+
 	case "retry":
 		ms.HumanGuidance = guidance
 		ms.HumanSignoff = nil

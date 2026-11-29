@@ -1220,4 +1220,170 @@ func TestV045CoverageExactEdgeBranches(t *testing.T) {
 	}
 	cPlanKeep.refreshTrustedPlanCheckpoints(cPlanKeep.snapshotTrustedPlanCheckpoints())
 	assert.Equal(t, newHead, cPlanKeep.State.Planning.Active.Head)
+
+	// 14. OBS-31: orthogonal milestone `remediate` action, actionable defect filtering,
+	//     HumanGuidance injection into remediation packets, and zero-waste PendingDirectFix loop.
+	fxRem := newGitFixture(t, "build/M01-T01.txt", "build/M01-T02.txt")
+	cRem := unitTestContext(t, fxRem)
+	cRem.State.Revision = 1
+	cRem.State.Milestones["M-01"] = state.MilestoneState{
+		Status: "in-progress",
+		Gate: map[string]any{
+			"pass": true,
+			"judge": map[string]any{
+				"verdict": "return",
+				"findings": []any{
+					map[string]any{"id": "F-01", "severity": "major", "category": "verification-gap", "status": "resolved"},
+					map[string]any{"id": "M-01-L4J-01", "severity": "blocker", "category": "verification-gap", "status": "open"},
+					map[string]any{"id": "F-02", "severity": "major", "category": "behavior-mismatch", "target": "src/bootstrap.ts:772", "evidence": "audio skip", "fix": "call unlock", "status": "open"},
+					map[string]any{"id": "MIN-01", "severity": "minor", "category": "behavior-mismatch", "status": "open"},
+				},
+			},
+		},
+		Remediation: &state.RemediationState{
+			Status: "escalated",
+			Rounds: 2,
+			OpenFindings: []any{
+				map[string]any{"id": "F-01", "severity": "major", "category": "behavior-mismatch", "status": "open"},
+				map[string]any{"id": "M-01-L4J-01", "severity": "blocker", "category": "behavior-mismatch", "status": "open"},
+				map[string]any{"id": "F-02", "severity": "major", "category": "behavior-mismatch", "target": "src/bootstrap.ts:772", "evidence": "audio skip", "fix": "call unlock", "status": "open"},
+			},
+		},
+	}
+	actionable := cRem.extractActionableMilestoneFindings("M-01", cRem.State.Milestones["M-01"])
+	require.Len(t, actionable, 1)
+	assert.Equal(t, "F-02", actionable[0].ID)
+
+	// Fallback to failed gate levels when judge/remediation findings are empty.
+	gateOnly := cRem.extractActionableMilestoneFindings("M-01", state.MilestoneState{
+		Gate: map[string]any{
+			"pass": false,
+			"levels": map[string]any{
+				"L2": map[string]any{"pass": false, "results": []any{map[string]any{"cmd": "npm test", "pass": false}}},
+			},
+		},
+	})
+	require.Len(t, gateOnly, 1)
+
+	// triageMilestone `remediate` rejects empty defects when no guidance is supplied.
+	cRemEmpty := unitTestContext(t, newGitFixture(t))
+	cRemEmpty.State.Revision = 1
+	cRemEmpty.State.Milestones["M-01"] = state.MilestoneState{Status: "in-progress"}
+	emptyRemReq := MilestoneCommand{Action: "remediate", MilestoneID: "M-01", Revision: cRemEmpty.State.Revision, Reason: "fix"}
+	emptyRemReq.UserAction = &MilestoneUserAction{Kind: "tty", TaskDir: cRemEmpty.TaskDir, MilestoneID: "M-01", Revision: emptyRemReq.Revision, Action: "remediate", Reason: "fix"}
+	_, err = cRemEmpty.triageMilestone(emptyRemReq)
+	require.ErrorContains(t, err, "no actionable open defects")
+
+	// triageMilestone `remediate` with guidance synthesizes finding when none exist & creates RemediationState when nil.
+	guidedReq := MilestoneCommand{Action: "remediate", MilestoneID: "M-01", Revision: cRemEmpty.State.Revision, Reason: "fix", Guidance: "fix mute click"}
+	guidedReq.UserAction = &MilestoneUserAction{Kind: "tty", TaskDir: cRemEmpty.TaskDir, MilestoneID: "M-01", Revision: guidedReq.Revision, Action: "remediate", Reason: "fix", Guidance: "fix mute click"}
+	_, err = cRemEmpty.triageMilestone(guidedReq)
+	require.NoError(t, err)
+	require.NotNil(t, cRemEmpty.State.Milestones["M-01"].Remediation)
+	assert.True(t, cRemEmpty.State.Milestones["M-01"].Remediation.PendingDirectFix)
+	assert.Equal(t, "fix mute click", cRemEmpty.State.Milestones["M-01"].HumanGuidance)
+
+	// createRemediationPacket embeds HumanGuidance into packet body.
+	fixGuided, err := cRemEmpty.createRemediationPacket("M-01", priorRemediationFindings(cRemEmpty.State.Milestones["M-01"].Remediation), nil)
+	require.NoError(t, err)
+	rawGuided, err := os.ReadFile(filepath.Join(cRemEmpty.TaskDir, "task-packet-"+fixGuided.PacketID+".md"))
+	require.NoError(t, err)
+	assert.Contains(t, string(rawGuided), "Human triage guidance (authoritative)")
+	assert.Contains(t, string(rawGuided), "fix mute click")
+
+	// triageMilestone `remediate` on real M-01 state + PendingDirectFix skips redundant first gate/L4/Judge!
+	realRemReq := MilestoneCommand{Action: "remediate", MilestoneID: "M-01", Revision: cRem.State.Revision, Reason: "fix F-02", Guidance: "preserve KeyM"}
+	realRemReq.UserAction = &MilestoneUserAction{Kind: "tty", TaskDir: cRem.TaskDir, MilestoneID: "M-01", Revision: realRemReq.Revision, Action: "remediate", Reason: "fix F-02", Guidance: "preserve KeyM"}
+	_, err = cRem.triageMilestone(realRemReq)
+	require.NoError(t, err)
+	remDirect := cRem.State.Milestones["M-01"].Remediation
+	require.True(t, remDirect.PendingDirectFix)
+	require.Len(t, priorRemediationFindings(remDirect), 1)
+	assert.Equal(t, "F-02", priorRemediationFindings(remDirect)[0].ID)
+
+	// PendingDirectFix happy path: executes fix packet BEFORE calling runGate (runGate called once, after fix!).
+	gateCalls := 0
+	cRem.Config.Acceptance.LiveMode = "off"
+	cRem.Drivers = happyDrivers().set()
+	spDirect := acceptanceLoopSpec{
+		scope: "M-01", scopeLabel: "milestone M-01", milestone: &cRem.Spec.Milestones[0],
+		judgeSource: "milestone-judge", gateLabel: "gate",
+		ensureRem: func() *state.RemediationState { return cRem.State.Milestones["M-01"].Remediation },
+		saveRem: func(r *state.RemediationState) {
+			ms := cRem.State.Milestones["M-01"]
+			ms.Remediation = r
+			cRem.State.Milestones["M-01"] = ms
+		},
+		runGate: func() (gateOutcome, error) {
+			gateCalls++
+			return gateOutcome{Pass: true}, nil
+		},
+		runJudge: func(gateOutcome, *liveAcceptanceOutcome, []prompts.RemediationFinding) (judgeOutcome, error) {
+			return judgeOutcome{Pass: true, Verdict: &prompts.Verdict{Verdict: "pass"}}, nil
+		},
+	}
+	okDirect, _, err := cRem.runAcceptanceRemediationLoop(spDirect)
+	require.NoError(t, err)
+	assert.True(t, okDirect)
+	assert.Equal(t, 1, gateCalls, "direct remediation must skip redundant pre-fix gate/L4/Judge pass")
+	assert.Equal(t, "M01-FIX-01", cRem.State.Milestones["M-01"].Remediation.LastPacketID)
+
+	// PendingDirectFix error, stopped, halted+onEscalate, and candidate-changed fallback branches.
+	_, cDirErr := newCtx(t)
+	cDirErr.TaskDir = filepath.Join(t.TempDir(), "missing")
+	remDirErr := &state.RemediationState{PendingDirectFix: true, OpenFindings: remediationOpenFindingsAny(actionable)}
+	spDirErr := spDirect
+	spDirErr.ensureRem = func() *state.RemediationState { return remDirErr }
+	spDirErr.saveRem = func(r *state.RemediationState) { remDirErr = r }
+	_, _, err = cDirErr.runAcceptanceRemediationLoop(spDirErr)
+	require.Error(t, err)
+
+	_, cDirStop := newCtx(t)
+	cDirStop.pauseBefore = "review"
+	remDirStop := &state.RemediationState{PendingDirectFix: true, OpenFindings: remediationOpenFindingsAny(actionable)}
+	spDirStop := spDirect
+	spDirStop.ensureRem = func() *state.RemediationState { return remDirStop }
+	spDirStop.saveRem = func(r *state.RemediationState) { remDirStop = r }
+	okDirStop, _, err := cDirStop.runAcceptanceRemediationLoop(spDirStop)
+	require.NoError(t, err)
+	assert.False(t, okDirStop)
+
+	_, cDirHalt := newCtx(t)
+	remDirHalt := &state.RemediationState{
+		PendingDirectFix: true,
+		Rounds:           1,
+		History:          []state.RemediationRound{{Round: 1, OpenMajors: 1, OpenIDs: []string{"F-02"}}},
+		OpenFindings:     remediationOpenFindingsAny(actionable),
+	}
+	dirEscCalled := false
+	spDirHalt := spDirect
+	spDirHalt.ensureRem = func() *state.RemediationState { return remDirHalt }
+	spDirHalt.saveRem = func(r *state.RemediationState) { remDirHalt = r }
+	spDirHalt.onEscalate = func() { dirEscCalled = true }
+	okDirHalt, _, err := cDirHalt.runAcceptanceRemediationLoop(spDirHalt)
+	require.NoError(t, err)
+	assert.False(t, okDirHalt)
+	assert.True(t, dirEscCalled)
+
+	// When human modified workspace after clicking remediate (candidate mismatch), fall straight into verification.
+	_, cDirChanged := newCtx(t)
+	cDirChanged.Config.Acceptance.LiveMode = "off"
+	remDirChanged := &state.RemediationState{
+		PendingDirectFix:       true,
+		PendingDirectCandidate: "different-candidate-digest",
+		OpenFindings:           remediationOpenFindingsAny(actionable),
+	}
+	changedGateCalls := 0
+	spDirChanged := spDirect
+	spDirChanged.ensureRem = func() *state.RemediationState { return remDirChanged }
+	spDirChanged.saveRem = func(r *state.RemediationState) { remDirChanged = r }
+	spDirChanged.runGate = func() (gateOutcome, error) {
+		changedGateCalls++
+		return gateOutcome{Pass: true}, nil
+	}
+	okDirChanged, _, err := cDirChanged.runAcceptanceRemediationLoop(spDirChanged)
+	require.NoError(t, err)
+	assert.True(t, okDirChanged)
+	assert.Equal(t, 1, changedGateCalls)
+	assert.Empty(t, remDirChanged.LastPacketID)
 }

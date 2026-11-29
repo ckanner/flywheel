@@ -140,6 +140,7 @@ func TestMilestoneCommandPrivatePayloadAndEnvProof(t *testing.T) {
 }
 
 func TestMilestoneControlReceiptTransitions(t *testing.T) {
+	reqRemediate := &machine.MilestoneCommand{Action: "remediate", MilestoneID: "M-01", Revision: 2, Reason: "fix"}
 	reqRetry := &machine.MilestoneCommand{Action: "retry", MilestoneID: "M-01", Revision: 2, Reason: "r"}
 	reqAccept := &machine.MilestoneCommand{Action: "accept", MilestoneID: "M-01", Revision: 2, Reason: "ok"}
 
@@ -149,6 +150,13 @@ func TestMilestoneControlReceiptTransitions(t *testing.T) {
 	assert.False(t, milestoneControlReceipt(&state.State{Revision: 3, Status: "paused", Milestones: map[string]state.MilestoneState{"M-01": {Status: "in-progress"}}}, &state.State{Revision: 2, Milestones: map[string]state.MilestoneState{}}, reqRetry).Applied)
 
 	before := &state.State{Revision: 2, Status: "escalated", Milestones: map[string]state.MilestoneState{"M-01": {Status: "in-progress"}}}
+	afterRemediateOK := &state.State{
+		Revision: 3, Status: "paused",
+		Milestones: map[string]state.MilestoneState{"M-01": {Status: "in-progress", Remediation: &state.RemediationState{PendingDirectFix: true}}},
+	}
+	assert.True(t, milestoneControlReceipt(afterRemediateOK, before, reqRemediate).Applied)
+	assert.False(t, milestoneControlReceipt(before, before, reqRemediate).Applied)
+
 	afterRetryOK := &state.State{Revision: 3, Status: "paused", Milestones: map[string]state.MilestoneState{"M-01": {Status: "in-progress"}}}
 	assert.True(t, milestoneControlReceipt(afterRetryOK, before, reqRetry).Applied)
 	assert.False(t, milestoneControlReceipt(before, before, reqRetry).Applied)
@@ -168,7 +176,7 @@ func TestMilestoneControlAndCLIAndRunIntegration(t *testing.T) {
 	require.NotEqual(t, 0, code, out)
 	code, out = runCLI(t, "milestone", task, "--id", "M-01", "--reason", "r")
 	require.NotEqual(t, 0, code, out)
-	require.Contains(t, out, "exactly one of --retry or --accept")
+	require.Contains(t, out, "exactly one of --remediate, --retry, or --accept")
 	code, out = runCLI(t, "milestone", task, "--retry", "--reason", "r")
 	require.NotEqual(t, 0, code, out)
 	require.Contains(t, out, "--id is required")
@@ -207,8 +215,16 @@ func TestMilestoneControlAndCLIAndRunIntegration(t *testing.T) {
 	code, out = runCLI(t, "milestone", task, "--id", "M-01", "--accept", "--reason", "try accept")
 	require.NotEqual(t, 0, code, out)
 
-	// Happy path `flywheel milestone --retry`.
+	// Happy path `flywheel milestone --remediate` (synthesizing from human guidance).
 	t.Setenv(config.GlobalConfigEnv, filepath.Join(t.TempDir(), "global.json"))
+	openPlanningTTY = func() (io.ReadWriteCloser, error) {
+		return &fakeSessionTTY{reader: strings.NewReader("remediate M-01\n")}, nil
+	}
+	code, out = runCLI(t, "milestone", task, "--id", "M-01", "--remediate", "--reason", "fix audio bug", "--guidance", "unlock audio on mute click")
+	require.Equal(t, 0, code, out)
+	require.Contains(t, out, "Milestone M-01 triage (remediate) completed")
+
+	// Happy path `flywheel milestone --retry`.
 	openPlanningTTY = func() (io.ReadWriteCloser, error) {
 		return &fakeSessionTTY{reader: strings.NewReader("retry M-01\n")}, nil
 	}

@@ -25,6 +25,7 @@ test('milestone-control validates retry/accept commands, projection, host proofs
     guidance: 'Ignore synthetic preload fuzzing edge cases.',
   };
   assert.equal(validMilestoneTriageCommand(retryCmd), true);
+  assert.equal(validMilestoneTriageCommand({ ...retryCmd, action: 'remediate' }), true);
   assert.equal(validMilestoneTriageCommand({ ...retryCmd, action: 'accept' }), true);
   assert.equal(validMilestoneTriageCommand({ ...retryCmd, action: 'replan' }), false);
   assert.equal(validMilestoneTriageCommand({ ...retryCmd, revision: 0 }), false);
@@ -368,4 +369,87 @@ test('SPEC-14: running sub-session without confirmed-turns record shows Turn 1 (
   const dockText = ui.container.textContent;
   assert.doesNotMatch(dockText, /\b0\s*轮|\b0t\b|第 2 轮|Turn 2/);
   assert.match(dockText, /第 1 轮|Turn 1/);
+});
+
+test('OBS-31: milestone triage card separates actionable defects from verification-gaps and dispatches remediate action', async t => {
+  const taskDir = '/repo/docs/obs31-remediate';
+  const actCalls = [];
+  const ui = await mountWorkbench(t, {
+    query: async input => {
+      if (input.action === 'runs') {
+        return envelope({ protocol: 1, ok: true, cwd: '/repo', runs: [{ taskDir, cwd: '/repo', slug: 'obs31-remediate', status: 'escalated', running: false }] });
+      }
+      if (input.action === 'status') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          running: false,
+          state: {
+            slug: 'obs31-remediate',
+            status: 'escalated',
+            revision: 614,
+            'current-milestone': 'M-01',
+            packets: { 'M01-T01': { id: 'M01-T01', goal: 'Audio', status: 'completed', milestone: 'M-01' } },
+            milestones: {
+              'M-01': {
+                status: 'in-progress',
+                gate: {
+                  pass: true,
+                  judge: {
+                    verdict: 'return',
+                    score: 0.84,
+                    reasons: ['F-02 still open'],
+                    findings: [
+                      { id: 'F-01', severity: 'major', category: 'verification-gap', status: 'resolved' },
+                      { id: 'M-01-L4J-01', severity: 'blocker', category: 'verification-gap', target: 'L4', evidence: 'AudioContext unavailable in sandbox', status: 'open' },
+                      { id: 'F-02', severity: 'major', category: 'behavior-mismatch', target: 'src/app/bootstrap.ts:772', evidence: 'mute click skips unlock', fix: 'call unlockAudioWithSync', status: 'open' },
+                    ],
+                  },
+                },
+                remediation: {
+                  status: 'escalated',
+                  rounds: 2,
+                  'open-findings': [
+                    { id: 'F-01', severity: 'major', category: 'behavior-mismatch', status: 'open' },
+                    { id: 'F-02', severity: 'major', category: 'behavior-mismatch', target: 'src/app/bootstrap.ts:772', evidence: 'mute click skips unlock', fix: 'call unlockAudioWithSync', status: 'open' },
+                  ],
+                },
+              },
+            },
+          },
+        });
+      }
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir, traces: [] });
+    },
+    act: async input => {
+      actCalls.push(input);
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir, 'milestone-control': { applied: true } });
+    },
+  });
+
+  const findingsEl = ui.container.querySelector('[data-testid="milestone-actionable-findings-M-01"]');
+  assert.ok(findingsEl, 'expected structured actionable code defects list');
+  assert.match(findingsEl.textContent, /F-02/);
+  assert.doesNotMatch(findingsEl.textContent, /F-01/, 'Judge-resolved finding F-01 must not appear as open code defect');
+  assert.doesNotMatch(findingsEl.textContent, /M-01-L4J-01/, 'verification-gap must be separated from code defects');
+
+  const gapsEl = ui.container.querySelector('[data-testid="milestone-verification-gaps-M-01"]');
+  assert.ok(gapsEl, 'expected separate verification-gap disclosure');
+  assert.match(gapsEl.textContent, /M-01-L4J-01/);
+
+  const remediateBtn = ui.container.querySelector('[data-testid="milestone-triage-remediate-M-01"]');
+  const retryBtn = ui.container.querySelector('[data-testid="milestone-triage-retry-M-01"]');
+  const acceptBtn = ui.container.querySelector('[data-testid="milestone-triage-accept-M-01"]');
+  assert.ok(remediateBtn && retryBtn && acceptBtn, 'expected orthogonal remediate / retry / accept actions');
+
+  await act(async () => {
+    remediateBtn.click();
+  });
+  const remCall = actCalls.find(c => c.action === 'milestone');
+  assert.ok(remCall, 'expected milestone act call');
+  assert.equal(remCall.milestone.action, 'remediate');
+  assert.equal(remCall.milestone['milestone-id'], 'M-01');
+  assert.equal(remCall.milestone.revision, 614);
 });
