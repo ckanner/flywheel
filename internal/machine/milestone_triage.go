@@ -113,6 +113,7 @@ func (c *Context) triageMilestone(request MilestoneCommand) (TaskSummary, error)
 	case "retry":
 		ms.HumanGuidance = guidance
 		ms.HumanSignoff = nil
+		resetRemediationForRetry(ms.Remediation)
 		c.State.Milestones[request.MilestoneID] = ms
 		c.State.Status = "paused"
 		entry := map[string]any{

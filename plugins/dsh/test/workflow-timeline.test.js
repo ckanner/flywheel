@@ -12,6 +12,7 @@ import {
   formatRetryPlanningLabel,
   inferMilestoneByTimestamp,
   isPacketEffectivelyRunning,
+  isRemediationPacketId,
   resolvePlanGroupTone,
   resolveRetryPlanningTarget,
 } from '../src/client/workflowTimeline.ts';
@@ -343,4 +344,34 @@ test('v0.43.3 invariants: unified status vocabulary eliminates 待执行/实时�
   assert.deepEqual(formatLocalizedStepStatus('executing', true, true, false), { label: '进行中', tone: 'running' });
   assert.deepEqual(formatLocalizedStepStatus('pending', false, true, false), { label: '待开始', tone: 'neutral' });
   assert.deepEqual(formatLocalizedStepStatus('', false, true, false), { label: '待开始', tone: 'neutral' });
+});
+
+test('OBS-26 invariants: remediation packets separate from Wave 1 regularPackets and FINAL routes to Tier 3', () => {
+  assert.equal(isRemediationPacketId('M01-FIX-01'), true);
+  assert.equal(isRemediationPacketId('FINAL-FIX-02'), true);
+  assert.equal(isRemediationPacketId('M01-T01'), false);
+
+  const finalTrace = makeTrace({ id: 'final-l4', role: 'live-verify', scope: 'FINAL', startedAt: '2026-11-29T10:00:00Z' });
+  const tl = buildMilestoneTimeline({
+    milestonesMap: { 'M-01': { status: 'in-progress' }, 'M-02': { status: 'pending' } },
+    designMilestones: [{ id: 'M-01', title: 'Theme & Audio' }, { id: 'M-02', title: 'Modes' }],
+    currentMilestone: 'M-01',
+    packets: [
+      { id: 'M01-FIX-01', status: 'completed' },
+      { id: 'M01-T01', status: 'completed' },
+      { id: 'M01-T02', status: 'completed' },
+      { id: 'FINAL-FIX-01', status: 'running' },
+    ],
+    planGroups: [],
+    traces: [finalTrace],
+    taskStatus: 'running',
+    taskRunning: true,
+    isZh: true,
+  });
+
+  assert.deepEqual(tl.milestones.map(m => m.id), ['M-01', 'M-02'], 'FINAL must never spawn a fake milestone card');
+  assert.deepEqual(tl.milestones[0].regularPackets.map(p => p.id), ['M01-T01', 'M01-T02']);
+  assert.deepEqual(tl.milestones[0].remediationPackets.map(p => p.id), ['M01-FIX-01']);
+  assert.deepEqual(tl.finalRemediationPackets.map(p => p.id), ['FINAL-FIX-01']);
+  assert.deepEqual(tl.finalVerificationTraces.map(t => t.id), ['final-l4']);
 });

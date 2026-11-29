@@ -329,6 +329,7 @@ func (c *Context) createRemediationPacket(scope string, findings []prompts.Remed
 	if err := os.WriteFile(fullPath, []byte(content), 0o644); err != nil {
 		return nil, err
 	}
+	trustedPlans := c.snapshotTrustedPlanCheckpoints()
 	c.registerRemediationPlanningFile(fileName, []byte(content))
 	if err := c.reloadPackets(); err != nil {
 		return nil, err
@@ -336,8 +337,95 @@ func (c *Context) createRemediationPacket(scope string, findings []prompts.Remed
 	if err := c.persistPlanContracts(fmt.Sprintf("docs(%s): add remediation packet %s", c.State.Slug, fixID)); err != nil {
 		return nil, err
 	}
+	c.refreshTrustedPlanCheckpoints(trustedPlans)
 	c.save()
 	return c.Packets[fixID], c.err()
+}
+
+func (c *Context) snapshotTrustedPlanCheckpoints() map[string]state.PlanCheckpoint {
+	trusted := map[string]state.PlanCheckpoint{}
+	for id, ms := range c.State.Milestones {
+		p := ms.Plan
+		if p != nil && p.Status == "passed" && p.FinishedAt != "" && p.Checkpoint != nil &&
+			p.Checkpoint.Version == planCheckpointVersion && p.Checkpoint.Milestone == id &&
+			p.Checkpoint.Receipt != "" && p.Checkpoint.Head != "" {
+			trusted[id] = *p.Checkpoint
+		}
+	}
+	return trusted
+}
+
+func (c *Context) refreshTrustedPlanCheckpoints(trusted map[string]state.PlanCheckpoint) {
+	if len(trusted) == 0 {
+		return
+	}
+	head, ok := verify.GetBaseRef(c.Cwd)
+	validHead := ok && head != "" && head != verify.EmptyTree
+	if validHead && c.State.Planning != nil && c.State.Planning.Active != nil {
+		c.State.Planning.Active.Head = head
+	}
+	contractsHash := sessionHash(c.State.ContractFingerprints)
+	for id, cp := range trusted {
+		ms := c.State.Milestones[id]
+		cp.Inputs = c.planInputIdentity(id)
+		if validHead {
+			cp.Head = head
+		}
+		ms.Plan.Status = "passed"
+		ms.Plan.Contracts = contractsHash
+		ms.Plan.Checkpoint = &cp
+		c.State.Milestones[id] = ms
+	}
+}
+
+func livePriorFindings(prior []prompts.RemediationFinding) []prompts.RemediationFinding {
+	var out []prompts.RemediationFinding
+	for _, f := range prior {
+		if strings.EqualFold(strings.TrimSpace(f.Status), "resolved") {
+			continue
+		}
+		src := strings.TrimSpace(f.Source)
+		cat := strings.TrimSpace(f.Category)
+		if strings.EqualFold(src, "l4-live-lcu") || strings.EqualFold(cat, "visual-clipping") {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func mergeAcceptanceFindings(scope, judgeSource string, l4 liveAcceptanceOutcome, judge judgeOutcome) []prompts.RemediationFinding {
+	judgeResolved := map[string]bool{}
+	if judge.Verdict != nil {
+		for _, f := range judge.Verdict.Findings {
+			if strings.EqualFold(strings.TrimSpace(f.Status), "resolved") && strings.TrimSpace(f.ID) != "" {
+				judgeResolved[f.ID] = true
+			}
+		}
+	}
+	var combined []prompts.RemediationFinding
+	if l4.Applicable && !l4.Pass {
+		for _, f := range l4.Findings {
+			if f.ID != "" && judgeResolved[f.ID] {
+				continue
+			}
+			combined = append(combined, f)
+		}
+	}
+	if !judge.Pass {
+		combined = append(combined, extractJudgeBlockingFindings(scope, judgeSource, judge.Verdict)...)
+	}
+	return dedupeRemediationFindings(combined)
+}
+
+func resetRemediationForRetry(rem *state.RemediationState) {
+	if rem == nil {
+		return
+	}
+	rem.Status = "idle"
+	rem.Rounds = 0
+	rem.History = nil
+	rem.LastTriage = ""
+	rem.LastTriageReason = ""
 }
 
 func dedupeRemediationFindings(findings []prompts.RemediationFinding) []prompts.RemediationFinding {
@@ -621,7 +709,8 @@ func (c *Context) runAcceptanceRemediationLoop(s acceptanceLoopSpec) (bool, judg
 			return false, judgeOutcome{}, c.escalateAcceptance(msID, reason)
 		}
 
-		l4, err := c.runLiveAcceptance(s.scope, s.milestone, remRound, priorRemediationFindings(rem))
+		prior := priorRemediationFindings(rem)
+		l4, err := c.runLiveAcceptance(s.scope, s.milestone, remRound, livePriorFindings(prior))
 		if err != nil {
 			return false, judgeOutcome{}, err
 		}
@@ -638,7 +727,7 @@ func (c *Context) runAcceptanceRemediationLoop(s acceptanceLoopSpec) (bool, judg
 			return false, judgeOutcome{}, c.escalateAcceptance(msID, fmt.Sprintf("%s L4 live acceptance error (%s)", s.scopeLabel, l4.ErrorCode))
 		}
 
-		judge, err := s.runJudge(gate, &l4, priorRemediationFindings(rem))
+		judge, err := s.runJudge(gate, &l4, prior)
 		if err != nil {
 			return false, judgeOutcome{}, err
 		}
@@ -648,21 +737,21 @@ func (c *Context) runAcceptanceRemediationLoop(s acceptanceLoopSpec) (bool, judg
 		if s.onJudge != nil {
 			s.onJudge(judge)
 		}
-		if !judge.Pass || (l4.Applicable && !l4.Pass) {
+		var combined []prompts.RemediationFinding
+		acceptanceFailed := !judge.Pass || (l4.Applicable && !l4.Pass)
+		if acceptanceFailed {
 			if judge.ErrorCode != "" && judge.Verdict == nil {
 				if s.onEscalate != nil {
 					s.onEscalate()
 				}
 				return false, judgeOutcome{}, c.escalateAcceptance(msID, fmt.Sprintf("%s judge verdict: %s — see metrics", s.scopeLabel, judge.ErrorCode))
 			}
-			var combined []prompts.RemediationFinding
-			if l4.Applicable && !l4.Pass {
-				combined = append(combined, l4.Findings...)
+			combined = mergeAcceptanceFindings(s.scope, s.judgeSource, l4, judge)
+			if judge.Pass && len(combined) == 0 {
+				acceptanceFailed = false
 			}
-			if !judge.Pass {
-				combined = append(combined, extractJudgeBlockingFindings(s.scope, s.judgeSource, judge.Verdict)...)
-			}
-			combined = dedupeRemediationFindings(combined)
+		}
+		if acceptanceFailed {
 			remediated, stopped, stopReason, rerr := c.runRemediationCycle(s.scope, s.milestone, rem, combined, &l4)
 			s.saveRem(rem)
 			if rerr != nil {
@@ -886,6 +975,9 @@ func (c *Context) runFinalAcceptance() (bool, error) {
 		c.State.FinalAcceptance = &state.FinalAcceptanceState{}
 	}
 	fa := c.State.FinalAcceptance
+	if fa.Remediation != nil && fa.Remediation.Status == "escalated" {
+		resetRemediationForRetry(fa.Remediation)
+	}
 	fa.Tier = tier
 	fa.TierReason = reason
 	fa.Status = "in-progress"

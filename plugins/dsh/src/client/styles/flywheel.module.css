@@ -2159,6 +2159,29 @@
   flex-shrink: 0;
 }
 
+.orchAvatarPending {
+  background: var(--fw-bg-subtle);
+  color: var(--fw-text-subtle);
+  border: 1px solid var(--fw-border-strong);
+  font-weight: 500;
+}
+
+.orchAvatarRunning {
+  background: var(--fw-accent);
+  color: #fff;
+  box-shadow: 0 0 0 3px var(--fw-accent-soft);
+}
+
+.orchAvatarSuccess {
+  background: var(--fw-success);
+  color: #fff;
+}
+
+.orchAvatarDanger {
+  background: var(--fw-danger);
+  color: #fff;
+}
+
 .orchIndent {
   padding-left: 30px;
   display: flex;

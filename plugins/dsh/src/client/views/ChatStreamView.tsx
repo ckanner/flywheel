@@ -11,6 +11,7 @@ import {
   formatLocalizedStepStatus,
   formatRetryPlanningLabel,
   isPacketEffectivelyRunning,
+  isRemediationPacketId,
   type PlanScopeGroup,
   resolveRetryPlanningTarget,
   type SemanticTone,
@@ -317,6 +318,23 @@ function groupIntoWaves(packets: PacketNode[], declaredWaves?: string[][]): Arra
       index: idx + 1,
       items: buckets.get(key)!.sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''))),
     }));
+}
+
+function formatRoutingLinkLabel(snap: FlywheelSnapshot, isZh: boolean, fallback: string): string {
+  const cfg =
+    (snap.effectiveConfig as { config?: { channels?: Record<string, unknown> } } | null)?.config ??
+    (snap.configEditor as { config?: { channels?: Record<string, unknown> } } | null)?.config ??
+    null;
+  const channels = cfg?.channels;
+  if (!channels || typeof channels !== 'object') return fallback;
+  const subKeys = ['google-subscription', 'claude-native', 'chatgpt-subscription', 'kimi-subscription'];
+  const activeCount = subKeys.filter(k => Boolean((channels as Record<string, unknown>)[k])).length;
+  if (activeCount <= 0) return fallback;
+  if (isZh) {
+    const zhNum: Record<number, string> = { 1: '单', 2: '双', 3: '三', 4: '四' };
+    return `${zhNum[activeCount] ?? activeCount}订阅路由 ⚙`;
+  }
+  return `${activeCount}-Sub Routing ⚙`;
 }
 
 function generateSlug(goal: string): string {
@@ -669,10 +687,13 @@ export function ChatStreamView({
   ].join(':');
   const {
     scrollRef: mainScrollRef,
+    jumpDirection: mainJumpDirection,
     showScrollToBottom: showMainScrollBottom,
-    scrollToBottom: scrollMainToBottom,
+    scrollToActive: scrollMainToActive,
     handleScroll: handleMainScroll,
-  } = useSmartAutoScroll(mainScrollResetKey, mainScrollContentKey);
+  } = useSmartAutoScroll(mainScrollResetKey, mainScrollContentKey, {
+    activeTargetSelector: '[data-fw-active-focus="true"]',
+  });
 
   const waves = useMemo(() => groupIntoWaves(packets, snap.state?.waves), [packets, snap.state?.waves]);
 
@@ -934,6 +955,11 @@ export function ChatStreamView({
     }
     await store.submitDesignFeedback(text);
   };
+
+  const routingLinkLabel = useMemo(
+    () => formatRoutingLinkLabel(snap, isZh, t('chat.composer.routingLink')),
+    [snap, isZh, t],
+  );
 
   // ---- Mode A: Clean DSH New-Task Chat ----
   if (isNewTaskMode) {
@@ -1286,7 +1312,7 @@ export function ChatStreamView({
                   className={styles.composerMetaBtn}
                   onClick={() => store.openDrawer('settings')}
                 >
-                  {t('chat.composer.routingLink')}
+                  {routingLinkLabel}
                 </button>
                 <button
                   type="button"
@@ -1326,12 +1352,22 @@ export function ChatStreamView({
         ? t('chat.composer.invPlaceholder')
         : t('chat.composer.planPlaceholder');
 
-  const showDeliveryBlock = Boolean(
+  const allMilestonesClosed =
+    milestoneTimeline.milestones.length > 0 &&
+    milestoneTimeline.milestones.every(m => m.isClosed);
+  const deliveryReady = Boolean(
     snap.delivery ||
       snap.state?.status === 'completed' ||
       snap.state?.status === 'done' ||
-      (packets.length > 0 && packets.every(p => ['done', 'completed', 'passed'].includes((p.status ?? '').toLowerCase()))),
+      (milestoneTimeline.milestones.length > 0
+        ? allMilestonesClosed && (!pipelineRoadmap.willRunTier3 || pipelineRoadmap.tier3Status === 'passed')
+        : packets.length > 0 && packets.every(p => ['done', 'completed', 'passed'].includes((p.status ?? '').toLowerCase()))),
   );
+  const showDeliveryBlock = Boolean(deliveryReady || milestoneTimeline.milestones.length > 0);
+  const deliveryStageNum = pipelineRoadmap.willRunTier3 ? 4 : 3;
+  const deliveryStageTitle = isZh
+    ? `阶段 ${deliveryStageNum} · 交付与 PR`
+    : `Stage ${deliveryStageNum} · Delivery & Pull Requests`;
 
   return (
     <div className={styles.chatWorkspace} data-testid="flywheel-main-stream">
@@ -1382,7 +1418,7 @@ export function ChatStreamView({
 
               <div className={styles.orchIndent}>
                 {planning.clarification.status === 'awaiting-answers' ? (
-                  <div className={styles.clarifyCard} data-testid="stage0-clarify-form">
+                  <div className={styles.clarifyCard} data-testid="stage0-clarify-form" data-fw-active-focus="true">
                     {planning.clarification.summary && (
                       <div style={{ fontSize: 12.5, color: 'var(--fw-text-muted)', lineHeight: 1.55 }}>
                         {planning.clarification.summary}
@@ -2525,6 +2561,7 @@ export function ChatStreamView({
                           type="button"
                           className={`${styles.roundStepRow} ${tr.running ? styles.runningFlowCard : ''}`}
                           data-testid={`agent-card-${tr.id}`}
+                          data-fw-active-focus={tr.running ? 'true' : undefined}
                           onClick={() =>
                             store.drillIntoNode(tr.scope || tr.role, {
                               traceId: tr.id,
@@ -3014,6 +3051,297 @@ export function ChatStreamView({
               );
             };
 
+            const renderPacketCard = (packet: PacketNode, isRemediation = false) => {
+              const tr = traceByPacket.get(packet.id) ?? null;
+              const pktTraces = packetTracesMap.get(packet.id) ?? [];
+              const pktRevisions = revisionsByPacket.get(packet.id) ?? [];
+              const hasRunningPacketTrace = isPacketEffectivelyRunning(packet, pktTraces, snap.running);
+              const hasRunningLocalRevision = pktRevisions.some(rev => rev.running);
+              const tone = packetTone(packet.status, hasRunningPacketTrace, hasRunningLocalRevision);
+              const locPktStatus = formatLocalizedStepStatus(packet.status, hasRunningPacketTrace, isZh, hasRunningLocalRevision);
+              const needsAttention = ['failed', 'blocked', 'escalated', 'inbox'].includes((packet.status ?? '').toLowerCase());
+              const pktThinking = typeof (packet as Record<string, unknown>).thinking === 'string'
+                ? String((packet as Record<string, unknown>).thinking)
+                : '';
+              const pktModelLabel = formatModelBadge(packet.model || tr?.model, pktThinking || tr?.thinking, isZh) || packet.route;
+              const inboxTriage = !snap.running ? inboxTriageByPacketId.get(packet.id) ?? null : null;
+              const latestReviewTrace = [...pktTraces]
+                .reverse()
+                .find(item => item.role === 'review') ?? null;
+              const isCompleted = ['done', 'completed', 'passed'].includes((packet.status ?? '').toLowerCase());
+              const roleCounts: Record<string, number> = {};
+              return (
+                <div
+                  key={packet.id}
+                  data-testid={`packet-wrapper-${packet.id}`}
+                  data-remediation-packet={isRemediation ? 'true' : undefined}
+                  style={{ display: 'flex', flexDirection: 'column', gap: 0 }}
+                >
+                  <div
+                    className={`${styles.packetCardShell} ${tone.shellExtra}`.trim()}
+                    data-testid={`packet-shell-${packet.id}`}
+                    data-fw-active-focus={hasRunningPacketTrace ? 'true' : undefined}
+                  >
+                    <button
+                      type="button"
+                      className={styles.packetCardHeadBtn}
+                      data-testid={`packet-card-${packet.id}`}
+                      onClick={() =>
+                        store.drillIntoNode(packet.id, {
+                          traceId: tr?.id ?? null,
+                          sessionKey: packet.sessionKey || tr?.key || `execute/${packet.id}`,
+                          packetId: packet.id,
+                        })
+                      }
+                    >
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span className={`${styles.statusDot} ${tone.dot}`} />
+                          <span className={styles.packetId}>{packet.id}</span>
+                          {isRemediation && (
+                            <span className={`${styles.pill} ${styles.pillWarn}`}>
+                              {isZh ? '验收补漏' : 'Remediation'}
+                            </span>
+                          )}
+                          {(packet.title || packet.goal) && (packet.title || packet.goal) !== packet.id && (
+                            <strong style={{ fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {packet.title || packet.goal}
+                            </strong>
+                          )}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--fw-text-muted)' }}>
+                          {pktModelLabel && <span title={packet.model || tr?.model || undefined}>{pktModelLabel}</span>}
+                          {packet.lastError && (
+                            <span style={{ color: 'var(--fw-danger)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {packet.lastError}
+                            </span>
+                          )}
+                          {!packet.lastError && (tr?.preview || packet.summary) && (
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {tr?.preview || packet.summary}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                        <span className={`${styles.pill} ${tone.pill}`}>
+                          {locPktStatus.label}
+                        </span>
+                        <span style={{ fontSize: 12, fontWeight: 500, color: needsAttention ? 'var(--fw-danger)' : 'var(--fw-accent)' }}>
+                          {needsAttention ? t('chat.enterAction') : t('chat.enterSession')} →
+                        </span>
+                      </div>
+                    </button>
+                    {pktTraces.length > 0 && (() => {
+                      // Chronologically interleave execution/review traces with mid-execution
+                      // plan revisions so `计划修订` appears at its true causal slot (e.g.
+                      // `执行 #3 → 计划修订 → 执行 #4`) instead of always appended at the end.
+                      type StripItem =
+                        | { kind: 'trace'; ts: number; order: number; tr: TraceSummary }
+                        | { kind: 'revision'; ts: number; order: number; rev: PlanScopeGroup };
+                      const merged: StripItem[] = [
+                        ...pktTraces.map((stepTr, idx) => ({
+                          kind: 'trace' as const,
+                          ts: Date.parse(stepTr.startedAt || stepTr.updatedAt || '') || idx,
+                          order: idx,
+                          tr: stepTr,
+                        })),
+                        ...pktRevisions.map((rev, idx) => {
+                          const firstTr = rev.items[0];
+                          return {
+                            kind: 'revision' as const,
+                            ts: Date.parse(firstTr?.startedAt || firstTr?.updatedAt || '') || (pktTraces.length + idx),
+                            order: pktTraces.length + idx,
+                            rev,
+                          };
+                        }),
+                      ].sort((a, b) => (a.ts - b.ts) || (a.order - b.order));
+                      return (
+                      <div className={styles.packetTimelineRow} data-testid={`packet-timeline-${packet.id}`}>
+                        <div className={styles.packetTimelineStrip}>
+                          {merged.map((entry, sIdx) => {
+                            if (entry.kind === 'revision') {
+                              const rev = entry.rev;
+                              const latestRevTr = rev.items[rev.items.length - 1];
+                              return (
+                                <span key={rev.scope} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                  {sIdx > 0 && <span className={styles.packetStepArrow} aria-hidden="true">→</span>}
+                                  <button
+                                    type="button"
+                                    className={`${styles.packetStepChip} ${rev.running ? styles.packetStepChipRunning : styles.packetStepChipWarn}`}
+                                    data-testid={`packet-revision-link-${rev.requestId}`}
+                                    onClick={() => {
+                                      if (latestRevTr) {
+                                        store.drillIntoNode(latestRevTr.scope || latestRevTr.role, {
+                                          traceId: latestRevTr.id,
+                                          sessionKey: latestRevTr.key,
+                                        });
+                                      }
+                                    }}
+                                  >
+                                    <span>🔄</span>
+                                    <span>{isZh ? '计划修订' : 'Plan Rev'}</span>
+                                  </button>
+                                </span>
+                              );
+                            }
+                            const stepTr = entry.tr;
+                            const nextEntry = merged[sIdx + 1];
+                            const execDidNotAdvance =
+                              stepTr.role === 'execute' &&
+                              stepTr.status === 'completed' &&
+                              nextEntry !== undefined &&
+                              (nextEntry.kind === 'revision' ||
+                                (nextEntry.kind === 'trace' && nextEntry.tr.role === 'execute'));
+                            roleCounts[stepTr.role] = (roleCounts[stepTr.role] ?? 0) + 1;
+                            const nth = roleCounts[stepTr.role];
+                            const shortRole =
+                              stepTr.role === 'execute'
+                                ? (isZh ? `执行 #${nth}` : `Exec #${nth}`)
+                                : (isZh ? `审查 #${nth}` : `Review #${nth}`);
+                            const sig = parseReviewStepSignal(stepTr, isZh, { execDidNotAdvance });
+                            const chipTone =
+                              sig.tone === 'pass'
+                                ? styles.packetStepChipPass
+                                : sig.tone === 'fail'
+                                  ? styles.packetStepChipFail
+                                  : sig.tone === 'warn'
+                                    ? styles.packetStepChipWarn
+                                    : sig.tone === 'running'
+                                      ? styles.packetStepChipRunning
+                                      : '';
+                            const dur = formatDurationShort(stepTr.durationMs);
+                            return (
+                              <span key={stepTr.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                {sIdx > 0 && <span className={styles.packetStepArrow} aria-hidden="true">→</span>}
+                                <button
+                                  type="button"
+                                  className={`${styles.packetStepChip} ${chipTone}`}
+                                  data-testid={`packet-step-${stepTr.id}`}
+                                  title={`${shortRole}${sig.verdictLabel ? ` · ${sig.verdictLabel}` : ''}${stepTr.model ? ` · ${formatModelBadge(stepTr.model, stepTr.thinking, isZh)}` : ''}${dur ? ` · ${dur}` : ''}`}
+                                  onClick={() =>
+                                    store.drillIntoNode(packet.id, {
+                                      traceId: stepTr.id,
+                                      sessionKey: stepTr.key,
+                                      packetId: packet.id,
+                                    })
+                                  }
+                                >
+                                  <span>{sig.icon}</span>
+                                  <span>{shortRole}</span>
+                                  {sig.scoreLabel && <span style={{ fontFamily: 'var(--fw-mono)', fontSize: 10.5 }}>{sig.scoreLabel}</span>}
+                                  {sig.verdictLabel && <span style={{ fontSize: 10.5, fontWeight: 500 }}>{sig.verdictLabel}</span>}
+                                  {dur && <span style={{ opacity: 0.72, fontSize: 10 }}>{dur}</span>}
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                        {!isCompleted && latestReviewTrace && latestReviewTrace.preview && (
+                          <div className={styles.packetLatestReviewHint}>
+                            {latestReviewTrace.preview}
+                          </div>
+                        )}
+                      </div>
+                      );
+                    })()}
+                  </div>
+                  {pktRevisions.length > 0 && (
+                    <div
+                      className={styles.roundTimeline}
+                      data-testid={`packet-revisions-${packet.id}`}
+                      style={{ marginTop: 6, marginLeft: 12 }}
+                    >
+                      {pktRevisions.map(renderPlanScopeCard)}
+                    </div>
+                  )}
+                  {inboxTriage && (
+                    <div style={{ marginTop: 6 }} data-testid={`packet-triage-slot-${packet.id}`} data-fw-active-focus="true">
+                      {renderPacketTriageCard(inboxTriage)}
+                    </div>
+                  )}
+                </div>
+              );
+            };
+
+            const renderVerificationTraceRow = (tr: TraceSummary, fallbackScope: string) => {
+              const loc = formatLocalizedStepStatus(tr.status, tr.running, isZh);
+              const timeStr = formatClock(tr.startedAt || tr.updatedAt);
+              const stepDur = formatDurationShort(tr.durationMs);
+              return (
+                <button
+                  key={tr.id}
+                  type="button"
+                  className={`${styles.roundStepRow} ${tr.running ? styles.runningFlowCard : ''}`}
+                  data-testid={`agent-card-${tr.id}`}
+                  data-fw-active-focus={tr.running ? 'true' : undefined}
+                  onClick={() =>
+                    store.drillIntoNode(tr.scope || fallbackScope, {
+                      traceId: tr.id,
+                      sessionKey: tr.key,
+                    })
+                  }
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
+                      <span className={`${styles.statusDot} ${semanticDotClass(loc.tone)}`} />
+                      <span>{roleLabel(tr.role, isZh, tr.scope, tr.sessionTitle)}</span>
+                      {tr.model && (
+                        <span className={styles.pill} title={tr.model}>
+                          {formatModelBadge(tr.model, tr.thinking, isZh)}
+                        </span>
+                      )}
+                    </span>
+                    <span className={`${styles.pill} ${semanticPillClass(loc.tone)}`}>
+                      {tr.running ? t('traces.liveBadge') : loc.label}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--fw-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {tr.preview || tr.errorSummary || (tr.running ? t('design.liveWaiting') : '—')}
+                  </div>
+                  <div className={styles.roundStepMeta}>
+                    <span>
+                      {timeStr ? `${timeStr}` : ''}
+                      {timeStr && stepDur ? ' · ' : ''}
+                      {stepDur ? (isZh ? `耗时 ${stepDur}` : stepDur) : ''}
+                    </span>
+                    <span style={{ color: 'var(--fw-accent)', fontWeight: 500 }}>
+                      {t('chat.enterSession')} →
+                    </span>
+                  </div>
+                </button>
+              );
+            };
+
+            const buildChronologicalVerificationItems = (
+              verifyTraces: TraceSummary[],
+              remPackets: PacketNode[],
+            ) => {
+              type VerifyItem =
+                | { kind: 'trace'; ts: number; order: number; tr: TraceSummary }
+                | { kind: 'remediation'; ts: number; order: number; pkt: PacketNode };
+              const items: VerifyItem[] = [
+                ...verifyTraces.map((tr, idx) => ({
+                  kind: 'trace' as const,
+                  ts: Date.parse(tr.startedAt || tr.updatedAt || '') || idx,
+                  order: idx,
+                  tr,
+                })),
+                ...remPackets.map((pkt, idx) => {
+                  const firstTr = (packetTracesMap.get(pkt.id) ?? [])[0];
+                  const ts = Date.parse(firstTr?.startedAt || firstTr?.updatedAt || '') || (verifyTraces.length + idx);
+                  return {
+                    kind: 'remediation' as const,
+                    ts,
+                    order: verifyTraces.length + idx,
+                    pkt,
+                  };
+                }),
+              ];
+              return items.sort((a, b) => (a.ts - b.ts) || (a.order - b.order));
+            };
+
             const renderWaveSection = (wave: { index: number; items: PacketNode[] }, keyPrefix: string, showDagButton: boolean) => {
               const doneCount = wave.items.filter(p =>
                 ['done', 'completed', 'passed'].includes((p.status ?? '').toLowerCase()),
@@ -3038,208 +3366,7 @@ export function ChatStreamView({
                   </div>
 
                   <div className={styles.orchIndent}>
-                    {wave.items.map(packet => {
-                      const tr = traceByPacket.get(packet.id) ?? null;
-                      const pktTraces = packetTracesMap.get(packet.id) ?? [];
-                      const pktRevisions = revisionsByPacket.get(packet.id) ?? [];
-                      const hasRunningPacketTrace = isPacketEffectivelyRunning(packet, pktTraces, snap.running);
-                      const hasRunningLocalRevision = pktRevisions.some(rev => rev.running);
-                      const tone = packetTone(packet.status, hasRunningPacketTrace, hasRunningLocalRevision);
-                      const locPktStatus = formatLocalizedStepStatus(packet.status, hasRunningPacketTrace, isZh, hasRunningLocalRevision);
-                      const needsAttention = ['failed', 'blocked', 'escalated', 'inbox'].includes((packet.status ?? '').toLowerCase());
-                      const pktThinking = typeof (packet as Record<string, unknown>).thinking === 'string'
-                        ? String((packet as Record<string, unknown>).thinking)
-                        : '';
-                      const pktModelLabel = formatModelBadge(packet.model || tr?.model, pktThinking || tr?.thinking, isZh) || packet.route;
-                      const inboxTriage = !snap.running ? inboxTriageByPacketId.get(packet.id) ?? null : null;
-                      const latestReviewTrace = [...pktTraces]
-                        .reverse()
-                        .find(item => item.role === 'review') ?? null;
-                      const isCompleted = ['done', 'completed', 'passed'].includes((packet.status ?? '').toLowerCase());
-                      const roleCounts: Record<string, number> = {};
-                      return (
-                        <div key={packet.id} data-testid={`packet-wrapper-${packet.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
-                          <div
-                            className={`${styles.packetCardShell} ${tone.shellExtra}`.trim()}
-                            data-testid={`packet-shell-${packet.id}`}
-                          >
-                            <button
-                              type="button"
-                              className={styles.packetCardHeadBtn}
-                              data-testid={`packet-card-${packet.id}`}
-                              onClick={() =>
-                                store.drillIntoNode(packet.id, {
-                                  traceId: tr?.id ?? null,
-                                  sessionKey: packet.sessionKey || tr?.key || `execute/${packet.id}`,
-                                  packetId: packet.id,
-                                })
-                              }
-                            >
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, flex: 1 }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                                  <span className={`${styles.statusDot} ${tone.dot}`} />
-                                  <span className={styles.packetId}>{packet.id}</span>
-                                  {(packet.title || packet.goal) && (packet.title || packet.goal) !== packet.id && (
-                                    <strong style={{ fontSize: 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                      {packet.title || packet.goal}
-                                    </strong>
-                                  )}
-                                </div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--fw-text-muted)' }}>
-                                  {pktModelLabel && <span title={packet.model || tr?.model || undefined}>{pktModelLabel}</span>}
-                                  {packet.lastError && (
-                                    <span style={{ color: 'var(--fw-danger)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                      {packet.lastError}
-                                    </span>
-                                  )}
-                                  {!packet.lastError && (tr?.preview || packet.summary) && (
-                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                      {tr?.preview || packet.summary}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                                <span className={`${styles.pill} ${tone.pill}`}>
-                                  {locPktStatus.label}
-                                </span>
-                                <span style={{ fontSize: 12, fontWeight: 500, color: needsAttention ? 'var(--fw-danger)' : 'var(--fw-accent)' }}>
-                                  {needsAttention ? t('chat.enterAction') : t('chat.enterSession')} →
-                                </span>
-                              </div>
-                            </button>
-                            {pktTraces.length > 0 && (() => {
-                              // Chronologically interleave execution/review traces with mid-execution
-                              // plan revisions so `计划修订` appears at its true causal slot (e.g.
-                              // `执行 #3 → 计划修订 → 执行 #4`) instead of always appended at the end.
-                              type StripItem =
-                                | { kind: 'trace'; ts: number; order: number; tr: TraceSummary }
-                                | { kind: 'revision'; ts: number; order: number; rev: PlanScopeGroup };
-                              const merged: StripItem[] = [
-                                ...pktTraces.map((stepTr, idx) => ({
-                                  kind: 'trace' as const,
-                                  ts: Date.parse(stepTr.startedAt || stepTr.updatedAt || '') || idx,
-                                  order: idx,
-                                  tr: stepTr,
-                                })),
-                                ...pktRevisions.map((rev, idx) => {
-                                  const firstTr = rev.items[0];
-                                  return {
-                                    kind: 'revision' as const,
-                                    ts: Date.parse(firstTr?.startedAt || firstTr?.updatedAt || '') || (pktTraces.length + idx),
-                                    order: pktTraces.length + idx,
-                                    rev,
-                                  };
-                                }),
-                              ].sort((a, b) => (a.ts - b.ts) || (a.order - b.order));
-                              return (
-                              <div className={styles.packetTimelineRow} data-testid={`packet-timeline-${packet.id}`}>
-                                <div className={styles.packetTimelineStrip}>
-                                  {merged.map((entry, sIdx) => {
-                                    if (entry.kind === 'revision') {
-                                      const rev = entry.rev;
-                                      const latestRevTr = rev.items[rev.items.length - 1];
-                                      return (
-                                        <span key={rev.scope} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                          {sIdx > 0 && <span className={styles.packetStepArrow} aria-hidden="true">→</span>}
-                                          <button
-                                            type="button"
-                                            className={`${styles.packetStepChip} ${rev.running ? styles.packetStepChipRunning : styles.packetStepChipWarn}`}
-                                            data-testid={`packet-revision-link-${rev.requestId}`}
-                                            onClick={() => {
-                                              if (latestRevTr) {
-                                                store.drillIntoNode(latestRevTr.scope || latestRevTr.role, {
-                                                  traceId: latestRevTr.id,
-                                                  sessionKey: latestRevTr.key,
-                                                });
-                                              }
-                                            }}
-                                          >
-                                            <span>🔄</span>
-                                            <span>{isZh ? '计划修订' : 'Plan Rev'}</span>
-                                          </button>
-                                        </span>
-                                      );
-                                    }
-                                    const stepTr = entry.tr;
-                                    const nextEntry = merged[sIdx + 1];
-                                    const execDidNotAdvance =
-                                      stepTr.role === 'execute' &&
-                                      stepTr.status === 'completed' &&
-                                      nextEntry !== undefined &&
-                                      (nextEntry.kind === 'revision' ||
-                                        (nextEntry.kind === 'trace' && nextEntry.tr.role === 'execute'));
-                                    roleCounts[stepTr.role] = (roleCounts[stepTr.role] ?? 0) + 1;
-                                    const nth = roleCounts[stepTr.role];
-                                    const shortRole =
-                                      stepTr.role === 'execute'
-                                        ? (isZh ? `执行 #${nth}` : `Exec #${nth}`)
-                                        : (isZh ? `审查 #${nth}` : `Review #${nth}`);
-                                    const sig = parseReviewStepSignal(stepTr, isZh, { execDidNotAdvance });
-                                    const chipTone =
-                                      sig.tone === 'pass'
-                                        ? styles.packetStepChipPass
-                                        : sig.tone === 'fail'
-                                          ? styles.packetStepChipFail
-                                          : sig.tone === 'warn'
-                                            ? styles.packetStepChipWarn
-                                            : sig.tone === 'running'
-                                              ? styles.packetStepChipRunning
-                                              : '';
-                                    const dur = formatDurationShort(stepTr.durationMs);
-                                    return (
-                                      <span key={stepTr.id} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                        {sIdx > 0 && <span className={styles.packetStepArrow} aria-hidden="true">→</span>}
-                                        <button
-                                          type="button"
-                                          className={`${styles.packetStepChip} ${chipTone}`}
-                                          data-testid={`packet-step-${stepTr.id}`}
-                                          title={`${shortRole}${sig.verdictLabel ? ` · ${sig.verdictLabel}` : ''}${stepTr.model ? ` · ${formatModelBadge(stepTr.model, stepTr.thinking, isZh)}` : ''}${dur ? ` · ${dur}` : ''}`}
-                                          onClick={() =>
-                                            store.drillIntoNode(packet.id, {
-                                              traceId: stepTr.id,
-                                              sessionKey: stepTr.key,
-                                              packetId: packet.id,
-                                            })
-                                          }
-                                        >
-                                          <span>{sig.icon}</span>
-                                          <span>{shortRole}</span>
-                                          {sig.scoreLabel && <span style={{ fontFamily: 'var(--fw-mono)', fontSize: 10.5 }}>{sig.scoreLabel}</span>}
-                                          {sig.verdictLabel && <span style={{ fontSize: 10.5, fontWeight: 500 }}>{sig.verdictLabel}</span>}
-                                          {dur && <span style={{ opacity: 0.72, fontSize: 10 }}>{dur}</span>}
-                                        </button>
-                                      </span>
-                                    );
-                                  })}
-                                </div>
-                                {!isCompleted && latestReviewTrace && latestReviewTrace.preview && (
-                                  <div className={styles.packetLatestReviewHint}>
-                                    {latestReviewTrace.preview}
-                                  </div>
-                                )}
-                              </div>
-                              );
-                            })()}
-                          </div>
-                          {pktRevisions.length > 0 && (
-                            <div
-                              className={styles.roundTimeline}
-                              data-testid={`packet-revisions-${packet.id}`}
-                              style={{ marginTop: 6, marginLeft: 12 }}
-                            >
-                              {pktRevisions.map(renderPlanScopeCard)}
-                            </div>
-                          )}
-                          {inboxTriage && (
-                            <div style={{ marginTop: 6 }} data-testid={`packet-triage-slot-${packet.id}`}>
-                              {renderPacketTriageCard(inboxTriage)}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {wave.items.map(packet => renderPacketCard(packet, isRemediationPacketId(packet.id)))}
                   </div>
                 </section>
               );
@@ -3249,7 +3376,7 @@ export function ChatStreamView({
               return (
                 <>
                   {milestoneTimeline.milestones.map((ms, msIdx) => {
-                    const msWaves = groupIntoWaves(ms.packets, snap.state?.waves);
+                    const msWaves = groupIntoWaves(ms.regularPackets, snap.state?.waves);
                     const msDur = formatDurationShort(ms.totalDurationMs);
                     const msTone: SemanticTone = ms.tone;
                     const msStatusLabel = ms.statusLabel;
@@ -3259,7 +3386,12 @@ export function ChatStreamView({
                     );
                     const escalatedMsItem = !snap.running ? escalatedMilestoneById.get(ms.id) ?? null : null;
                     const showPlanningSection = ms.planningGroups.length > 0 || (!snap.running && ms.hasBlockedPlanning);
-                    const showVerificationSection = ms.verificationTraces.length > 0 || Boolean(escalatedMsItem);
+                    const verifyChronological = buildChronologicalVerificationItems(
+                      ms.verificationTraces,
+                      ms.remediationPackets,
+                    );
+                    const showVerificationSection =
+                      verifyChronological.length > 0 || Boolean(escalatedMsItem);
                     const msClass = [
                       styles.milestoneBlock,
                       ms.isRunning ? styles.runningFlowCard : '',
@@ -3388,63 +3520,26 @@ export function ChatStreamView({
                                 </div>
                               )}
                               {showVerificationSection && (
-                                <div className={styles.milestoneSubSection}>
+                                <div className={styles.milestoneSubSection} data-testid={`milestone-verification-${ms.id}`}>
                                   <div className={styles.milestoneSubTitle}>
-                                    {isZh ? '③ 里程碑终验与裁决' : '3. Milestone Verification & Judge'}
+                                    {ms.remediationPackets.length > 0
+                                      ? (isZh ? '③ 里程碑终验与自动补漏' : '3. Milestone Verification & Remediation')
+                                      : (isZh ? '③ 里程碑终验与裁决' : '3. Milestone Verification & Judge')}
                                   </div>
-                                  {ms.verificationTraces.length > 0 && (
+                                  {verifyChronological.length > 0 && (
                                     <div className={styles.roundStepsList}>
-                                      {ms.verificationTraces.map(tr => {
-                                        const loc = formatLocalizedStepStatus(tr.status, tr.running, isZh);
-                                        const timeStr = formatClock(tr.startedAt || tr.updatedAt);
-                                        const stepDur = formatDurationShort(tr.durationMs);
-                                        return (
-                                          <button
-                                            key={tr.id}
-                                            type="button"
-                                            className={`${styles.roundStepRow} ${tr.running ? styles.runningFlowCard : ''}`}
-                                            data-testid={`agent-card-${tr.id}`}
-                                            onClick={() =>
-                                              store.drillIntoNode(tr.scope || ms.id, {
-                                                traceId: tr.id,
-                                                sessionKey: tr.key,
-                                              })
-                                            }
-                                          >
-                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
-                                                <span className={`${styles.statusDot} ${semanticDotClass(loc.tone)}`} />
-                                                <span>{roleLabel(tr.role, isZh, tr.scope, tr.sessionTitle)}</span>
-                                                {tr.model && (
-                                                  <span className={styles.pill} title={tr.model}>
-                                                    {formatModelBadge(tr.model, tr.thinking, isZh)}
-                                                  </span>
-                                                )}
-                                              </span>
-                                              <span className={`${styles.pill} ${semanticPillClass(loc.tone)}`}>
-                                                {tr.running ? t('traces.liveBadge') : loc.label}
-                                              </span>
-                                            </div>
-                                            <div style={{ fontSize: 12, color: 'var(--fw-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                              {tr.preview || tr.errorSummary || (tr.running ? t('design.liveWaiting') : '—')}
-                                            </div>
-                                            <div className={styles.roundStepMeta}>
-                                              <span>
-                                                {timeStr ? `${timeStr}` : ''}
-                                                {timeStr && stepDur ? ' · ' : ''}
-                                                {stepDur ? (isZh ? `耗时 ${stepDur}` : stepDur) : ''}
-                                              </span>
-                                              <span style={{ color: 'var(--fw-accent)', fontWeight: 500 }}>
-                                                {t('chat.enterSession')} →
-                                              </span>
-                                            </div>
-                                          </button>
-                                        );
-                                      })}
+                                      {verifyChronological.map(item =>
+                                        item.kind === 'trace'
+                                          ? renderVerificationTraceRow(item.tr, ms.id)
+                                          : renderPacketCard(item.pkt, true),
+                                      )}
                                     </div>
                                   )}
                                   {escalatedMsItem && (
-                                    <div style={{ marginTop: ms.verificationTraces.length > 0 ? 8 : 0 }}>
+                                    <div
+                                      style={{ marginTop: verifyChronological.length > 0 ? 8 : 0 }}
+                                      data-fw-active-focus="true"
+                                    >
                                       {renderMilestoneTriageCard(escalatedMsItem)}
                                     </div>
                                   )}
@@ -3515,12 +3610,58 @@ export function ChatStreamView({
             );
           })()}
 
-          {/* Stage 2.5 / 3: Tier 3 System-Level Final Acceptance Roadmap Node */}
-          {pipelineRoadmap.willRunTier3 && (
-            <section className={styles.orchBlock} data-testid="flywheel-stage-tier3">
+          {/* Stage 3: Tier 3 System-Level Final Acceptance Roadmap Node */}
+          {pipelineRoadmap.willRunTier3 && (() => {
+            const tier3AvatarClass =
+              pipelineRoadmap.tier3Status === 'passed'
+                ? styles.orchAvatarSuccess
+                : pipelineRoadmap.tier3Status === 'failed'
+                  ? styles.orchAvatarDanger
+                  : pipelineRoadmap.tier3Status === 'running'
+                    ? styles.orchAvatarRunning
+                    : styles.orchAvatarPending;
+            const tier3AvatarGlyph =
+              pipelineRoadmap.tier3Status === 'passed'
+                ? '✓'
+                : pipelineRoadmap.tier3Status === 'failed'
+                  ? '!'
+                  : pipelineRoadmap.tier3Status === 'running'
+                    ? '◎'
+                    : '○';
+            const finalItems = [
+              ...milestoneTimeline.finalVerificationTraces.map((tr, idx) => ({
+                kind: 'trace' as const,
+                ts: Date.parse(tr.startedAt || tr.updatedAt || '') || idx,
+                order: idx,
+                tr,
+              })),
+              ...milestoneTimeline.finalRemediationPackets.map((pkt, idx) => {
+                const firstTr = (packetTracesMap.get(pkt.id) ?? [])[0];
+                const ts =
+                  Date.parse(firstTr?.startedAt || firstTr?.updatedAt || '') ||
+                  (milestoneTimeline.finalVerificationTraces.length + idx);
+                return {
+                  kind: 'remediation' as const,
+                  ts,
+                  order: milestoneTimeline.finalVerificationTraces.length + idx,
+                  pkt,
+                };
+              }),
+            ].sort((a, b) => (a.ts - b.ts) || (a.order - b.order));
+            return (
+            <section
+              className={styles.orchBlock}
+              data-testid="flywheel-stage-tier3"
+              data-stage-status={pipelineRoadmap.tier3Status}
+            >
               <div className={styles.orchBlockHead}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span className={styles.orchAvatar}>✓</span>
+                  <span
+                    className={`${styles.orchAvatar} ${tier3AvatarClass}`}
+                    data-testid="flywheel-stage-tier3-avatar"
+                  >
+                    {tier3AvatarGlyph}
+                  </span>
                   <strong style={{ fontSize: 13.5 }}>
                     {isZh ? '阶段 3 · Tier 3 系统级终验与 L4 实机验收' : 'Stage 3 · Tier 3 System Final & L4 Live Acceptance'}
                   </strong>
@@ -3546,16 +3687,90 @@ export function ChatStreamView({
                 </div>
               </div>
               <div className={styles.orchIndent}>
-                <div className={styles.stagePlannedCard}>
-                  <span>
-                    {pipelineRoadmap.tier3Status === 'passed'
-                      ? (isZh ? '所有里程碑及跨模块端到端系统终验（含真实浏览器 L4 实测与截图取证）均已通过。' : 'All milestones and end-to-end Tier 3 / L4 live browser checks passed.')
-                      : (isZh ? '全部里程碑闭环后，将自动启动真实浏览器（LCU 0.5.1）执行跨模块端到端系统旅程终验与多视口回归截图。' : 'After all milestones close, runs end-to-end system journeys & multi-viewport L4 live browser verification.')}
-                  </span>
-                </div>
+                {finalItems.length > 0 ? (
+                  <div className={styles.roundStepsList} data-testid="flywheel-stage-tier3-items">
+                    {finalItems.map(item =>
+                      item.kind === 'trace' ? (
+                        <button
+                          key={item.tr.id}
+                          type="button"
+                          className={`${styles.roundStepRow} ${item.tr.running ? styles.runningFlowCard : ''}`}
+                          data-testid={`agent-card-${item.tr.id}`}
+                          data-fw-active-focus={item.tr.running ? 'true' : undefined}
+                          onClick={() =>
+                            store.drillIntoNode(item.tr.scope || 'FINAL', {
+                              traceId: item.tr.id,
+                              sessionKey: item.tr.key,
+                            })
+                          }
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
+                              <span
+                                className={`${styles.statusDot} ${traceTone(item.tr.status, item.tr.running).dot}`}
+                              />
+                              <span>{roleLabel(item.tr.role, isZh, item.tr.scope, item.tr.sessionTitle)}</span>
+                              {item.tr.model && (
+                                <span className={styles.pill} title={item.tr.model}>
+                                  {formatModelBadge(item.tr.model, item.tr.thinking, isZh)}
+                                </span>
+                              )}
+                            </span>
+                            <span
+                              className={`${styles.pill} ${traceTone(item.tr.status, item.tr.running).pill}`}
+                            >
+                              {item.tr.running
+                                ? t('traces.liveBadge')
+                                : formatLocalizedStepStatus(item.tr.status, item.tr.running, isZh).label}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 12, color: 'var(--fw-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.tr.preview || item.tr.errorSummary || (item.tr.running ? t('design.liveWaiting') : '—')}
+                          </div>
+                        </button>
+                      ) : (
+                        <button
+                          key={item.pkt.id}
+                          type="button"
+                          className={`${styles.roundStepRow} ${isPacketEffectivelyRunning(item.pkt, packetTracesMap.get(item.pkt.id) ?? [], snap.running) ? styles.runningFlowCard : ''}`}
+                          data-testid={`packet-card-${item.pkt.id}`}
+                          data-remediation-packet="true"
+                          data-fw-active-focus={isPacketEffectivelyRunning(item.pkt, packetTracesMap.get(item.pkt.id) ?? [], snap.running) ? 'true' : undefined}
+                          onClick={() =>
+                            store.drillIntoNode(item.pkt.id, {
+                              traceId: traceByPacket.get(item.pkt.id)?.id ?? null,
+                              sessionKey: item.pkt.sessionKey || `execute/${item.pkt.id}`,
+                              packetId: item.pkt.id,
+                            })
+                          }
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
+                              <span className={styles.packetId}>{item.pkt.id}</span>
+                              <span className={`${styles.pill} ${styles.pillWarn}`}>{isZh ? '系统终验补漏' : 'Final Remediation'}</span>
+                              <span>{item.pkt.title || item.pkt.goal || item.pkt.id}</span>
+                            </span>
+                            <span className={styles.pill}>
+                              {formatLocalizedStepStatus(item.pkt.status, isPacketEffectivelyRunning(item.pkt, packetTracesMap.get(item.pkt.id) ?? [], snap.running), isZh).label}
+                            </span>
+                          </div>
+                        </button>
+                      ),
+                    )}
+                  </div>
+                ) : (
+                  <div className={styles.stagePlannedCard}>
+                    <span>
+                      {pipelineRoadmap.tier3Status === 'passed'
+                        ? (isZh ? '所有里程碑及跨模块端到端系统终验（含真实浏览器 L4 实测与截图取证）均已通过。' : 'All milestones and end-to-end Tier 3 / L4 live browser checks passed.')
+                        : (isZh ? '全部里程碑闭环后，将自动启动真实浏览器（LCU 0.5.1）执行跨模块端到端系统旅程终验与多视口回归截图。' : 'After all milestones close, runs end-to-end system journeys & multi-viewport L4 live browser verification.')}
+                    </span>
+                  </div>
+                )}
               </div>
             </section>
-          )}
+            );
+          })()}
 
           {/* Execution Paused Recovery Banner (G7) & Completed Delivery Summary Banner (G9) */}
           {stageGate?.kind === 'execution-paused' && (
@@ -3606,23 +3821,49 @@ export function ChatStreamView({
             </section>
           )}
 
-          {/* Stage 3: Delivery Summary Card */}
+          {/* Stage 4 (or 3 without Tier 3): Delivery Summary Card */}
           {showDeliveryBlock && (
-            <section className={styles.orchBlock} data-testid="flywheel-stage-delivery">
+            <section
+              className={styles.orchBlock}
+              data-testid="flywheel-stage-delivery"
+              data-stage-status={deliveryReady ? 'ready' : 'pending'}
+            >
               <div className={styles.orchBlockHead}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span className={styles.orchAvatar}>◎</span>
-                  <strong style={{ fontSize: 13.5 }}>{t('chat.stage.delivery')}</strong>
-                  {snap.delivery?.branch && <span className={styles.pill}>{snap.delivery.branch}</span>}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span
+                    className={`${styles.orchAvatar} ${deliveryReady ? styles.orchAvatarSuccess : styles.orchAvatarPending}`}
+                    data-testid="flywheel-stage-delivery-avatar"
+                  >
+                    {deliveryReady ? '✓' : '○'}
+                  </span>
+                  <strong style={{ fontSize: 13.5 }}>{deliveryStageTitle}</strong>
+                  {deliveryReady ? (
+                    snap.delivery?.branch && <span className={styles.pill}>{snap.delivery.branch}</span>
+                  ) : (
+                    <span className={styles.pill}>{isZh ? '待开始' : 'Pending'}</span>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  className={styles.linkBtn}
-                  onClick={() => store.openDrawer('delivery')}
-                >
-                  {t('chat.openDeliveryDrawer')}
-                </button>
+                {deliveryReady && (
+                  <button
+                    type="button"
+                    className={styles.linkBtn}
+                    onClick={() => store.openDrawer('delivery')}
+                  >
+                    {t('chat.openDeliveryDrawer')}
+                  </button>
+                )}
               </div>
+              {!deliveryReady && (
+                <div className={styles.orchIndent}>
+                  <div className={styles.stagePlannedCard}>
+                    <span>
+                      {isZh
+                        ? '全部里程碑与终验通过后，将生成分支交付摘要、变更审查清单与 PR 创建入口。'
+                        : 'After all milestones and verification gates pass, branch delivery summary and PR actions will appear here.'}
+                    </span>
+                  </div>
+                </div>
+              )}
             </section>
           )}
 
@@ -3776,18 +4017,38 @@ export function ChatStreamView({
         </div>
       </div>
 
-      {showMainScrollBottom && (
-        <div className={styles.scrollBottomAnchor}>
-          <button
-            type="button"
-            className={styles.scrollBottomBtn}
-            data-testid="flywheel-main-scroll-bottom"
-            onClick={() => scrollMainToBottom('smooth')}
-          >
-            ↓ {isZh ? '跳到最新' : 'Jump to latest'}
-          </button>
-        </div>
-      )}
+      {showMainScrollBottom && (() => {
+        const isUp = mainJumpDirection === 'up';
+        const hasPendingHumanAction =
+          !snap.running &&
+          (escalatedMilestones.length > 0 ||
+            inboxTriagePackets.length > 0 ||
+            planning?.clarification?.status === 'awaiting-answers');
+        const jumpText = snap.running
+          ? (isUp
+              ? (isZh ? '回到当前运行' : 'Back to active step')
+              : (isZh ? '跳到当前运行' : 'Jump to active step'))
+          : hasPendingHumanAction
+            ? (isUp
+                ? (isZh ? '回到待处理' : 'Back to action card')
+                : (isZh ? '跳到待处理' : 'Jump to action card'))
+            : (isUp
+                ? (isZh ? '回到焦点' : 'Back to focus')
+                : (isZh ? '跳到最新' : 'Jump to latest'));
+        return (
+          <div className={styles.scrollBottomAnchor}>
+            <button
+              type="button"
+              className={styles.scrollBottomBtn}
+              data-testid="flywheel-main-scroll-bottom"
+              data-jump-direction={mainJumpDirection ?? 'down'}
+              onClick={() => scrollMainToActive('smooth')}
+            >
+              {isUp ? '↑' : '↓'} {jumpText}
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Floating Main Stream Composer (1:1 DSH Single-Button + Real Upload/Paste/Drop) */}
       <div className={styles.composerDock}>
@@ -4047,7 +4308,7 @@ export function ChatStreamView({
                 className={styles.composerMetaBtn}
                 onClick={() => store.openDrawer('settings')}
               >
-                {t('chat.composer.routingLink')}
+                {routingLinkLabel}
               </button>
               {snap.running && !mainInput.trim() ? (
                 <button

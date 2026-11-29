@@ -58,10 +58,17 @@ export interface MilestoneTimelineNode {
   planningGroups: PlanScopeGroup[];
   localRevisions: PlanScopeGroup[];
   packets: PacketNode[];
+  regularPackets: PacketNode[];
+  remediationPackets: PacketNode[];
   verificationTraces: TraceSummary[];
   completedPackets: number;
   totalPackets: number;
   totalDurationMs: number;
+}
+
+export function isRemediationPacketId(packetId?: string | null): boolean {
+  if (!packetId) return false;
+  return /^(?:M\d+-FIX-\d+|FINAL-FIX-\d+)$/i.test(packetId.trim());
 }
 
 export function extractMilestoneIdFromPacket(packetId?: string | null): string | null {
@@ -676,6 +683,8 @@ export function buildMilestoneTimeline(params: {
   milestones: MilestoneTimelineNode[];
   unassignedPackets: PacketNode[];
   unassignedRevisions: PlanScopeGroup[];
+  finalRemediationPackets: PacketNode[];
+  finalVerificationTraces: TraceSummary[];
 } {
   const {
     milestonesMap,
@@ -691,35 +700,49 @@ export function buildMilestoneTimeline(params: {
     isZh = true,
   } = params;
 
+  const finalVerificationTraces = traces
+    .filter(tr => (tr.role === 'judge' || tr.role === 'live-verify') && extractMilestoneIdFromScope(tr.scope) === 'FINAL')
+    .sort((a, b) => (Date.parse(a.startedAt || a.updatedAt || '') || 0) - (Date.parse(b.startedAt || b.updatedAt || '') || 0));
+  const finalRemediationPackets = packets
+    .filter(pkt => extractMilestoneIdFromPacket(pkt.id) === 'FINAL')
+    .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+
   const idSet = new Set<string>();
   const titleById = new Map<string, string>();
   for (const dm of designMilestones ?? []) {
-    if (dm?.id) {
+    if (dm?.id && dm.id.toUpperCase() !== 'FINAL') {
       idSet.add(dm.id.toUpperCase());
       titleById.set(dm.id.toUpperCase(), dm.title || dm.id);
     }
   }
   for (const id of Object.keys(milestonesMap ?? {})) {
-    idSet.add(id.toUpperCase());
+    if (id.toUpperCase() !== 'FINAL') idSet.add(id.toUpperCase());
   }
   for (const pkt of packets) {
     const mid = extractMilestoneIdFromPacket(pkt.id);
-    if (mid) idSet.add(mid);
+    if (mid && mid !== 'FINAL') idSet.add(mid);
   }
   for (const grp of planGroups) {
-    if (grp.milestoneId) idSet.add(grp.milestoneId);
+    if (grp.milestoneId && grp.milestoneId !== 'FINAL') idSet.add(grp.milestoneId);
   }
 
   // Only activate nested milestone layout when at least one milestone is declared or inferred.
   const orderedIds = [...idSet].sort(compareMilestoneIds);
   if (orderedIds.length === 0) {
-    return { milestones: [], unassignedPackets: packets, unassignedRevisions: planGroups };
+    return {
+      milestones: [],
+      unassignedPackets: packets.filter(pkt => extractMilestoneIdFromPacket(pkt.id) !== 'FINAL'),
+      unassignedRevisions: planGroups,
+      finalRemediationPackets,
+      finalVerificationTraces,
+    };
   }
 
   const packetsByMs = new Map<string, PacketNode[]>();
   const unassignedPackets: PacketNode[] = [];
   for (const pkt of packets) {
     const mid = extractMilestoneIdFromPacket(pkt.id);
+    if (mid === 'FINAL') continue;
     if (mid && idSet.has(mid)) {
       const list = packetsByMs.get(mid) ?? [];
       list.push(pkt);
@@ -906,6 +929,11 @@ export function buildMilestoneTimeline(params: {
       }
     }
 
+    const msRegularPackets = msPackets.filter(p => !isRemediationPacketId(p.id));
+    const msRemediationPackets = msPackets
+      .filter(p => isRemediationPacketId(p.id))
+      .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+
     return {
       id,
       title: titleById.get(id) || id,
@@ -921,6 +949,8 @@ export function buildMilestoneTimeline(params: {
       planningGroups: msPlanning,
       localRevisions: msRevisions,
       packets: msPackets,
+      regularPackets: msRegularPackets,
+      remediationPackets: msRemediationPackets,
       verificationTraces: msVerify,
       completedPackets,
       totalPackets: msPackets.length,
@@ -928,5 +958,5 @@ export function buildMilestoneTimeline(params: {
     };
   });
 
-  return { milestones, unassignedPackets, unassignedRevisions };
+  return { milestones, unassignedPackets, unassignedRevisions, finalRemediationPackets, finalVerificationTraces };
 }

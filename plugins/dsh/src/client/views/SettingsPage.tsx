@@ -72,7 +72,7 @@ const CANONICAL_MODELS: Record<string, string[]> = {
   'claude-code-pro': [
     'claude-opus-5-5',
     'claude-fable-5-2',
-    'claude-sonnet-5-1',
+    'claude-sonnet-5-5',
   ],
   'codex-pro': [
     'gpt-6.2-astra',

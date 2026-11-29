@@ -18,6 +18,7 @@ import (
 	"github.com/ckanner/flywheel/internal/planning"
 	"github.com/ckanner/flywheel/internal/prompts"
 	"github.com/ckanner/flywheel/internal/state"
+	"github.com/ckanner/flywheel/internal/verify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1092,4 +1093,131 @@ func TestV045CoverageExactEdgeBranches(t *testing.T) {
 	require.ErrorContains(t, cPlanVal.validatePlanningFiles(baseValidSpec("", "Wrong Goal", reqOne, msOne), planning.Request{}), "differs from approved brief.goal")
 	require.ErrorContains(t, cPlanVal.validatePlanningFiles(baseValidSpec("", "Approved Goal", reqOne+"  - {id: R-02, title: Extra, milestone: M-01}\n", msOne), planning.Request{}), "spec.md has 2 requirements")
 	require.ErrorContains(t, cPlanVal.validatePlanningFiles(baseValidSpec("", "Approved Goal", reqOne, msOne+"  - {id: M-02, title: Extra}\n"), planning.Request{}), "spec.md has 2 milestones")
+
+	// 13. OBS-27, OBS-29, OBS-30: remediation preserves trusted Plan checkpoints,
+	//     filters L4 prior findings & honors Judge-resolved L4 findings, and resets
+	//     stale remediation history on retry (milestone + FINAL).
+	assert.Contains(t, prompts.BuildLiveAcceptancePrompt(prompts.LiveAcceptanceArgs{
+		Spec: cPlanVal.Spec, Scope: "M-01", AppURL: "http://127.0.0.1:4173", ArtifactDir: "reports/live-acceptance/M-01-r1",
+	}), "L4 vs L3 verification boundary")
+
+	filteredL4Prior := livePriorFindings([]prompts.RemediationFinding{
+		{ID: "F-01", Source: "milestone-judge", Category: "verification-gap", Status: "open"},
+		{ID: "L4-RESOLVED", Source: "l4-live-lcu", Category: "visual-clipping", Status: "resolved"},
+		{ID: "L4-01", Source: "l4-live-lcu", Category: "behavior-mismatch", Status: "open"},
+		{ID: "VIS-01", Source: "milestone-judge", Category: "visual-clipping", Status: "open"},
+	})
+	require.Len(t, filteredL4Prior, 2)
+	assert.Equal(t, "L4-01", filteredL4Prior[0].ID)
+	assert.Equal(t, "VIS-01", filteredL4Prior[1].ID)
+
+	merged := mergeAcceptanceFindings(
+		"M-01",
+		"milestone-judge",
+		liveAcceptanceOutcome{
+			Applicable: true,
+			Pass:       false,
+			Findings: []prompts.RemediationFinding{
+				{ID: "F-01", Source: "l4-live-lcu", Severity: "blocker", Evidence: "echoed CLI finding", Status: "open"},
+				{ID: "L4-02", Source: "l4-live-lcu", Severity: "major", Evidence: "still open", Status: "open"},
+			},
+		},
+		judgeOutcome{
+			Pass: false,
+			Verdict: &prompts.Verdict{
+				Verdict: "return",
+				Findings: []prompts.RemediationFinding{
+					{ID: "F-01", Status: "resolved"},
+					{ID: "F-02", Severity: "major", Evidence: "audio unlock bug", Status: "open"},
+				},
+			},
+		},
+	)
+	require.Len(t, merged, 2)
+	assert.Equal(t, "L4-02", merged[0].ID)
+	assert.Equal(t, "F-02", merged[1].ID)
+
+	// When Judge passes and explicitly resolves every L4 finding, acceptance passes cleanly.
+	_, cResolvedL4 := newCtx(t)
+	cResolvedL4.Config.Acceptance.LiveMode = "required"
+	cResolvedL4.Config.Loops["live-verify"] = config.LoopBinding{Harness: "dsh", Model: "gpt-6.2-astra", Channel: "chatgpt"}
+	cResolvedL4.Drivers.LiveVerify = &mockCallbackDriver{
+		execFn: func(drivers.CallArgs) drivers.Result {
+			return drivers.MockResult(func(r *drivers.Result) {
+				r.Text = `{"pass":false,"summary":"sandbox note","findings":[{"id":"L4-SANDBOX","source":"l4-live-lcu","severity":"major","category":"verification-gap","evidence":"AudioContext unavailable in sandbox","status":"open"}]}`
+			})
+		},
+	}
+	remResL4 := &state.RemediationState{Status: "remediating", Rounds: 1}
+	spResL4 := acceptanceLoopSpec{
+		scope: "M-01", scopeLabel: "milestone M-01", milestone: &cResolvedL4.Spec.Milestones[0],
+		judgeSource: "milestone-judge", gateLabel: "gate",
+		ensureRem: func() *state.RemediationState { return remResL4 },
+		saveRem:   func(r *state.RemediationState) { remResL4 = r },
+		runGate:   func() (gateOutcome, error) { return gateOutcome{Pass: true}, nil },
+		runJudge: func(gateOutcome, *liveAcceptanceOutcome, []prompts.RemediationFinding) (judgeOutcome, error) {
+			return judgeOutcome{
+				Pass: true,
+				Verdict: &prompts.Verdict{
+					Verdict:  "pass",
+					Findings: []prompts.RemediationFinding{{ID: "L4-SANDBOX", Status: "resolved"}},
+				},
+			}, nil
+		},
+	}
+	passedResL4, _, err := cResolvedL4.runAcceptanceRemediationLoop(spResL4)
+	require.NoError(t, err)
+	assert.True(t, passedResL4)
+	assert.Equal(t, "resolved", remResL4.Status)
+
+	// resetRemediationForRetry handles nil and resets stale convergence history while preserving OpenFindings.
+	resetRemediationForRetry(nil)
+	remStale := &state.RemediationState{
+		Status: "escalated", Rounds: 2, LastTriage: "targeted-fix-packet", LastTriageReason: "old",
+		History:      []state.RemediationRound{{Round: 1, OpenMajors: 3}, {Round: 2, OpenMajors: 3}},
+		OpenFindings: []any{map[string]any{"id": "F-02"}},
+	}
+	resetRemediationForRetry(remStale)
+	assert.Equal(t, "idle", remStale.Status)
+	assert.Equal(t, 0, remStale.Rounds)
+	assert.Empty(t, remStale.History)
+	assert.Len(t, remStale.OpenFindings, 1)
+
+	// Tier 3 runFinalAcceptance resets escalated remediation state on resume.
+	fxFinRetry := newGitFixture(t)
+	cFinRetry := unitTestContext(t, fxFinRetry)
+	cFinRetry.Config.Acceptance.FinalTier = "always"
+	cFinRetry.Config.Acceptance.LiveMode = "off"
+	cFinRetry.State.FinalAcceptance = &state.FinalAcceptanceState{
+		Status: "escalated",
+		Remediation: &state.RemediationState{
+			Status:  "escalated",
+			Rounds:  2,
+			History: []state.RemediationRound{{Round: 1, OpenBlockers: 2}},
+		},
+	}
+	sdFin := happyDrivers()
+	cFinRetry.Drivers = sdFin.set()
+	finOK, finErr := cFinRetry.runFinalAcceptance()
+	require.NoError(t, finErr)
+	assert.True(t, finOK)
+	assert.Equal(t, "passed", cFinRetry.State.FinalAcceptance.Status)
+	assert.Equal(t, 0, cFinRetry.State.FinalAcceptance.Remediation.Rounds)
+
+	// createRemediationPacket preserves trusted milestone Plan checkpoints in Git repos (OBS-27).
+	_, cPlanKeep := trustedPlanFixture(t)
+	fixPkt, fixErr := cPlanKeep.createRemediationPacket("M-01", []prompts.RemediationFinding{
+		{ID: "F-02", Source: "milestone-judge", Severity: "major", Category: "behavior-mismatch", Target: "src/app.ts", Evidence: "bug", Fix: "fix it"},
+	}, nil)
+	require.NoError(t, fixErr)
+	require.NotNil(t, fixPkt)
+	needReplan, planReason := cPlanKeep.needsPlan("M-01")
+	assert.False(t, needReplan, "creating a remediation packet must preserve trusted Plan checkpoint: %s", planReason)
+	newHead, okNewHead := verify.GetBaseRef(cPlanKeep.Cwd)
+	require.True(t, okNewHead)
+	cPlanKeep.State.Planning = &planning.State{
+		Active: &planning.Activation{Head: "old-head", Files: map[string]string{}},
+	}
+	cPlanKeep.refreshTrustedPlanCheckpoints(cPlanKeep.snapshotTrustedPlanCheckpoints())
+	assert.Equal(t, newHead, cPlanKeep.State.Planning.Active.Head)
 }
