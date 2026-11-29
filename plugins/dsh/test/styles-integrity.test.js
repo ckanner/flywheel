@@ -79,3 +79,21 @@ test('Running Orbiting Light-Ring & Unified Packet Shell Guard: compiled CSS pre
     'compiled runningFlowCard rule must not contain background !important',
   );
 });
+
+test('Top Header & Switcher Popover Stacking Guard: .header and .taskSwitcherPopover must sit above .sideDrawerBackdrop so dropdowns stay usable when Delivery/Settings/Design/DAG drawers are open', () => {
+  const cssSource = readFileSync(CSS_PATH, 'utf8');
+  const extractZ = selector => {
+    const re = new RegExp(`\\.${selector}\\s*\\{([\\s\\S]*?)\\}`);
+    const match = cssSource.match(re);
+    assert.ok(match, `expected .${selector} rule in flywheel.module.css`);
+    const zMatch = match[1].match(/z-index\s*:\s*(\d+)/);
+    assert.ok(zMatch, `expected numeric z-index on .${selector}`);
+    return { block: match[1], z: Number(zMatch[1]) };
+  };
+  const header = extractZ('header');
+  const popover = extractZ('taskSwitcherPopover');
+  const drawer = extractZ('sideDrawerBackdrop');
+  assert.match(header.block, /position\s*:\s*relative/, '.header must establish a stacking context with position: relative');
+  assert.ok(header.z > drawer.z, `.header z-index (${header.z}) must exceed .sideDrawerBackdrop z-index (${drawer.z})`);
+  assert.ok(popover.z > drawer.z, `.taskSwitcherPopover z-index (${popover.z}) must exceed .sideDrawerBackdrop z-index (${drawer.z})`);
+});

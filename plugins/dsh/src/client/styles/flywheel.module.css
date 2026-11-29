@@ -106,6 +106,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  position: relative;
+  z-index: 55;
 }
 
 .headerLeft {
@@ -200,7 +202,7 @@
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  z-index: 35;
+  z-index: 60;
   width: 390px;
   max-width: calc(100vw - 40px);
   background: var(--fw-bg-elevated);

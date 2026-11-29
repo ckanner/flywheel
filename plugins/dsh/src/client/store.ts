@@ -427,6 +427,7 @@ export class FlywheelStore {
       workbenchView: this.snapshot.selectedTaskDir ? 'main' : 'new-task',
       activeNodeId: null,
       activeSessionKey: null,
+      activeDrawer: null,
       selectedPacketId: null,
     });
     if (this.snapshot.selectedTaskDir) {
