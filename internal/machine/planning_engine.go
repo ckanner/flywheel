@@ -312,6 +312,7 @@ func (c *Context) invokePlanning(r *planning.Request, reviewer bool) (drivers.Re
 	}
 	if !reviewer && designRequest(*r) && r.DraftMode == "single" {
 		if partial, ok := c.loadMatchingDualDraftPartial(len(c.State.Planning.Designs)+1, c.State.Planning.InputRevision); ok {
+			c.State.Planning.PartialDraft = nil
 			return drivers.Result{Text: partial.Text, Settled: true, ExitCode: new(0)}, role, partial.Invocation, nil
 		}
 	}

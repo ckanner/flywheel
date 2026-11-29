@@ -47,6 +47,29 @@ func TestDecodePlanningOutputStrictProposalBoundary(t *testing.T) {
 			require.Error(t, DecodePlanningOutput(input, &output))
 		})
 	}
+	// Delimited escape-free DesignOutput format (OBS-11): zero JSON-escaping issues for large Markdown docs.
+	delimited := "<<<FLYWHEEL_DESIGN_META>>>\n" +
+		`{"implementation-scope":["src/game"],"requirements":[{"id":"R-01","title":"Theme","milestone":"M-01","verification":"vitest"}],"decisions":[{"id":"D-01","kind":"fixed","statement":"Arcade warm","rationale":"User confirmed"}],"milestones":[{"id":"M-01","title":"Visuals","gate":"tests pass"}]}` +
+		"\n<<<END_FLYWHEEL_DESIGN_META>>>\n<<<FLYWHEEL_DESIGN_DOCUMENT>>>\n# Design with \"raw quotes\" and `code` and \\slashes\\\n<<<END_FLYWHEEL_DESIGN_DOCUMENT>>>\n"
+	var delimOut DesignOutput
+	require.NoError(t, DecodePlanningOutput(delimited, &delimOut))
+	assert.Contains(t, delimOut.Document, `"raw quotes"`)
+	require.Len(t, delimOut.Requirements, 1)
+	assert.Equal(t, []string{"src/game"}, delimOut.ImplementationScope)
+	for name, bad := range map[string]string{
+		"delimited >1MiB":         "<<<FLYWHEEL_DESIGN_META>>>\n{}\n<<<END_FLYWHEEL_DESIGN_META>>>\n<<<FLYWHEEL_DESIGN_DOCUMENT>>>\n" + strings.Repeat("x", 1<<20) + "\n<<<END_FLYWHEEL_DESIGN_DOCUMENT>>>",
+		"delimited missing meta":  "<<<FLYWHEEL_DESIGN_DOCUMENT>>>\n# Doc\n<<<END_FLYWHEEL_DESIGN_DOCUMENT>>>",
+		"delimited unclosed meta": "<<<FLYWHEEL_DESIGN_META>>>\n{}\n<<<FLYWHEEL_DESIGN_DOCUMENT>>>\n# Doc\n<<<END_FLYWHEEL_DESIGN_DOCUMENT>>>",
+		"delimited bad meta json": "<<<FLYWHEEL_DESIGN_META>>>\n{bad}\n<<<END_FLYWHEEL_DESIGN_META>>>\n<<<FLYWHEEL_DESIGN_DOCUMENT>>>\n# Doc\n<<<END_FLYWHEEL_DESIGN_DOCUMENT>>>",
+		"delimited forged field":  "<<<FLYWHEEL_DESIGN_META>>>\n{\"approved\":true}\n<<<END_FLYWHEEL_DESIGN_META>>>\n<<<FLYWHEEL_DESIGN_DOCUMENT>>>\n# Doc\n<<<END_FLYWHEEL_DESIGN_DOCUMENT>>>",
+		"delimited unclosed doc":  "<<<FLYWHEEL_DESIGN_META>>>\n{}\n<<<END_FLYWHEEL_DESIGN_META>>>\n<<<FLYWHEEL_DESIGN_DOCUMENT>>>\n# Doc",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out DesignOutput
+			require.Error(t, DecodePlanningOutput(bad, &out))
+		})
+	}
+
 	var files PlanOutput
 	require.NoError(t, DecodePlanningOutput(`{"files":{"spec.md":"---\ngoal: Durable queue\n---","task-packet-M01-T01.md":"Frozen acceptance"}}`, &files))
 	assert.Equal(t, "Frozen acceptance", files.Files["task-packet-M01-T01.md"])

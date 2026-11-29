@@ -2797,6 +2797,66 @@
   gap: 10px;
 }
 
+/* ---- Unified Stage Gate Decision & Upcoming Roadmap Cards ---- */
+
+.stageGateCard {
+  border: 1px solid var(--fw-warn-border);
+  background: color-mix(in srgb, var(--fw-warn) 6%, var(--fw-bg-elevated));
+  border-radius: var(--fw-radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.stageGateCardOk {
+  border-color: color-mix(in srgb, var(--fw-success) 40%, var(--fw-border));
+  background: color-mix(in srgb, var(--fw-success) 6%, var(--fw-bg-elevated));
+}
+
+.stageGateNextStrip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--fw-border);
+  background: var(--fw-bg-subtle);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.stageGatePills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.stageGateFeedbackRow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px dashed var(--fw-border);
+}
+
+.stagePlannedCard {
+  border: 1px dashed var(--fw-border-strong);
+  background: var(--fw-bg-subtle);
+  border-radius: var(--fw-radius-md);
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--fw-text-muted);
+  line-height: 1.5;
+}
+
 /* ---- Composer Local Upload, Thumbnails & Advanced Options ---- */
 
 .composerBoxDrag {

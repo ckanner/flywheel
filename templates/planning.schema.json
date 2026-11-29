@@ -126,6 +126,9 @@
     "ui-prototype": {
       "$ref": "#/$defs/ui-prototype"
     },
+    "partial-draft": {
+      "$ref": "#/$defs/partial-draft"
+    },
     "start-authorized": {
       "type": "boolean"
     },
@@ -1285,6 +1288,56 @@
         "revision",
         "design",
         "status"
+      ]
+    },
+    "partial-draft": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "input-revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "completed-side": {
+          "enum": [
+            "primary",
+            "secondary"
+          ]
+        },
+        "failed-side": {
+          "enum": [
+            "primary",
+            "secondary"
+          ]
+        },
+        "primary-model": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "secondary-model": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "failure-code": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "failure-error": {
+          "type": "string",
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "revision",
+        "input-revision",
+        "completed-side",
+        "failed-side"
       ]
     }
   }

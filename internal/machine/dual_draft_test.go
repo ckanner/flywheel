@@ -312,6 +312,10 @@ func TestDualDraftPartialFailureAwaitsExplicitUserDecision(t *testing.T) {
 
 		// Invalid draft-mode is rejected.
 		st := loadFixtureState(t, fx)
+		require.NotNil(t, st.Planning.PartialDraft, "partial dual-draft state must be persisted in state.planning (OBS-13)")
+		require.Equal(t, "primary", st.Planning.PartialDraft.CompletedSide)
+		require.Equal(t, "secondary", st.Planning.PartialDraft.FailedSide)
+		require.Equal(t, "AUTH", st.Planning.PartialDraft.FailureCode)
 		_, _, err = ControlPlanning(RunOpts{TaskDir: fx.taskDir, Cwd: fx.root, Config: opts.Config}, PlanningCommand{
 			Action: "plan", Revision: st.Revision, RequestID: "bad-mode", Scope: "design", DraftMode: "invalid",
 		}, "")
@@ -330,6 +334,7 @@ func TestDualDraftPartialFailureAwaitsExplicitUserDecision(t *testing.T) {
 		// Saved partial draft was adopted directly without re-invoking the planner.
 		require.Equal(t, int32(2), plannerCalls.Load())
 		st = loadFixtureState(t, fx)
+		require.Nil(t, st.Planning.PartialDraft, "partial-draft metadata must clear once adopted")
 		require.Len(t, st.Planning.Designs, 1)
 		require.Contains(t, st.Planning.Designs[0].Document, "Saved Carbon Draft")
 	})

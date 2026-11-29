@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { styles } from 'virtual:flywheel-styles';
 import { MarkdownView } from '../components/MarkdownView.tsx';
+import { resolvePartialDraftMeta } from '../stageGate.ts';
 import { formatModelBadge, resolveCandidateLabels, resolvePlanningView } from '../planning.ts';
 import type { FlywheelSnapshot, FlywheelStore } from '../store.ts';
 import type { DesignViewMode, PlanningFinding, TraceSummary, Translate } from '../types.ts';
@@ -58,13 +59,14 @@ export function DesignStudio({
   const hasAnyDesign = Boolean(synthesizedMarkdown || hasCandidates);
   const approved = Boolean(resolved?.isApproved);
   const canApprove = Boolean(resolved?.needsHumanApproval && design?.revision && design?.digest);
+  const partialMeta = resolvePartialDraftMeta(planning, latestCandidates);
   const isPartialDualDraft = Boolean(
     resolved &&
       !approved &&
       !design &&
       !snap.running &&
       (resolved.phase === 'awaiting-input' || resolved.isBlocked) &&
-      latestCandidates?.meta?.partial,
+      partialMeta,
   );
   const showBlockedBanner = Boolean(
     !isPartialDualDraft && resolved && (resolved.isBlocked || (!snap.running && resolved.reason && !hasAnyDesign)),
@@ -109,18 +111,20 @@ export function DesignStudio({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }} data-testid="flywheel-design-studio">
-      {/* 0. Explicit Dual-Draft Partial-Failure Decision Card (NO silent downgrade) */}
-      {isPartialDualDraft && latestCandidates?.meta && (
+      {/* 0. Explicit Dual-Draft Partial-Failure Decision Card (NO silent downgrade — OBS-13) */}
+      {isPartialDualDraft && partialMeta && (
         <section className={styles.partialBanner} role="alert" data-testid="dual-draft-partial-decision">
           <div className={styles.blockedHeader}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className={`${styles.pill} ${styles.pillWarn}`}>{t('design.partialBadge')}</span>
+              <span className={`${styles.pill} ${partialMeta.isQuotaError ? styles.pillDanger : styles.pillWarn}`}>
+                {t('design.partialBadge')}
+              </span>
               <strong style={{ fontSize: 13.5 }}>{t('design.partialTitle')}</strong>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className={`${styles.btn} ${styles.btnPrimary}`}
+                className={styles.btn}
                 data-testid="partial-retry-dual"
                 disabled={snap.busyAction !== null || snap.running}
                 onClick={() => void store.retryPlanning({ draftMode: 'dual' })}
@@ -129,7 +133,7 @@ export function DesignStudio({
               </button>
               <button
                 type="button"
-                className={styles.btn}
+                className={`${styles.btn} ${styles.btnPrimary}`}
                 data-testid="partial-proceed-single"
                 disabled={snap.busyAction !== null || snap.running}
                 onClick={() => void store.retryPlanning({ draftMode: 'single' })}
@@ -142,23 +146,23 @@ export function DesignStudio({
             <span>
               {t('design.partialCompleted')}:{' '}
               <strong>
-                {latestCandidates.meta.completedSide === 'secondary'
-                  ? `${t('design.secondaryDraft')} (${candidateLabels.secondaryModel || 'secondary'})`
-                  : `${t('design.primaryDraft')} (${candidateLabels.primaryModel || 'primary'})`}
+                {partialMeta.completedSide === 'secondary'
+                  ? `${t('design.secondaryDraft')} (${partialMeta.secondaryModel || candidateLabels.secondaryModel || 'secondary'})`
+                  : `${t('design.primaryDraft')} (${partialMeta.primaryModel || candidateLabels.primaryModel || 'primary'})`}
               </strong>
             </span>
             <span>
               {t('design.partialFailed')}:{' '}
               <strong>
-                {latestCandidates.meta.failedSide === 'primary'
-                  ? `${t('design.primaryDraft')} (${candidateLabels.primaryModel || 'primary'})`
-                  : `${t('design.secondaryDraft')} (${candidateLabels.secondaryModel || 'secondary'})`}
+                {partialMeta.failedSide === 'primary'
+                  ? `${t('design.primaryDraft')} (${partialMeta.primaryModel || candidateLabels.primaryModel || 'primary'})`
+                  : `${t('design.secondaryDraft')} (${partialMeta.secondaryModel || candidateLabels.secondaryModel || 'secondary'})`}
               </strong>
             </span>
           </div>
-          {(latestCandidates.meta.failureError || resolved?.reason) && (
+          {(partialMeta.failureError || resolved?.reason) && (
             <div className={styles.blockedReasonBox}>
-              {String(latestCandidates.meta.failureError || resolved?.reason || '')}
+              {String(partialMeta.failureError || resolved?.reason || '')}
             </div>
           )}
         </section>

@@ -316,8 +316,19 @@ func (c *Context) invokeDualDraftDesign(r *planning.Request, role, scope, resear
 			}); err != nil {
 				return drivers.Result{}, role, "", fmt.Errorf("persist partial design payload: %w", err)
 			}
+			c.State.Planning.PartialDraft = &planning.PartialDraftInfo{
+				Revision:       meta.Revision,
+				InputRevision:  meta.InputRevision,
+				CompletedSide:  completedSide,
+				FailedSide:     failedSide,
+				PrimaryModel:   primaryBinding.Model,
+				SecondaryModel: secondaryBinding.Model,
+				FailureCode:    meta.FailureCode,
+				FailureError:   meta.FailureError,
+			}
 			return drivers.Result{}, role, "", fmt.Errorf("%w: 已完成 %s 稿，%s 稿失败（%s）；请选择「重试完整双稿」或「仅用已完成单稿继续审查」。", errDualDraftPartial, completedSide, failedSide, meta.FailureError)
 		}
+		c.State.Planning.PartialDraft = nil
 		if err := c.persistDualDraftCandidates(meta, primaryRes.Text, secondaryRes.Text); err != nil {
 			return drivers.Result{}, role, "", fmt.Errorf("persist design candidates: %w", err)
 		}

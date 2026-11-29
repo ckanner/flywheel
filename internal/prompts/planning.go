@@ -56,11 +56,15 @@ type PlanMeta struct {
 }
 
 const (
-	planMetaStartTag  = "<<<FLYWHEEL_PLAN_META>>>"
-	planMetaEndTag    = "<<<END_FLYWHEEL_PLAN_META>>>"
-	planFilePrefixTag = "<<<FLYWHEEL_FILE path=\""
-	planFileSuffixTag = "\">>>"
-	planFileEndTag    = "<<<END_FLYWHEEL_FILE>>>"
+	planMetaStartTag   = "<<<FLYWHEEL_PLAN_META>>>"
+	planMetaEndTag     = "<<<END_FLYWHEEL_PLAN_META>>>"
+	planFilePrefixTag  = "<<<FLYWHEEL_FILE path=\""
+	planFileSuffixTag  = "\">>>"
+	planFileEndTag     = "<<<END_FLYWHEEL_FILE>>>"
+	designMetaStartTag = "<<<FLYWHEEL_DESIGN_META>>>"
+	designMetaEndTag   = "<<<END_FLYWHEEL_DESIGN_META>>>"
+	designDocStartTag  = "<<<FLYWHEEL_DESIGN_DOCUMENT>>>"
+	designDocEndTag    = "<<<END_FLYWHEEL_DESIGN_DOCUMENT>>>"
 )
 
 // DecodePlanOutput decodes either the escape-free fenced multi-file protocol
@@ -189,6 +193,9 @@ type UIPrototypeReviewOutput struct {
 }
 
 func DecodePlanningOutput(text string, into any) error {
+	if dst, ok := into.(*DesignOutput); ok && strings.Contains(text, designDocStartTag) {
+		return decodeDelimitedDesignOutput(text, dst)
+	}
 	payload, err := extractSinglePlanningJSONObject(text, 1<<20)
 	if err != nil {
 		return err
@@ -196,6 +203,46 @@ func DecodePlanningOutput(text string, into any) error {
 	d := json.NewDecoder(bytes.NewBufferString(payload))
 	d.DisallowUnknownFields()
 	return d.Decode(into)
+}
+
+// decodeDelimitedDesignOutput parses the escape-free delimited design proposal
+// format (<<<FLYWHEEL_DESIGN_META>>> JSON + <<<FLYWHEEL_DESIGN_DOCUMENT>>> raw
+// Markdown) so large design documents never fail due to JSON string escaping.
+func decodeDelimitedDesignOutput(text string, into *DesignOutput) error {
+	trimmed := strings.TrimSpace(text)
+	if len(trimmed) > 1<<20 {
+		return fmt.Errorf("planning output must be at most 1 MiB")
+	}
+	metaStart := strings.Index(trimmed, designMetaStartTag)
+	if metaStart < 0 {
+		return fmt.Errorf("delimited design output missing %s block", designMetaStartTag)
+	}
+	metaBody := trimmed[metaStart+len(designMetaStartTag):]
+	metaEnd := strings.Index(metaBody, designMetaEndTag)
+	if metaEnd < 0 {
+		return fmt.Errorf("unclosed %s block", designMetaStartTag)
+	}
+	metaPayload, err := extractSinglePlanningJSONObject(metaBody[:metaEnd], 1<<20)
+	if err != nil {
+		return fmt.Errorf("invalid %s JSON: %w", designMetaStartTag, err)
+	}
+	d := json.NewDecoder(bytes.NewBufferString(metaPayload))
+	d.DisallowUnknownFields()
+	if err := d.Decode(into); err != nil {
+		return fmt.Errorf("invalid %s JSON: %w", designMetaStartTag, err)
+	}
+	docStart := strings.Index(trimmed, designDocStartTag)
+	docBody := trimmed[docStart+len(designDocStartTag):]
+	docBody = strings.TrimPrefix(docBody, "\r\n")
+	docBody = strings.TrimPrefix(docBody, "\n")
+	docEnd := strings.Index(docBody, designDocEndTag)
+	if docEnd < 0 {
+		return fmt.Errorf("unclosed %s block", designDocStartTag)
+	}
+	doc := strings.TrimSuffix(docBody[:docEnd], "\n")
+	doc = strings.TrimSuffix(doc, "\r")
+	into.Document = doc
+	return nil
 }
 
 // extractSinglePlanningJSONObject extracts exactly one valid JSON object
@@ -562,11 +609,13 @@ func BuildPlanningPrompt(p *planning.State, request planning.Request, reviewer b
 			"states":        p.UIPrototype.States,
 		}
 	}
-	if pc := readProjectContext(opts.TaskDir); pc != "" {
-		stable["project-context"] = pc
-	}
-	if p.CurrentDesign != nil {
-		stable["design"] = compactDesignForPrompt(planning.FindDesign(p, *p.CurrentDesign))
+	if !rootScope {
+		if pc := readProjectContext(opts.TaskDir); pc != "" {
+			stable["project-context"] = pc
+		}
+		if p.CurrentDesign != nil {
+			stable["design"] = compactDesignForPrompt(planning.FindDesign(p, *p.CurrentDesign))
+		}
 	}
 	if p.CurrentPlan != nil && planning.FindPlan(p, *p.CurrentPlan).Preparation == "compact-v1" {
 		stable["compact-execution-plan"] = planning.FindPlan(p, *p.CurrentPlan)
@@ -592,6 +641,9 @@ func BuildPlanningPrompt(p *planning.State, request planning.Request, reviewer b
 		"request-feedback": request.Feedback,
 		"feedback":         p.Feedback,
 		"previous-result":  p.Reason,
+	}
+	if rootScope && p.CurrentDesign != nil {
+		volatile["design"] = compactDesignForPrompt(planning.FindDesign(p, *p.CurrentDesign))
 	}
 	if targetPlan != nil {
 		volatile["execution-plan"] = compactPlanRefForPrompt(targetPlan)
@@ -638,7 +690,9 @@ func BuildPlanningPrompt(p *planning.State, request planning.Request, reviewer b
 	if rootScope {
 		return common + "你是整体方案Planner。完成真正设计：原始需求、目标/非目标、现状证据、合理备选及取舍、架构职责和接口/状态/数据流、失败恢复、兼容迁移、安全与成本约束、里程碑与依赖、可机械验证的客观质量门禁（将 brief/clarification 中的质量指标落实为具体测试、覆盖率或解耦验收底线）及近期任务。\n" +
 			"设计原则：忠实执行用户明确需求及已确认澄清项，不擅自改题；严守设计期与实现期边界，冻结架构、接口、不变量与客观验收标准而不过度陷入微观代码行；区分 fixed/delegated/unresolved 决定，必要产品取舍不能自行假设；返修时优先彻底闭合独立 review 的 blocker/major 并保持整体一致。若任务涉及 Web/桌面 UI 或本地服务，需明确 L4 实机验收（live-acceptance: server.cmd / ready-url / viewports / journeys）与跨里程碑 system-journeys 验收策略。\n" +
-			"直接以 { 开头只返回单个纯 JSON 对象（不要在 JSON 前后附加说明文字）：{\"document\":\"完整Markdown设计\",\"implementation-scope\":[\"相对路径或.\"],\"requirements\":[{\"id\":\"R-01\",\"title\":\"需求\",\"milestone\":\"M-01\",\"verification\":\"验收底线\"}],\"decisions\":[{\"id\":\"D-01\",\"kind\":\"fixed|delegated|unresolved\",\"statement\":\"决定\",\"rationale\":\"依据\"}],\"milestones\":[{\"id\":\"M-01\",\"title\":\"目标\",\"gate\":\"交付标准\"}]}。所有需求必须有去向；不要返回ref、审批或调用身份字段。" + inputTail
+			"输出格式（优先推荐免转义定界符，彻底避免长 Markdown 嵌 JSON 转义出错；亦兼容单纯 JSON）：\n" +
+			"<<<FLYWHEEL_DESIGN_META>>>\n{\"implementation-scope\":[\"相对路径或.\"],\"requirements\":[{\"id\":\"R-01\",\"title\":\"需求\",\"milestone\":\"M-01\",\"verification\":\"验收底线\"}],\"decisions\":[{\"id\":\"D-01\",\"kind\":\"fixed|delegated|unresolved\",\"statement\":\"决定\",\"rationale\":\"依据\"}],\"milestones\":[{\"id\":\"M-01\",\"title\":\"目标\",\"gate\":\"交付标准\"}]}\n<<<END_FLYWHEEL_DESIGN_META>>>\n<<<FLYWHEEL_DESIGN_DOCUMENT>>>\n# 完整 Markdown 设计正文（原生免转义）\n<<<END_FLYWHEEL_DESIGN_DOCUMENT>>>\n" +
+			"（或直接以 { 开头只返回单个纯 JSON 对象，含 document 字段）。所有需求必须有去向；不要返回ref、审批或调用身份字段。" + inputTail
 	}
 	specSchema, _ := templates.FS.ReadFile("spec.schema.json")
 	packetSchema, _ := templates.FS.ReadFile("task-packet.schema.json")

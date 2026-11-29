@@ -59,10 +59,10 @@ func (c *Context) verifyIncrementalResume(role, scope, action string, expectedVe
 func (c *Context) planningSessionContextPrompt(role, scope, action string, previous *state.SessionRecord, args drivers.CallArgs) (*state.SessionContext, string) {
 	p := c.State.Planning
 	checkpoint := &state.SessionContext{Version: sessionContextSchemaVersion, Mode: "full", Reason: "complete planning authority required for a new or changed context"}
-	projectCtxHash := fileContentHash(filepath.Join(c.TaskDir, "project-context.md"))
-	idParts := []any{planningContextVersion, role, p.Brief, p.InputRevision, p.Clarification, p.UIPrototype, projectCtxHash}
+	idParts := []any{planningContextVersion, role, p.Brief, p.InputRevision, p.Clarification, p.UIPrototype}
 	if role == "plan" || role == "plan-review" {
-		idParts = append(idParts, p.CurrentDesign)
+		projectCtxHash := fileContentHash(filepath.Join(c.TaskDir, "project-context.md"))
+		idParts = append(idParts, p.CurrentDesign, projectCtxHash)
 	}
 	checkpoint.Identity = sessionHash(idParts)
 	if !c.verifyIncrementalResume(role, scope, action, sessionContextSchemaVersion, checkpoint, previous) {

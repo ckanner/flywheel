@@ -3,6 +3,7 @@ import { styles } from 'virtual:flywheel-styles';
 import { StyleScope } from '../components/StyleScope.tsx';
 import type { ClientRuntime } from '../context.ts';
 import { buildTraceRoundLabels, formatModelBadge, normalizePackets, resolvePlanningView, resolveTaskDisplayStatus, type DisplayStatusTone } from '../planning.ts';
+import { resolveStageGate } from '../stageGate.ts';
 import {
   buildPlanningScopeGroups,
   compareMilestoneIds,
@@ -180,6 +181,20 @@ export function WorkbenchPage({
   // Build unified Agent-Team node list in true chronological milestone-nested order:
   // Global Design -> UI Prototype -> Milestone M-01 (Plan -> Waves -> Local Revisions -> Judge) -> M-02 ...
   const isZh = t('tab.traces') === '运行记录';
+  const stageGate = useMemo(
+    () =>
+      resolveStageGate({
+        state: snap.state,
+        planning,
+        resolvedPlanning,
+        latestCandidate: snap.designCandidates.at(-1) ?? null,
+        running: snap.running,
+        packets: packetEntries,
+        retryTarget,
+        isZh,
+      }),
+    [snap.state, planning, resolvedPlanning, snap.designCandidates, snap.running, packetEntries, retryTarget, isZh],
+  );
   const agentItems = useMemo<AgentSwitchItem[]>(() => {
     const list: AgentSwitchItem[] = [];
     const roundLabels = buildTraceRoundLabels(snap.traces, isZh);
@@ -924,11 +939,33 @@ export function WorkbenchPage({
                     disabled={snap.busyAction !== null}
                     onClick={() => void store.approveDesign(true)}
                   >
-                    {t('header.cta.approve')}
+                    {stageGate?.kind === 'design-approval' ? stageGate.primaryCtaLabel : t('header.cta.approve')}
                   </button>
                 )}
 
-                {snap.selectedTaskDir && snap.workbenchView !== 'new-task' && !snap.running && planningBlocked && (
+                {snap.selectedTaskDir && snap.workbenchView !== 'new-task' && !snap.running && stageGate?.kind === 'partial-draft' && (
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                    disabled={snap.busyAction !== null}
+                    onClick={() => void store.retryPlanning({ draftMode: 'single' })}
+                  >
+                    {stageGate.primaryCtaLabel}
+                  </button>
+                )}
+
+                {snap.selectedTaskDir && snap.workbenchView !== 'new-task' && !snap.running && stageGate?.kind === 'prototype-approval' && (
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                    disabled={snap.busyAction !== null}
+                    onClick={() => void store.approveUIPrototype()}
+                  >
+                    {stageGate.primaryCtaLabel}
+                  </button>
+                )}
+
+                {snap.selectedTaskDir && snap.workbenchView !== 'new-task' && !snap.running && planningBlocked && stageGate?.kind !== 'partial-draft' && (
                   <button
                     type="button"
                     className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
@@ -944,6 +981,8 @@ export function WorkbenchPage({
                   !snap.running &&
                   !needsApproval &&
                   !planningBlocked &&
+                  stageGate?.kind !== 'partial-draft' &&
+                  stageGate?.kind !== 'prototype-approval' &&
                   snap.state?.status !== 'completed' &&
                   snap.state?.status !== 'done' && (
                     <button
@@ -952,7 +991,9 @@ export function WorkbenchPage({
                       disabled={snap.busyAction !== null}
                       onClick={() => void store.startRun('auto')}
                     >
-                      {t('header.cta.start')}
+                      {stageGate?.kind === 'design-approved-ready' || stageGate?.kind === 'execution-paused'
+                        ? stageGate.primaryCtaLabel
+                        : t('header.cta.start')}
                     </button>
                   )}
               </>
@@ -960,17 +1001,54 @@ export function WorkbenchPage({
           </div>
         </header>
 
-        {/* Contextual Top Strip: Attention (Main) or Takeover (Sub-Session) */}
-        {!isSubView && snap.workbenchView === 'main' && needsApproval && resolvedPlanning?.design?.revision && (
-          <div className={styles.contextStripWarn} data-testid="flywheel-attention-strip">
-            <span>{t('chat.attention.approval', { rev: resolvedPlanning.design.revision })}</span>
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.btnSm}`}
-              onClick={() => store.openDrawer('design')}
-            >
-              {t('chat.attention.reviewNow')}
-            </button>
+        {/* Contextual Top Strip: Unified Attention Bar across all paused human gates (G2/G3/G4/G5/G7) */}
+        {!isSubView && snap.workbenchView === 'main' && stageGate?.attentionText && (
+          <div
+            className={stageGate.tone === 'ok' ? styles.contextStripSuccess : styles.contextStripWarn}
+            data-testid="flywheel-attention-strip"
+          >
+            <span>{stageGate.attentionText}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {(stageGate.kind === 'design-approval' || stageGate.kind === 'design-approved-ready') && (
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnSm}`}
+                  onClick={() => store.openDrawer('design')}
+                >
+                  {t('chat.attention.reviewNow')}
+                </button>
+              )}
+              {stageGate.kind === 'design-approved-ready' && (
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                  disabled={snap.busyAction !== null}
+                  onClick={() => void store.startRun('auto')}
+                >
+                  {stageGate.primaryCtaLabel} →
+                </button>
+              )}
+              {stageGate.kind === 'partial-draft' && (
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                  disabled={snap.busyAction !== null}
+                  onClick={() => void store.retryPlanning({ draftMode: 'single' })}
+                >
+                  {stageGate.primaryCtaLabel}
+                </button>
+              )}
+              {stageGate.kind === 'execution-paused' && (
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                  disabled={snap.busyAction !== null}
+                  onClick={() => void store.startRun('auto')}
+                >
+                  {stageGate.primaryCtaLabel} →
+                </button>
+              )}
+            </div>
           </div>
         )}
 

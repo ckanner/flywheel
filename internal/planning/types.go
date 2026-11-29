@@ -219,6 +219,17 @@ type Activation struct {
 	Head     string            `json:"head,omitempty"`
 }
 
+type PartialDraftInfo struct {
+	Revision       int    `json:"revision"`
+	InputRevision  int    `json:"input-revision"`
+	CompletedSide  string `json:"completed-side"`
+	FailedSide     string `json:"failed-side"`
+	PrimaryModel   string `json:"primary-model,omitempty"`
+	SecondaryModel string `json:"secondary-model,omitempty"`
+	FailureCode    string `json:"failure-code,omitempty"`
+	FailureError   string `json:"failure-error,omitempty"`
+}
+
 type State struct {
 	// Projection exists only in a read-only console copy. The authoritative
 	// schema rejects it, so an excerpt cannot be saved as task state.
@@ -243,6 +254,7 @@ type State struct {
 	PendingActivation *Activation       `json:"pending-activation,omitempty"`
 	Clarification     *Clarification    `json:"clarification,omitempty"`
 	UIPrototype       *UIPrototype      `json:"ui-prototype,omitempty"`
+	PartialDraft      *PartialDraftInfo `json:"partial-draft,omitempty"`
 	StartAuthorized   bool              `json:"start-authorized"`
 	Reason            string            `json:"reason,omitempty"`
 	LegacyFiles       map[string]string `json:"legacy-files,omitempty"`

@@ -221,6 +221,17 @@ export interface PlanningProjection {
   'retry-target'?: PlanningRetryTarget;
 }
 
+export interface PlanningPartialDraft {
+  revision: number;
+  'input-revision': number;
+  'completed-side': 'primary' | 'secondary' | string;
+  'failed-side': 'primary' | 'secondary' | string;
+  'primary-model'?: string;
+  'secondary-model'?: string;
+  'failure-code'?: string;
+  'failure-error'?: string;
+}
+
 export interface PlanningState {
   projection?: PlanningProjection | null;
   version?: number;
@@ -241,6 +252,8 @@ export interface PlanningState {
   approvals?: PlanningApprovalRecord[];
   clarification?: PlanningClarification | null;
   'ui-prototype'?: PlanningUIPrototype | null;
+  'partial-draft'?: PlanningPartialDraft | null;
+  active?: { design?: PlanningRef; plans?: Record<string, PlanningRef>; [key: string]: unknown } | null;
   design?: PlanningDesignSnapshot;
   findings?: PlanningFinding[];
   brief?: {

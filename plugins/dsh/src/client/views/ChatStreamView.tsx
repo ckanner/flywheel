@@ -4,6 +4,7 @@ import { MainStreamTelemetryDock } from '../components/ComposerTelemetryDock.tsx
 import { HtmlPreviewFrame } from '../components/HtmlPreviewFrame.tsx';
 import { TriageCard } from '../components/TriageCard.tsx';
 import { formatModelBadge, normalizePackets, resolveCandidateLabels, resolvePlanningView } from '../planning.ts';
+import { resolvePipelineRoadmap, resolveStageGate } from '../stageGate.ts';
 import {
   buildMilestoneTimeline,
   buildPlanningScopeGroups,
@@ -321,6 +322,7 @@ export function ChatStreamView({
   const [clarifyNote, setClarifyNote] = useState('');
   const [clarifyProtoMode, setClarifyProtoMode] = useState<'auto' | 'always' | 'off'>('auto');
   const [protoFeedback, setProtoFeedback] = useState('');
+  const [stageGateFeedback, setStageGateFeedback] = useState('');
 
   // Main stream composer state
   const [mainInput, setMainInput] = useState('');
@@ -443,17 +445,39 @@ export function ChatStreamView({
   const resolvedPlanning = useMemo(() => resolvePlanningView(planning), [planning]);
   const latestCandidate = snap.designCandidates.at(-1) ?? null;
   const candidateLabels = useMemo(() => resolveCandidateLabels(latestCandidate), [latestCandidate]);
-  const isPartialDualDraft = Boolean(
-    resolvedPlanning &&
-      !resolvedPlanning.isApproved &&
-      !resolvedPlanning.design &&
-      !snap.running &&
-      (resolvedPlanning.phase === 'awaiting-input' || resolvedPlanning.isBlocked) &&
-      latestCandidate?.meta?.partial,
-  );
   const investigation = snap.state?.investigation ?? null;
 
   const packets = useMemo<PacketNode[]>(() => normalizePackets(snap.state?.packets), [snap.state?.packets]);
+  const retryTarget = useMemo(
+    () => resolveRetryPlanningTarget(planning, snap.state),
+    [planning, snap.state],
+  );
+  const pipelineRoadmap = useMemo(
+    () =>
+      resolvePipelineRoadmap({
+        state: snap.state,
+        planning,
+        resolvedPlanning,
+        running: snap.running,
+        isZh,
+      }),
+    [snap.state, planning, resolvedPlanning, snap.running, isZh],
+  );
+  const stageGate = useMemo(
+    () =>
+      resolveStageGate({
+        state: snap.state,
+        planning,
+        resolvedPlanning,
+        latestCandidate,
+        running: snap.running,
+        packets,
+        retryTarget,
+        isZh,
+      }),
+    [snap.state, planning, resolvedPlanning, latestCandidate, snap.running, packets, retryTarget, isZh],
+  );
+  const isPartialDualDraft = stageGate?.kind === 'partial-draft';
 
   const inboxTriagePackets = useMemo(() => {
     const rawPackets = (snap.state?.packets ?? {}) as Record<string, Record<string, unknown>>;
@@ -645,7 +669,6 @@ export function ChatStreamView({
     return { initialPlanningTraces: initial, midExecPlanRevisions: groups };
   }, [snap.traces, firstExecTs, planning?.requests, isZh]);
 
-  const retryTarget = useMemo(() => resolveRetryPlanningTarget(planning, snap.state), [planning, snap.state]);
 
   const milestoneTimeline = useMemo(() => {
     const designMilestones = resolvedPlanning?.design?.milestones ?? null;
@@ -1616,54 +1639,154 @@ export function ChatStreamView({
                   </div>
                 )}
 
-                {/* Inline Human Approval Card (pinned above trace history so it is always visible) */}
-                {resolvedPlanning?.needsHumanApproval && resolvedPlanning.design?.revision && (
-                  <div className={styles.approvalBar} data-testid="main-approval-card">
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-                      <div>
-                        <strong style={{ fontSize: 13.5 }}>
-                          {t('design.approvePrompt', { rev: resolvedPlanning.design.revision })}
-                        </strong>
-                        <div style={{ fontSize: 12, color: 'var(--fw-text-muted)', marginTop: 2 }}>
-                          {resolvedPlanning.review?.summary || t('design.approveSub')}
+                {/* Unified Stage 1 Decision Card: Design Approval (G3) & Approved Ready for Next Stage (G4 — OBS-14) */}
+                {(stageGate?.kind === 'design-approval' || stageGate?.kind === 'design-approved-ready') && (
+                  <div
+                    className={`${styles.stageGateCard} ${stageGate.tone === 'ok' ? styles.stageGateCardOk : ''}`}
+                    data-testid={stageGate.kind === 'design-approval' ? 'main-approval-card' : 'main-design-approved-card'}
+                  >
+                    <div className={styles.blockedHeader}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span className={`${styles.pill} ${stageGate.tone === 'ok' ? styles.pillSuccess : styles.pillWarn}`}>
+                            {stageGate.badge}
+                          </span>
+                          <strong style={{ fontSize: 13.5 }}>{stageGate.title}</strong>
                         </div>
+                        {stageGate.summary && (
+                          <div style={{ fontSize: 12.5, color: 'var(--fw-text-muted)', lineHeight: 1.55 }}>
+                            {stageGate.summary}
+                          </div>
+                        )}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <button
                           type="button"
                           className={`${styles.btn} ${styles.btnSm}`}
+                          data-testid="stage-gate-open-design"
                           onClick={() => store.openDrawer('design')}
                         >
-                          {t('chat.drawer.design')}
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnSm}`}
-                          disabled={snap.busyAction !== null}
-                          onClick={() => void store.approveDesign(false)}
-                        >
-                          {t('design.approveOnly')}
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
-                          disabled={snap.busyAction !== null}
-                          onClick={() => void store.approveDesign(true)}
-                        >
-                          {t('design.approveAndStart')}
+                          {isZh
+                            ? `查看最终设计稿 (Rev #${stageGate.designRevision ?? 1})`
+                            : `Inspect Final Design (Rev #${stageGate.designRevision ?? 1})`}
                         </button>
                       </div>
                     </div>
+
+                    {stageGate.deliverables.length > 0 && (
+                      <div className={styles.stageGatePills}>
+                        {stageGate.deliverables.map(item => (
+                          <span key={item} className={styles.pill}>{item}</span>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className={styles.stageGateNextStrip} data-testid="stage-gate-next-step">
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                        <div>
+                          <div style={{ fontWeight: 600, color: 'var(--fw-text)' }}>
+                            {isZh ? '下一步 → ' : 'Next Step → '}{stageGate.nextStepLabel}
+                          </div>
+                          <div style={{ color: 'var(--fw-text-muted)', marginTop: 2 }}>
+                            {stageGate.nextStepDetail}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          {stageGate.kind === 'design-approval' ? (
+                            <>
+                              <button
+                                type="button"
+                                className={`${styles.btn} ${styles.btnSm}`}
+                                disabled={snap.busyAction !== null}
+                                onClick={() => void store.approveDesign(false)}
+                              >
+                                {stageGate.secondaryCtaLabel || t('design.approveOnly')}
+                              </button>
+                              <button
+                                type="button"
+                                className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                                data-testid="stage-gate-primary-cta"
+                                disabled={snap.busyAction !== null}
+                                onClick={() => void store.approveDesign(true)}
+                              >
+                                {stageGate.primaryCtaLabel} →
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              {stageGate.secondaryCtaLabel && (
+                                <button
+                                  type="button"
+                                  className={`${styles.btn} ${styles.btnSm}`}
+                                  data-testid="stage-gate-skip-proto-cta"
+                                  disabled={snap.busyAction !== null}
+                                  onClick={() => void store.skipUIPrototype()}
+                                >
+                                  {stageGate.secondaryCtaLabel}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                                data-testid="stage-gate-primary-cta"
+                                disabled={snap.busyAction !== null}
+                                onClick={() => void store.startRun('auto')}
+                              >
+                                {stageGate.primaryCtaLabel} →
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {stageGate.supportsInlineFeedback && (
+                      <div className={styles.stageGateFeedbackRow}>
+                        <input
+                          type="text"
+                          className={styles.input}
+                          style={{ flex: 1, minWidth: 220 }}
+                          data-testid="stage-gate-feedback-input"
+                          value={stageGateFeedback}
+                          onChange={e => setStageGateFeedback(e.target.value)}
+                          onKeyDown={async e => {
+                            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && stageGateFeedback.trim()) {
+                              e.preventDefault();
+                              const text = stageGateFeedback.trim();
+                              setStageGateFeedback('');
+                              await store.submitDesignFeedback(text);
+                            }
+                          }}
+                          placeholder={stageGate.feedbackPlaceholder}
+                        />
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnSm}`}
+                          data-testid="stage-gate-feedback-submit"
+                          disabled={!stageGateFeedback.trim() || snap.busyAction !== null}
+                          onClick={async () => {
+                            const text = stageGateFeedback.trim();
+                            if (!text) return;
+                            setStageGateFeedback('');
+                            await store.submitDesignFeedback(text);
+                          }}
+                        >
+                          {stageGate.feedbackSubmitLabel}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* Explicit Dual-Draft Partial-Failure Decision Card (NO silent downgrade) */}
-                {isPartialDualDraft && latestCandidate?.meta && (
+                {/* Explicit Dual-Draft Partial-Failure Decision Card (Single Source of Truth: state.planning['partial-draft'] — OBS-13) */}
+                {stageGate?.kind === 'partial-draft' && stageGate.partialMeta && (
                   <div className={styles.partialBanner} data-testid="main-dual-draft-partial">
                     <div className={styles.blockedHeader}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span className={`${styles.pill} ${styles.pillWarn}`}>{t('design.partialBadge')}</span>
-                        <strong style={{ fontSize: 13 }}>{t('design.partialTitle')}</strong>
+                        <span className={`${styles.pill} ${stageGate.isQuotaError ? styles.pillDanger : styles.pillWarn}`}>
+                          {stageGate.badge}
+                        </span>
+                        <strong style={{ fontSize: 13 }}>{stageGate.title}</strong>
                       </div>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                         <button
@@ -1678,7 +1801,7 @@ export function ChatStreamView({
                         </button>
                         <button
                           type="button"
-                          className={`${styles.btn} ${styles.btnSm}`}
+                          className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
                           data-testid="main-partial-proceed-single"
                           disabled={snap.busyAction !== null}
                           onClick={() => void store.retryPlanning({ draftMode: 'single' })}
@@ -1687,7 +1810,7 @@ export function ChatStreamView({
                         </button>
                         <button
                           type="button"
-                          className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                          className={`${styles.btn} ${styles.btnSm}`}
                           data-testid="main-partial-retry-dual"
                           disabled={snap.busyAction !== null}
                           onClick={() => void store.retryPlanning({ draftMode: 'dual' })}
@@ -1700,29 +1823,27 @@ export function ChatStreamView({
                       <span>
                         {t('design.partialCompleted')}:{' '}
                         <strong>
-                          {latestCandidate.meta.completedSide === 'secondary'
-                            ? `${t('design.secondaryDraft')} (${candidateLabels.secondaryModel || 'secondary'})`
-                            : `${t('design.primaryDraft')} (${candidateLabels.primaryModel || 'primary'})`}
+                          {stageGate.partialMeta.completedSide === 'secondary'
+                            ? `${t('design.secondaryDraft')} (${stageGate.partialMeta.secondaryModel || candidateLabels.secondaryModel || 'secondary'})`
+                            : `${t('design.primaryDraft')} (${stageGate.partialMeta.primaryModel || candidateLabels.primaryModel || 'primary'})`}
                         </strong>
                       </span>
                       <span>
                         {t('design.partialFailed')}:{' '}
                         <strong>
-                          {latestCandidate.meta.failedSide === 'primary'
-                            ? `${t('design.primaryDraft')} (${candidateLabels.primaryModel || 'primary'})`
-                            : `${t('design.secondaryDraft')} (${candidateLabels.secondaryModel || 'secondary'})`}
+                          {stageGate.partialMeta.failedSide === 'primary'
+                            ? `${t('design.primaryDraft')} (${stageGate.partialMeta.primaryModel || candidateLabels.primaryModel || 'primary'})`
+                            : `${t('design.secondaryDraft')} (${stageGate.partialMeta.secondaryModel || candidateLabels.secondaryModel || 'secondary'})`}
                         </strong>
                       </span>
                     </div>
-                    {(latestCandidate.meta.failureError || resolvedPlanning?.reason) && (
-                      <div className={styles.blockedReasonBox}>
-                        {String(latestCandidate.meta.failureError || resolvedPlanning?.reason || '')}
-                      </div>
+                    {stageGate.summary && (
+                      <div className={styles.blockedReasonBox}>{stageGate.summary}</div>
                     )}
                   </div>
                 )}
 
-                {/* Planning Blocked or Interrupted Request Recovery Card (only in Stage 1 when not co-located under a Milestone block) */}
+                {/* Planning Blocked or Interrupted Request Recovery Card (with QUOTA awareness & inline guidance input) */}
                 {!isPartialDualDraft &&
                   (resolvedPlanning?.isBlocked || (!snap.running && Boolean(retryTarget.cancellableRequestId))) &&
                   !(
@@ -1732,14 +1853,20 @@ export function ChatStreamView({
                   ) && (
                   <div className={styles.blockedBanner} data-testid="main-planning-blocked">
                     <div className={styles.blockedHeader}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <span className={`${styles.pill} ${styles.pillDanger}`}>
-                          {resolvedPlanning?.isBlocked ? t('design.blockedBadge') : (isZh ? '规划已中断' : 'Planning Interrupted')}
+                          {stageGate?.kind === 'planning-blocked'
+                            ? stageGate.badge
+                            : resolvedPlanning?.isBlocked
+                              ? t('design.blockedBadge')
+                              : (isZh ? '规划已中断' : 'Planning Interrupted')}
                         </span>
                         <strong style={{ fontSize: 13 }}>
-                          {resolvedPlanning?.isBlocked
-                            ? t('design.blockedTitle')
-                            : (isZh ? `检测到未完成的规划请求 (${retryTarget.cancellableRequestId})` : `Interrupted planning request (${retryTarget.cancellableRequestId})`)}
+                          {stageGate?.kind === 'planning-blocked'
+                            ? stageGate.title
+                            : resolvedPlanning?.isBlocked
+                              ? t('design.blockedTitle')
+                              : (isZh ? `检测到未完成的规划请求 (${retryTarget.cancellableRequestId})` : `Interrupted planning request (${retryTarget.cancellableRequestId})`)}
                         </strong>
                       </div>
                       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -1768,6 +1895,30 @@ export function ChatStreamView({
                     {resolvedPlanning?.reason && (
                       <div className={styles.blockedReasonBox}>{resolvedPlanning.reason}</div>
                     )}
+                    <div className={styles.stageGateFeedbackRow}>
+                      <input
+                        type="text"
+                        className={styles.input}
+                        style={{ flex: 1, minWidth: 220 }}
+                        data-testid="main-planning-blocked-feedback"
+                        value={stageGateFeedback}
+                        onChange={e => setStageGateFeedback(e.target.value)}
+                        placeholder={isZh ? '需要补充约束或调整方向？输入意见后将附带意见重新规划…' : 'Add constraints or guidance and replan…'}
+                      />
+                      <button
+                        type="button"
+                        className={`${styles.btn} ${styles.btnSm}`}
+                        disabled={!stageGateFeedback.trim() || snap.busyAction !== null}
+                        onClick={async () => {
+                          const text = stageGateFeedback.trim();
+                          if (!text) return;
+                          setStageGateFeedback('');
+                          await store.submitDesignFeedback(text);
+                        }}
+                      >
+                        {isZh ? '附带意见重新规划' : 'Replan with Guidance'}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1861,8 +2012,8 @@ export function ChatStreamView({
             </section>
           )}
 
-          {/* Stage 1.5: Independent UI/UX Visual & Interactive Prototype Preview */}
-          {(planning?.['ui-prototype'] || planning?.phase === 'prototyping') && (
+          {/* Stage 1.5: Independent UI/UX Visual & Interactive Prototype Preview (Always visible upfront in roadmap when enabled!) */}
+          {(pipelineRoadmap.willRunUIPrototype || planning?.['ui-prototype'] || planning?.phase === 'prototyping') && (
             <section className={styles.orchBlock} data-testid="flywheel-stage-uiproto">
               <div className={styles.orchBlockHead}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1876,26 +2027,28 @@ export function ChatStreamView({
                   </strong>
                   <span
                     className={`${styles.pill} ${
-                      planning?.['ui-prototype']?.status === 'approved'
+                      pipelineRoadmap.uiPrototypeStatus === 'approved'
                         ? styles.pillSuccess
-                        : planning?.['ui-prototype']?.status === 'awaiting-approval'
+                        : pipelineRoadmap.uiPrototypeStatus === 'awaiting-approval'
                           ? styles.pillWarn
-                          : planning?.['ui-prototype']?.status === 'skipped'
+                          : pipelineRoadmap.uiPrototypeStatus === 'skipped' || pipelineRoadmap.uiPrototypeStatus === 'pending'
                             ? ''
-                            : !snap.running && !planning?.['ui-prototype']
+                            : pipelineRoadmap.uiPrototypeStatus === 'paused'
                               ? styles.pillDanger
                               : styles.pillRunning
                     }`}
                   >
-                    {planning?.['ui-prototype']?.status === 'approved'
+                    {pipelineRoadmap.uiPrototypeStatus === 'approved'
                       ? (isZh ? '视觉稿已批准' : 'Approved')
-                      : planning?.['ui-prototype']?.status === 'awaiting-approval'
+                      : pipelineRoadmap.uiPrototypeStatus === 'awaiting-approval'
                         ? (isZh ? '等待你预览拍板' : 'Awaiting Approval')
-                        : planning?.['ui-prototype']?.status === 'skipped'
+                        : pipelineRoadmap.uiPrototypeStatus === 'skipped'
                           ? (isZh ? '已跳过' : 'Skipped')
-                          : !snap.running && !planning?.['ui-prototype']
-                            ? (isZh ? '生成异常已暂停' : 'Paused')
-                            : (isZh ? '生成原型中…' : 'Generating…')}
+                          : pipelineRoadmap.uiPrototypeStatus === 'pending'
+                            ? (isZh ? '待开始' : 'Pending')
+                            : pipelineRoadmap.uiPrototypeStatus === 'paused'
+                              ? (isZh ? '生成异常已暂停' : 'Paused')
+                              : (isZh ? '生成原型中…' : 'Generating…')}
                   </span>
                 </div>
                 {snap.uiPrototypeHtml && (
@@ -1939,7 +2092,31 @@ export function ChatStreamView({
               </div>
 
               <div className={styles.orchIndent}>
-                {!planning?.['ui-prototype'] ? (
+                {!planning?.['ui-prototype'] && pipelineRoadmap.uiPrototypeStatus === 'pending' ? (
+                  <div className={styles.stagePlannedCard} data-testid="uiproto-pending-card">
+                    <span>{pipelineRoadmap.uiPrototypePlannedDesc}</span>
+                    {stageGate?.kind === 'design-approved-ready' && (
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnSm}`}
+                          disabled={snap.busyAction !== null}
+                          onClick={() => void store.skipUIPrototype()}
+                        >
+                          {isZh ? '跳过原型' : 'Skip'}
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                          disabled={snap.busyAction !== null}
+                          onClick={() => void store.startRun('auto')}
+                        >
+                          {isZh ? '立即生成 UI 原型 →' : 'Generate Prototype →'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : !planning?.['ui-prototype'] ? (
                   <div className={snap.running ? styles.protoCard : styles.blockedBanner} data-testid="uiproto-paused-card">
                     <div style={{ fontSize: 12.5, lineHeight: 1.55 }}>
                       {snap.running
@@ -2062,6 +2239,18 @@ export function ChatStreamView({
 
                   {planning['ui-prototype'].status === 'awaiting-approval' && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <div className={styles.stageGateNextStrip}>
+                        <div style={{ fontWeight: 600, color: 'var(--fw-text)' }}>
+                          {isZh
+                            ? `批准后下一步 → 阶段 2 · ${pipelineRoadmap.firstMilestoneId} 实施计划拆解与编码`
+                            : `Next After Approval → Stage 2 · ${pipelineRoadmap.firstMilestoneId} Implementation`}
+                        </div>
+                        <div style={{ color: 'var(--fw-text-muted)' }}>
+                          {isZh
+                            ? '批准此视觉原型后，设计 Token 与界面状态将自动注入编码契约并启动里程碑实施。'
+                            : 'Approving locks visual tokens & UI states into implementation contracts and starts milestone coding.'}
+                        </div>
+                      </div>
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                         <input
                           type="text"
@@ -3220,6 +3409,97 @@ export function ChatStreamView({
               </>
             );
           })()}
+
+          {/* Stage 2.5 / 3: Tier 3 System-Level Final Acceptance Roadmap Node */}
+          {pipelineRoadmap.willRunTier3 && (
+            <section className={styles.orchBlock} data-testid="flywheel-stage-tier3">
+              <div className={styles.orchBlockHead}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className={styles.orchAvatar}>✓</span>
+                  <strong style={{ fontSize: 13.5 }}>
+                    {isZh ? '阶段 3 · Tier 3 系统级终验与 L4 实机验收' : 'Stage 3 · Tier 3 System Final & L4 Live Acceptance'}
+                  </strong>
+                  <span
+                    className={`${styles.pill} ${
+                      pipelineRoadmap.tier3Status === 'passed'
+                        ? styles.pillSuccess
+                        : pipelineRoadmap.tier3Status === 'failed'
+                          ? styles.pillDanger
+                          : pipelineRoadmap.tier3Status === 'running'
+                            ? styles.pillRunning
+                            : ''
+                    }`}
+                  >
+                    {pipelineRoadmap.tier3Status === 'passed'
+                      ? (isZh ? '已通过' : 'Passed')
+                      : pipelineRoadmap.tier3Status === 'failed'
+                        ? (isZh ? '未通过' : 'Failed')
+                        : pipelineRoadmap.tier3Status === 'running'
+                          ? (isZh ? '终验中…' : 'Verifying…')
+                          : (isZh ? '待开始' : 'Pending')}
+                  </span>
+                </div>
+              </div>
+              <div className={styles.orchIndent}>
+                <div className={styles.stagePlannedCard}>
+                  <span>
+                    {pipelineRoadmap.tier3Status === 'passed'
+                      ? (isZh ? '所有里程碑及跨模块端到端系统终验（含真实浏览器 L4 实测与截图取证）均已通过。' : 'All milestones and end-to-end Tier 3 / L4 live browser checks passed.')
+                      : (isZh ? '全部里程碑闭环后，将自动启动真实浏览器（LCU 0.5.1）执行跨模块端到端系统旅程终验与多视口回归截图。' : 'After all milestones close, runs end-to-end system journeys & multi-viewport L4 live browser verification.')}
+                  </span>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Execution Paused Recovery Banner (G7) & Completed Delivery Summary Banner (G9) */}
+          {stageGate?.kind === 'execution-paused' && (
+            <section className={styles.orchBlock} data-testid="main-execution-paused">
+              <div className={styles.stageGateCard}>
+                <div className={styles.blockedHeader}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className={`${styles.pill} ${styles.pillWarn}`}>{stageGate.badge}</span>
+                      <strong style={{ fontSize: 13.5 }}>{stageGate.title}</strong>
+                    </div>
+                    <div style={{ fontSize: 12.5, color: 'var(--fw-text-muted)' }}>{stageGate.summary}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                    data-testid="execution-paused-resume-btn"
+                    disabled={snap.busyAction !== null}
+                    onClick={() => void store.startRun('auto')}
+                  >
+                    {stageGate.primaryCtaLabel} →
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {stageGate?.kind === 'completed' && (
+            <section className={styles.orchBlock} data-testid="main-task-completed">
+              <div className={`${styles.stageGateCard} ${styles.stageGateCardOk}`}>
+                <div className={styles.blockedHeader}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className={`${styles.pill} ${styles.pillSuccess}`}>{stageGate.badge}</span>
+                      <strong style={{ fontSize: 13.5 }}>{stageGate.title}</strong>
+                    </div>
+                    <div style={{ fontSize: 12.5, color: 'var(--fw-text-muted)' }}>{stageGate.summary}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                    onClick={() => store.openDrawer('delivery')}
+                  >
+                    {stageGate.primaryCtaLabel} →
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Stage 3: Delivery Summary Card */}
           {showDeliveryBlock && (
