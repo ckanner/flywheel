@@ -451,9 +451,13 @@ func TestDualDraftCheckpointReusesBlindDraftsAndIncrementalSynthesisOnRetry(t *t
 		var draftCalls atomic.Int32
 		var synthCalls atomic.Int32
 		var synthPrompts []string
+		var observedActiveStatus string
 		opts.Drivers.DesignPlan = &fnDriver{role: "design-plan", base: drivers.CreateDrivers(opts.Config).DesignPlan, fn: func(a drivers.CallArgs) drivers.Result {
 			// Synthesizer is invoked via invokeScoped with ContextTemplateVersion set.
 			if a.ContextTemplateVersion > 0 {
+				if observedActiveStatus == "" {
+					observedActiveStatus = loadFixtureState(t, fx).Status
+				}
 				n := synthCalls.Add(1)
 				synthPrompts = append(synthPrompts, a.Prompt)
 				if n == 1 {
@@ -472,6 +476,7 @@ func TestDualDraftCheckpointReusesBlindDraftsAndIncrementalSynthesisOnRetry(t *t
 
 		summary, err := RunTask(opts)
 		require.NoError(t, err)
+		require.Equal(t, "running", observedActiveStatus)
 		require.Equal(t, "awaiting-design-approval", summary.PlanningPhase, "reason=%s logs=%v", loadFixtureState(t, fx).Planning.Reason, logs)
 		// Blind drafts ran ONLY ONCE (2 calls total), while Synthesizer ran twice!
 		require.Equal(t, int32(2), draftCalls.Load())

@@ -88,7 +88,7 @@ var patterns = []struct {
 	{CONTEXT_WINDOW_EXCEEDED, regexp.MustCompile(`(?i)context.{0,20}(window|length|too long|exceeded)|maximum context|prompt is too long`)},
 	{RATE_LIMIT, regexp.MustCompile(`(?i)` + statusCode("429") + `|rate.?limit|too many requests`)},
 	{AUTH, regexp.MustCompile(`(?i)` + statusCode("401") + `|unauthorized|invalid api key|authentication failed|autherror`)},
-	{QUOTA, regexp.MustCompile(`(?i)` + statusCode("403") + `|forbidden|quota|insufficient.{0,20}(balance|credit|fund|quota)|payment required|billing`)},
+	{QUOTA, regexp.MustCompile(`(?i)` + statusCode("403") + `|forbidden|quota|insufficient.{0,20}(balance|credit|fund|quota)|payment required|billing|hit your .{0,24}limit|usage limit|out of extra usage|spending cap`)},
 	{SERVER, regexp.MustCompile(`(?i)` + statusCode("5\\d\\d") + `|server error|internal error|bad gateway|service unavailable|overloaded`)},
 	{TIMEOUT, regexp.MustCompile(`(?i)\btimed?\s?out\b|\bdeadline exceeded\b`)},
 	{TRANSPORT, regexp.MustCompile(`(?i)econnrefused|econnreset|enotfound|eai_again|socket hang up|network error|fetch failed|connection refused|dns`)},

@@ -382,7 +382,7 @@ func parseClaudeCodeProReceipt(raw json.RawMessage, request claudeCodeProStart) 
 	// Only a structurally valid failure with correlated ownership may supply
 	// termination facts. Contradictory success/ownership remains a transport error.
 	parsed.Cancelled, parsed.TimedOut, parsed.Truncated = *e.Cancelled, *e.TimedOut, *e.Truncated
-	parsed.ErrorCode = claudeCodeProFailureCode(receipt.Failure.Category)
+	parsed.ErrorCode = claudeCodeProFailureCode(receipt.Failure.Category, receipt.Failure.Detail)
 	parsed.Error = "Claude Code Pro " + receipt.Failure.Stage + " failure: " + receipt.Failure.Detail
 	return parsed
 }
@@ -418,17 +418,24 @@ func parseClaudeCodeProUsage(raw json.RawMessage) (*Usage, string, error) {
 		CacheRead: *report.CacheRead, CacheWrite: *report.CacheCreation, TotalTokens: *report.Total}, report.Status, nil
 }
 
-func claudeCodeProFailureCode(category string) errs.ErrorCode {
+func claudeCodeProFailureCode(category, detail string) errs.ErrorCode {
 	switch category {
 	case "invalid-request", "unsupported-runtime", "configuration-mismatch":
 		return errs.INVALID_REQUEST
 	case "auth":
 		return errs.AUTH
+	case "quota":
+		return errs.QUOTA
+	case "rate-limit":
+		return errs.RATE_LIMIT
 	case "timeout":
 		return errs.TIMEOUT
 	case "invalid-result":
 		return errs.EMPTY_RESPONSE
 	default:
+		if classified := errs.ClassifyError(errs.SpawnResult{Stderr: detail}); classified == errs.QUOTA || classified == errs.RATE_LIMIT {
+			return classified
+		}
 		return errs.TRANSPORT // ambiguous CLI limits/prose do not select a paid fallback
 	}
 }

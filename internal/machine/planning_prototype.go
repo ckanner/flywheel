@@ -108,6 +108,7 @@ func (c *Context) runUIPrototypeStage() (bool, error) {
 		rev = p.UIPrototype.Revision + 1
 		feedback = p.UIPrototype.Feedback
 	}
+	c.State.Status = "running"
 	p.Phase = "prototyping"
 	p.Reason = fmt.Sprintf("正在生成第 %d 版 UI/UX 交互视觉原型…", rev)
 	c.save()

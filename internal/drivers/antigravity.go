@@ -372,7 +372,7 @@ func parseAntigravityReceipt(raw json.RawMessage, request codexProStart) (p clau
 	if e.TerminalReceived != nil && *e.TerminalReceived && e.TurnDispatch == "accepted" && *c.Confirmed && w.State == "failed" && !*e.Truncated {
 		p.Session.Outcome = "failed"
 	}
-	p.ErrorCode = antigravityFailureCode(r.Failure.Category)
+	p.ErrorCode = antigravityFailureCode(r.Failure.Category, r.Failure.Detail)
 	p.Error = "Antigravity " + r.Failure.Stage + " failure (" + r.Failure.Category + "): " + r.Failure.Detail
 	return
 }
@@ -380,15 +380,11 @@ func parseAntigravityReceipt(raw json.RawMessage, request codexProStart) (p clau
 // A completed CLI policy violation or native turn cutoff cannot be repaired by
 // a transport retry. Classification never supplies missing provider or cleanup
 // facts: an observed-agent guard may stop locally while the outcome is unknown.
-func antigravityFailureCode(category string) errs.ErrorCode {
+func antigravityFailureCode(category, detail string) errs.ErrorCode {
 	switch category {
 	case "collaboration-not-observed", "observed-agent-limit", "native-cutoff":
 		return errs.INVALID_REQUEST
-	case "quota":
-		return errs.QUOTA
-	case "rate-limit":
-		return errs.RATE_LIMIT
 	default:
-		return claudeCodeProFailureCode(category)
+		return claudeCodeProFailureCode(category, detail)
 	}
 }

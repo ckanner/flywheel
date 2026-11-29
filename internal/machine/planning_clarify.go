@@ -110,6 +110,7 @@ func (c *Context) runClarificationStage() (bool, error) {
 			return c.err() == nil, c.err()
 		}
 	}
+	c.State.Status = "running"
 	p.Phase = "clarifying"
 	p.Reason = "Stage 0 正在分析需求边界与可量化质量门禁…"
 	c.save()

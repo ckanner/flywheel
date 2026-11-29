@@ -290,7 +290,8 @@ func TestClaudeCodeProUsageAndTerminalFailures(t *testing.T) {
 	assert.NotNil(t, p.Usage)
 	assert.Contains(t, p.Error, "empty response")
 	for category, code := range map[string]errs.ErrorCode{
-		"auth": errs.AUTH, "timeout": errs.TIMEOUT, "invalid-result": errs.EMPTY_RESPONSE,
+		"auth": errs.AUTH, "quota": errs.QUOTA, "rate-limit": errs.RATE_LIMIT,
+		"timeout": errs.TIMEOUT, "invalid-result": errs.EMPTY_RESPONSE,
 		"invalid-request": errs.INVALID_REQUEST, "unsupported-runtime": errs.INVALID_REQUEST, "configuration-mismatch": errs.INVALID_REQUEST,
 		"limit": errs.TRANSPORT, "unknown": errs.TRANSPORT,
 	} {
@@ -301,6 +302,16 @@ func TestClaudeCodeProUsageAndTerminalFailures(t *testing.T) {
 		assert.False(t, p.Settled)
 		assert.Equal(t, code, p.ErrorCode)
 		assert.True(t, p.CleanupConfirmed)
+	}
+	for detail, want := range map[string]errs.ErrorCode{
+		"You've hit your 5-hour limit · resets 12:10am (America/New_York)": errs.QUOTA,
+		"HTTP 429 rate limit exceeded":                                     errs.RATE_LIMIT,
+	} {
+		m = claudeCodeProFixture(r)
+		m["ok"], m["output"], m["failure"] = false, []any{}, map[string]any{"stage": "query-run", "category": "limit", "detail": detail}
+		proObject(m, "execution")["outcome"], proObject(m, "execution")["exitCode"] = "failed", 1
+		p = parseClaudeCodeProStream(dshJSONL(claudeCodeProFrame(r, m)), r)
+		assert.Equal(t, want, p.ErrorCode)
 	}
 }
 

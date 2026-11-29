@@ -286,6 +286,7 @@ func (c *Context) invokePlanning(r *planning.Request, reviewer bool) (drivers.Re
 			return drivers.Result{}, role, "", fmt.Errorf("planning channel %s requires %s", b.Channel, key)
 		}
 	}
+	c.State.Status = "running"
 	c.save() // stage, chosen channel and spent rounds survive dispatch/crash.
 	if err := c.err(); err != nil {
 		return drivers.Result{}, role, "", err
