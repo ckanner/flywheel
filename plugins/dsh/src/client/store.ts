@@ -178,7 +178,7 @@ export function normalizeRuns(rawRuns: RunSummary[]): RunSummary[] {
   for (const raw of rawRuns) {
     if (!raw || typeof raw.taskDir !== 'string' || !raw.taskDir) continue;
     const slug = raw.slug || raw.summary?.slug || basenameOf(raw.taskDir);
-    const cwd = raw.workspaceCwd || raw.cwd || '';
+    const cwd = raw.cwd || raw.workspaceCwd || '';
     const repoName = raw.repoName || basenameOf(cwd) || basenameOf(raw.taskDir.replace(/\/docs\/[^/]+$/, ''));
     const status = raw.status || raw.summary?.status || 'pending';
     const mode = raw.mode || raw.workflow || undefined;
@@ -219,6 +219,19 @@ export function normalizeRuns(rawRuns: RunSummary[]): RunSummary[] {
     if (Boolean(a.running) !== Boolean(b.running)) return a.running ? -1 : 1;
     return runTimestampMs(b) - runTimestampMs(a);
   });
+}
+
+export function resolveAuthoritativeTaskCwd(
+  state: TaskState | null | undefined,
+  run: RunSummary | null | undefined,
+  fallbackCwd?: string,
+): string {
+  const stateCwd =
+    (state as { project?: { cwd?: string } } | null | undefined)?.project?.cwd?.trim() || '';
+  if (stateCwd) return stateCwd;
+  const runCwd = run?.cwd?.trim() || '';
+  if (runCwd) return runCwd;
+  return (fallbackCwd ?? '').trim();
 }
 
 function inferDefaultTab(state: TaskState | null, planning: PlanningState | null): MainTab {
@@ -585,10 +598,17 @@ export class FlywheelStore {
         this.snapshot.planning,
       );
       const preferredRun = runs.find(r => !r.isTemp) ?? runs[0];
-      const nextCwd = res.cwd || this.snapshot.selectedCwd || preferredRun?.cwd || '';
       const currentSelected = this.snapshot.selectedTaskDir;
       const stillPresent = currentSelected && runs.some(r => r.taskDir === currentSelected);
       const nextSelected = stillPresent ? currentSelected : (preferredRun?.taskDir ?? currentSelected);
+      const selectedRun = nextSelected ? runs.find(r => r.taskDir === nextSelected) : undefined;
+      const nextCwd = nextSelected
+        ? resolveAuthoritativeTaskCwd(
+            nextSelected === currentSelected ? this.snapshot.state : null,
+            selectedRun,
+            this.snapshot.selectedCwd || res.cwd,
+          )
+        : (res.cwd || this.snapshot.selectedCwd || preferredRun?.cwd || '');
 
       this.setState({
         runs,
@@ -598,7 +618,7 @@ export class FlywheelStore {
         lastUpdatedAt: Date.now(),
       });
       if (nextSelected && nextSelected !== currentSelected) {
-        await this.selectTask(nextSelected, runs.find(r => r.taskDir === nextSelected)?.cwd ?? nextCwd);
+        await this.selectTask(nextSelected, selectedRun?.cwd ?? nextCwd);
       }
       return runs;
     } catch (error) {
@@ -610,9 +630,17 @@ export class FlywheelStore {
     }
   }
 
+  private activeTaskCwd(): string | undefined {
+    const selectedRun = this.snapshot.selectedTaskDir
+      ? this.snapshot.runs.find(r => r.taskDir === this.snapshot.selectedTaskDir)
+      : undefined;
+    return resolveAuthoritativeTaskCwd(this.snapshot.state, selectedRun, this.snapshot.selectedCwd) || undefined;
+  }
+
   async selectTask(taskDir: string, cwd?: string): Promise<void> {
     this.liveStreamGen += 1;
-    const resolvedCwd = cwd || this.snapshot.runs.find(r => r.taskDir === taskDir)?.cwd || this.snapshot.selectedCwd;
+    const matchedRun = this.snapshot.runs.find(r => r.taskDir === taskDir);
+    const resolvedCwd = matchedRun?.cwd || cwd || this.snapshot.selectedCwd;
     this.setState({
       selectedTaskDir: taskDir,
       selectedCwd: resolvedCwd,
@@ -654,13 +682,14 @@ export class FlywheelStore {
       const resolvedPlanning = resolvePlanningView(planning ?? state?.planning ?? null);
       const nextTab = autoSelectTab ? inferDefaultTab(state, planning) : this.snapshot.activeTab;
       const runs = reconcileSelectedRun(this.snapshot.runs, taskDir, running, state, planning);
+      const selectedRun = runs.find(r => r.taskDir === taskDir);
       this.setState({
         runs,
         taskLoading: false,
         running,
         state,
         planning,
-        selectedCwd: res.cwd || this.snapshot.selectedCwd,
+        selectedCwd: resolveAuthoritativeTaskCwd(state, selectedRun, res.cwd || this.snapshot.selectedCwd),
         activeTab: nextTab,
         lastUpdatedAt: Date.now(),
       });
@@ -959,7 +988,7 @@ export class FlywheelStore {
     const rev = this.snapshot.state?.revision ?? this.snapshot.planning?.revision ?? 1;
     return this.performAct('clarify', {
       action: 'planning',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       planning: {
         action: 'clarify',
@@ -982,7 +1011,7 @@ export class FlywheelStore {
     const rev = this.snapshot.state?.revision ?? this.snapshot.planning?.revision ?? 1;
     return this.performAct('approve-prototype', {
       action: 'planning',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       planning: {
         action: 'approve-prototype',
@@ -999,7 +1028,7 @@ export class FlywheelStore {
     const rev = this.snapshot.state?.revision ?? this.snapshot.planning?.revision ?? 1;
     return this.performAct('prototype-feedback', {
       action: 'planning',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       planning: {
         action: 'prototype-feedback',
@@ -1017,7 +1046,7 @@ export class FlywheelStore {
     const rev = this.snapshot.state?.revision ?? this.snapshot.planning?.revision ?? 1;
     return this.performAct('skip-prototype', {
       action: 'planning',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       planning: {
         action: 'skip-prototype',
@@ -1064,7 +1093,7 @@ export class FlywheelStore {
     if (!taskDir || !design?.revision || !design?.digest) return undefined;
     return this.performAct('approve-design', {
       action: 'planning',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       planning: {
         action: 'approve',
@@ -1095,7 +1124,7 @@ export class FlywheelStore {
     const continueExecution = opts?.continueExecution ?? (scope === target.scope ? target.continueExecution : false);
     return this.performAct('retry-planning', {
       action: 'planning',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       planning: {
         action: 'plan',
@@ -1119,7 +1148,7 @@ export class FlywheelStore {
     const rev = this.snapshot.state?.revision ?? this.snapshot.planning?.revision ?? 1;
     return this.performAct('cancel-plan', {
       action: 'planning',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       planning: {
         action: 'cancel-plan',
@@ -1167,7 +1196,7 @@ export class FlywheelStore {
     const rev = this.snapshot.state?.revision ?? this.snapshot.planning?.revision ?? 1;
     return this.performAct('design-feedback', {
       action: 'planning',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       planning: {
         action: 'feedback',
@@ -1184,7 +1213,7 @@ export class FlywheelStore {
     if (!taskDir) return undefined;
     return this.performAct('start', {
       action: 'start',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       mode,
     });
@@ -1195,7 +1224,7 @@ export class FlywheelStore {
     if (!taskDir) return undefined;
     return this.performAct('stop', {
       action: 'stop',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
     });
   }
@@ -1206,7 +1235,7 @@ export class FlywheelStore {
     if (!taskDir) return undefined;
     return this.performAct(`step-${only}`, {
       action: 'step',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       only,
       packet: packetId,
@@ -1253,7 +1282,7 @@ export class FlywheelStore {
     if (!taskDir || !key) return undefined;
     const res = await this.performAct('claim-session', {
       action: 'session',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       session: { action: 'claim', key, revision },
     });
@@ -1280,7 +1309,7 @@ export class FlywheelStore {
     const revision = this.snapshot.state?.revision ?? 1;
     const res = await this.performAct('send-session', {
       action: 'session',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       session: { action: 'send', key, revision, prompt: clean },
     });
@@ -1300,7 +1329,7 @@ export class FlywheelStore {
     if (!taskDir || !key) return undefined;
     const res = await this.performAct('return-session', {
       action: 'session',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       session: { action: 'return', key, revision },
     });
@@ -1321,7 +1350,7 @@ export class FlywheelStore {
     const revision = this.snapshot.state?.revision ?? 1;
     return this.performAct('abandon-session', {
       action: 'session',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       session: {
         action: 'abandon',
@@ -1348,7 +1377,7 @@ export class FlywheelStore {
     const trimmedGuidance = guidance?.trim() ?? '';
     return this.performAct(`packet-${action}`, {
       action: 'packet',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       packet: {
         action,
@@ -1375,7 +1404,7 @@ export class FlywheelStore {
     const trimmedGuidance = guidance?.trim() ?? '';
     return this.performAct(`milestone-${action}`, {
       action: 'milestone',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       milestone: {
         action,
@@ -1393,7 +1422,7 @@ export class FlywheelStore {
     if (!taskDir) return undefined;
     return this.performAct('inv-run', {
       action: 'investigate',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       investigation: { action: 'run', revision },
     });
@@ -1413,7 +1442,7 @@ export class FlywheelStore {
     };
     return this.performAct('inv-continue', {
       action: 'investigate',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       investigation: { action: 'continue', revision, contract },
     });
@@ -1425,7 +1454,7 @@ export class FlywheelStore {
     if (!taskDir) return undefined;
     return this.performAct('inv-cancel', {
       action: 'investigate',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       investigation: { action: 'cancel', revision },
     });
@@ -1438,7 +1467,7 @@ export class FlywheelStore {
     if (!taskDir) return undefined;
     return this.performAct('deliver-create', {
       action: 'deliver',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       delivery: {
         action: 'create',
@@ -1458,7 +1487,7 @@ export class FlywheelStore {
     if (!taskDir) return undefined;
     return this.performAct('deliver-merge', {
       action: 'deliver',
-      cwd: this.snapshot.selectedCwd || undefined,
+      cwd: this.activeTaskCwd(),
       taskDir,
       delivery: {
         action: 'merge',

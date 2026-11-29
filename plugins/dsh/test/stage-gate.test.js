@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolvePlanningView } from '../src/client/planning.ts';
 import { resolvePipelineRoadmap, resolveStageGate } from '../src/client/stageGate.ts';
+import { normalizeRuns, resolveAuthoritativeTaskCwd } from '../src/client/store.ts';
 import { resolveRetryPlanningTarget } from '../src/client/workflowTimeline.ts';
 
 const EMPTY_RETRY = {
@@ -207,4 +208,33 @@ test('resolveStageGate covers G3 design-approval, G5 prototype-approval, G6 bloc
   });
   assert.equal(g9?.kind, 'completed');
   assert.equal(g9?.tone, 'ok');
+});
+
+test('OBS-15: normalizeRuns and resolveAuthoritativeTaskCwd preserve worktree cwd over parent workspaceCwd and host defaultCwd', () => {
+  const runs = normalizeRuns([
+    {
+      taskDir: '/Users/dev/tetris-v2-upgrade/docs/pixel-tetris-v2-upgrade',
+      cwd: '/Users/dev/tetris-v2-upgrade',
+      workspaceCwd: '/Users/dev/tetris',
+      slug: 'pixel-tetris-v2-upgrade',
+      status: 'paused',
+    },
+  ]);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].cwd, '/Users/dev/tetris-v2-upgrade');
+
+  // Recorded state.project.cwd always wins over host defaultCwd or stale fallbackCwd.
+  assert.equal(
+    resolveAuthoritativeTaskCwd(
+      { project: { cwd: '/Users/dev/tetris-v2-upgrade', 'workspace-cwd': '/Users/dev/tetris' } },
+      runs[0],
+      '/Users/dev/tetris',
+    ),
+    '/Users/dev/tetris-v2-upgrade',
+  );
+  // Before state loads, run.cwd wins over host defaultCwd.
+  assert.equal(
+    resolveAuthoritativeTaskCwd(null, runs[0], '/Users/dev/tetris'),
+    '/Users/dev/tetris-v2-upgrade',
+  );
 });
