@@ -10,6 +10,7 @@ import (
 	"github.com/ckanner/flywheel/internal/drivers"
 	"github.com/ckanner/flywheel/internal/errs"
 	"github.com/ckanner/flywheel/internal/fallback"
+	"github.com/ckanner/flywheel/internal/imageinput"
 	"github.com/ckanner/flywheel/internal/prompts"
 	"github.com/ckanner/flywheel/internal/state"
 	"github.com/ckanner/flywheel/internal/verify"
@@ -150,6 +151,7 @@ type verdictArgs struct {
 	attemptNo    *int
 	ps           *state.PacketState // 可空——里程碑级 judge 时重试只进 metrics
 	finalSpec    *contract.Spec     // Quick's stronger task-final verdict schema
+	images       []imageinput.Image // verified L4 screenshots delivered to read-only multimodal Judge
 }
 
 type verdictOutcome struct {

@@ -24,16 +24,19 @@ Flywheel 启动时选择一份完整配置，展开模型 profiles，再解析�
 - **阶段与路由绑定**：`loops.plan -> neon`、`routes.default -> hydrogen-local`、
   `routes.complex -> orchestrator-neon`、`routes.multimodal -> neon`、
   `jev.profile -> hydrogen-summary`。
-- **只读沙箱锁定**：`permissions.bindings` 将 `loops.design-review`、`loops.plan-review`、
-  `loops.review`、`loops.judge`、`loops.investigate` 与 `frontend-ux-review` 默认锁定为
-  `read-only`。
-- **原生能力**：Antigravity 默认启用 `0.3.2` ACP（含单轮用量计量）与原生图片输入；Kimi 原生订阅配置
+- **只读沙箱锁定与 L4 实机验收**：`permissions.bindings` 将 `loops.design-review`、`loops.plan-review`、
+  `loops.review`、`loops.judge` 与 `loops.investigate` 默认锁定为 `read-only`；`loops.live-verify`
+  默认绑定 `lcu-verifier`（`dsh` + `dsh-lcu-verifier` + `chatgpt`，权限 `danger-full-access`，由 Go
+  在运行前后强制核对 `beforeIdentity == afterIdentity` 零代码篡改护栏）。
+- **原生能力**：Antigravity 默认启用 `0.3.3` ACP（含单轮用量计量）与原生图片输入；Kimi 原生订阅配置
   （`kimi-subscription-agent` / `kimi-subscription-swarm`）默认放开 `WebSearch`、`FetchURL`、
   `Agent` 与 `AgentSwarm`。
-- **护栏与工作流开关**：`budget.enforce: "off"`、
-  `guardrails: { "max-packet-attempts": 3, "max-review-rounds": 2, "max-task-calls": 60 }`、
-  `planning.dual-draft: { "enabled": true, "secondary-profile": "opus-plan", "synthesizer-profile": "opus-plan" }`、
-  `frontend-ux-review: { "enabled": true, "profile": "neon" }`、`delivery: { "endpoint": "local" }`。
+- **最佳实践默认护栏、收敛与验收开关**：`sessions: { "mode": "scoped", "policy-version": 1, "context": "verified-incremental" }`、
+  `scheduler: { "mode": "parallel", "max-parallel": 3, "dispatch": "ready-queue" }`、`budget.enforce: "off"`、
+  `guardrails: { "max-packet-attempts": 5, "max-review-rounds": 3, "max-task-calls": 500, "convergence-fuse": 8, "max-plan-revisions": 3 }`、
+  `acceptance: { "final-tier": "auto", "live-mode": "auto", "viewports": ["1280x800", "840x848", "375x667"], "server-ready-timeout-ms": 15000 }`、
+  `planning.clarify: { "mode": "auto" }`、`planning.dual-draft: { "enabled": true, "secondary-profile": "opus-plan", "synthesizer-profile": "opus-plan" }`、
+  `jev: { "max-calls": 100, "timeout-ms": 10000, "min-applicability": 0.65, "min-choice": 0.55 }`、`delivery: { "endpoint": "local" }`。
 
 ## 方案规划角色的绑定
 

@@ -65,9 +65,6 @@ func (c *Context) uiPrototypeBinding(review bool) (fallback.Binding, error) {
 			return c.dualDraftProfileBinding(profile)
 		}
 	}
-	if c.Config.FrontendUXReview.Enabled && c.Config.FrontendUXReview.Profile != "" {
-		return c.dualDraftProfileBinding(c.Config.FrontendUXReview.Profile)
-	}
 	role := "design-plan"
 	if review {
 		role = "design-review"

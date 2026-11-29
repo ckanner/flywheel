@@ -24,7 +24,6 @@ func TestNativeProfilesLoadAndReferences(t *testing.T) {
 		c.Routes = map[string]RouteBinding{"default": {Harness: harness, NativeProfile: "native"}}
 		c.Profiles = map[string]ModelProfile{"model": {Harness: harness, NativeProfile: "native"}}
 		c.Planning.DualDraft = &DualDraftConfig{Enabled: true, SecondaryProfile: "model", SynthesizerProfile: "model"}
-		c.FrontendUXReview = FrontendUXReviewConfig{Enabled: true, Profile: "model"}
 		c.JudgePanel = &LoopBinding{Harness: harness, NativeProfile: "native"}
 		c.ExecutionPolicy = &ExecutionPolicy{Bindings: map[string]ExecutionBinding{"native": {Harness: harness, NativeProfile: "native"}}}
 		require.NoError(t, c.validateNativeProfiles(), harness)
@@ -100,10 +99,6 @@ func TestNativeProfilesRejectUnsupportedContractsBeforeDispatch(t *testing.T) {
 		func(c *Config) {
 			c.Profiles = map[string]ModelProfile{"dd": {Harness: "antigravity", NativeProfile: "swarm"}}
 			c.Planning.DualDraft = &DualDraftConfig{Enabled: true, SecondaryProfile: "dd"}
-		},
-		func(c *Config) {
-			c.Profiles = map[string]ModelProfile{"ux": {Harness: "antigravity", NativeProfile: "swarm"}}
-			c.FrontendUXReview = FrontendUXReviewConfig{Enabled: true, Profile: "ux"}
 		},
 	} {
 		c := Default()

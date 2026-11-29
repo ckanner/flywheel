@@ -1,0 +1,1001 @@
+package machine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/config"
+	"github.com/ckanner/flywheel/internal/contract"
+	"github.com/ckanner/flywheel/internal/drivers"
+	"github.com/ckanner/flywheel/internal/imageinput"
+	"github.com/ckanner/flywheel/internal/planning"
+	"github.com/ckanner/flywheel/internal/prompts"
+	"github.com/ckanner/flywheel/internal/state"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestV045CoverageJEVErrorAndAlternativeBranches(t *testing.T) {
+	fx := newGitFixture(t)
+	cfg, err := config.Load(fx.taskDir, fx.root)
+	require.NoError(t, err)
+	spec, err := contract.LoadSpec(fx.taskDir)
+	require.NoError(t, err)
+	st, err := state.Load(fx.taskDir)
+	require.NoError(t, err)
+
+	c := &Context{
+		TaskDir:   fx.taskDir,
+		Cwd:       fx.root,
+		Config:    cfg,
+		Spec:      spec,
+		State:     st,
+		EnvLookup: os.LookupEnv,
+		Now:       time.Now,
+		Log:       func(string) {},
+	}
+
+	// Dead JEV endpoint exercises decision.Evaluate error branch cleanly.
+	enableMockJEV(t, fx.taskDir, c.Config, "http://127.0.0.1:1/v1/systemone")
+	c.Config.JEV.TimeoutMS = 500
+	_, adopted := c.evaluateBoundedJEV("err-case", "task-summary", "s", nil, nil, "b")
+	assert.False(t, adopted)
+
+	// JEV returning baseline "system" and "tier-standard" covers non-compact / tier-standard branches.
+	srv := startMockJEVServer(t, func(choices map[string]string, _ string) string {
+		if _, ok := choices["system"]; ok {
+			return "system"
+		}
+		if _, ok := choices["tier-standard"]; ok {
+			return "tier-standard"
+		}
+		return "targeted-fix-packet"
+	})
+	enableMockJEV(t, fx.taskDir, c.Config, srv.URL+"/v1/systemone")
+
+	pState, err := planning.New(planning.Brief{
+		Version: 1, ID: "b2", Goal: "Big system", OriginalRequest: "Build system",
+		Policy: "review-first", Evidence: []string{}, Constraints: []string{},
+	})
+	require.NoError(t, err)
+	c.maybeScreenBriefGranularity(pState)
+	assert.Empty(t, pState.Brief.DesignGranularity)
+
+	tier, _ := c.selectFinalAcceptanceTier()
+	assert.Equal(t, "tier-standard", tier)
+}
+
+func TestV045CoverageLiveAcceptanceAllBranches(t *testing.T) {
+	// 1. listenLoopback error seam in allocLoopbackPort
+	origListen := listenLoopback
+	t.Cleanup(func() { listenLoopback = origListen })
+	listenLoopback = func(network, address string) (net.Listener, error) {
+		return nil, errors.New("bind denied")
+	}
+	_, err := allocLoopbackPort()
+	require.ErrorContains(t, err, "bind denied")
+	listenLoopback = origListen
+
+	fx := newGitFixture(t)
+	cfg, err := config.Load(fx.taskDir, fx.root)
+	require.NoError(t, err)
+	spec, err := contract.LoadSpec(fx.taskDir)
+	require.NoError(t, err)
+	st, err := state.Load(fx.taskDir)
+	require.NoError(t, err)
+	c := &Context{
+		TaskDir:   fx.taskDir,
+		Cwd:       fx.root,
+		Config:    cfg,
+		Spec:      spec,
+		State:     st,
+		EnvLookup: os.LookupEnv,
+		Now:       time.Now,
+		Log:       func(string) {},
+		Drivers:   happyDrivers().set(),
+	}
+
+	// 2. startManagedLiveServer: default timeoutMs fallback, nonexistent cwd cmd.Start error, SIGKILL grace path
+	c.Config.Acceptance.ServerReadyTimeoutMs = 0
+	badC := *c
+	badC.Cwd = filepath.Join(t.TempDir(), "does-not-exist")
+	_, _, err = badC.startManagedLiveServer(&contract.LiveAcceptanceServer{Cmd: "true", ReadyURL: "http://127.0.0.1:${PORT}/"})
+	require.ErrorContains(t, err, "start live acceptance server")
+
+	// SIGKILL fallback when process ignores SIGTERM
+	c.Config.Watchdog.KillGraceMs = 50
+	_, _, err = c.startManagedLiveServer(&contract.LiveAcceptanceServer{
+		Cmd:            "trap '' TERM; sleep 5",
+		ReadyURL:       "http://127.0.0.1:${PORT}/",
+		ReadyTimeoutMs: 150,
+	})
+	require.ErrorContains(t, err, "did not become ready")
+	c.Config.Watchdog.KillGraceMs = 0 // exercises grace <= 0 default 500ms
+
+	// 3. liveAcceptanceViewports fallback when both spec and config are empty
+	c.Config.Acceptance.Viewports = nil
+	assert.Equal(t, []string{"1280x800", "840x848", "375x667"}, c.liveAcceptanceViewports())
+
+	// 4. collectVerifiedLiveScreenshots + detectRasterMIME edge cases (subdirs, non-image, corrupt PNG, >MaxImages cap, empty/dup declared paths)
+	artRel := filepath.ToSlash(filepath.Join("docs", filepath.Base(fx.taskDir), "reports", "live-acceptance", "edge"))
+	artAbs := filepath.Join(fx.root, filepath.FromSlash(artRel))
+	require.NoError(t, os.MkdirAll(filepath.Join(artAbs, "subdir"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(artAbs, "notes.txt"), []byte("not an image"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(artAbs, "bad.png"), []byte("\x89PNG\r\n\x1a\ncorrupt"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(artAbs, "fake.png"), []byte("plain text"), 0o644))
+	pngBytes := makeValidPNGBytes(t)
+	for i := 1; i <= 5; i++ {
+		require.NoError(t, os.WriteFile(filepath.Join(artAbs, "shot-"+string(rune('0'+i))+".png"), pngBytes, 0o644))
+	}
+	shots, imgs := c.collectVerifiedLiveScreenshots(artRel, []prompts.LiveScreenshot{
+		{Path: ""},
+		{Path: artRel + "/missing.png"},
+		{Path: artRel + "/shot-1.png"},
+		{Path: artRel + "/shot-1.png"},
+	})
+	assert.Len(t, shots, imageinput.MaxImages)
+	assert.Len(t, imgs, imageinput.MaxImages)
+	assert.Equal(t, "", detectRasterMIME([]byte("hello")))
+
+	// withManagedLoopbackOrigin covers empty/invalid/non-loopback/disabled-lcu/new-config/existing-origin branches
+	assert.Nil(t, withManagedLoopbackOrigin(nil, "http://127.0.0.1:8080/"))
+	rawBase := json.RawMessage(`{"version":1,"lcu":{"enabled":true}}`)
+	assert.Equal(t, rawBase, withManagedLoopbackOrigin(rawBase, "://bad-url"))
+	assert.Equal(t, rawBase, withManagedLoopbackOrigin(rawBase, "https://example.com/"))
+	assert.Equal(t, json.RawMessage(`not-json`), withManagedLoopbackOrigin(json.RawMessage(`not-json`), "http://127.0.0.1:8080/"))
+	rawOff := json.RawMessage(`{"version":1,"lcu":{"enabled":false}}`)
+	assert.Equal(t, rawOff, withManagedLoopbackOrigin(rawOff, "http://127.0.0.1:8080/"))
+	injected := withManagedLoopbackOrigin(rawBase, "http://127.0.0.1:51234/")
+	assert.Contains(t, string(injected), "http://127.0.0.1:51234")
+	// Deduplicates if origin is already present alongside another origin
+	rawDup := json.RawMessage(`{"version":1,"lcu":{"enabled":true,"config":{"allowedOrigins":["http://localhost:3000","http://127.0.0.1:51234"]}}}`)
+	deduped := withManagedLoopbackOrigin(rawDup, "http://127.0.0.1:51234/")
+	assert.Equal(t, 1, strings.Count(string(deduped), "http://127.0.0.1:51234"))
+	// collectVerifiedLiveScreenshots handles empty extraRel and missing dir cleanly
+	sExtra, _ := c.collectVerifiedLiveScreenshots(artRel+"/missing-dir", nil, "")
+	assert.Empty(t, sExtra)
+
+	// 5. extractLiveFindings: nil report, resolved/minor skipped, empty source/status, console & page errors (incl. blank)
+	assert.Empty(t, extractLiveFindings("M-01", nil))
+	lf := extractLiveFindings("M-01", &prompts.LiveAcceptanceReport{
+		ConsoleErrors: []string{"  ", "TypeError: x is undefined"},
+		PageErrors:    []string{"", "Uncaught ReferenceError"},
+		Findings: []prompts.RemediationFinding{
+			{ID: "F-skip1", Severity: "minor", Status: "open"},
+			{ID: "F-skip2", Severity: "blocker", Status: "resolved"},
+			{ID: "F-open", Severity: "major", Evidence: "bad"},
+		},
+	})
+	require.Len(t, lf, 3)
+	assert.Equal(t, "l4-live-lcu", lf[0].Source)
+	assert.Equal(t, "open", lf[0].Status)
+
+	// 6. runLiveAcceptance edge paths: cancelled ctx, budget stop, missing binding, beforeErr, server error, native-profile, nil driver, unparseable output, pass=false w/o findings, unverified visual-delivery
+	c.Config.Acceptance.LiveMode = "required"
+	ctxCancel, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.RunContext = ctxCancel
+	_, err = c.runLiveAcceptance("M-01", &spec.Milestones[0], 1, nil)
+	require.Error(t, err)
+	c.fatal = nil
+	c.metricsFile = filepath.Join(fx.taskDir, "metrics.jsonl")
+	c.RunContext = context.Background()
+
+	// Budget hard stop
+	c.Config.Budget.Enforce = "hard"
+	limit := int64(1)
+	c.Config.Budget.DailyTokenLimit = &limit
+	c.State.Budget.Daily = map[string]state.DailyBucket{time.Now().UTC().Format("2006-01-02"): {Tokens: 100}}
+	out, err := c.runLiveAcceptance("M-01", &spec.Milestones[0], 1, nil)
+	require.NoError(t, err)
+	assert.True(t, out.Stopped)
+	c.Config.Budget.Enforce = "off"
+	c.Config.Budget.DailyTokenLimit = nil
+
+	// Missing loops.live-verify
+	delete(c.Config.Loops, "live-verify")
+	out, err = c.runLiveAcceptance("M-01", &spec.Milestones[0], 1, nil)
+	require.NoError(t, err)
+	assert.False(t, out.Pass)
+	assert.Contains(t, out.Record["error"], "not configured")
+
+	// beforeErr via snapshotLstat seam
+	c.Config.Loops["live-verify"] = config.LoopBinding{Harness: "dsh", Model: "gpt-6.2-astra", Channel: "chatgpt", NativeProfile: "dsh-lcu-verifier"}
+	c.Config.NativeProfiles = map[string]config.NativeProfile{"dsh-lcu-verifier": {Harness: "dsh", Options: json.RawMessage(`{"version":1}`)}}
+	origLstat := snapshotLstat
+	snapshotLstat = func(string) (os.FileInfo, error) { return nil, errors.New("stat boom") }
+	out, err = c.runLiveAcceptance("M-01", &spec.Milestones[0], 1, nil)
+	snapshotLstat = origLstat
+	require.NoError(t, err)
+	assert.False(t, out.Pass)
+	assert.Contains(t, out.Record["identity-error"], "stat boom")
+
+	// Managed server startup error
+	c.Spec.LiveAcceptance = &contract.LiveAcceptanceSpec{
+		Mode:   "required",
+		Server: &contract.LiveAcceptanceServer{Cmd: "exit 1", ReadyURL: "http://127.0.0.1:${PORT}/", ReadyTimeoutMs: 1000},
+	}
+	out, err = c.runLiveAcceptance("M-01", &spec.Milestones[0], 1, nil)
+	require.NoError(t, err)
+	assert.False(t, out.Pass)
+	assert.Contains(t, out.Record["server-error"], "exited before ready")
+	c.Spec.LiveAcceptance = nil
+
+	// Nil driver returns error
+	origDrivers := c.Drivers
+	c.Drivers = &drivers.Drivers{}
+	c.Spec.LiveAcceptance = &contract.LiveAcceptanceSpec{
+		Mode:   "required",
+		Server: &contract.LiveAcceptanceServer{Cmd: "node -e \"require('http').createServer((q,s)=>{s.end('ok')}).listen(${PORT},'127.0.0.1')\"", ReadyURL: "http://127.0.0.1:${PORT}/", ReadyTimeoutMs: 5000},
+	}
+	_, err = c.runLiveAcceptance("M-01", &spec.Milestones[0], 1, nil)
+	require.ErrorContains(t, err, "no driver for live-verify")
+	c.Spec.LiveAcceptance = nil
+	c.Drivers = origDrivers
+
+	// Unconfirmed cleanup error
+	c.Drivers.LiveVerify = &mockCallbackDriver{
+		execFn: func(a drivers.CallArgs) drivers.Result {
+			assert.NotNil(t, a.Managed, "native-profile sets Managed admission")
+			return drivers.MockResult(func(r *drivers.Result) { r.CleanupError = "kill failed" })
+		},
+	}
+	_, err = c.runLiveAcceptance("M-01", &spec.Milestones[0], 1, nil)
+	require.Error(t, err)
+	c.fatal = nil
+	c.metricsFile = filepath.Join(fx.taskDir, "metrics.jsonl")
+
+	// Unparseable output + stdout fallback
+	c.Drivers.LiveVerify = &mockCallbackDriver{
+		execFn: func(a drivers.CallArgs) drivers.Result {
+			return drivers.MockResult(func(r *drivers.Result) { r.Text = ""; r.Stdout = "not json" })
+		},
+	}
+	out, err = c.runLiveAcceptance("M-01", &spec.Milestones[0], 1, nil)
+	require.NoError(t, err)
+	assert.False(t, out.Pass)
+	assert.NotEmpty(t, out.ErrorCode)
+
+	// afterErr via snapshotLstat failing on second call
+	c.Drivers.LiveVerify = &mockCallbackDriver{
+		execFn: func(a drivers.CallArgs) drivers.Result {
+			snapshotLstat = func(string) (os.FileInfo, error) { return nil, errors.New("after stat boom") }
+			return drivers.MockResult(func(r *drivers.Result) { r.Text = `{"pass":true,"summary":"ok"}` })
+		},
+	}
+	out, err = c.runLiveAcceptance("M-01", &spec.Milestones[0], 1, nil)
+	snapshotLstat = origLstat
+	require.NoError(t, err)
+	assert.False(t, out.Pass)
+	assert.Contains(t, out.Record["identity-error"], "after stat boom")
+
+	// pass=false with empty findings synthesizes fallback finding + non-multimodal judge marks visual-delivery="unverified"
+	c.Config.Loops["judge"] = config.LoopBinding{Harness: "codex-pro", Model: "gpt-6.2-astra", Channel: "chatgpt-subscription"}
+	c.Drivers.LiveVerify = &mockCallbackDriver{
+		execFn: func(a drivers.CallArgs) drivers.Result {
+			dir := filepath.Join(fx.taskDir, "reports", "live-acceptance", "M-01-r9")
+			_ = os.MkdirAll(dir, 0o755)
+			_ = os.WriteFile(filepath.Join(dir, "s.png"), pngBytes, 0o644)
+			return drivers.MockResult(func(r *drivers.Result) { r.Text = `{"pass":false,"summary":"failed without findings"}` })
+		},
+	}
+	out, err = c.runLiveAcceptance("M-01", &spec.Milestones[0], 9, nil)
+	require.NoError(t, err)
+	assert.False(t, out.Pass)
+	assert.Equal(t, "unverified", out.VisualDelivery)
+	require.Len(t, out.Findings, 1)
+
+	// TaskDir outside Cwd fallback for artifactRel
+	outC := *c
+	outC.TaskDir = t.TempDir()
+	outC.metricsFile = filepath.Join(outC.TaskDir, "metrics.jsonl")
+	outC.Drivers.LiveVerify = &mockCallbackDriver{
+		execFn: func(a drivers.CallArgs) drivers.Result {
+			return drivers.MockResult(func(r *drivers.Result) { r.Text = `{"pass":true,"summary":"ok"}` })
+		},
+	}
+	out, err = outC.runLiveAcceptance("M-01", &spec.Milestones[0], 1, nil)
+	require.NoError(t, err)
+	assert.True(t, out.Pass, "record: %+v", out.Record)
+}
+
+func TestV045CoverageRemediationAndSystemFinalAllBranches(t *testing.T) {
+	fx := newGitFixture(t)
+	cfg, err := config.Load(fx.taskDir, fx.root)
+	require.NoError(t, err)
+	spec, err := contract.LoadSpec(fx.taskDir)
+	require.NoError(t, err)
+	pkts, err := contract.LoadPackets(fx.taskDir, spec)
+	require.NoError(t, err)
+	st, err := state.Load(fx.taskDir)
+	require.NoError(t, err)
+	c := &Context{
+		TaskDir:    fx.taskDir,
+		Cwd:        fx.root,
+		Config:     cfg,
+		Spec:       spec,
+		PacketList: pkts,
+		Packets:    map[string]*contract.Packet{"M01-T01": pkts[0], "M01-T02": pkts[1]},
+		State:      st,
+		EnvLookup:  os.LookupEnv,
+		Now:        time.Now,
+		Sleep:      func(time.Duration) {},
+		Log:        func(string) {},
+		Drivers:    happyDrivers().set(),
+	}
+
+	// 1. extractGateFindings: prepare fail, L2 result fail with exitCode+stderr, L3 identity-error without results, nil/pass skip
+	exit1 := 1
+	gf := c.extractGateFindings("M-01", map[string]any{
+		"prepare": map[string]any{"pass": false, "results": []any{map[string]any{"cmd": "npm ci", "pass": false, "exitCode": exit1, "stderr": "err"}}},
+		"L2":      map[string]any{"pass": true},
+		"L3":      map[string]any{"pass": false, "identity-error": "tree mutated"},
+	})
+	require.Len(t, gf, 2)
+	assert.Equal(t, "l2-gate", gf[0].Source)
+	assert.Equal(t, "l3-gate", gf[1].Source)
+
+	// 2. extractJudgeBlockingFindings: nil/pass, minor/resolved skip, empty source/status/severity defaults, verification-gap reasons-only
+	assert.Nil(t, extractJudgeBlockingFindings("M-01", "milestone-judge", nil))
+	assert.Nil(t, extractJudgeBlockingFindings("M-01", "milestone-judge", &prompts.Verdict{Verdict: "pass"}))
+	jf1 := extractJudgeBlockingFindings("M-01", "milestone-judge", &prompts.Verdict{
+		Verdict: "return",
+		Findings: []prompts.RemediationFinding{
+			{ID: "skip1", Severity: "minor"},
+			{ID: "skip2", Status: "resolved"},
+			{ID: "f1", Evidence: "broken"},
+		},
+	})
+	require.Len(t, jf1, 1)
+	assert.Equal(t, "blocker", jf1[0].Severity)
+	assert.Equal(t, "milestone-judge", jf1[0].Source)
+
+	jf2 := extractJudgeBlockingFindings("M-01", "milestone-judge", &prompts.Verdict{
+		Verdict: "verification-gap",
+		Reasons: []string{" ", "missing test oracle"},
+	})
+	require.Len(t, jf2, 1)
+	assert.Equal(t, "verification-gap", jf2[0].Category)
+
+	// 3. remediationRoundFromFindings resolved + minor + major + blocker
+	rec, conv := remediationRoundFromFindings(1, []prompts.RemediationFinding{
+		{ID: "a", Severity: "blocker", Status: "open"},
+		{ID: "b", Severity: "major", Status: "open"},
+		{ID: "c", Severity: "minor", Status: "open"},
+		{ID: "d", Severity: "blocker", Status: "resolved"},
+	}, "2026-01-01T00:00:00Z")
+	assert.Equal(t, 1, rec.OpenBlockers)
+	assert.Equal(t, 1, rec.OpenMajors)
+	assert.Equal(t, []string{"d"}, conv.ResolvedIDs)
+
+	// 4. runRemediationCycle: empty findings -> escalate
+	rem := &state.RemediationState{Status: "idle"}
+	remed, stopped, stopReason, err := c.runRemediationCycle("M-01", &spec.Milestones[0], rem, nil, nil)
+	require.NoError(t, err)
+	assert.False(t, remed)
+	assert.False(t, stopped)
+	assert.Contains(t, stopReason, "no actionable")
+
+	// 5. createRemediationPacket with script L1, empty L1 fallback, Planning.Active.Files update
+	c.metricsFile = filepath.Join(fx.taskDir, "metrics.jsonl")
+	c.Config.Sessions.Mode = "fresh"
+	c.PacketList = []*contract.Packet{{
+		PacketID:   "M01-T01",
+		Boundaries: contract.Boundaries{MustNotTouch: []string{"oracles/"}},
+		Acceptance: contract.Acceptance{L1: []contract.GateEntry{{Script: "scripts/check.sh", Expect: "exit 0"}}},
+	}}
+	c.State.Planning = &planning.State{Active: &planning.Activation{}}
+	c.registerRemediationPlanningFile("task-packet-FINAL-FIX-01.md", []byte("content"))
+	assert.NotEmpty(t, c.State.Planning.Active.Files["task-packet-FINAL-FIX-01.md"])
+	c.State.Planning = nil
+	fixPkt, err := c.createRemediationPacket("FINAL", []prompts.RemediationFinding{
+		{ID: "F-1", Severity: "major", Source: "l4-live-lcu", Category: "visual-clipping", Evidence: "clipped", Fix: "fix css"},
+	}, &liveAcceptanceOutcome{Screenshots: []prompts.LiveScreenshot{{Path: "docs/t/shot.png", Viewport: "840x848", SHA256: "abc"}}})
+	require.NoError(t, err)
+	assert.Equal(t, "FINAL-FIX-01", fixPkt.PacketID)
+	assert.Equal(t, "frontend", fixPkt.Route)
+
+	// Empty L1 fallback in createRemediationPacket
+	c.PacketList = nil
+	fixPkt2, err := c.createRemediationPacket("M-01", []prompts.RemediationFinding{
+		{ID: "F-2", Severity: "blocker", Evidence: "x"},
+	}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "M01-FIX-01", fixPkt2.PacketID)
+	assert.Equal(t, "true", fixPkt2.Acceptance.L1[0].Cmd)
+
+	// 6. systemL3GateStep: passing L3, failing L3, beforeErr, mutation during L3, afterErr
+	c.PacketList = []*contract.Packet{{
+		PacketID:   "M01-T01",
+		Acceptance: contract.Acceptance{L3: []contract.GateEntry{{Cmd: "true", Expect: "exit 0"}, {Cmd: "true", Expect: "exit 0"}}},
+	}}
+	assert.True(t, c.systemL3GateStep().Pass)
+
+	// beforeErr
+	origLstat := snapshotLstat
+	snapshotLstat = func(string) (os.FileInfo, error) { return nil, errors.New("l3 stat fail") }
+	assert.False(t, c.systemL3GateStep().Pass)
+	snapshotLstat = origLstat
+
+	// mutation during L3 command
+	c.PacketList[0].Acceptance.L3 = []contract.GateEntry{{Cmd: "touch mutated_by_l3.txt", Expect: "exit 0"}}
+	gMut := c.systemL3GateStep()
+	assert.False(t, gMut.Pass)
+	assert.Contains(t, gMut.Levels["identity-error"], "candidate changed")
+	_ = os.Remove(filepath.Join(fx.root, "mutated_by_l3.txt"))
+
+	// 7. systemFinalJudgeStep edge paths: cancelled ctx, beforeErr, missing judge binding, budget stop, non-multimodal harness, error verdict
+	ctxCancel, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.RunContext = ctxCancel
+	_, err = c.systemFinalJudgeStep(map[string]any{}, nil, nil)
+	require.Error(t, err)
+	c.RunContext = context.Background()
+
+	snapshotLstat = func(string) (os.FileInfo, error) { return nil, errors.New("judge stat fail") }
+	jOut, err := c.systemFinalJudgeStep(map[string]any{}, nil, nil)
+	snapshotLstat = origLstat
+	require.NoError(t, err)
+	assert.Equal(t, "INVALID_REQUEST", string(jOut.ErrorCode))
+
+	origJudgeLoop := c.Config.Loops["judge"]
+	delete(c.Config.Loops, "judge")
+	_, err = c.systemFinalJudgeStep(map[string]any{}, nil, nil)
+	require.Error(t, err)
+	c.Config.Loops["judge"] = origJudgeLoop
+
+	// Non-multimodal judge strips images cleanly and handles unparseable response
+	c.Config.Loops["judge"] = config.LoopBinding{Harness: "codex-pro", Model: "gpt-6.2-astra", Channel: "chatgpt-subscription"}
+	sd := happyDrivers()
+	sd.judgeFn = func(a drivers.CallArgs) drivers.Result {
+		assert.Empty(t, a.Images, "non-multimodal judge must not receive native image bytes")
+		return drivers.MockResult(func(r *drivers.Result) { r.Text = "garbage" })
+	}
+	c.Drivers = sd.set()
+	jOut, err = c.systemFinalJudgeStep(map[string]any{}, &liveAcceptanceOutcome{
+		Applicable: true, VisualDelivery: "attached",
+		VerifiedImages: []imageinput.Image{{MIMEType: "image/png", Data: makeValidPNGBytes(t)}},
+	}, nil)
+	require.NoError(t, err)
+	assert.False(t, jOut.Pass)
+	assert.NotEmpty(t, jOut.ErrorCode)
+}
+
+func TestV045CoverageJEVTriageMilestoneReplanAndEscalateHuman(t *testing.T) {
+	// 1. JEV escalates immediately on first milestone Judge return
+	t.Run("jev escalate-human halts remediation immediately", func(t *testing.T) {
+		fx := newGitFixture(t)
+		jevSrv := startMockJEVServer(t, func(choices map[string]string, _ string) string {
+			if _, ok := choices["escalate-human"]; ok {
+				return "escalate-human"
+			}
+			for k := range choices {
+				return k
+			}
+			return ""
+		})
+		sd := happyDrivers()
+		sd.judgeFn = func(a drivers.CallArgs) drivers.Result {
+			return drivers.MockResult(func(r *drivers.Result) {
+				r.Text = `{"verdict":"return","score":0.4,"reasons":["ambiguous spec"]}`
+			})
+		}
+		opts := runOpts(fx, sd.set())
+		enableMockJEV(t, fx.taskDir, opts.Config, jevSrv.URL+"/v1/systemone")
+		summary, err := RunTask(opts)
+		require.NoError(t, err)
+		assert.Equal(t, "escalated", summary.Status)
+		st := loadFixtureState(t, fx)
+		last, _ := st.Inbox[len(st.Inbox)-1].(map[string]any)
+		assert.Contains(t, last["reason"], "JEV triage escalated to human")
+	})
+
+	// 2. JEV routes to milestone-replan -> replan succeeds -> re-verifies and closes!
+	t.Run("jev milestone-replan reopens planner and closes milestone", func(t *testing.T) {
+		fx := newGitFixture(t)
+		jevSrv := startMockJEVServer(t, func(choices map[string]string, _ string) string {
+			if _, ok := choices["milestone-replan"]; ok {
+				return "milestone-replan"
+			}
+			if _, ok := choices["tier-standard"]; ok {
+				return "tier-standard"
+			}
+			for k := range choices {
+				return k
+			}
+			return ""
+		})
+		sd := happyDrivers()
+		judgeCalls := 0
+		sd.judgeFn = func(a drivers.CallArgs) drivers.Result {
+			judgeCalls++
+			if judgeCalls == 1 {
+				return drivers.MockResult(func(r *drivers.Result) {
+					r.Text = `{"verdict":"return","score":0.5,"reasons":["contract mismatch"]}`
+				})
+			}
+			return drivers.MockResult(func(r *drivers.Result) {
+				r.Text = `{"verdict":"pass","score":0.95,"reasons":["replan resolved mismatch"]}`
+			})
+		}
+		opts := runOpts(fx, sd.set())
+		enableMockJEV(t, fx.taskDir, opts.Config, jevSrv.URL+"/v1/systemone")
+		summary, err := RunTask(opts)
+		require.NoError(t, err)
+		assert.Equal(t, "completed", summary.Status)
+		assert.Equal(t, 2, judgeCalls)
+		st := loadFixtureState(t, fx)
+		require.NotNil(t, st.Milestones["M-01"].Remediation)
+		assert.Equal(t, "milestone-replan", st.Milestones["M-01"].Remediation.LastTriage)
+	})
+
+	// 3. Tier 3 Final Acceptance: L3 failure -> FINAL-FIX-01 heals -> passes; and L3 stall -> escalates
+	t.Run("final acceptance L3 failure heals via FINAL-FIX-01", func(t *testing.T) {
+		fx := newGitFixture(t)
+		pkt1 := strings.Replace(fixturePacket("M01-T01", "R-01"),
+			`  L1:
+    - {cmd: "test -f build/M01-T01.txt", expect: "exit 0"}`,
+			`  L1:
+    - {cmd: "test -f build/M01-T01.txt", expect: "exit 0"}
+  L3:
+    - {cmd: "test -f build/final-ok.txt", expect: "exit 0"}`, 1)
+		writeFile(t, filepath.Join(fx.taskDir, "task-packet-M01-T01.md"), pkt1)
+		sd := happyDrivers()
+		mockExec := drivers.NewMockDriver(nil)
+		sd.execFn = func(a drivers.CallArgs) drivers.Result {
+			_ = os.MkdirAll(filepath.Join(a.Cwd, "build"), 0o755)
+			if a.PacketID == "M01-FIX-01" || a.PacketID == "FINAL-FIX-01" {
+				_ = os.WriteFile(filepath.Join(a.Cwd, "build", "final-ok.txt"), []byte("ok"), 0o644)
+			}
+			_ = os.WriteFile(filepath.Join(a.Cwd, "build", "M01-T01.txt"), []byte("ok"), 0o644)
+			_ = os.WriteFile(filepath.Join(a.Cwd, "build", "M01-T02.txt"), []byte("ok"), 0o644)
+			return mockExec.Execute(a)
+		}
+		opts := runOpts(fx, sd.set())
+		opts.Config.Acceptance.FinalTier = "always"
+		summary, err := RunTask(opts)
+		require.NoError(t, err)
+		assert.Equal(t, "completed", summary.Status)
+		st := loadFixtureState(t, fx)
+		require.NotNil(t, st.FinalAcceptance)
+		assert.Equal(t, "passed", st.FinalAcceptance.Status)
+	})
+
+	// 4. Tier 3 Final Acceptance: Judge error & L4 error escalate cleanly
+	t.Run("final acceptance judge error escalates", func(t *testing.T) {
+		fx := newGitFixture(t)
+		sd := happyDrivers()
+		judgeCalls := 0
+		sd.judgeFn = func(a drivers.CallArgs) drivers.Result {
+			judgeCalls++
+			if judgeCalls == 1 {
+				return drivers.MockResult(func(r *drivers.Result) { r.Text = `{"verdict":"pass","score":0.99,"reasons":["m1 ok"]}` })
+			}
+			return drivers.MockResult(func(r *drivers.Result) { r.Text = "garbage" })
+		}
+		opts := runOpts(fx, sd.set())
+		opts.Config.Acceptance.FinalTier = "always"
+		summary, err := RunTask(opts)
+		require.NoError(t, err)
+		assert.Equal(t, "escalated", summary.Status)
+		st := loadFixtureState(t, fx)
+		require.NotNil(t, st.FinalAcceptance)
+		assert.Equal(t, "escalated", st.FinalAcceptance.Status)
+	})
+}
+
+func TestV045CoverageExactEdgeBranches(t *testing.T) {
+	newCtx := func(t *testing.T) (fixture, *Context) {
+		t.Helper()
+		fx := newGitFixture(t)
+		cfg := mustConfig(t, fx)
+		spec, err := contract.LoadSpec(fx.taskDir)
+		require.NoError(t, err)
+		pkts, err := contract.LoadPackets(fx.taskDir, spec)
+		require.NoError(t, err)
+		st := loadFixtureState(t, fx)
+		pm := map[string]*contract.Packet{}
+		for _, p := range pkts {
+			pm[p.PacketID] = p
+		}
+		return fx, &Context{
+			TaskDir:     fx.taskDir,
+			Cwd:         fx.root,
+			Config:      cfg,
+			Spec:        spec,
+			PacketList:  pkts,
+			Packets:     pm,
+			State:       st,
+			EnvLookup:   os.LookupEnv,
+			Now:         time.Now,
+			Sleep:       func(time.Duration) {},
+			Log:         func(string) {},
+			Drivers:     happyDrivers().set(),
+			metricsFile: filepath.Join(fx.taskDir, "metrics.jsonl"),
+		}
+	}
+
+	// 1. extractGateFindings skips passing result inside a failing gate level
+	_, c := newCtx(t)
+	gf := c.extractGateFindings("M-01", map[string]any{
+		"L2": map[string]any{
+			"pass": false,
+			"results": []any{
+				map[string]any{"cmd": "true", "pass": true},
+				map[string]any{"cmd": "false", "pass": false},
+			},
+		},
+	})
+	require.Len(t, gf, 1)
+	assert.Equal(t, "false", gf[0].Target)
+
+	// 2. createRemediationPacket skips packets from other milestones, intersects shared boundaries while unblocking finding targets, deduplicates findings, and surfaces write/reload/persist errors
+	dedupedFindings := dedupeRemediationFindings([]prompts.RemediationFinding{
+		{ID: "L4-01", Source: "l4-live-lcu", Category: "visual-clipping", Severity: "major", Evidence: "clipped in chrome"},
+		{ID: "L4-01", Source: "milestone-judge", Severity: "major", Target: "index.html:22", Evidence: "fixed width 1200px"},
+		{ID: "F-02", Source: "milestone-judge", Severity: "blocker", Evidence: "other"},
+	})
+	require.Len(t, dedupedFindings, 2)
+	assert.Equal(t, "l4-live-lcu", dedupedFindings[0].Source)
+	assert.Equal(t, "visual-clipping", dedupedFindings[0].Category)
+	assert.Equal(t, "index.html:22", dedupedFindings[0].Target)
+	c.PacketList = append(c.PacketList,
+		&contract.Packet{PacketID: "M01-T03", Boundaries: contract.Boundaries{MustNotTouch: []string{"oracles/", "index.html"}}},
+		&contract.Packet{PacketID: "M02-T01", Boundaries: contract.Boundaries{MustNotTouch: []string{"other.go"}}},
+	)
+	c.PacketList[0].Boundaries.MustNotTouch = []string{"oracles/", "index.html", "only-p1.go"}
+	c.PacketList[1].Boundaries.MustNotTouch = []string{"oracles/", "index.html"}
+	remedPkt, err := c.createRemediationPacket("M-01", []prompts.RemediationFinding{{ID: "F-1", Severity: "blocker", Target: "index.html:22", Evidence: "clipped"}}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"oracles/"}, remedPkt.Boundaries.MustNotTouch)
+
+	// writeFile error (missing TaskDir)
+	badWrite := *c
+	badWrite.TaskDir = filepath.Join(t.TempDir(), "no-such-dir", "sub")
+	_, err = badWrite.createRemediationPacket("M-01", []prompts.RemediationFinding{{ID: "F-1", Severity: "blocker", Evidence: "x"}}, nil)
+	require.Error(t, err)
+
+	// reloadPackets error (malformed sibling packet)
+	fxReload, cReload := newCtx(t)
+	writeFile(t, filepath.Join(fxReload.taskDir, "task-packet-M01-T99.md"), "---\npacket-id: [broken\n---\n")
+	_, err = cReload.createRemediationPacket("M-01", []prompts.RemediationFinding{{ID: "F-1", Severity: "blocker", Evidence: "x"}}, nil)
+	require.Error(t, err)
+
+	// persistPlanContracts error (locked git index)
+	fxPersist, cPersist := newCtx(t)
+	writeFile(t, filepath.Join(fxPersist.root, ".git", "index.lock"), "locked")
+	_, err = cPersist.createRemediationPacket("M-01", []prompts.RemediationFinding{{ID: "F-1", Severity: "blocker", Evidence: "x"}}, nil)
+	require.Error(t, err)
+
+	// 3. evaluateRemediationContinuation + runRemediationCycle stall -> circuit-break immediately
+	_, cStall := newCtx(t)
+	remStall := &state.RemediationState{Status: "idle"}
+	stallFindings := []prompts.RemediationFinding{{ID: "F-STALL", Severity: "blocker", Evidence: "same"}}
+	allow, _ := cStall.evaluateRemediationContinuation(remStall, stallFindings)
+	require.True(t, allow)
+	remed, stopped, stopReason, err := cStall.runRemediationCycle("M-01", &cStall.Spec.Milestones[0], remStall, stallFindings, nil)
+	require.NoError(t, err)
+	assert.False(t, remed)
+	assert.False(t, stopped)
+	assert.Contains(t, stopReason, "remediation halted")
+	assert.Equal(t, "escalated", remStall.Status)
+
+	// 4. runRemediationCycle milestone-replan error / stopped / failed / persist-error branches
+	jevReplanSrv := startMockJEVServer(t, func(choices map[string]string, _ string) string {
+		return "milestone-replan"
+	})
+	// 4a. perr != nil (unconfirmed cleanup during replan)
+	fxRepErr, cRepErr := newCtx(t)
+	enableMockJEV(t, fxRepErr.taskDir, cRepErr.Config, jevReplanSrv.URL+"/v1/systemone")
+	sdPlanErr := happyDrivers()
+	sdPlanErr.planFn = func(a drivers.CallArgs) drivers.Result {
+		return drivers.MockResult(func(r *drivers.Result) { r.CleanupError = "orphan" })
+	}
+	cRepErr.Drivers = sdPlanErr.set()
+	_, _, _, err = cRepErr.runRemediationCycle("M-01", &cRepErr.Spec.Milestones[0], &state.RemediationState{Status: "idle"}, stallFindings, nil)
+	require.Error(t, err)
+
+	// 4b. plan.Stopped (hard budget stop tripped right after JEV selects milestone-replan)
+	fxRepStop, cRepStop := newCtx(t)
+	lim1 := int64(1)
+	cRepStop.Config.Budget.DailyTokenLimit = &lim1
+	cRepStop.State.Budget.Daily = map[string]state.DailyBucket{time.Now().UTC().Format("2006-01-02"): {Tokens: 100}}
+	jevReplanThenStop := startMockJEVServer(t, func(choices map[string]string, _ string) string {
+		cRepStop.Config.Budget.Enforce = "hard"
+		return "milestone-replan"
+	})
+	enableMockJEV(t, fxRepStop.taskDir, cRepStop.Config, jevReplanThenStop.URL+"/v1/systemone")
+	remed, stopped, _, err = cRepStop.runRemediationCycle("M-01", &cRepStop.Spec.Milestones[0], &state.RemediationState{Status: "idle"}, stallFindings, nil)
+	require.NoError(t, err)
+	assert.False(t, remed)
+	assert.True(t, stopped)
+
+	// 4c. !plan.OK (planner driver fails)
+	fxRepFail, cRepFail := newCtx(t)
+	enableMockJEV(t, fxRepFail.taskDir, cRepFail.Config, jevReplanSrv.URL+"/v1/systemone")
+	sdPlanFail := happyDrivers()
+	sdPlanFail.planFn = func(a drivers.CallArgs) drivers.Result {
+		return drivers.MockResult(func(r *drivers.Result) { ec := 1; r.ExitCode = &ec; r.Stderr = "HTTP 401 unauthorized" })
+	}
+	cRepFail.Drivers = sdPlanFail.set()
+	remed, stopped, stopReason, err = cRepFail.runRemediationCycle("M-01", &cRepFail.Spec.Milestones[0], &state.RemediationState{Status: "idle"}, stallFindings, nil)
+	require.NoError(t, err)
+	assert.False(t, remed)
+	assert.False(t, stopped)
+	assert.Contains(t, stopReason, "remediation replan failed")
+
+	// 4d. persistPlanContracts error after replan succeeds
+	fxRepPersist, cRepPersist := newCtx(t)
+	enableMockJEV(t, fxRepPersist.taskDir, cRepPersist.Config, jevReplanSrv.URL+"/v1/systemone")
+	sdPlanPersist := happyDrivers()
+	origPlan := drivers.NewMockDriver(nil)
+	sdPlanPersist.planFn = func(a drivers.CallArgs) drivers.Result {
+		res := origPlan.Plan(a)
+		writeFile(t, filepath.Join(fxRepPersist.root, ".git", "index.lock"), "locked")
+		return res
+	}
+	cRepPersist.Drivers = sdPlanPersist.set()
+	_, _, _, err = cRepPersist.runRemediationCycle("M-01", &cRepPersist.Spec.Milestones[0], &state.RemediationState{Status: "idle"}, stallFindings, nil)
+	require.Error(t, err)
+
+	// 5. runRemediationCycle targeted-fix-packet error / processPacket-error / stopped branches
+	// 5a. createRemediationPacket error
+	_, cFixCreateErr := newCtx(t)
+	cFixCreateErr.TaskDir = filepath.Join(t.TempDir(), "missing")
+	_, _, _, err = cFixCreateErr.runRemediationCycle("M-01", &cFixCreateErr.Spec.Milestones[0], &state.RemediationState{Status: "idle"}, stallFindings, nil)
+	require.Error(t, err)
+
+	// 5b. processPacket returns error (unconfirmed cleanup)
+	_, cFixProcErr := newCtx(t)
+	sdFixErr := happyDrivers()
+	sdFixErr.execFn = func(a drivers.CallArgs) drivers.Result {
+		return drivers.MockResult(func(r *drivers.Result) { r.CleanupError = "orphan" })
+	}
+	cFixProcErr.Drivers = sdFixErr.set()
+	_, _, _, err = cFixProcErr.runRemediationCycle("M-01", &cFixProcErr.Spec.Milestones[0], &state.RemediationState{Status: "idle"}, stallFindings, nil)
+	require.Error(t, err)
+
+	// 5d. processPacket pauses (pauseBefore = "review")
+	_, cFixPause := newCtx(t)
+	cFixPause.pauseBefore = "review"
+	remed, stopped, _, err = cFixPause.runRemediationCycle("M-01", &cFixPause.Spec.Milestones[0], &state.RemediationState{Status: "idle"}, stallFindings, nil)
+	require.NoError(t, err)
+	assert.False(t, remed)
+	assert.True(t, stopped)
+
+	// 6. runAcceptanceRemediationLoop every error / stop / onEscalate path
+	newLoopSpec := func(ctx *Context, rem *state.RemediationState) acceptanceLoopSpec {
+		return acceptanceLoopSpec{
+			scope:       "FINAL",
+			scopeLabel:  "system final acceptance",
+			judgeSource: "system-judge",
+			gateLabel:   "system L3",
+			ensureRem:   func() *state.RemediationState { return rem },
+			saveRem:     func(*state.RemediationState) {},
+			runGate:     func() (gateOutcome, error) { return gateOutcome{Pass: true}, nil },
+			runJudge: func(gateOutcome, *liveAcceptanceOutcome, []prompts.RemediationFinding) (judgeOutcome, error) {
+				return judgeOutcome{Pass: true, Verdict: &prompts.Verdict{Verdict: "pass"}}, nil
+			},
+		}
+	}
+
+	// 6a. beforeGate returns error
+	_, cLoop := newCtx(t)
+	sp := newLoopSpec(cLoop, &state.RemediationState{Status: "idle"})
+	sp.beforeGate = func() (bool, error) { return false, errors.New("before gate boom") }
+	_, _, err = cLoop.runAcceptanceRemediationLoop(sp)
+	require.ErrorContains(t, err, "before gate boom")
+
+	// 6b. runGate returns error
+	sp = newLoopSpec(cLoop, &state.RemediationState{Status: "idle"})
+	sp.runGate = func() (gateOutcome, error) { return gateOutcome{}, errors.New("gate boom") }
+	_, _, err = cLoop.runAcceptanceRemediationLoop(sp)
+	require.ErrorContains(t, err, "gate boom")
+
+	// 6c. !gate.Pass -> rerr != nil, stopped == true, and !remediated + onEscalate
+	sp = newLoopSpec(cLoop, &state.RemediationState{Status: "idle"})
+	sp.runGate = func() (gateOutcome, error) {
+		return gateOutcome{Pass: false, Levels: map[string]any{"L3": map[string]any{"pass": false, "identity-error": "bad"}}}, nil
+	}
+	cLoopErr := *cLoop
+	cLoopErr.TaskDir = filepath.Join(t.TempDir(), "missing")
+	_, _, err = cLoopErr.runAcceptanceRemediationLoop(sp)
+	require.Error(t, err)
+
+	_, cLoopStop := newCtx(t)
+	cLoopStop.pauseBefore = "review"
+	spStop := newLoopSpec(cLoopStop, &state.RemediationState{Status: "idle"})
+	spStop.runGate = sp.runGate
+	passed, _, err := cLoopStop.runAcceptanceRemediationLoop(spStop)
+	require.NoError(t, err)
+	assert.False(t, passed)
+
+	_, cLoopEsc := newCtx(t)
+	escCalled := false
+	spEsc := newLoopSpec(cLoopEsc, &state.RemediationState{Status: "idle"})
+	spEsc.runGate = func() (gateOutcome, error) { return gateOutcome{Pass: false, Levels: map[string]any{}}, nil }
+	spEsc.onEscalate = func() { escCalled = true }
+	passed, _, err = cLoopEsc.runAcceptanceRemediationLoop(spEsc)
+	require.NoError(t, err)
+	assert.False(t, passed)
+	assert.True(t, escCalled)
+
+	// 6d. runLiveAcceptance error, stopped, and L4 ErrorCode + onEscalate
+	_, cL4Err := newCtx(t)
+	cL4Err.Config.Acceptance.LiveMode = "required"
+	cL4Err.Config.Loops["live-verify"] = config.LoopBinding{Harness: "dsh", Model: "gpt-6.2-astra", Channel: "chatgpt"}
+	cL4Err.Drivers = &drivers.Drivers{}
+	_, _, err = cL4Err.runAcceptanceRemediationLoop(newLoopSpec(cL4Err, &state.RemediationState{Status: "idle"}))
+	require.ErrorContains(t, err, "no driver for live-verify")
+
+	_, cL4Stop := newCtx(t)
+	cL4Stop.Config.Acceptance.LiveMode = "required"
+	cL4Stop.Config.Budget.Enforce = "hard"
+	cL4Stop.Config.Budget.DailyTokenLimit = &lim1
+	cL4Stop.State.Budget.Daily = map[string]state.DailyBucket{time.Now().UTC().Format("2006-01-02"): {Tokens: 100}}
+	passed, _, err = cL4Stop.runAcceptanceRemediationLoop(newLoopSpec(cL4Stop, &state.RemediationState{Status: "idle"}))
+	require.NoError(t, err)
+	assert.False(t, passed)
+
+	_, cL4Code := newCtx(t)
+	cL4Code.Config.Acceptance.LiveMode = "required"
+	delete(cL4Code.Config.Loops, "live-verify")
+	escL4 := false
+	spL4 := newLoopSpec(cL4Code, &state.RemediationState{Status: "idle"})
+	spL4.onEscalate = func() { escL4 = true }
+	passed, _, err = cL4Code.runAcceptanceRemediationLoop(spL4)
+	require.NoError(t, err)
+	assert.False(t, passed)
+	assert.True(t, escL4)
+
+	// 6e. runJudge error, stopped, and !judge.Pass -> rerr / stopped / onEscalate
+	sp = newLoopSpec(cLoop, &state.RemediationState{Status: "idle"})
+	sp.runJudge = func(gateOutcome, *liveAcceptanceOutcome, []prompts.RemediationFinding) (judgeOutcome, error) {
+		return judgeOutcome{}, errors.New("judge boom")
+	}
+	_, _, err = cLoop.runAcceptanceRemediationLoop(sp)
+	require.ErrorContains(t, err, "judge boom")
+
+	sp = newLoopSpec(cLoop, &state.RemediationState{Status: "idle"})
+	sp.runJudge = func(gateOutcome, *liveAcceptanceOutcome, []prompts.RemediationFinding) (judgeOutcome, error) {
+		return judgeOutcome{Stopped: true}, nil
+	}
+	passed, _, err = cLoop.runAcceptanceRemediationLoop(sp)
+	require.NoError(t, err)
+	assert.False(t, passed)
+
+	spJudgeFail := func(ctx *Context, rem *state.RemediationState) acceptanceLoopSpec {
+		s := newLoopSpec(ctx, rem)
+		s.runJudge = func(gateOutcome, *liveAcceptanceOutcome, []prompts.RemediationFinding) (judgeOutcome, error) {
+			return judgeOutcome{Pass: false, Verdict: &prompts.Verdict{Verdict: "return", Reasons: []string{"bad"}}}, nil
+		}
+		return s
+	}
+	cJudgeErr := *cLoop
+	cJudgeErr.TaskDir = filepath.Join(t.TempDir(), "missing")
+	_, _, err = cJudgeErr.runAcceptanceRemediationLoop(spJudgeFail(&cJudgeErr, &state.RemediationState{Status: "idle"}))
+	require.Error(t, err)
+
+	_, cJudgeStop := newCtx(t)
+	cJudgeStop.pauseBefore = "review"
+	passed, _, err = cJudgeStop.runAcceptanceRemediationLoop(spJudgeFail(cJudgeStop, &state.RemediationState{Status: "idle"}))
+	require.NoError(t, err)
+	assert.False(t, passed)
+
+	_, cJudgeEsc := newCtx(t)
+	escJudge := false
+	spJE := newLoopSpec(cJudgeEsc, &state.RemediationState{Status: "idle"})
+	spJE.runJudge = func(gateOutcome, *liveAcceptanceOutcome, []prompts.RemediationFinding) (judgeOutcome, error) {
+		return judgeOutcome{Pass: false, Verdict: &prompts.Verdict{Verdict: "return", Reasons: nil}}, nil
+	}
+	spJE.onEscalate = func() { escJudge = true }
+	passed, _, err = cJudgeEsc.runAcceptanceRemediationLoop(spJE)
+	require.NoError(t, err)
+	assert.False(t, passed)
+	assert.True(t, escJudge)
+
+	// 7. runMilestoneVerificationLoop beforeGate error & pause paths
+	_, cMsFatal := newCtx(t)
+	cMsFatal.fatal = errors.New("preexisting fatal")
+	_, err = cMsFatal.runMilestoneVerificationLoop(cMsFatal.Spec.Milestones[0], 0, 0)
+	require.ErrorContains(t, err, "preexisting fatal")
+
+	_, cMsProcErr := newCtx(t)
+	cMsProcErr.Drivers = sdFixErr.set()
+	_, err = cMsProcErr.runMilestoneVerificationLoop(cMsProcErr.Spec.Milestones[0], 0, 0)
+	require.Error(t, err)
+
+	_, cMsPause := newCtx(t)
+	cMsPause.pauseBefore = "review"
+	closed, err := cMsPause.runMilestoneVerificationLoop(cMsPause.Spec.Milestones[0], 0, 0)
+	require.NoError(t, err)
+	assert.False(t, closed)
+
+	// 8. systemL3GateStep afterErr branch
+	_, cL3After := newCtx(t)
+	cL3After.PacketList = []*contract.Packet{{
+		PacketID:   "M01-T01",
+		Acceptance: contract.Acceptance{L3: []contract.GateEntry{{Cmd: "true", Expect: "exit 0"}}},
+	}}
+	origLstat := snapshotLstat
+	firstCount := 0
+	snapshotLstat = func(path string) (os.FileInfo, error) {
+		firstCount++
+		return origLstat(path)
+	}
+	_, _ = cL3After.candidateFingerprint(cL3After.Cwd)
+	lstatCalls := 0
+	snapshotLstat = func(path string) (os.FileInfo, error) {
+		lstatCalls++
+		if lstatCalls > firstCount {
+			return nil, errors.New("after l3 stat boom")
+		}
+		return origLstat(path)
+	}
+	gAfter := cL3After.systemL3GateStep()
+	snapshotLstat = origLstat
+	assert.False(t, gAfter.Pass)
+
+	// 9. systemFinalJudgeStep ferr != nil, r.Stopped, and mutation after judge
+	_, cFJErr := newCtx(t)
+	sdFJErr := happyDrivers()
+	sdFJErr.judgeFn = func(a drivers.CallArgs) drivers.Result {
+		return drivers.MockResult(func(r *drivers.Result) { r.CleanupError = "orphan" })
+	}
+	cFJErr.Drivers = sdFJErr.set()
+	_, err = cFJErr.systemFinalJudgeStep(map[string]any{}, nil, nil)
+	require.Error(t, err)
+
+	_, cFJStop := newCtx(t)
+	cFJStop.Config.Budget.Enforce = "hard"
+	cFJStop.Config.Budget.DailyTokenLimit = &lim1
+	cFJStop.State.Budget.Daily = map[string]state.DailyBucket{time.Now().UTC().Format("2006-01-02"): {Tokens: 100}}
+	jStop, err := cFJStop.systemFinalJudgeStep(map[string]any{}, nil, nil)
+	require.NoError(t, err)
+	assert.True(t, jStop.Stopped)
+
+	fxFJMut, cFJMut := newCtx(t)
+	sdFJMut := happyDrivers()
+	sdFJMut.judgeFn = func(a drivers.CallArgs) drivers.Result {
+		_ = os.WriteFile(filepath.Join(fxFJMut.root, "mutated_by_judge.txt"), []byte("x"), 0o644)
+		return drivers.MockResult(func(r *drivers.Result) { r.Text = `{"verdict":"pass","score":0.99,"reasons":["ok"]}` })
+	}
+	cFJMut.Drivers = sdFJMut.set()
+	jMut, err := cFJMut.systemFinalJudgeStep(map[string]any{}, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "INVALID_REQUEST", string(jMut.ErrorCode))
+
+	// 10. judgeStepWithLive with JudgePanel non-multimodal stripping + resolveInvocationImages judge valid/invalid
+	fxPanel, cPanel := newCtx(t)
+	cPanel.Config.Loops["judge"] = config.LoopBinding{Harness: "claude-code-pro", Model: "claude-opus-4-7", Channel: "claude-subscription"}
+	cPanel.Config.JudgePanel = &config.LoopBinding{Harness: "codex-pro", Model: "gpt-6.2-astra", Channel: "chatgpt-subscription"}
+	pngBytes := makeValidPNGBytes(t)
+	shotRel := "docs/minitask/reports/shot.png"
+	writeFile(t, filepath.Join(fxPanel.root, filepath.FromSlash(shotRel)), string(pngBytes))
+	_, loadedImgs := cPanel.collectVerifiedLiveScreenshots("docs/minitask/reports", nil)
+	require.Len(t, loadedImgs, 1)
+	sdPanel := happyDrivers()
+	sdPanel.judgeFn = func(a drivers.CallArgs) drivers.Result {
+		if a.Binding.Harness == "codex-pro" {
+			assert.Empty(t, a.Images, "non-multimodal judge-panel must strip images")
+		} else {
+			assert.Len(t, a.Images, 1, "multimodal primary judge receives verified images")
+		}
+		return drivers.MockResult(func(r *drivers.Result) { r.Text = `{"verdict":"pass","score":0.95,"reasons":["ok"]}` })
+	}
+	cPanel.Drivers = sdPanel.set()
+	jPanel, err := cPanel.judgeStepWithLive(cPanel.Spec.Milestones[0], &liveAcceptanceOutcome{
+		Applicable:     true,
+		VisualDelivery: "attached",
+		VerifiedImages: loadedImgs,
+	}, nil)
+	require.NoError(t, err)
+	assert.True(t, jPanel.Pass)
+}

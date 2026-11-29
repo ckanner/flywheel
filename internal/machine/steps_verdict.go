@@ -14,6 +14,7 @@ import (
 	"github.com/ckanner/flywheel/internal/drivers"
 	"github.com/ckanner/flywheel/internal/errs"
 	"github.com/ckanner/flywheel/internal/fallback"
+	"github.com/ckanner/flywheel/internal/imageinput"
 	"github.com/ckanner/flywheel/internal/prompts"
 	"github.com/ckanner/flywheel/internal/state"
 	"github.com/ckanner/flywheel/internal/verify"
@@ -47,6 +48,7 @@ func (c *Context) agentVerdictStep(a verdictArgs) (verdictOutcome, error) {
 			APIKey:   c.channelApiKey(channel),
 			APIKeys:  c.apiKeysFor(channel),
 			Watchdog: c.wdogFor(a.role),
+			Images:   a.images,
 		}
 		if a.role == "review" && a.finalSpec == nil {
 			args.ContextTemplateVersion = reviewContextVersion
@@ -425,6 +427,10 @@ func loopToBinding(b config.LoopBinding) fallback.Binding {
 // 分歧 → split（Pass=false，inbox 叫人）；复核通道失败也升级，
 // 不能静默降为单 judge。两次调用都不得改变绑定的主候选。
 func (c *Context) judgeStep(milestone contract.Milestone) (out judgeOutcome, err error) {
+	return c.judgeStepWithLive(milestone, nil, nil)
+}
+
+func (c *Context) judgeStepWithLive(milestone contract.Milestone, l4 *liveAcceptanceOutcome, priorFindings []prompts.RemediationFinding) (out judgeOutcome, err error) {
 	defer c.measurePhase("judge", milestone.ID)()
 	if err := c.err(); err != nil {
 		return judgeOutcome{}, err
@@ -478,23 +484,42 @@ func (c *Context) judgeStep(milestone contract.Milestone) (out judgeOutcome, err
 	if g, ok := ms.Gate.(map[string]any); ok {
 		gateLevels, _ = g["levels"].(map[string]any)
 	}
+	var l4Rec any
+	var l4Imgs []imageinput.Image
+	if l4 != nil && l4.Applicable {
+		l4Rec = l4.Record
+		if l4.VisualDelivery == "attached" {
+			l4Imgs = l4.VerifiedImages
+		}
+	}
 	prompt := prompts.BuildJudgePrompt(c.Spec, milestone, packets, c.State, gateLevels, prompts.JudgeOptions{
-		TaskDir:       c.TaskDir,
-		HumanGuidance: ms.HumanGuidance,
+		TaskDir:        c.TaskDir,
+		HumanGuidance:  ms.HumanGuidance,
+		LiveAcceptance: l4Rec,
+		PriorFindings:  priorFindings,
 	})
 
 	binding, err := fallback.ResolveBinding(c.Config, "judge", "")
 	if err != nil {
 		return judgeOutcome{}, err
 	}
-	r, ferr := c.agentVerdictStep(verdictArgs{role: "judge", binding: binding, prompt: prompt, sessionScope: milestone.ID})
+	primaryImgs := l4Imgs
+	if binding.Harness != "claude-code-pro" && binding.Harness != "antigravity" {
+		primaryImgs = nil
+	}
+	r, ferr := c.agentVerdictStep(verdictArgs{role: "judge", binding: binding, prompt: prompt, sessionScope: milestone.ID, images: primaryImgs})
 	if ferr != nil {
 		return judgeOutcome{}, ferr
 	}
 
 	var r2 *verdictOutcome
 	if c.Config.JudgePanel != nil && r.OK && !r.Stopped {
-		res, ferr := c.agentVerdictStep(verdictArgs{role: "judge", sessionRole: "judge-panel", binding: loopToBinding(*c.Config.JudgePanel), prompt: prompt, sessionScope: milestone.ID})
+		panelBinding := loopToBinding(*c.Config.JudgePanel)
+		panelImgs := l4Imgs
+		if panelBinding.Harness != "claude-code-pro" && panelBinding.Harness != "antigravity" {
+			panelImgs = nil
+		}
+		res, ferr := c.agentVerdictStep(verdictArgs{role: "judge", sessionRole: "judge-panel", binding: panelBinding, prompt: prompt, sessionScope: milestone.ID, images: panelImgs})
 		if ferr != nil {
 			return judgeOutcome{}, ferr
 		}

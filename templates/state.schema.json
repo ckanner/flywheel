@@ -19,7 +19,7 @@
       "properties": {
         "version": {"const": 1},
         "id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{8,128}$"},
-        "scope": {"type": "string", "pattern": "^(final:)?M[0-9]+-T[0-9]+$"},
+        "scope": {"type": "string", "pattern": "^(final:)?(M[0-9]{2,}-(T|FIX-)[0-9]{2,}|FINAL-FIX-[0-9]{2,})$"},
         "binding": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "started-at": {"type": "string", "minLength": 1},
         "engine-run-id": {"type": "string", "minLength": 1, "maxLength": 256}
@@ -129,7 +129,7 @@
               },
               "packet": {
                 "type": "string",
-                "pattern": "^M[0-9]+-T[0-9]+$"
+                "pattern": "^(M[0-9]{2,}-(T|FIX-)[0-9]{2,}|FINAL-FIX-[0-9]{2,})$"
               },
               "attempt": {
                 "type": "integer",
@@ -184,7 +184,7 @@
         }
       }
     },
-    "shared-execution": {"type":"object","additionalProperties":false,"required":["cwd","base-ref","packets"],"properties":{"last-error":{"type":"string","maxLength":2000},"cwd":{"type":"string","minLength":1},"base-ref":{"type":"string","minLength":1},"packets":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","pattern":"^M[0-9]+-T[0-9]+$"}}}},
+    "shared-execution": {"type":"object","additionalProperties":false,"required":["cwd","base-ref","packets"],"properties":{"last-error":{"type":"string","maxLength":2000},"cwd":{"type":"string","minLength":1},"base-ref":{"type":"string","minLength":1},"packets":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","pattern":"^(M[0-9]{2,}-(T|FIX-)[0-9]{2,}|FINAL-FIX-[0-9]{2,})$"}}}},
     "project":{"type":"object","additionalProperties":false,"required":["cwd"],"properties":{"workspace-cwd":{"type":"string","minLength":1},"cwd":{"type":"string","minLength":1},"repo":{"type":"string"},"url":{"type":"string"}}},
     "control":{"type":"object","additionalProperties":false,"required":["kind","status","message","started-at"],"properties":{"kind":{"type":"string","minLength":1},"packet":{"type":"string"},"status":{"enum":["running","passed","failed","cancelled"]},"message":{"type":"string","maxLength":2000},"started-at":{"type":"string"},"finished-at":{"type":"string"}}},
     "run":{"type":"object","additionalProperties":false,"required":["id","kind","conditions","startedAt"],"properties":{"initialBindings":{"type":"object","additionalProperties":{"$ref":"#/$defs/binding-snapshot"}},"configurationSource":{"type":"string"},"configurationScope":{"enum":["task","project","global","embedded"]},"bindings":{"type":"object","additionalProperties":{"$ref":"#/$defs/session-configuration"}},"drivers":{"type":"object","additionalProperties":{"type":"string"}},"id":{"type":"string","minLength":1},"kind":{"type":"string"},"conditions":{"type":"string","pattern":"^[0-9a-f]{64}$"},"startedAt":{"type":"string"},"head":{"type":"string"},"branch":{"type":"string"}}},
@@ -199,7 +199,7 @@
         "key": {"type": "string", "minLength": 1},
         "thread": {"type": "string", "minLength": 1},
         "cwd": {"type": "string", "minLength": 1},
-        "packet": {"type": "string", "pattern": "^M[0-9]+-T[0-9]+$"},
+        "packet": {"type": "string", "pattern": "^(M[0-9]{2,}-(T|FIX-)[0-9]{2,}|FINAL-FIX-[0-9]{2,})$"},
         "candidate": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "started-at": {"type": "string", "minLength": 1},
         "reason": {"type": "string", "minLength": 1}
@@ -217,7 +217,7 @@
             "properties": {
               "configuration": {"$ref":"#/$defs/session-configuration"},
               "task": { "type": "string", "minLength": 1 },
-              "role": { "enum": ["plan", "execute", "review", "judge", "judge-panel", "design-plan", "design-review", "plan-review"] },
+              "role": { "enum": ["plan", "execute", "review", "judge", "judge-panel", "design-plan", "design-review", "plan-review", "live-verify"] },
               "scope": { "type": "string", "minLength": 1 },
               "cwd": { "type": "string", "minLength": 1 },
               "workspace-cwd": { "type": "string", "minLength": 1 },
@@ -535,8 +535,24 @@
               "source": { "type": "string", "minLength": 1, "maxLength": 500 },
               "candidate": { "type": "string", "minLength": 1 }
             }
-          }
+          },
+          "remediation": { "$ref": "#/$defs/remediation-state" }
         }
+      }
+    },
+    "final-acceptance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tier", "status"],
+      "properties": {
+        "tier": { "enum": ["tier-standard", "tier-system-final"] },
+        "tier-reason": { "type": "string" },
+        "status": { "enum": ["pending", "in-progress", "passed", "escalated"] },
+        "gate": { "type": ["object", "null"] },
+        "live-acceptance": { "type": ["object", "null"] },
+        "judge": { "type": ["object", "null"] },
+        "remediation": { "$ref": "#/$defs/remediation-state" },
+        "completed-at": { "type": ["string", "null"] }
       }
     },
     "packets": {
@@ -548,8 +564,8 @@
         "properties": {
           "schedule": {"$ref":"task-packet.schema.json#/properties/schedule"},
           "parallel": {"type": "boolean"},
-          "shared-peers": {"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","pattern":"^M[0-9]+-T[0-9]+$"}},
-          "milestone": { "type": "string", "pattern": "^M-\\d{2,}$" },
+          "shared-peers": {"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string","pattern":"^(M[0-9]{2,}-(T|FIX-)[0-9]{2,}|FINAL-FIX-[0-9]{2,})$"}},
+          "milestone": { "type": "string", "pattern": "^(M-\\d{2,}|FINAL)$" },
           "status": {
             "type": "string",
             "enum": ["pending", "awaiting-credentials", "executing", "executed", "l1-passed", "l1-failed", "review-failed", "completed", "interrupted", "escalated", "inbox"]
@@ -1001,6 +1017,37 @@
                 "type": "integer",
                 "minimum": 0
               }
+            }
+          }
+        }
+      }
+    },
+    "remediation-state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rounds", "status"],
+      "properties": {
+        "rounds": { "type": "integer", "minimum": 0 },
+        "status": { "enum": ["idle", "remediating", "resolved", "escalated"] },
+        "last-triage": { "type": "string" },
+        "last-triage-reason": { "type": "string" },
+        "last-packet-id": { "type": "string" },
+        "open-findings": { "type": "array", "items": { "type": "object" } },
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["round", "open-blockers", "open-majors", "at"],
+            "properties": {
+              "round": { "type": "integer", "minimum": 1 },
+              "open-blockers": { "type": "integer", "minimum": 0 },
+              "open-majors": { "type": "integer", "minimum": 0 },
+              "open-ids": { "type": "array", "items": { "type": "string" } },
+              "resolved-ids": { "type": "array", "items": { "type": "string" } },
+              "triage": { "type": "string" },
+              "packet-id": { "type": "string" },
+              "at": { "type": "string" }
             }
           }
         }

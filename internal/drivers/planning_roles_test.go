@@ -21,9 +21,11 @@ func TestPlanningDriversUseExplicitSelectionAndCompatibleInjection(t *testing.T)
 
 	plan, review := NewMockDriver(nil), NewMockDriver(nil)
 	injected := &Drivers{Plan: plan, Review: review, Execute: plan, Judge: review, Intake: plan, Garden: review}
-	for _, role := range []string{"plan", "design-plan", "execute", "intake"} {
+	for _, role := range []string{"plan", "design-plan", "execute", "intake", "live-verify"} {
 		assert.Same(t, plan, injected.ForRole(role), role)
 	}
+	injected.LiveVerify = review
+	assert.Same(t, review, injected.ForRole("live-verify"))
 	for _, role := range []string{"review", "design-review", "plan-review", "judge", "judge-panel", "garden"} {
 		assert.Same(t, review, injected.ForRole(role), role)
 	}

@@ -26,16 +26,23 @@ The bundled templates (`templates/flywheel.config.example.json` and
 - **Stage allocation**: `loops.plan -> neon`, `routes.default -> hydrogen-local`,
   `routes.complex -> orchestrator-neon`, `routes.multimodal -> neon`,
   `jev.profile -> hydrogen-summary`.
-- **Read-only sandbox locks**: `permissions.bindings` defaults `loops.design-review`,
-  `loops.plan-review`, `loops.review`, `loops.judge`, `loops.investigate`, and
-  `frontend-ux-review` to `read-only`.
-- **Native capabilities**: Antigravity defaults to `0.3.2` ACP with per-turn usage accounting and native image inputs;
+- **Read-only sandbox locks & L4 live verification**: `permissions.bindings` defaults
+  `loops.design-review`, `loops.plan-review`, `loops.review`, `loops.judge`, and
+  `loops.investigate` to `read-only`; `loops.live-verify` defaults to `lcu-verifier`
+  (`dsh` + `dsh-lcu-verifier` + `chatgpt`, `danger-full-access`, with Go enforcing a
+  strict `beforeIdentity == afterIdentity` zero-code-mutation guard).
+- **Native capabilities**: Antigravity defaults to `0.3.3` ACP with per-turn usage accounting and native image inputs;
   Kimi native subscription profiles (`kimi-subscription-agent` / `kimi-subscription-swarm`)
   enable `WebSearch`, `FetchURL`, `Agent`, and `AgentSwarm` by default.
-- **Guardrails & workflow toggles**: `budget.enforce: "off"`,
-  `guardrails: { "max-packet-attempts": 3, "max-review-rounds": 2, "max-task-calls": 60 }`,
+- **Best-practice default guardrails, convergence & acceptance toggles**:
+  `sessions: { "mode": "scoped", "policy-version": 1, "context": "verified-incremental" }`,
+  `scheduler: { "mode": "parallel", "max-parallel": 3, "dispatch": "ready-queue" }`,
+  `budget.enforce: "off"`,
+  `guardrails: { "max-packet-attempts": 5, "max-review-rounds": 3, "max-task-calls": 500, "convergence-fuse": 8, "max-plan-revisions": 3 }`,
+  `acceptance: { "final-tier": "auto", "live-mode": "auto", "viewports": ["1280x800", "840x848", "375x667"], "server-ready-timeout-ms": 15000 }`,
+  `planning.clarify: { "mode": "auto" }`,
   `planning.dual-draft: { "enabled": true, "secondary-profile": "opus-plan", "synthesizer-profile": "opus-plan" }`,
-  `frontend-ux-review: { "enabled": true, "profile": "neon" }`, and
+  `jev: { "max-calls": 100, "timeout-ms": 10000, "min-applicability": 0.65, "min-choice": 0.55 }`, and
   `delivery: { "endpoint": "local" }`.
 
 ## Reviewed-planning bindings

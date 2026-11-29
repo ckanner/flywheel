@@ -47,7 +47,7 @@ const ROLE_LABELS_ZH: Record<string, string> = {
   'plan-review': '实施计划审查',
   execute: '节点执行',
   review: '代码审查',
-  'frontend-ux-review': '前端 UX 审查',
+  'live-verify': 'L4 实机验收',
   judge: '里程碑裁决',
   investigate: '只读根因调查',
 };
@@ -109,7 +109,7 @@ function parseReviewStepSignal(tr: TraceSummary): {
   const verdict = (verdictMatch?.[1] || verdictMatch?.[2] || '').toLowerCase();
   const scoreMatch = /(?:\*\*)?评分(?:\*\*)?:\s*`?([0-9.]+)`?|"score"\s*:\s*([0-9.]+)/.exec(preview);
   const score = scoreMatch?.[1] || scoreMatch?.[2] || '';
-  if (tr.role === 'review' || tr.role === 'frontend-ux-review') {
+  if (tr.role === 'review' || tr.role === 'live-verify') {
     if (verdict === 'pass') return { tone: 'pass', icon: '✓', scoreLabel: score };
     if (verdict === 'verification-gap') return { tone: 'warn', icon: '△', scoreLabel: score };
     if (verdict === 'return' || verdict === 'needs_polish' || verdict === 'fail') {
@@ -612,7 +612,7 @@ export function ChatStreamView({
   const firstExecTs = useMemo(() => {
     let minTs = Number.POSITIVE_INFINITY;
     for (const tr of snap.traces) {
-      if (['execute', 'review', 'frontend-ux-review', 'judge'].includes(tr.role)) {
+      if (['execute', 'review', 'live-verify', 'judge'].includes(tr.role)) {
         const ts = Date.parse(tr.startedAt || tr.updatedAt || '');
         if (Number.isFinite(ts) && ts < minTs) minTs = ts;
       }
@@ -677,7 +677,7 @@ export function ChatStreamView({
 
   const packetTracesMap = useMemo(() => {
     const map = new Map<string, TraceSummary[]>();
-    const execRoles = new Set(['execute', 'review', 'frontend-ux-review']);
+    const execRoles = new Set(['execute', 'review']);
     for (const tr of snap.traces) {
       if (!execRoles.has(tr.role) || !tr.scope) continue;
       const pktId = tr.scope.replace(/^final:/, '');
@@ -2795,7 +2795,7 @@ export function ChatStreamView({
                       const inboxTriage = !snap.running ? inboxTriageByPacketId.get(packet.id) ?? null : null;
                       const latestReviewTrace = [...pktTraces]
                         .reverse()
-                        .find(item => item.role === 'review' || item.role === 'frontend-ux-review') ?? null;
+                        .find(item => item.role === 'review') ?? null;
                       const isCompleted = ['done', 'completed', 'passed'].includes((packet.status ?? '').toLowerCase());
                       const roleCounts: Record<string, number> = {};
                       return (
@@ -2859,9 +2859,7 @@ export function ChatStreamView({
                                     const shortRole =
                                       stepTr.role === 'execute'
                                         ? (isZh ? `执行 #${nth}` : `Exec #${nth}`)
-                                        : stepTr.role === 'frontend-ux-review'
-                                          ? (isZh ? `UX审 #${nth}` : `UX #${nth}`)
-                                          : (isZh ? `审查 #${nth}` : `Review #${nth}`);
+                                        : (isZh ? `审查 #${nth}` : `Review #${nth}`);
                                     const sig = parseReviewStepSignal(stepTr);
                                     const chipTone =
                                       sig.tone === 'pass'

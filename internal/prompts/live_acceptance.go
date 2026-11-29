@@ -1,0 +1,111 @@
+package prompts
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/ckanner/flywheel/internal/contract"
+)
+
+// LiveJourneyResult captures one verified runtime/GUI user journey from L4 Live Acceptance.
+type LiveJourneyResult struct {
+	ID       string   `json:"id"`
+	Pass     bool     `json:"pass"`
+	Evidence []string `json:"evidence"`
+}
+
+// LiveScreenshot records one archived screenshot captured during L4 Live Acceptance.
+type LiveScreenshot struct {
+	Path      string `json:"path"`
+	Viewport  string `json:"viewport,omitempty"`
+	Label     string `json:"label,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	MediaType string `json:"media-type,omitempty"`
+}
+
+// LiveAcceptanceReport is the structured JSON contract returned by loops.live-verify.
+type LiveAcceptanceReport struct {
+	Pass          bool                 `json:"pass"`
+	Summary       string               `json:"summary"`
+	Journeys      []LiveJourneyResult  `json:"journeys,omitempty"`
+	ConsoleErrors []string             `json:"console-errors,omitempty"`
+	PageErrors    []string             `json:"page-errors,omitempty"`
+	Screenshots   []LiveScreenshot     `json:"screenshots,omitempty"`
+	Findings      []RemediationFinding `json:"findings,omitempty"`
+}
+
+// LiveAcceptanceArgs configures the L4 Live Acceptance prompt for loops.live-verify.
+type LiveAcceptanceArgs struct {
+	Spec          *contract.Spec
+	Scope         string // M-01..M-NN or FINAL
+	AppURL        string
+	ArtifactDir   string // repo-relative directory where screenshots must be saved
+	Viewports     []string
+	Journeys      []contract.LiveJourney
+	PriorFindings []RemediationFinding
+}
+
+// BuildLiveAcceptancePrompt builds the bounded L4 Live Acceptance instruction
+// for loops.live-verify (DSH + LCU 0.5.1). The live verifier MUST NEVER mutate
+// repository source code, tests, or contracts; Go enforces beforeIdentity == afterIdentity.
+func BuildLiveAcceptancePrompt(a LiveAcceptanceArgs) string {
+	journeysJSON, _ := json.MarshalIndent(a.Journeys, "", "  ")
+	if len(a.Journeys) == 0 {
+		journeysJSON = []byte("[]")
+	}
+	sections := []string{
+		"You are the L4 Live Runtime & GUI Verifier for the Flywheel system.",
+		"Your ONLY job is to interact with the live running application via real browser/desktop controls (LCU), exercise every declared user journey and viewport, capture clean visual evidence screenshots, and report objective runtime/UI findings.",
+		"",
+		"## Hard invariants (enforced mechanically by the Go orchestrator)",
+		"- ZERO CODE MUTATION: NEVER edit, create, or delete any repository source file, test file, dependency, or contract file. The Go orchestrator hashes the entire repository tree before and after your run; any mutation outside the task ledger invalidates this L4 run immediately.",
+		"- Save captured screenshots ONLY inside the designated task ledger artifact directory: `" + a.ArtifactDir + "` (PNG or JPEG files, e.g. `shot-1280x800.png`).",
+		"- Exercise EVERY viewport listed below and verify: no horizontal overflow (`scrollWidth <= clientWidth`), no clipped buttons/labels/keycaps, no overlapping controls, zero uncaught page errors or console errors, and genuine end-to-end interactive state transitions.",
+		"- Report only concrete, observed evidence. Never fabricate a pass or claim to have checked a viewport/journey you did not run.",
+		"",
+		"## Target live application",
+		"Scope: " + a.Scope,
+		"Spec goal: " + a.Spec.Goal,
+		"Live URL (managed by Go watchdog, already verified ready): " + a.AppURL,
+		"Required viewports: " + strings.Join(a.Viewports, ", "),
+		"Screenshot output directory (repo-relative): " + a.ArtifactDir,
+		"",
+		"## User journeys to verify",
+		string(journeysJSON),
+	}
+	if len(a.PriorFindings) > 0 {
+		pfJSON, _ := json.MarshalIndent(a.PriorFindings, "", "  ")
+		sections = append(sections,
+			"",
+			"## Prior open findings (verify whether each defect is now fixed on the live app)",
+			string(pfJSON),
+		)
+	}
+	sections = append(sections,
+		"",
+		"## Output",
+		"End your reply with a final line containing ONLY this JSON:",
+		`{"pass":true|false,"summary":"concise factual summary","journeys":[{"id":"J-01","pass":true|false,"evidence":["observed step and result"]}],"console-errors":[],"page-errors":[],"screenshots":[{"path":"`+a.ArtifactDir+`/shot-1280x800.png","viewport":"1280x800","label":"main screen"}],"findings":[{"id":"L4-01","source":"l4-live-lcu","severity":"blocker|major|minor","category":"visual-clipping|runtime-error|behavior-mismatch|missing-requirement","requirement-ids":["R-01"],"target":"viewport or component","evidence":"concrete observed defect and screenshot path","fix":"minimal concrete fix","status":"open|resolved"}]}`,
+	)
+	return strings.Join(sections, "\n")
+}
+
+// ParseLiveAcceptanceReport extracts the final JSON LiveAcceptanceReport line.
+func ParseLiveAcceptanceReport(text string) (*LiveAcceptanceReport, error) {
+	if strings.TrimSpace(text) == "" {
+		return nil, fmt.Errorf("empty live acceptance output")
+	}
+	var parsed *LiveAcceptanceReport
+	if scanTailJSONLine(text, func(line string) bool {
+		var r LiveAcceptanceReport
+		if json.Unmarshal([]byte(line), &r) != nil || strings.TrimSpace(r.Summary) == "" {
+			return false
+		}
+		parsed = &r
+		return true
+	}) {
+		return parsed, nil
+	}
+	return nil, fmt.Errorf("no live acceptance JSON report found in output")
+}

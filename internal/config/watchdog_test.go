@@ -10,9 +10,10 @@ import (
 func TestWatchdogDefaultsKeepPlanningObservedLonger(t *testing.T) {
 	d := Default()
 	assert.Equal(t, int64(300_000), d.Watchdog.IdleTimeoutMs)
-	assert.Equal(t, int64(900_000), d.Watchdog.Roles["design-plan"].IdleTimeoutMs)
-	assert.Equal(t, int64(900_000), d.Watchdog.Roles["plan"].IdleTimeoutMs)
+	assert.Equal(t, int64(1_200_000), d.Watchdog.Roles["design-plan"].IdleTimeoutMs)
+	assert.Equal(t, int64(1_200_000), d.Watchdog.Roles["plan"].IdleTimeoutMs)
 	assert.Equal(t, int64(600_000), d.Watchdog.Roles["execute"].IdleTimeoutMs)
+	assert.Equal(t, int64(600_000), d.Watchdog.Roles["live-verify"].IdleTimeoutMs)
 	_, reviewOverride := d.Watchdog.Roles["review"]
 	assert.False(t, reviewOverride)
 }
@@ -21,18 +22,18 @@ func TestWatchdogRolesFillDefaultsPerRole(t *testing.T) {
 	c := Default()
 	c.Watchdog.Roles = nil
 	c.Normalize()
-	assert.Equal(t, int64(900_000), c.Watchdog.Roles["design-plan"].IdleTimeoutMs)
-	assert.Equal(t, int64(900_000), c.Watchdog.Roles["plan-review"].IdleTimeoutMs)
+	assert.Equal(t, int64(1_200_000), c.Watchdog.Roles["design-plan"].IdleTimeoutMs)
+	assert.Equal(t, int64(1_200_000), c.Watchdog.Roles["plan-review"].IdleTimeoutMs)
 
 	c.Watchdog.Roles = map[string]WatchdogRoleConfig{"design-plan": {WallTimeoutMs: 1_000}}
 	c.Normalize()
-	assert.Equal(t, int64(900_000), c.Watchdog.Roles["design-plan"].IdleTimeoutMs, "a partial planning override inherits the role default idle")
+	assert.Equal(t, int64(1_200_000), c.Watchdog.Roles["design-plan"].IdleTimeoutMs, "a partial planning override inherits the role default idle")
 	assert.Equal(t, int64(1_000), c.Watchdog.Roles["design-plan"].WallTimeoutMs)
 
 	c.Watchdog.Roles = map[string]WatchdogRoleConfig{"judge": {IdleTimeoutMs: 400_000}}
 	c.Normalize()
 	assert.Equal(t, int64(400_000), c.Watchdog.Roles["judge"].IdleTimeoutMs, "a role outside the planning defaults keeps its explicit override")
-	assert.Equal(t, int64(900_000), c.Watchdog.Roles["design-plan"].IdleTimeoutMs)
+	assert.Equal(t, int64(1_200_000), c.Watchdog.Roles["design-plan"].IdleTimeoutMs)
 	require.NoError(t, c.Validate())
 }
 
@@ -46,7 +47,7 @@ func TestWatchdogRoleOverridesNormalizeAndValidate(t *testing.T) {
 	require.NoError(t, c.Validate())
 	assert.Equal(t, int64(1_200_000), c.Watchdog.Roles["design-plan"].IdleTimeoutMs)
 	assert.Equal(t, int64(7_200_000), c.Watchdog.Roles["execute"].WallTimeoutMs)
-	assert.Equal(t, int64(900_000), c.Watchdog.Roles["plan"].IdleTimeoutMs, "missing default planning roles are filled")
+	assert.Equal(t, int64(1_200_000), c.Watchdog.Roles["plan"].IdleTimeoutMs, "missing default planning roles are filled")
 
 	c.Watchdog.Roles["unknown"] = WatchdogRoleConfig{IdleTimeoutMs: 1_000}
 	require.ErrorContains(t, c.Validate(), "unknown role")

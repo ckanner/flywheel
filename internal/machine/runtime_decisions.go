@@ -37,7 +37,7 @@ func (c *Context) failureActions(packet *contract.Packet, code errs.ErrorCode, s
 	if !spin {
 		add("repair", decision.Repair, "Continue one bounded repair attempt with the current executor and the recorded failure feedback.", []any{packet, ps.Attempts, ps.FailedAttempts, executionPolicyDecisionFacts(ps.ExecutionPolicy)})
 	}
-	canPlan := c.quick() || packet.Escalation.OnFail == "return-to-planner" && ps.PlanRevisions < 1
+	canPlan := c.quick() || packet.Escalation.OnFail == "return-to-planner" && ps.PlanRevisions < c.maxPlanRevisions()
 	if canPlan {
 		add("replan", decision.Replan, "Use the existing bounded planning escalation to revisit the strategy within the same approved goal; Quick first upgrades to Full.", []any{packet.Escalation, ps.PlanRevisions, c.workflowEvidencePolicy()})
 		if spin {

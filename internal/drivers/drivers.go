@@ -138,6 +138,7 @@ type Drivers struct {
 	Intake       Driver
 	Garden       Driver
 	Investigate  Driver
+	LiveVerify   Driver
 }
 
 // InvokeHarness 通用 harness 分发（Node invokeHarness）：harness 取自绑定表，
@@ -426,5 +427,6 @@ func CreateDrivers(cfg *config.Config) *Drivers {
 		Intake:       pick("intake"),
 		Garden:       pick("garden"),
 		Investigate:  pick("investigate"),
+		LiveVerify:   pick("live-verify"),
 	}
 }

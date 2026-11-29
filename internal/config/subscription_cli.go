@@ -217,13 +217,6 @@ func (c *Config) validateSubscriptionCLI() error {
 			}
 		}
 	}
-	if c.FrontendUXReview.Enabled {
-		if p, ok := c.Profiles[c.FrontendUXReview.Profile]; ok {
-			if err := c.validateSubscriptionBinding(profileAsLoopBinding(p), "frontend-ux-review.profile"); err != nil {
-				return err
-			}
-		}
-	}
 	if c.JudgePanel != nil {
 		if err := c.validateSubscriptionBinding(*c.JudgePanel, "judge-panel"); err != nil {
 			return err
@@ -239,7 +232,33 @@ func (c *Config) validateSubscriptionCLI() error {
 	return nil
 }
 
+func (c *Config) isLCUNativeProfile(name string) bool {
+	if name == "" {
+		return false
+	}
+	p, ok := c.NativeProfiles[name]
+	if !ok || p.Harness != "dsh" {
+		return false
+	}
+	var opts struct {
+		LCU struct {
+			Enabled bool `json:"enabled"`
+		} `json:"lcu"`
+	}
+	return json.Unmarshal(p.Options, &opts) == nil && opts.LCU.Enabled
+}
+
 func (c *Config) validateSubscriptionBinding(b LoopBinding, location string) error {
+	// loops.live-verify is explicitly authorized to use DSH + managed LCU 0.5.x
+	// with a keyless subscription channel (e.g. DSH ChatGPT OAuth plugin) for
+	// real browser/desktop verification.
+	if location == "loops.live-verify" && b.Harness == "dsh" && c.isLCUNativeProfile(b.NativeProfile) {
+		ch, ok := c.Channels[b.Channel]
+		if !ok || (ch.EnvKey != nil && *ch.EnvKey != "") {
+			return fmt.Errorf("%s channel %q conflicts with keyless LCU subscription access", location, b.Channel)
+		}
+		return nil
+	}
 	// The DSH ChatGPT provider is a legacy supported integration, but its
 	// worker has no subscription-only billing admission/receipt contract.
 	if !slices.Contains([]string{"antigravity", "kimi", "codex-pro", "claude-code-pro"}, b.Harness) || b.Provider != "" {

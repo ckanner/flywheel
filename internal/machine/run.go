@@ -514,78 +514,17 @@ func (c *Context) run() (TaskSummary, error) {
 			}
 		}
 
-		gate, err := c.sessionMilestoneGate(milestone)
-		if err != nil {
+		closed, err := c.runMilestoneVerificationLoop(milestone, budgetStartTokens, budgetStartCost)
+		if err != nil || !closed {
 			return c.summary(), err
 		}
-		if !gate.Pass {
-			c.State.Status = "escalated"
-			entry := map[string]any{
-				"at":        c.nowISO(),
-				"packet-id": nil,
-				"milestone": milestone.ID,
-				"reason":    fmt.Sprintf("milestone %s gate (L2/L3) failed", milestone.ID),
-			}
-			c.State.Inbox = append(c.State.Inbox, entry)
-			c.appendInbox(entry)
-			c.save()
-			if ferr := c.err(); ferr != nil {
-				return c.summary(), ferr
-			}
-			return c.summary(), nil
-		}
-
-		// Judge（§7 里程碑终验）：关闭前由独立裁决角色终验。
-		judge, err := c.judgeStep(milestone)
-		if err != nil {
-			return c.summary(), err
-		}
-		if judge.Stopped {
-			return c.summary(), c.err()
-		}
-		if !judge.Pass {
-			c.State.Status = "escalated"
-			verdictText := string(judge.ErrorCode)
-			reasons := ""
-			if judge.Verdict != nil {
-				verdictText = judge.Verdict.Verdict
-				reasons = strings.Join(judge.Verdict.Reasons, "; ")
-			}
-			if reasons == "" {
-				reasons = "see metrics"
-			}
-			entry := map[string]any{
-				"at":        c.nowISO(),
-				"packet-id": nil,
-				"milestone": milestone.ID,
-				"reason":    fmt.Sprintf("milestone %s judge verdict: %s — %s", milestone.ID, verdictText, reasons),
-			}
-			c.State.Inbox = append(c.State.Inbox, entry)
-			c.appendInbox(entry)
-			c.save()
-			if ferr := c.err(); ferr != nil {
-				return c.summary(), ferr
-			}
-			return c.summary(), nil
-		}
-
-		ms = c.State.Milestones[milestone.ID]
-		ms.Status = "closed"
-		closedAt := c.nowISO()
-		ms.ClosedAt = &closedAt
-		c.State.Milestones[milestone.ID] = ms
-		c.touchProgress()
-		judgeScore := "n/a"
-		if judge.Verdict != nil && judge.Verdict.Score != nil {
-			judgeScore = strconv.FormatFloat(*judge.Verdict.Score, 'g', -1, 64)
-		}
-		c.appendRetro(fmt.Sprintf("- %s milestone %s: closed (gate pass, judge %s)", c.nowISO(), milestone.ID, judgeScore))
-		c.appendRetro(c.milestoneSummaryLine(milestone, budgetStartTokens, budgetStartCost))
-		_ = c.syncProjectContext()
-		c.save()
 	}
 
-	err := c.finishTask()
+	finalPassed, err := c.runFinalAcceptance()
+	if err != nil || !finalPassed {
+		return c.summary(), err
+	}
+	err = c.finishTask()
 	return c.summary(), err
 }
 

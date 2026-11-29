@@ -12,10 +12,10 @@ import (
 )
 
 func TestSchedulerExplicitPolicyAndBounds(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"scheduler":{}}`, `{"scheduler":{"mode":"parallel","max-parallel":2,"providers":{"deepseek-account":1},"_note":"isolated worktrees"}}`} {
+	for _, raw := range []string{`{}`, `{"scheduler":{}}`, `{"scheduler":{"mode":"parallel","max-parallel":3,"providers":{"deepseek-account":1},"_note":"isolated worktrees"}}`} {
 		cfg, err := parseConfig([]byte(raw), "test")
 		require.NoError(t, err)
-		require.Equal(t, 2, cfg.Scheduler.MaxParallel)
+		require.Equal(t, 3, cfg.Scheduler.MaxParallel)
 	}
 	for _, raw := range []string{`null`, `false`, `{"mode":""}`, `{"mode":"auto"}`, `{"max-parallel":0}`, `{"max-parallel":9}`, `{"max-parallel":1.5}`, `{"extra":1}`, `{"providers":{"":1}}`, `{"providers":{"deepseek-account":0}}`, `{"dispatch":""}`, `{"dispatch":"ready"}`, `{"dispatch":null}`, `{"dispatch":false}`, `{"prewarm":null}`, `{"prewarm":"true"}`, `{"prewarm":1}`} {
 		_, err := parseConfig([]byte(`{"scheduler":`+raw+`}`), "test")
@@ -43,17 +43,17 @@ func TestSchedulerExplicitPolicyAndBounds(t *testing.T) {
 func TestSchedulerCompatibilityAndExplicitOptimizations(t *testing.T) {
 	defaults := Default()
 	require.Equal(t, "parallel", defaults.Scheduler.Mode)
-	require.Equal(t, "batch", defaults.Scheduler.Dispatch)
+	require.Equal(t, "ready-queue", defaults.Scheduler.Dispatch)
 	require.False(t, defaults.Scheduler.Prewarm)
 	for _, tc := range []struct {
 		name, raw, mode, dispatch string
 		prewarm                   bool
 	}{
-		{"legacy omitted", `{}`, "serial", "batch", false},
-		{"legacy empty", `{"scheduler":{}}`, "serial", "batch", false},
-		{"existing parallel", `{"scheduler":{"mode":"parallel"}}`, "parallel", "batch", false},
+		{"legacy omitted", `{}`, "serial", "ready-queue", false},
+		{"legacy empty", `{"scheduler":{}}`, "serial", "ready-queue", false},
+		{"existing parallel", `{"scheduler":{"mode":"parallel"}}`, "parallel", "ready-queue", false},
 		{"ready queue only", `{"scheduler":{"mode":"parallel","dispatch":"ready-queue"}}`, "parallel", "ready-queue", false},
-		{"prewarm only", `{"scheduler":{"mode":"serial","prewarm":true}}`, "serial", "batch", true},
+		{"prewarm only", `{"scheduler":{"mode":"serial","prewarm":true}}`, "serial", "ready-queue", true},
 		{"explicit both", `{"scheduler":{"mode":"parallel","dispatch":"ready-queue","prewarm":true}}`, "parallel", "ready-queue", true},
 		{"explicit opt out", `{"scheduler":{"mode":"parallel","dispatch":"batch","prewarm":false}}`, "parallel", "batch", false},
 	} {
@@ -79,7 +79,7 @@ func TestSchedulerEditorRetainsPolicyAndUneditedConfiguration(t *testing.T) {
 	require.NoError(t, err)
 	var initial SchedulerConfig
 	require.NoError(t, json.Unmarshal(doc.Values["scheduler"], &initial))
-	require.Equal(t, "batch", initial.Dispatch)
+	require.Equal(t, "ready-queue", initial.Dispatch)
 	require.False(t, initial.Prewarm)
 	policy := json.RawMessage(`{"mode":"parallel","max-parallel":3,"providers":{"deepseek-account":1},"dispatch":"ready-queue","prewarm":true}`)
 	saved, err := SaveEditor(root, EditorRequest{Scope: "project", Revision: doc.Revision, Values: map[string]json.RawMessage{"scheduler": policy}})

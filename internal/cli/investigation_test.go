@@ -309,6 +309,7 @@ func TestInvestigationContinueControlKeepsOneTaskAndRejectsAStaleRevision(t *tes
 }
 
 func TestInvestigationGoalShorthandSynthesizesValidContract(t *testing.T) {
+	t.Setenv(config.GlobalConfigEnv, filepath.Join(t.TempDir(), "global.json"))
 	_, cwd, _ := investigationCLIFixture(t)
 	shorthandDir := filepath.Join(cwd, "docs", "my task---")
 	reply, err := investigationControl(t, shorthandDir, cwd, investigationRequest{Action: "start", Goal: "Find why timeout defaults to zero"})

@@ -153,14 +153,53 @@ type PlanCheckpoint struct {
 	Head      string `json:"head,omitempty"`
 }
 
+// RemediationRound records one objective convergence observation in a
+// milestone or final-acceptance remediation loop.
+type RemediationRound struct {
+	Round        int      `json:"round"`
+	OpenBlockers int      `json:"open-blockers"`
+	OpenMajors   int      `json:"open-majors"`
+	OpenIDs      []string `json:"open-ids,omitempty"`
+	ResolvedIDs  []string `json:"resolved-ids,omitempty"`
+	Triage       string   `json:"triage,omitempty"`
+	PacketID     string   `json:"packet-id,omitempty"`
+	At           string   `json:"at"`
+}
+
+// RemediationState tracks bounded convergence-driven self-healing for a
+// milestone gate/judge or system final acceptance loop.
+type RemediationState struct {
+	Rounds           int                `json:"rounds"`
+	Status           string             `json:"status"` // idle | remediating | resolved | escalated
+	LastTriage       string             `json:"last-triage,omitempty"`
+	LastTriageReason string             `json:"last-triage-reason,omitempty"`
+	LastPacketID     string             `json:"last-packet-id,omitempty"`
+	OpenFindings     []any              `json:"open-findings,omitempty"`
+	History          []RemediationRound `json:"history,omitempty"`
+}
+
+// FinalAcceptanceState records Tier 3 task-level system final acceptance
+// before finishTask() marks the task completed.
+type FinalAcceptanceState struct {
+	Tier           string            `json:"tier"` // tier-standard | tier-system-final
+	TierReason     string            `json:"tier-reason,omitempty"`
+	Status         string            `json:"status"` // pending | in-progress | passed | escalated
+	Gate           any               `json:"gate,omitempty"`
+	LiveAcceptance any               `json:"live-acceptance,omitempty"`
+	Judge          any               `json:"judge,omitempty"`
+	Remediation    *RemediationState `json:"remediation,omitempty"`
+	CompletedAt    *string           `json:"completed-at,omitempty"`
+}
+
 type MilestoneState struct {
 	Plan   *PlanProgress `json:"plan,omitempty"`
 	Status string        `json:"status"`
 	// Gate 门禁结论对象 {pass,levels,at,judge?}（§4.4/§7；schema 声明对象）。
-	Gate          any            `json:"gate"`
-	ClosedAt      *string        `json:"closed-at"`
-	HumanGuidance string         `json:"human-guidance,omitempty"`
-	HumanSignoff  *PacketSignoff `json:"human-signoff,omitempty"`
+	Gate          any               `json:"gate"`
+	ClosedAt      *string           `json:"closed-at"`
+	HumanGuidance string            `json:"human-guidance,omitempty"`
+	HumanSignoff  *PacketSignoff    `json:"human-signoff,omitempty"`
+	Remediation   *RemediationState `json:"remediation,omitempty"`
 }
 
 // BudgetTotals 预算累计。
@@ -306,6 +345,7 @@ type State struct {
 	PlanSession          any                       `json:"plan-session"`
 	ContractFingerprints map[string]string         `json:"contract-fingerprints,omitempty"`
 	Milestones           map[string]MilestoneState `json:"milestones"`
+	FinalAcceptance      *FinalAcceptanceState     `json:"final-acceptance,omitempty"`
 	Packets              map[string]*PacketState   `json:"packets"`
 	Budget               Budget                    `json:"budget"`
 	LastProgressAt       *string                   `json:"last-progress-at"`

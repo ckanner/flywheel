@@ -71,8 +71,8 @@ test('the complete npm candidate install and run from a clean agent environment'
   const config = await run(report.paths.launcher, ['config', 'inspect', '--cwd', context.project, '--json'], context.env, context.project);
   assert.equal(config.code, 0, config.stderr);
   const bindings = JSON.parse(config.stdout).bindings;
-  assert.equal(bindings.length, 18);
-  for (const id of ['loops.design-plan', 'loops.design-review', 'loops.plan-review']) {
+  assert.equal(bindings.length, 19);
+  for (const id of ['loops.design-plan', 'loops.design-review', 'loops.plan-review', 'loops.live-verify']) {
     assert.ok(bindings.some(binding => binding.id === id), `effective configuration must expose ${id}`);
   }
   for (const [id, thinking] of [['loops.intake', 'low'], ['routes.default', 'medium']]) {

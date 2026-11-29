@@ -19,13 +19,17 @@ test('SettingsPage edits real Go-resolved inline loops, routes, planning refs, s
   const baseValues = {
     sessions: { mode: 'scoped', 'policy-version': 1 },
     planning: {
+      clarify: { mode: 'auto' },
       'dual-draft': { enabled: true, 'secondary-profile': 'opus-plan', 'synthesizer-profile': 'opus-plan' },
       compact: { 'design-plan': 'hydrogen-local', 'design-review': 'sol-plan' },
     },
-    'frontend-ux-review': { enabled: true, profile: 'neon' },
+    acceptance: { 'final-tier': 'auto', 'live-mode': 'auto', viewports: ['1280x800', '840x848', '375x667'] },
     delivery: { endpoint: 'local' },
-    guardrails: { 'max-packet-attempts': 3, 'max-review-rounds': 2, 'max-task-calls': 60 },
+    guardrails: { 'max-packet-attempts': 5, 'max-review-rounds': 3, 'max-task-calls': 500, 'convergence-fuse': 8 },
     budget: { enforce: 'off' },
+    'native-profiles': {
+      'dsh-lcu-verifier': { harness: 'dsh', options: { version: 1, lcu: { enabled: true } } },
+    },
     loops: {
       'design-plan': { harness: 'antigravity', channel: 'google-subscription', model: 'gemini-4-carbon-high', thinking: 'high' },
       'design-review': { harness: 'codex-pro', channel: 'chatgpt-subscription', model: 'gpt-6.2-astra', thinking: 'high' },
@@ -33,6 +37,7 @@ test('SettingsPage edits real Go-resolved inline loops, routes, planning refs, s
       'plan-review': { harness: 'codex-pro', channel: 'chatgpt-subscription', model: 'gpt-6.2-sol', thinking: 'medium' },
       review: { harness: 'codex-pro', channel: 'chatgpt-subscription', model: 'gpt-6.2-sol', thinking: 'high' },
       judge: { harness: 'codex-pro', channel: 'chatgpt-subscription', model: 'gpt-6.2-astra', thinking: 'high' },
+      'live-verify': { harness: 'dsh', channel: 'chatgpt', model: 'gpt-6.2-astra', thinking: 'high', 'native-profile': 'dsh-lcu-verifier' },
       investigate: { harness: 'antigravity', channel: 'google-subscription', model: 'gemini-4-neon-high', thinking: 'high' },
       intake: { harness: 'antigravity', channel: 'google-subscription', model: 'gemini-4-hydrogen-medium', thinking: 'medium' },
       garden: { harness: 'kimi', channel: 'kimi-subscription', model: 'kimi-code/k3.1-pro', thinking: 'high' },

@@ -81,8 +81,9 @@ func TestSessionInspectionPreservesLegacyPlanAndExplicitOptOut(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, resident, wantMode, wantReason string
 	}{
-		{"old resident", "", `,"resident-session":true`, "legacy-plan", "explicit-kimi-plan-history"},
-		{"old fresh", "", "", "fresh", "fresh-policy"},
+		{"default scoped resident", "", `,"resident-session":true`, "scoped", "normal-terminal-checkpoint-required"},
+		{"default scoped", "", "", "scoped", "normal-terminal-checkpoint-required"},
+		{"explicit fresh resident", "fresh", `,"resident-session":true`, "legacy-plan", "explicit-kimi-plan-history"},
 		{"explicit fresh", "fresh", `,"resident-session":false`, "fresh", "fresh-policy"},
 		{"scoped omitted", "scoped", "", "scoped", "normal-terminal-checkpoint-required"},
 		{"scoped true", "scoped", `,"resident-session":true`, "scoped", "normal-terminal-checkpoint-required"},

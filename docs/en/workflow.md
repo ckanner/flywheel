@@ -46,14 +46,11 @@ flowchart TD
   INT --> POST["8. Delivery endpoint: local / draft-pr / pr-review / auto-merge"]
 ```
 
-- **Run Guardrails (replacing default dollar budgets)**: `budget.enforce` defaults to `"off"`
-  for subscription workflows. Instead, deterministic **Run Guardrails** prevent runaway loops:
-  `max-packet-attempts: 3`, `max-review-rounds: 2`, and `max-task-calls: 60` (tracked in
+- **Run Guardrails & Convergence Fuse (replacing default dollar budgets)**: `budget.enforce` defaults to `"off"`
+  for subscription workflows. Instead, the convergence-driven kernel and deterministic **Run Guardrails** prevent runaway loops:
+  `max-packet-attempts: 5`, `max-review-rounds: 3`, `max-task-calls: 500`, `convergence-fuse: 8`, and `max-plan-revisions: 3` (tracked in
   `state.budget.totals.calls`). Users can still opt in to `budget.enforce: "soft" | "hard"`.
-- **Default Frontend UX & Microcopy Audit**: On `frontend` route packets, after L1 passes and
-  before independent Codex Review, read-only `Gemini 4 Neon` audits interaction states and
-  microcopy (`reports/<id>.ux-review.json`). When the verdict is `needs_polish`, Claude performs
-  at most one refinement pass and re-runs L1.
+- **L4 Live Runtime/GUI Acceptance & Unified Fractal Remediation Loop**: The legacy diff-only `frontend-ux-review` audit is removed in favor of Go-managed local server lifecycle + strict `beforeIdentity == afterIdentity` zero-mutation guard + `loops.live-verify` (DSH + `dsh-plugin-lcu@0.5.1`) screenshot archival delivered to the read-only multimodal `Judge`. Blocking findings from Milestone gates (L2/L3/L4), `Milestone Judge`, or Tier 3 `System Final Acceptance` flow through `EvaluateConvergence` + JEV triage (`targeted-fix-packet` / `milestone-replan` / `escalate-human`), spawning standard remediation packets (`MXX-FIX-NN` / `FINAL-FIX-NN`) through the full worktree execute/review/merge pipeline before re-verification; stall or rebound circuit-breaks immediately to `inbox`.
 - **Tiered Review (`blocking` vs `advisory`), Monotone Convergence & Regression Tests**: Review verdicts separate
   `blocking` defects (structured `findings` with stable `id`, `severity`, `target`, `evidence`, `fix`, and `status`) from `advisory`
   notes (recorded and displayed without forcing rework). Open `blocker`/`major` findings carry across retry rounds:

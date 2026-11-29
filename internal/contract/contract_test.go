@@ -230,6 +230,8 @@ func TestMilestoneOfPacket(t *testing.T) {
 	}{
 		{"M02-T03", "M-02", true},
 		{"M123-T456", "M-123", true},
+		{"M02-FIX-01", "M-02", true},
+		{"FINAL-FIX-01", "FINAL", true},
 		{"M1-T1", "", false},
 		{"M-02-T03", "", false},
 		{"x", "", false},
@@ -242,6 +244,9 @@ func TestMilestoneOfPacket(t *testing.T) {
 			assert.Error(t, err)
 		}
 	}
+	assert.True(t, IsRemediationPacket("M02-FIX-01"))
+	assert.True(t, IsRemediationPacket("FINAL-FIX-01"))
+	assert.False(t, IsRemediationPacket("M02-T03"))
 }
 
 func TestParseExpect(t *testing.T) {

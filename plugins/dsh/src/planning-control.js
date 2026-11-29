@@ -24,7 +24,7 @@ const fields = {
 };
 
 const collaborationEdit = value => record(value) && Object.keys(value).every(key => ['packet', 'contractFingerprint', 'plan', 'value'].includes(key)) &&
-  typeof value.packet === 'string' && /^M\d+-T\d+$/.test(value.packet) &&
+  typeof value.packet === 'string' && /^(?:M\d{2,}-(?:T|FIX-)\d{2,}|FINAL-FIX-\d{2,})$/.test(value.packet) &&
   typeof value.contractFingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.contractFingerprint) && ref(value.plan) &&
   record(value.value) && Object.keys(value.value).every(key => ['version', 'tasks'].includes(key)) && value.value.version === 1 &&
   Array.isArray(value.value.tasks) && value.value.tasks.length >= 2 && value.value.tasks.length <= 8 && value.value.tasks.every(task =>
@@ -34,7 +34,7 @@ const collaborationEdit = value => record(value) && Object.keys(value).every(key
   Buffer.byteLength(JSON.stringify(value)) <= (32 << 10);
 
 const inputImageEdit = value => record(value) && Object.keys(value).every(key => ['packet', 'contractFingerprint', 'plan', 'value'].includes(key)) &&
-  typeof value.packet === 'string' && /^M\d+-T\d+$/.test(value.packet) &&
+  typeof value.packet === 'string' && /^(?:M\d{2,}-(?:T|FIX-)\d{2,}|FINAL-FIX-\d{2,})$/.test(value.packet) &&
   typeof value.contractFingerprint === 'string' && /^[a-f0-9]{64}$/.test(value.contractFingerprint) && ref(value.plan) &&
   Object.hasOwn(value, 'value') && (value.value === null || validImageReferences(value.value)) &&
   Buffer.byteLength(JSON.stringify(value)) <= (32 << 10);

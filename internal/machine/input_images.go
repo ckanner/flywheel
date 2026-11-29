@@ -12,6 +12,11 @@ import (
 // never become a replacement prompt for an unresolved native request.
 func (c *Context) resolveInvocationImages(role, scope string, args *drivers.CallArgs) error {
 	if len(args.Images) != 0 {
+		if (role == "judge" || role == "judge-panel") &&
+			(args.Binding.Harness == "claude-code-pro" || args.Binding.Harness == "antigravity") &&
+			imageinput.ValidateManifest(imageinput.Describe(args.Images)) == nil {
+			return nil
+		}
 		return fmt.Errorf("managed image inputs must come from the frozen packet, not caller-supplied bytes")
 	}
 	packet := c.Packets[scope]

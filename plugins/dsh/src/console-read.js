@@ -296,7 +296,7 @@ async function readUXReview(taskDir, packet) {
   if (typeof taskDir !== 'string' || !isAbsolute(taskDir) || taskDir.includes('\0')) {
     throw new ControlNotDispatchedError('ux-review requires an absolute taskDir');
   }
-  if (typeof packet !== 'string' || !/^M\d+-T\d+$/.test(packet)) {
+  if (typeof packet !== 'string' || !/^(?:M\d{2,}-(?:T|FIX-)\d{2,}|FINAL-FIX-\d{2,})$/.test(packet)) {
     throw new ControlNotDispatchedError('ux-review requires an exact packet ID');
   }
   const resolvedTask = await realpath(taskDir);

@@ -185,6 +185,9 @@ func TestStage0ClarifyAndStage15UIPrototypeEndToEnd(t *testing.T) {
 
 func TestStage0ClarifyJEVAutoSkip(t *testing.T) {
 	server, _ := runtimeServer(t, func(choices map[string]string) string {
+		if _, ok := choices["system"]; ok {
+			return "system"
+		}
 		return "skip-clarify"
 	}, nil)
 
@@ -303,11 +306,11 @@ func TestStage0AndPrototypeEdgeBranchesAndConvergenceDiagnostic(t *testing.T) {
 	ncCfg.Planning.UIPrototype = nil
 	require.Equal(t, "off", c.effectiveUIPrototypeMode(cliPlan))
 
-	ncCfg.FrontendUXReview = config.FrontendUXReviewConfig{Enabled: true, Profile: "uxp"}
+	ncCfg.Planning.UIPrototype = &config.UIPrototypeConfig{Mode: "auto", Profile: "uxp"}
 	b, err := c.uiPrototypeBinding(false)
 	require.NoError(t, err)
 	require.Equal(t, "gemini-4-neon-high", b.Model)
-	ncCfg.FrontendUXReview.Enabled = false
+	ncCfg.Planning.UIPrototype = nil
 	_, err = c.uiPrototypeBinding(true)
 	require.NoError(t, err)
 	delete(ncCfg.Loops, "design-plan")

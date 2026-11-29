@@ -119,6 +119,7 @@ func (c *Context) prepareReviewedExecution() (bool, error) {
 			if ok, err := c.runClarificationStage(); err != nil || !ok {
 				return false, err
 			}
+			c.maybeScreenBriefGranularity(p)
 			// A spent request stays spent across Run/restart. New user input, not
 			// another process, is what creates a new bounded design request.
 			for _, r := range p.Requests {
@@ -395,15 +396,16 @@ func (c *Context) processPlanningRequest(index int) (bool, error) {
 			return true, c.err()
 		}
 		if r.Stage == "" || r.Stage == "planner" {
-			if r.Stage == "" && r.Rounds >= r.MaxRounds+r.GraceRounds && r.GraceRounds < planning.MaxPlanningGraceRounds {
+			maxGrace := c.convergenceFuse()
+			if r.Stage == "" && r.Rounds >= r.MaxRounds+r.GraceRounds && r.GraceRounds < maxGrace {
 				history, _ := planningConvergenceHistory(p, *r)
 				if dec := EvaluateConvergence(ConvergenceInput{
 					History:   history,
 					GraceUsed: r.GraceRounds,
-					MaxGrace:  planning.MaxPlanningGraceRounds,
+					MaxGrace:  maxGrace,
 				}); dec.AllowGrace {
 					r.GraceRounds++
-					c.Log(fmt.Sprintf("planning %s: granting bounded convergence grace +%d/%d (%s)", r.ID, r.GraceRounds, planning.MaxPlanningGraceRounds, dec.Reason))
+					c.Log(fmt.Sprintf("planning %s: granting bounded convergence grace +%d/%d (%s)", r.ID, r.GraceRounds, maxGrace, dec.Reason))
 				}
 			}
 			if err := planning.BeginRound(p, r.ID); err != nil {

@@ -45,8 +45,20 @@ func TestSubscriptionPlanningResolvesProfilesAndRetainsRole(t *testing.T) {
 
 	c = subscriptionFixture()
 	c.Planning.DualDraft = &DualDraftConfig{Enabled: true, SecondaryProfile: "local", SynthesizerProfile: "review"}
-	c.FrontendUXReview = FrontendUXReviewConfig{Enabled: true, Profile: "local"}
+	c.NativeProfiles = map[string]NativeProfile{
+		"lcu":   {Harness: "dsh", Options: json.RawMessage(`{"version":1,"preset":"heavy","lcu":{"enabled":true}}`)},
+		"nolcu": {Harness: "dsh", Options: json.RawMessage(`{"version":1,"preset":"heavy","lcu":{"enabled":false}}`)},
+	}
+	c.Channels["chatgpt"] = Channel{}
+	c.Loops["live-verify"] = LoopBinding{Harness: "dsh", Model: "gpt-6.2-sol", Channel: "chatgpt", NativeProfile: "lcu"}
 	require.NoError(t, c.Validate())
+	require.False(t, c.isLCUNativeProfile(""))
+	require.False(t, c.isLCUNativeProfile("missing"))
+	require.False(t, c.isLCUNativeProfile("nolcu"))
+	c.Channels["chatgpt-paid"] = Channel{EnvKey: new("OPENAI_API_KEY")}
+	c.Loops["live-verify"] = LoopBinding{Harness: "dsh", Model: "gpt-6.2-sol", Channel: "chatgpt-paid", NativeProfile: "lcu"}
+	require.ErrorContains(t, c.Validate(), "keyless LCU subscription")
+	delete(c.Loops, "live-verify")
 
 	c.Planning.DualDraft.SecondaryProfile = "absent"
 	require.ErrorContains(t, c.Validate(), "planning.dual-draft.secondary-profile")
@@ -67,10 +79,6 @@ func TestSubscriptionPolicyRejectsReachablePaidPaths(t *testing.T) {
 		"dual-draft": func(c *Config) {
 			c.Profiles["paid"] = ModelProfile{Harness: "pi", Model: "m", Channel: "paid"}
 			c.Planning.DualDraft = &DualDraftConfig{Enabled: true, SecondaryProfile: "paid"}
-		},
-		"ux-review": func(c *Config) {
-			c.Profiles["paid"] = ModelProfile{Harness: "pi", Model: "m", Channel: "paid"}
-			c.FrontendUXReview = FrontendUXReviewConfig{Enabled: true, Profile: "paid"}
 		},
 		"panel": func(c *Config) { c.JudgePanel = &LoopBinding{Harness: "pi", Channel: "paid"} },
 		"policy": func(c *Config) {

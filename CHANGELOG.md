@@ -5,6 +5,21 @@ results are recorded separately in the [release runbook](docs/en/releasing.md)
 and [validation index](docs/validation/README.md). Historical entries retain
 their original language.
 
+## 0.45.0 — 2026-11-28 (Fractal Milestone & System Final Acceptance Loops, L4 Live/LCU 0.5.1 Bridge, 8-Point JEV Semantic Routing & Best-Practice Defaults)
+
+- **L4 Live Runtime & GUI Acceptance with Sampling-vs-Adjudication Separation (`internal/machine/live_acceptance.go`, `internal/prompts/live_acceptance.go`, `templates/spec.schema.json`)**:
+  - Remove the legacy diff-only blind `frontend-ux-review` audit cleanly across Go, schemas, DSH host/client, and tests.
+  - Add Go-managed local server lifecycle (`startManagedLiveServer`: free loopback port allocation, `${PORT}` substitution, process-group watchdog, HTTP readiness poll, guaranteed teardown) and strict zero-code-mutation guard (`beforeIdentity == afterIdentity` after server teardown; any candidate mutation fails closed with `identity-error`).
+  - Dispatch `loops.live-verify` (default `dsh` + `dsh-lcu-verifier` native profile with `dsh-plugin-lcu@0.5.1` and cross-process `local-desktop` lease), verify archived screenshots via `internal/imageinput`, and deliver verified PNG/JPEG/WebP bytes to multimodal read-only `Judge` backends (or record `visual-delivery: "unverified"` when the Judge harness does not support native images).
+- **Unified Fractal Remediation & Tier 3 System Final Acceptance (`internal/machine/remediation.go`, `internal/contract/contract.go`, `internal/state/state.go`, `templates/task-packet.schema.json`, `templates/state.schema.json`)**:
+  - Unify `RemediationFinding` across Packet Review, L2/L3 Gates, L4 Live/LCU, Milestone Judge, and System Final Judge.
+  - Replace open-loop Milestone escalation and direct post-milestone `finishTask()` with convergence-driven **Milestone Remediation Loops** (`MXX-FIX-NN`) and **Tier 3 System Final Acceptance Loops** (`FINAL-FIX-NN`, full-system L3 + L4 + all-requirement `R-01..R-N` `System Final Judge`), both governed by `EvaluateConvergence` with high physical safety fuse `guardrails.convergence-fuse: 8` (immediate circuit-break on stall/rebound).
+- **8-Point JEV Semantic Routing & Out-of-the-Box Best-Practice Defaults (`internal/machine/jev_acceptance_decisions.go`, `internal/config/`)**:
+  - Add 4 new Go-preauthorized finite-choice JEV decision points: Brief granularity (`compact` vs `system`), Tier 3 Final Acceptance scale (`tier-standard` vs `tier-system-final`), L4 applicability (`l4-run` vs `l4-not-applicable`), and Remediation triage (`targeted-fix-packet` / `milestone-replan` / `escalate-human`).
+  - Upgrade defaults across Go `Default()`, bundled example templates, and DSH Settings UI: `sessions.mode="scoped"`, `sessions.context="verified-incremental"`, `scheduler.dispatch="ready-queue"`, `scheduler.max-parallel=3`, `guardrails` (`5/3/500`, `convergence-fuse=8`, `max-plan-revisions=3`), `jev` (`max-calls=100` up to `500`, `min-applicability=0.65`, `min-choice=0.55`, `timeout-ms=10000`), `acceptance` (`final-tier="auto"`, `live-mode="auto"`, `viewports=["1280x800","840x848","375x667"]`), `loops.live-verify`, and Watchdog role timeouts (`design/plan: 1200s`, `execute/live-verify: 600s`, `wall: 7200s`).
+- **DSH Settings UI & Workbench Sync (`plugins/dsh/src/client/views/SettingsPage.tsx`, `locale.ts`, `workflowTimeline.ts`, `WorkbenchPage.tsx`, `ChatStreamView.tsx`)**:
+  - Add LCU 0.5.1 and JEV status cards to the health strip, fix `Antigravity (CLI)` label, add `dsh` harness + `loops.live-verify` + `native-profile` editing to the Stage Matrix, add `sessions.context`, `planning.clarify`, `acceptance.*`, `convergence-fuse`, and `execute`/`live-verify` Watchdog controls, and support `MXX-FIX-NN` / `FINAL-FIX-NN` remediation packets and `live-verify` traces across Workbench and host controls.
+
 ## 0.44.0 — 2026-11-28 (Systemic Context Engine, Convergence-Driven Kernel, Shared Read-Only Sandbox Discipline & Provider-Agnostic Cache Telemetry)
 
 - **Unified verified-incremental context engine (`internal/machine/session_context.go`, `internal/prompts/prompts.go`, `internal/machine/steps_verdict.go`)**:

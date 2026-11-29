@@ -294,7 +294,7 @@ export function WorkbenchPage({
     };
     const packetStepLabel = (role?: string): string => {
       if (role === 'review') return isZh ? '代码审查' : 'Review';
-      if (role === 'frontend-ux-review') return isZh ? 'UX 审查' : 'UX Review';
+      if (role === 'live-verify') return isZh ? 'L4 实机验收' : 'L4 Live Verify';
       if (role === 'execute') return isZh ? '节点执行' : 'Execute';
       return '';
     };
@@ -401,7 +401,7 @@ export function WorkbenchPage({
       }
       const msPostTraces = chronological.filter(
         tr =>
-          (tr.role === 'judge' || (tr.role === 'frontend-ux-review' && (!tr.scope || !packetIdSet.has(tr.scope)))) &&
+          (tr.role === 'judge' || tr.role === 'live-verify') &&
           extractMilestoneIdFromScope(tr.scope) === msId,
       );
       if (msPackets.length === 0 && msPlanGroups.length === 0 && msPostTraces.length === 0) continue;
@@ -476,7 +476,7 @@ export function WorkbenchPage({
     }
     for (const tr of chronological) {
       if (assignedPostTraceIds.has(tr.id)) continue;
-      if (tr.role !== 'judge' && !(tr.role === 'frontend-ux-review' && (!tr.scope || !packetIdSet.has(tr.scope)))) continue;
+      if (tr.role !== 'judge' && tr.role !== 'live-verify') continue;
       const pill = nodeStatusPill(tr.status, tr.running, isZh);
       const modelMeta = formatModelBadge(tr.model, tr.thinking, isZh) || tr.harness || '';
       list.push({

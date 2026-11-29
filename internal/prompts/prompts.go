@@ -487,15 +487,20 @@ func evidenceFlag(ev any, key string, want any, yes, no string) string {
 	return no
 }
 
-// JudgeOptions supplies stable project memory and optional human guidance for
-// milestone final verification without breaking existing callers.
+// JudgeOptions supplies stable project memory, live L4 evidence, prior open
+// remediation findings, system-final scope, and optional human guidance for
+// milestone or system final verification without breaking existing callers.
 type JudgeOptions struct {
-	TaskDir       string
-	HumanGuidance string
+	TaskDir        string
+	HumanGuidance  string
+	LiveAcceptance any
+	PriorFindings  []RemediationFinding
+	SystemFinal    bool
+	SystemJourneys []contract.LiveJourney
 }
 
-// BuildJudgePrompt 里程碑终验提示词（Judge=K3 fresh context，三层前缀缓存排序：
-// Layer 1 全局静态规则与输出契约 → Layer 2 里程碑稳定规格与项目记忆 → Layer 3 需求覆盖矩阵、确定性门禁证据与人工裁决）。
+// BuildJudgePrompt 里程碑/整机收官终验提示词（Judge=K3 fresh context，三层前缀缓存排序：
+// Layer 1 全局静态规则与输出契约 → Layer 2 稳定规格与项目记忆 → Layer 3 需求覆盖矩阵、确定性门禁/L4实机证据、历轮开放缺口与人工裁决）。
 func BuildJudgePrompt(spec *contract.Spec, milestone contract.Milestone, packets []*contract.Packet, st *state.State, gateLevels map[string]any, opts ...JudgeOptions) string {
 	var opt JudgeOptions
 	if len(opts) > 0 {
@@ -503,7 +508,7 @@ func BuildJudgePrompt(spec *contract.Spec, milestone contract.Milestone, packets
 	}
 	matrix := []string{}
 	for _, r := range spec.Requirements {
-		if r.Milestone != milestone.ID {
+		if !opt.SystemFinal && r.Milestone != milestone.ID {
 			continue
 		}
 		var evidence []string
@@ -529,50 +534,85 @@ func BuildJudgePrompt(spec *contract.Spec, milestone contract.Milestone, packets
 		if evText == "" {
 			evText = "NO COVERAGE"
 		}
-		matrix = append(matrix, fmt.Sprintf("- %s %s -> %s", r.ID, r.Title, evText))
+		prefix := r.ID
+		if opt.SystemFinal {
+			prefix = fmt.Sprintf("%s [%s]", r.ID, r.Milestone)
+		}
+		matrix = append(matrix, fmt.Sprintf("- %s %s -> %s", prefix, r.Title, evText))
 	}
 	// Node: JSON.stringify(gate?.levels ?? {}) —— 缺省渲染为 {}。
 	gateJSON, _ := json.MarshalIndent(gateLevels, "", "  ")
 	if gateLevels == nil {
 		gateJSON = []byte("{}")
 	}
+	intro := "You are the judge for a milestone final verification of the Flywheel system. Fresh context, no prior involvement: re-verify what the execution/review loops produced."
+	scopeCheck := "- Milestone-level scope: focus on cross-package integration consistency, milestone-level requirement coverage, and coherence across L1/Review/L2/L3/L4 evidence."
+	scopeHeader := "Milestone: " + milestone.ID + " " + milestone.Title
+	if opt.SystemFinal {
+		intro = "You are the independent System Final Acceptance Judge for the Flywheel system. Fresh context, no prior involvement: verify the complete integrated system across all milestones against every original Spec requirement (R-01..R-N), cross-milestone interactions, and live runtime/GUI evidence."
+		scopeCheck = "- Full-system scope: verify cross-milestone integration, end-to-end user journeys, live runtime/GUI screenshots (if attached), and complete anti-omission coverage across EVERY Spec requirement."
+		scopeHeader = "Scope: SYSTEM FINAL ACCEPTANCE (all milestones)"
+	}
 	// Layer 1: Global static instructions & output contract.
 	sections := []string{
-		"You are the judge for a milestone final verification of the Flywheel system. Fresh context, no prior involvement: re-verify what the execution/review loops produced.",
+		intro,
 		"",
-		"## Your checks & milestone judge boundary",
+		"## Your checks & judge boundary",
 		"- Read-only & external memory isolation: inspect ONLY this repository and the task ledger. Do not edit files, run mutating commands, or read/search personal global memory directories outside this repository (such as ~/.codex/memories, ~/.claude, or other user home caches).",
 		"- " + readOnlySandboxDiscipline,
-		"- Milestone-level scope: focus on cross-package integration consistency, milestone-level requirement coverage, and coherence across L1/Review/L2/L3 evidence.",
-		"- Every numbered requirement of this milestone has at least one verification with evidence; any gap fails.",
-		"- The delivered work matches the spec intent; nothing outside the milestone scope was built.",
-		"- The evidence is coherent (L1 commands, review verdicts, gate results tell one consistent story).",
-		"- Closed-world DoD: judge strictly against the spec's goal, milestone requirements, delegated decision boundaries, and frozen gates. Treat unstated enhancements or extra hardening ideas as non-blocking advisory notes.",
-		"- Severity tiering: return \"return\" or \"verification-gap\" ONLY for real blocking milestone defects, missing requirements, or broken cross-package integration. Put optional hardening or style ideas in \"advisory\" and return \"pass\".",
+		scopeCheck,
+		"- Every numbered requirement in scope has at least one verification with evidence; any missing requirement or broken integration fails.",
+		"- The delivered work matches the spec intent; nothing outside the spec scope was built.",
+		"- The evidence is coherent (L1 commands, review verdicts, L2/L3 gate results, and L4 live acceptance tell one consistent story).",
+		"- Complete enumeration (no drip-feeding): when reporting blocking defects or missing requirements, emit EVERY blocking item in the structured `findings` array with stable IDs and concrete file/evidence/fix instructions so the orchestrator can plan a minimal remediation packet.",
+		"- Closed-world DoD: judge strictly against the spec's goal, numbered requirements, delegated decision boundaries, and frozen gates. Treat unstated enhancements or extra hardening ideas as non-blocking advisory notes.",
+		"- Severity tiering: return \"return\" or \"verification-gap\" ONLY for real blocking defects (severity:\"blocker\"|\"major\"), missing requirements, broken cross-package integration, or verified runtime/visual failures. Put optional hardening or style ideas in \"advisory\" and return \"pass\".",
 		"- No synthetic adversarial fuzzing of passed scaffolding: do NOT reject a milestone by inventing synthetic adversarial lexical/syntactic corner cases against auxiliary build/gate scaffolding scripts that already passed L1, L2/L3, and unit Review — record such hardening suggestions in \"advisory\".",
 		"",
 		"## Output",
 		"End your reply with a final line containing ONLY this JSON:",
-		`{"verdict":"pass"|"return"|"verification-gap","score":0.0-1.0,"reasons":["..."],"advisory":["optional non-blocking notes"]}`,
-		`Every entry in reasons MUST cite verifiable evidence (command + exit code, or file:line). A verdict without evidence is invalid. Never return "return" for advisory-only notes.`,
+		`{"verdict":"pass"|"return"|"verification-gap","score":0.0-1.0,"reasons":["..."],"advisory":["optional non-blocking notes"],"findings":[{"id":"F-01","source":"milestone-judge|system-judge|l4-live-lcu","severity":"blocker|major|minor","category":"missing-requirement|behavior-mismatch|regression|visual-clipping|runtime-error|verification-gap","requirement-ids":["R-01"],"target":"file:line or viewport","evidence":"concrete verifiable evidence","fix":"minimal concrete fix","status":"open|resolved","resolution":"closure evidence when resolved"}]}`,
+		`Every entry in reasons MUST cite verifiable evidence (command + exit code, screenshot/L4 evidence, or file:line). A verdict without evidence is invalid. Never return "return" for advisory-only notes.`,
 		"",
 		"## Spec",
 		"Goal: " + spec.Goal,
-		"Milestone: " + milestone.ID + " " + milestone.Title,
+		scopeHeader,
 	}
 	// Layer 2: Stable project memory (including delegated decision boundaries).
 	if pc := readProjectContext(opt.TaskDir); pc != "" {
 		sections = append(sections, "", "## Project context memory (stable)", pc)
 	}
-	// Layer 3: Volatile milestone evidence & optional human guidance.
+	if len(opt.SystemJourneys) > 0 {
+		sjJSON, _ := json.MarshalIndent(opt.SystemJourneys, "", "  ")
+		sections = append(sections, "", "## System end-to-end journeys", string(sjJSON))
+	}
+	// Layer 3: Volatile milestone/system evidence, L4 live report, prior findings & optional human guidance.
 	sections = append(sections,
 		"",
 		"## Requirement coverage matrix (anti-omission)",
 		strings.Join(matrix, "\n"),
 		"",
-		"## Milestone gate results (L2/L3, deterministic)",
+		"## Deterministic gate results (L2/L3)",
 		string(gateJSON),
 	)
+	if opt.LiveAcceptance != nil {
+		l4JSON, _ := json.MarshalIndent(opt.LiveAcceptance, "", "  ")
+		sections = append(sections,
+			"",
+			"## L4 Live Acceptance evidence (orchestrator-managed runtime & LCU capture)",
+			string(l4JSON),
+			"Evaluate all reported journey outcomes, console/page errors, and attached verified screenshots (if visual-delivery is attached). Never claim to have visually inspected screenshots if visual-delivery is unverified.",
+		)
+	}
+	if len(opt.PriorFindings) > 0 {
+		pfJSON, _ := json.MarshalIndent(opt.PriorFindings, "", "  ")
+		sections = append(sections,
+			"",
+			"## Prior open remediation findings (verify monotone closure)",
+			string(pfJSON),
+			"Verify each prior open finding explicitly and return its same ID with status:\"resolved\" (plus concrete resolution evidence) when fixed, or status:\"open\" if still broken.",
+		)
+	}
 	if guidance := strings.TrimSpace(opt.HumanGuidance); guidance != "" {
 		sections = append(sections,
 			"",
@@ -584,17 +624,24 @@ func BuildJudgePrompt(spec *contract.Spec, milestone contract.Milestone, packets
 	return strings.Join(sections, "\n")
 }
 
-// ReviewFinding captures one structured execution-review defect with stable ID
-// so multi-round reviews track monotone closure without drip-feeding.
+// ReviewFinding (aliased as RemediationFinding) captures one structured defect
+// with stable ID across Packet Review, L2/L3 Gates, L4 Live/LCU, Milestone Judge,
+// and System Final Judge so convergence loops track monotone closure cleanly.
 type ReviewFinding struct {
-	ID         string `json:"id"`
-	Severity   string `json:"severity"` // blocker | major | minor
-	Target     string `json:"target,omitempty"`
-	Evidence   string `json:"evidence"`
-	Fix        string `json:"fix,omitempty"`
-	Status     string `json:"status,omitempty"` // open | resolved
-	Resolution string `json:"resolution,omitempty"`
+	ID             string   `json:"id"`
+	Source         string   `json:"source,omitempty"`          // review | l2-gate | l3-gate | l4-live-lcu | milestone-judge | system-judge
+	Severity       string   `json:"severity"`                  // blocker | major | minor
+	Category       string   `json:"category,omitempty"`        // missing-requirement | behavior-mismatch | regression | visual-clipping | runtime-error | verification-gap
+	RequirementIDs []string `json:"requirement-ids,omitempty"` // Spec R-XX anchors
+	Target         string   `json:"target,omitempty"`
+	Evidence       string   `json:"evidence"`
+	Fix            string   `json:"fix,omitempty"`
+	Status         string   `json:"status,omitempty"` // open | resolved
+	Resolution     string   `json:"resolution,omitempty"`
 }
+
+// RemediationFinding is the canonical cross-stage defect ledger entry.
+type RemediationFinding = ReviewFinding
 
 // Verdict 评审/Judge 的结构化裁决（输出契约的最后一行 JSON）。
 type Verdict struct {
@@ -611,21 +658,6 @@ type RequirementVerdict struct {
 	ID       string   `json:"id"`
 	Pass     *bool    `json:"pass"`
 	Evidence []string `json:"evidence"`
-}
-
-// FrontendUXFinding describes one UX hierarchy, state feedback, or microcopy finding.
-type FrontendUXFinding struct {
-	Severity   string `json:"severity"` // blocking | advisory
-	Location   string `json:"location,omitempty"`
-	Issue      string `json:"issue"`
-	Suggestion string `json:"suggestion,omitempty"`
-}
-
-// FrontendUXReview is the structured output of the pre-Codex frontend UX/copy audit.
-type FrontendUXReview struct {
-	Verdict  string              `json:"verdict"` // pass | revise
-	Summary  string              `json:"summary"`
-	Findings []FrontendUXFinding `json:"findings"`
 }
 
 var validVerdicts = map[string]bool{"pass": true, "return": true, "verification-gap": true}
@@ -672,62 +704,4 @@ func ParseReviewVerdict(text string) (*Verdict, error) {
 		return parsed, nil
 	}
 	return nil, fmt.Errorf("no verdict JSON found in review output")
-}
-
-// BuildFrontendUXReviewPrompt builds the read-only UX and microcopy audit prompt
-// executed after L1 passes on frontend packets (3-layer prefix cached + bounded diff).
-func BuildFrontendUXReviewPrompt(packet *contract.Packet, diffSummary, diffText string) string {
-	if diffSummary == "" {
-		diffSummary = "(unavailable)"
-	}
-	diffSection := "(diff unavailable)"
-	if diffText != "" {
-		diffSection = boundText(diffText, MaxInlineDiffBytes, "\n... [diff truncated at 24000 bytes; inspect remaining files directly in worktree]")
-	}
-	return strings.Join([]string{
-		"You are conducting a read-only Frontend UX & Microcopy Audit for one Flywheel packet.",
-		"Inspect information hierarchy, interaction states (loading, empty, error, disabled, confirmed), accessibility contrast/labels, and user-facing microcopy clarity.",
-		"Do not edit any files or run mutating commands.",
-		"",
-		"## Output",
-		`Separate severe usability/accessibility/misleading copy defects ("severity":"blocking") from minor polish ("severity":"advisory").`,
-		"End your reply with a final line containing ONLY this JSON:",
-		`{"verdict":"pass"|"revise","summary":"...","findings":[{"severity":"blocking"|"advisory","location":"file:line","issue":"...","suggestion":"..."}]}`,
-		`Use "revise" whenever one or more "blocking" findings exist; use "pass" when only advisory notes or no findings remain.`,
-		"",
-		"## Packet",
-		"packet-id: " + packet.PacketID,
-		"goal: " + packet.Goal,
-		"requirements: " + strings.Join(packet.Requirements, ", "),
-		"",
-		"## Changed files",
-		diffSummary,
-		"",
-		"## git diff",
-		diffSection,
-	}, "\n")
-}
-
-// ParseFrontendUXReview extracts and validates the tail JSON object from a frontend UX audit.
-func ParseFrontendUXReview(text string) (*FrontendUXReview, error) {
-	if text == "" {
-		return nil, fmt.Errorf("empty frontend UX review output")
-	}
-	var parsed *FrontendUXReview
-	if scanTailJSONLine(text, func(line string) bool {
-		var r FrontendUXReview
-		if json.Unmarshal([]byte(line), &r) != nil || (r.Verdict != "pass" && r.Verdict != "revise") || strings.TrimSpace(r.Summary) == "" || r.Findings == nil {
-			return false
-		}
-		for _, f := range r.Findings {
-			if (f.Severity != "blocking" && f.Severity != "advisory") || strings.TrimSpace(f.Issue) == "" {
-				return false
-			}
-		}
-		parsed = &r
-		return true
-	}) {
-		return parsed, nil
-	}
-	return nil, fmt.Errorf("no frontend UX review JSON found")
 }

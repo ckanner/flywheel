@@ -36,7 +36,7 @@ export function validImageInputEditor(value) {
     Object.keys(ref).every(key => ['revision', 'digest'].includes(key)) && Number.isSafeInteger(ref.revision) && ref.revision > 0 && digest(ref.digest);
   return typeof value === 'object' && !Array.isArray(value) &&
     Object.keys(value).every(key => ['packet', 'revision', 'status', 'contractFingerprint', 'plan', 'editable', 'reason', 'value'].includes(key)) &&
-    typeof value.packet === 'string' && /^M\d+-T\d+$/.test(value.packet) && Number.isSafeInteger(value.revision) && value.revision > 0 &&
+    typeof value.packet === 'string' && /^(?:M\d{2,}-(?:T|FIX-)\d{2,}|FINAL-FIX-\d{2,})$/.test(value.packet) && Number.isSafeInteger(value.revision) && value.revision > 0 &&
     ['known', 'unknown'].includes(value.status) && typeof value.editable === 'boolean' && typeof value.reason === 'string' &&
     (value.status === 'known' || value.editable === false && value.value === null) &&
     (value.editable ? digest(value.contractFingerprint) && plan(value.plan) :

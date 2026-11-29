@@ -19,7 +19,7 @@ const ROLE_LABELS_ZH: Record<string, string> = {
   'plan-review': '规划审查',
   execute: '节点执行',
   review: '代码审查',
-  'frontend-ux-review': '前端 UX 审查',
+  'live-verify': 'L4 实机验收',
   judge: '里程碑裁决',
   investigate: '只读根因调查',
   intake: '需求收件',

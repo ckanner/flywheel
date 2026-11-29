@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ckanner/flywheel/internal/config"
 	"github.com/ckanner/flywheel/internal/machine"
 	"github.com/ckanner/flywheel/internal/state"
 	"github.com/stretchr/testify/assert"
@@ -219,6 +220,7 @@ func TestPacketControlAndCLIAndRunIntegration(t *testing.T) {
 	require.NotEqual(t, 0, code)
 
 	// Happy path `flywheel packet --retry`.
+	t.Setenv(config.GlobalConfigEnv, filepath.Join(t.TempDir(), "global.json"))
 	openPlanningTTY = func() (io.ReadWriteCloser, error) {
 		return &fakeSessionTTY{reader: strings.NewReader("retry M01-T01\n")}, nil
 	}

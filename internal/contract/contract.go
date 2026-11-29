@@ -137,16 +137,41 @@ type Requirement struct {
 	Verification string `json:"verification"`
 }
 
+// LiveAcceptanceServer declares the Go-managed local app server for L4 Live Acceptance.
+type LiveAcceptanceServer struct {
+	Cmd            string `json:"cmd"`
+	ReadyURL       string `json:"ready-url"`
+	ReadyTimeoutMs int    `json:"ready-timeout-ms,omitempty"`
+}
+
+// LiveJourney declares one executable user journey verified during L4 or Tier 3 acceptance.
+type LiveJourney struct {
+	ID           string   `json:"id"`
+	Milestone    string   `json:"milestone,omitempty"`
+	Requirements []string `json:"requirements,omitempty"`
+	Goal         string   `json:"goal"`
+}
+
+// LiveAcceptanceSpec declares optional L4 Live Runtime / GUI acceptance settings in spec.md.
+type LiveAcceptanceSpec struct {
+	Mode      string                `json:"mode"` // required | optional | none
+	Server    *LiveAcceptanceServer `json:"server,omitempty"`
+	Viewports []string              `json:"viewports,omitempty"`
+	Journeys  []LiveJourney         `json:"journeys,omitempty"`
+}
+
 // Spec 完整 spec.md 契约。
 type Spec struct {
-	PlanningRef  *planning.ActivationRef `json:"planning-ref,omitempty"`
-	SpecVersion  int                     `json:"spec-version"`
-	Title        string                  `json:"title"`
-	Goal         string                  `json:"goal"`
-	NonGoals     []string                `json:"non-goals"`
-	Milestones   []Milestone             `json:"milestones"`
-	Requirements []Requirement           `json:"requirements"`
-	Workflow     *Workflow               `json:"workflow,omitempty"`
+	PlanningRef    *planning.ActivationRef `json:"planning-ref,omitempty"`
+	SpecVersion    int                     `json:"spec-version"`
+	Title          string                  `json:"title"`
+	Goal           string                  `json:"goal"`
+	NonGoals       []string                `json:"non-goals"`
+	Milestones     []Milestone             `json:"milestones"`
+	Requirements   []Requirement           `json:"requirements"`
+	Workflow       *Workflow               `json:"workflow,omitempty"`
+	LiveAcceptance *LiveAcceptanceSpec     `json:"live-acceptance,omitempty"`
+	SystemJourneys []LiveJourney           `json:"system-journeys,omitempty"`
 
 	// 派生集合（交叉校验缓存）。
 	ReqIDs       map[string]bool
@@ -317,18 +342,27 @@ func validateAgainst(sch *jsonschema.Schema, value any, file string) error {
 
 // ---- 跨字段规则 ----
 
-var packetIDRe = regexp.MustCompile(`^M(\d{2,})-T(\d{2,})$`)
+var packetIDRe = regexp.MustCompile(`^(?:M(\d{2,})-(?:T|FIX-)(\d{2,})|FINAL-FIX-(\d{2,}))$`)
+
+// IsRemediationPacket reports whether a packet ID represents a milestone or
+// final-acceptance remediation packet (M<NN>-FIX-<NN> or FINAL-FIX-<NN>).
+func IsRemediationPacket(packetID string) bool {
+	return strings.Contains(packetID, "-FIX-")
+}
 
 // deriveMilestone 可替换注入点。ParsePacket 的里程碑派生调用与 Node 同款双保险
 // （contracts.js:75 milestoneOfPacket 独立于 schema 校验）；schema pattern 已锚定
 // packet-id，正常输入下该错误分支不可达，仅防御未来 schema 放宽——测试注入覆盖。
 var deriveMilestone = MilestoneOfPacket
 
-// MilestoneOfPacket M02-T03 -> M-02（里程碑 id 派生约定，§5.1）。
+// MilestoneOfPacket M02-T03 / M02-FIX-01 -> M-02; FINAL-FIX-01 -> FINAL（里程碑 id 派生约定，§5.1）。
 func MilestoneOfPacket(packetID string) (string, error) {
 	m := packetIDRe.FindStringSubmatch(packetID)
 	if m == nil {
-		return "", fmt.Errorf("invalid packet id %q (want M<NN>-T<NN>)", packetID)
+		return "", fmt.Errorf("invalid packet id %q (want M<NN>-T<NN>, M<NN>-FIX-<NN>, or FINAL-FIX-<NN>)", packetID)
+	}
+	if m[3] != "" {
+		return "FINAL", nil
 	}
 	return "M-" + m[1], nil
 }

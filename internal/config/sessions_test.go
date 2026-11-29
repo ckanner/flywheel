@@ -12,21 +12,21 @@ import (
 )
 
 func TestSessionPolicyDefaultsAndExplicitSelection(t *testing.T) {
-	for _, tc := range []struct{ raw, mode string }{
-		{`{}`, "fresh"},
-		{`{"sessions":{"mode":"fresh","policy-version":1}}`, "fresh"},
-		{`{"sessions":{"mode":"scoped","policy-version":1,"_note":"documented","_note_source":false}}`, "scoped"},
+	for _, tc := range []struct{ raw, mode, ctx string }{
+		{`{}`, "scoped", "verified-incremental"},
+		{`{"sessions":{"mode":"fresh","policy-version":1}}`, "fresh", ""},
+		{`{"sessions":{"mode":"scoped","policy-version":1,"_note":"documented","_note_source":false}}`, "scoped", ""},
 	} {
 		cfg, err := parseConfig([]byte(tc.raw), "test.json")
 		require.NoError(t, err)
-		assert.Equal(t, SessionsConfig{Mode: tc.mode, PolicyVersion: 1}, cfg.Sessions)
+		assert.Equal(t, SessionsConfig{Mode: tc.mode, PolicyVersion: 1, Context: tc.ctx}, cfg.Sessions)
 	}
 	for _, file := range []string{"flywheel.config.example.json", "flywheel.profiles.example.json"} {
 		raw, err := templates.FS.ReadFile(file)
 		require.NoError(t, err)
 		cfg, err := parseConfig(raw, file)
 		require.NoError(t, err)
-		assert.Equal(t, SessionsConfig{Mode: "scoped", PolicyVersion: 1}, cfg.Sessions)
+		assert.Equal(t, SessionsConfig{Mode: "scoped", PolicyVersion: 1, Context: "verified-incremental"}, cfg.Sessions)
 		assert.False(t, cfg.Loops["plan"].ResidentSession)
 		assert.False(t, cfg.Loops["plan"].ResidentSessionSet)
 		var object map[string]any
@@ -153,7 +153,7 @@ func TestSubscriptionsMigrationPreservesSessionPolicyAndPlanOptOut(t *testing.T)
 			require.NoError(t, err)
 			want := mode
 			if want == "" {
-				want = "fresh"
+				want = "scoped"
 			}
 			assert.Equal(t, want, cfg.Sessions.Mode)
 			assert.False(t, cfg.Loops["plan"].ResidentSession)

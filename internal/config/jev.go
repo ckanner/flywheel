@@ -124,19 +124,19 @@ func (j *JEVConfig) normalize() {
 		j.KeyEnv = "MEROUTER_API_KEY"
 	}
 	if j.TimeoutMS == 0 {
-		j.TimeoutMS = 5000
+		j.TimeoutMS = 10000
 		if j.Backend == "subscription" {
 			j.TimeoutMS = 30000
 		}
 	}
 	if j.MaxCalls == 0 {
-		j.MaxCalls = 8
+		j.MaxCalls = 100
 	}
 	if j.MinApplicability == 0 {
-		j.MinApplicability = 0.8
+		j.MinApplicability = 0.65
 	}
 	if j.MinChoice == 0 {
-		j.MinChoice = 0.6
+		j.MinChoice = 0.55
 	}
 	if j.AllowedData == nil {
 		j.AllowedData = []decision.Category{decision.TaskSummary, decision.DiagnosticFacts, decision.Source}

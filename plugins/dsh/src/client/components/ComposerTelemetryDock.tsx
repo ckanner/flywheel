@@ -508,7 +508,7 @@ export function MainStreamTelemetryDock({
 
   const planRoles = new Set(['clarify', 'design-plan', 'design-review', 'ui-prototype', 'ui-prototype-review', 'plan', 'plan-review']);
   const planCalls = traces.filter(tr => planRoles.has(tr.role)).length;
-  const execCalls = traces.filter(tr => tr.role === 'execute' || tr.role === 'review' || tr.role === 'frontend-ux-review' || tr.role === 'judge').length;
+  const execCalls = traces.filter(tr => tr.role === 'execute' || tr.role === 'review' || tr.role === 'live-verify' || tr.role === 'judge').length;
 
   const overallHit = hasAnyCacheMetric && totalInput > 0 ? (totalCacheRead / totalInput) * 100 : null;
   const hitTone: 'good' | 'warn' | 'danger' | 'neutral' =

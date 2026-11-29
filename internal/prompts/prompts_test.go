@@ -384,42 +384,6 @@ func TestExecutePromptMandatesRegressionTestOnReviewReturnAndSupportsTieredVerdi
 	assert.Equal(t, []string{"rename helper"}, v.Advisory)
 }
 
-func TestFrontendUXReviewPromptAndParser(t *testing.T) {
-	pkt := testPacket()
-	promptEmpty := BuildFrontendUXReviewPrompt(pkt, "", "")
-	assert.Contains(t, promptEmpty, "(unavailable)")
-	assert.Contains(t, promptEmpty, "(diff unavailable)")
-	promptFull := BuildFrontendUXReviewPrompt(pkt, "- src/view.tsx", "+ <button>Save</button>")
-	assert.Contains(t, promptFull, "+ <button>Save</button>")
-
-	_, err := ParseFrontendUXReview("")
-	assert.EqualError(t, err, "empty frontend UX review output")
-
-	for _, bad := range []string{
-		"no json",
-		`{"verdict":"unknown","summary":"bad","findings":[]}`,
-		`{"verdict":"pass","summary":" ","findings":[]}`,
-		`{"verdict":"pass","summary":"ok"}`,
-		`{"verdict":"revise","summary":"bad","findings":[{"severity":"minor","issue":"x"}]}`,
-		`{"verdict":"revise","summary":"bad","findings":[{"severity":"blocking","issue":""}]}`,
-	} {
-		_, err = ParseFrontendUXReview(bad)
-		require.Error(t, err, bad)
-	}
-
-	ux, err := ParseFrontendUXReview("Audit complete\n```json\n{\"verdict\":\"revise\",\"summary\":\"Disabled button hides error\",\"findings\":[{\"severity\":\"blocking\",\"location\":\"src/view.tsx:12\",\"issue\":\"No error state\",\"suggestion\":\"Render inline alert\"},{\"severity\":\"advisory\",\"issue\":\"Tighten spacing\"}]}\n```")
-	require.NoError(t, err)
-	assert.Equal(t, "revise", ux.Verdict)
-	require.Len(t, ux.Findings, 2)
-	assert.Equal(t, "blocking", ux.Findings[0].Severity)
-	assert.Equal(t, "advisory", ux.Findings[1].Severity)
-
-	hugeDiff := strings.Repeat("+line\n", 5000)
-	boundedUX := BuildFrontendUXReviewPrompt(pkt, "- src/view.tsx", hugeDiff)
-	assert.Contains(t, boundedUX, "diff truncated at 24000 bytes")
-	assert.Less(t, strings.Index(boundedUX, "## Output"), strings.Index(boundedUX, "## git diff"))
-}
-
 func TestBoundTextProjectContextAndReviewThreeLayerOrdering(t *testing.T) {
 	assert.Equal(t, "short", boundText("short", 10, "..."))
 	assert.Equal(t, "line1...", boundText("line1\nline2\nline3", 10, "..."))

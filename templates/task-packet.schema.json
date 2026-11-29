@@ -37,14 +37,14 @@
     "schedule": {
       "type": "object", "additionalProperties": false, "required": ["after", "writes"],
       "properties": {
-        "after": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^M[0-9]+-T[0-9]+$"}},
+        "after": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^(M[0-9]{2,}-(T|FIX-)[0-9]{2,}|FINAL-FIX-[0-9]{2,})$"}},
         "writes": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "minLength": 1}}
       }
     },
     "packet-id": {
       "type": "string",
-      "pattern": "^M\\d{2,}-T\\d{2,}$",
-      "description": "M<milestone>-T<task>, e.g. M02-T03. Milestone id is derived as M-02."
+      "pattern": "^(M\\d{2,}-(T|FIX-)\\d{2,}|FINAL-FIX-\\d{2,})$",
+      "description": "M<milestone>-T<task> (e.g. M02-T03), M<milestone>-FIX-<nn> (milestone remediation), or FINAL-FIX-<nn> (system final remediation)."
     },
     "contract-version": {
       "type": "integer",

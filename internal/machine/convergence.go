@@ -11,10 +11,11 @@ import (
 	"github.com/ckanner/flywheel/internal/state"
 )
 
-// MaxExecutionGraceRounds caps convergence-driven continuation rounds above a
-// packet's base attempt limit. Strictly converging loops continue up to this
-// explicit safety ceiling; stalled or oscillating loops stop immediately.
-const MaxExecutionGraceRounds = 3
+// MaxExecutionGraceRounds is the default physical safety fuse capping
+// convergence-driven continuation rounds above a packet's base attempt limit.
+// Healthy strictly-converging loops continue up to this fuse; stalled or
+// rebounding loops circuit-break immediately.
+const MaxExecutionGraceRounds = 8
 
 // ConvergenceRound captures objective, machine-checkable open/resolved blocking
 // finding counts for a single review iteration.

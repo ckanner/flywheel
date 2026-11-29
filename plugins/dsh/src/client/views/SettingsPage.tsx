@@ -22,6 +22,7 @@ interface ResolvedStageValues {
   harness: string;
   model: string;
   thinking: string;
+  nativeProfile: string;
 }
 
 interface StageSpec {
@@ -40,6 +41,7 @@ const HARNESS_OPTIONS = [
   { id: 'claude-code-pro', label: 'Claude Code Pro', channel: 'claude-native' },
   { id: 'codex-pro', label: 'Codex Pro (OpenAI)', channel: 'chatgpt-subscription' },
   { id: 'kimi', label: 'Kimi Native', channel: 'kimi-subscription' },
+  { id: 'dsh', label: 'DSH SDK (LCU)', channel: 'chatgpt' },
 ] as const;
 
 const HARNESS_CHANNEL: Record<string, string> = {
@@ -47,6 +49,7 @@ const HARNESS_CHANNEL: Record<string, string> = {
   'claude-code-pro': 'claude-native',
   'codex-pro': 'chatgpt-subscription',
   kimi: 'kimi-subscription',
+  dsh: 'chatgpt',
 };
 
 const CANONICAL_MODELS: Record<string, string[]> = {
@@ -77,6 +80,10 @@ const CANONICAL_MODELS: Record<string, string[]> = {
   ],
   kimi: [
     'kimi-code/k3.1-pro',
+  ],
+  dsh: [
+    'gpt-6.2-astra',
+    'gpt-6.2-sol',
   ],
 };
 
@@ -119,7 +126,7 @@ const JEV_MODEL_RE = /^jev(-[0-9]+\.[0-9]+\.[0-9]+)?$/;
 const JEV_KEY_ENV_RE = /^[A-Za-z_][A-Za-z0-9_]{0,119}$/;
 
 const SUBSCRIPTIONS = [
-  { id: 'antigravity', name: 'Antigravity (ACP)', channel: 'google-subscription', desc: 'Gemini 4 Carbon / Neon / Hydrogen' },
+  { id: 'antigravity', name: 'Antigravity (CLI)', channel: 'google-subscription', desc: 'Gemini 4 Carbon / Neon / Hydrogen' },
   { id: 'claude-code-pro', name: 'Claude Code Pro', channel: 'claude-native', desc: 'Claude Opus 5.5 / Fable' },
   { id: 'codex-pro', name: 'Codex Pro', channel: 'chatgpt-subscription', desc: 'GPT-6.2 Astra / Sol' },
   { id: 'kimi', name: 'Kimi Native', channel: 'kimi-subscription', desc: 'K3.1 Pro (WebSearch / Swarm)' },
@@ -131,7 +138,6 @@ const READ_ONLY_ROLES = new Set([
   'loops.review',
   'loops.judge',
   'loops.investigate',
-  'frontend-ux-review',
   'planning.compact.design-review',
 ]);
 
@@ -142,9 +148,9 @@ const STAGE_SPECS: StageSpec[] = [
   { id: 'loops.plan', group: 'loops', kind: 'loop', key: 'plan', labelZh: '拆包与波次规划', labelEn: 'Wave & Packet Planning' },
   { id: 'loops.plan-review', group: 'loops', kind: 'loop', key: 'plan-review', labelZh: '规划契约审查', labelEn: 'Plan Review', readOnly: true },
   { id: 'loops.review', group: 'loops', kind: 'loop', key: 'review', labelZh: '代码质量审查', labelEn: 'Code Review', readOnly: true },
-  { id: 'loops.judge', group: 'loops', kind: 'loop', key: 'judge', labelZh: '里程碑终审裁决', labelEn: 'Milestone Judge', readOnly: true },
+  { id: 'loops.judge', group: 'loops', kind: 'loop', key: 'judge', labelZh: '里程碑 / 整机裁决', labelEn: 'Milestone & System Judge', readOnly: true },
+  { id: 'loops.live-verify', group: 'loops', kind: 'loop', key: 'live-verify', labelZh: 'L4 实机浏览器验收 (LCU)', labelEn: 'L4 Live Verifier (LCU)' },
   { id: 'loops.investigate', group: 'loops', kind: 'loop', key: 'investigate', labelZh: '只读根因调查', labelEn: 'Read-Only Investigation', readOnly: true },
-  { id: 'frontend-ux-review', group: 'loops', kind: 'profile-ref', key: 'frontend-ux-review', path: ['frontend-ux-review', 'profile'], labelZh: '前端 UX 与文案审查', labelEn: 'Frontend UX Audit', readOnly: true },
   { id: 'loops.intake', group: 'loops', kind: 'loop', key: 'intake', labelZh: '需求收件整理', labelEn: 'Intake Triage' },
   { id: 'loops.garden', group: 'loops', kind: 'loop', key: 'garden', labelZh: '知识库整理', labelEn: 'Garden Maintenance' },
 
@@ -237,6 +243,9 @@ function applyPatchToInline(
 ): ProfileRecord {
   const merged: ProfileRecord = { ...existing, ...patch };
   delete merged.profile;
+  if (patch['native-profile'] === '') {
+    delete merged['native-profile'];
+  }
   if (patch.harness && patch.harness !== existing.harness) {
     merged.channel = HARNESS_CHANNEL[patch.harness] ?? merged.channel ?? '';
     const nativeProfiles = asRecord(draft['native-profiles']);
@@ -281,6 +290,7 @@ function resolveStageValues(draft: Record<string, unknown>, spec: StageSpec): Re
       harness: String(prof.harness ?? ''),
       model: String(prof.model ?? ''),
       thinking: String(prof.thinking ?? ''),
+      nativeProfile: String(prof['native-profile'] ?? ''),
     };
   }
 
@@ -294,8 +304,9 @@ function resolveStageValues(draft: Record<string, unknown>, spec: StageSpec): Re
     const harness = String(effective.harness ?? baseProf.harness ?? '');
     const model = String(effective.model ?? baseProf.model ?? '');
     const thinking = String(effective.thinking ?? baseProf.thinking ?? '');
+    const nativeProfile = String(effective['native-profile'] ?? baseProf['native-profile'] ?? '');
     const profileName = initial || routeProfName || matchProfileName(profiles, harness, model, thinking);
-    return { profileName, harness, model, thinking };
+    return { profileName, harness, model, thinking, nativeProfile };
   }
 
   // kind === 'loop' (Go config-edit resolves loops.<key> into inline { harness, model, channel, thinking })
@@ -305,8 +316,9 @@ function resolveStageValues(draft: Record<string, unknown>, spec: StageSpec): Re
   const harness = String(loopEntry.harness ?? baseProf.harness ?? '');
   const model = String(loopEntry.model ?? baseProf.model ?? '');
   const thinking = String(loopEntry.thinking ?? baseProf.thinking ?? '');
+  const nativeProfile = String(loopEntry['native-profile'] ?? baseProf['native-profile'] ?? '');
   const profileName = explicitProfile || matchProfileName(profiles, harness, model, thinking);
-  return { profileName, harness, model, thinking };
+  return { profileName, harness, model, thinking, nativeProfile };
 }
 
 function updateProfileAndPolicyBinding(
@@ -571,7 +583,7 @@ function validateJevDraft(
   }
   if (jev['max-calls'] !== undefined) {
     const v = Number(jev['max-calls']);
-    if (!Number.isInteger(v) || v < 1 || v > 100) {
+    if (!Number.isInteger(v) || v < 1 || v > 500) {
       errors.maxCalls = t('settings.jev.errMaxCalls');
     }
   }
@@ -615,8 +627,8 @@ function patchScheduler(draft: Record<string, unknown>, patch: Record<string, un
   const prev = asRecord(draft.scheduler);
   const next: Record<string, unknown> = {
     mode: prev.mode === 'serial' ? 'serial' : 'parallel',
-    'max-parallel': typeof prev['max-parallel'] === 'number' ? prev['max-parallel'] : 2,
-    dispatch: prev.dispatch === 'ready-queue' ? 'ready-queue' : 'batch',
+    'max-parallel': typeof prev['max-parallel'] === 'number' ? prev['max-parallel'] : 3,
+    dispatch: prev.dispatch === 'batch' ? 'batch' : 'ready-queue',
     ...prev,
     ...patch,
   };
@@ -627,12 +639,22 @@ function patchWatchdog(draft: Record<string, unknown>, patch: Record<string, unk
   const prev = asRecord(draft.watchdog);
   const next: Record<string, unknown> = {
     'idle-timeout-ms': typeof prev['idle-timeout-ms'] === 'number' ? prev['idle-timeout-ms'] : 300_000,
-    'wall-timeout-ms': typeof prev['wall-timeout-ms'] === 'number' ? prev['wall-timeout-ms'] : 3_600_000,
+    'wall-timeout-ms': typeof prev['wall-timeout-ms'] === 'number' ? prev['wall-timeout-ms'] : 7_200_000,
     'kill-grace-ms': typeof prev['kill-grace-ms'] === 'number' ? prev['kill-grace-ms'] : 5_000,
     ...prev,
     ...patch,
   };
   return setNested(draft, ['watchdog'], next);
+}
+
+function setRoleIdleTimeoutMs(draft: Record<string, unknown>, role: string, ms: number): Record<string, unknown> {
+  const prevWatchdog = asRecord(draft.watchdog);
+  const prevRoles = asRecord(prevWatchdog.roles);
+  const nextRoles: Record<string, unknown> = {
+    ...prevRoles,
+    [role]: { ...asRecord(prevRoles[role]), 'idle-timeout-ms': ms },
+  };
+  return patchWatchdog(draft, { roles: nextRoles });
 }
 
 function setPlanningIdleTimeoutMs(draft: Record<string, unknown>, ms: number): Record<string, unknown> {
@@ -695,13 +717,14 @@ function validateRuntimeDraft(draft: Record<string, unknown>, t: Translate): Rec
       }
     }
     const roles = asRecord(wd.roles);
-    for (const role of WATCHDOG_PLANNING_ROLES) {
+    for (const role of [...WATCHDOG_PLANNING_ROLES, 'execute', 'live-verify']) {
       const entry = asRecord(roles[role]);
       if (entry['idle-timeout-ms'] !== undefined) {
         const v = Number(entry['idle-timeout-ms']);
         if (!Number.isInteger(v) || v < 1000 || v > 86_400_000) {
-          errors.planIdleTimeout = t('settings.runtime.errTimeoutSec');
-          break;
+          if (role === 'execute') errors.execIdleTimeout = t('settings.runtime.errTimeoutSec');
+          else if (role === 'live-verify') errors.liveIdleTimeout = t('settings.runtime.errTimeoutSec');
+          else errors.planIdleTimeout = t('settings.runtime.errTimeoutSec');
         }
       }
     }
@@ -780,15 +803,25 @@ export function SettingsPage({
   }, [draft, snap.configEditor?.values]);
 
   const dualDraftEnabled = Boolean(getNested(draft, ['planning', 'dual-draft', 'enabled']) ?? true);
-  const uxAuditEnabled = Boolean(getNested(draft, ['frontend-ux-review', 'enabled']) ?? true);
+  const clarifyMode = String(getNested(draft, ['planning', 'clarify', 'mode']) ?? 'auto');
   const sessionMode = String(getNested(draft, ['sessions', 'mode']) ?? 'scoped') === 'fresh' ? 'fresh' : 'scoped';
+  const sessionContext = String(getNested(draft, ['sessions', 'context']) ?? 'verified-incremental') === 'full' ? 'full' : 'verified-incremental';
+  const acceptanceDraft = asRecord(draft.acceptance);
+  const finalTier = String(acceptanceDraft['final-tier'] ?? 'auto');
+  const liveMode = String(acceptanceDraft['live-mode'] ?? 'auto');
+  const viewportsList = Array.isArray(acceptanceDraft.viewports)
+    ? (acceptanceDraft.viewports as unknown[]).map(String)
+    : ['1280x800', '840x848', '375x667'];
   const deliveryEndpoint = String(getNested(draft, ['delivery', 'endpoint']) ?? 'local');
-  const maxAttempts = Number(getNested(draft, ['guardrails', 'max-packet-attempts']) ?? 3);
-  const maxReviewRounds = Number(getNested(draft, ['guardrails', 'max-review-rounds']) ?? 2);
-  const maxTaskCalls = Number(getNested(draft, ['guardrails', 'max-task-calls']) ?? 60);
+  const maxAttempts = Number(getNested(draft, ['guardrails', 'max-packet-attempts']) ?? 5);
+  const maxReviewRounds = Number(getNested(draft, ['guardrails', 'max-review-rounds']) ?? 3);
+  const maxTaskCalls = Number(getNested(draft, ['guardrails', 'max-task-calls']) ?? 500);
+  const convergenceFuse = Number(getNested(draft, ['guardrails', 'convergence-fuse']) ?? 8);
   const budgetEnforce = String(getNested(draft, ['budget', 'enforce']) ?? 'off');
 
   const profilesMap = useMemo(() => asRecord(draft.profiles), [draft.profiles]);
+  const nativeProfilesMap = useMemo(() => asRecord(draft['native-profiles']), [draft['native-profiles']]);
+  const nativeProfileNames = useMemo(() => Object.keys(nativeProfilesMap).sort(), [nativeProfilesMap]);
   const profileNames = useMemo(() => Object.keys(profilesMap).sort(), [profilesMap]);
   const eligibleJevProfiles = useMemo(
     () => profileNames.filter(name => isEligibleJevProfile(asRecord(profilesMap[name]))),
@@ -826,7 +859,7 @@ export function SettingsPage({
   const schedulerDraft = asRecord(draft.scheduler);
   const schedulerMode: 'parallel' | 'serial' = schedulerDraft.mode === 'serial' ? 'serial' : 'parallel';
   const schedulerDispatch: 'batch' | 'ready-queue' =
-    schedulerDraft.dispatch === 'ready-queue' ? 'ready-queue' : 'batch';
+    schedulerDraft.dispatch === 'batch' ? 'batch' : 'ready-queue';
   const schedulerPrewarm = Boolean(schedulerDraft.prewarm ?? false);
   const worktreeEnabled = getNested(draft, ['worktree', 'enabled']) === undefined
     ? true
@@ -837,9 +870,15 @@ export function SettingsPage({
 
   const idleTimeoutSecNum = Math.round(Number(watchdogDraft['idle-timeout-ms'] ?? 300_000) / 1000);
   const planIdleTimeoutSecNum = Math.round(
-    Number(asRecord(watchdogRolesDraft['design-plan'])['idle-timeout-ms'] ?? 900_000) / 1000,
+    Number(asRecord(watchdogRolesDraft['design-plan'])['idle-timeout-ms'] ?? 1_200_000) / 1000,
   );
-  const wallTimeoutSecNum = Math.round(Number(watchdogDraft['wall-timeout-ms'] ?? 3_600_000) / 1000);
+  const execIdleTimeoutSecNum = Math.round(
+    Number(asRecord(watchdogRolesDraft.execute)['idle-timeout-ms'] ?? 600_000) / 1000,
+  );
+  const liveIdleTimeoutSecNum = Math.round(
+    Number(asRecord(watchdogRolesDraft['live-verify'])['idle-timeout-ms'] ?? 600_000) / 1000,
+  );
+  const wallTimeoutSecNum = Math.round(Number(watchdogDraft['wall-timeout-ms'] ?? 7_200_000) / 1000);
   const killGraceSecNum = Math.round(Number(watchdogDraft['kill-grace-ms'] ?? 5_000) / 1000);
 
   const runtimeInputVal = (key: string, fallback: number): string => {
@@ -848,7 +887,7 @@ export function SettingsPage({
   };
 
   const handleRuntimeSecChange = (
-    key: 'idleTimeout' | 'planIdleTimeout' | 'wallTimeout' | 'killGrace',
+    key: 'idleTimeout' | 'planIdleTimeout' | 'execIdleTimeout' | 'liveIdleTimeout' | 'wallTimeout' | 'killGrace',
     raw: string,
   ) => {
     setRuntimeNumText(prev => ({ ...prev, [key]: raw }));
@@ -856,6 +895,10 @@ export function SettingsPage({
     const ms = raw.trim() && Number.isFinite(parsed) && Number.isInteger(parsed) ? parsed * 1000 : Number.NaN;
     if (key === 'planIdleTimeout') {
       setDraft(d => setPlanningIdleTimeoutMs(d, ms));
+    } else if (key === 'execIdleTimeout') {
+      setDraft(d => setRoleIdleTimeoutMs(d, 'execute', ms));
+    } else if (key === 'liveIdleTimeout') {
+      setDraft(d => setRoleIdleTimeoutMs(d, 'live-verify', ms));
     } else if (key === 'idleTimeout') {
       setDraft(d => patchWatchdog(d, { 'idle-timeout-ms': ms }));
     } else if (key === 'wallTimeout') {
@@ -1057,6 +1100,30 @@ export function SettingsPage({
               </div>
             );
           })}
+          <div className={styles.healthCard} data-testid="health-card-lcu">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <strong style={{ fontSize: 12.5 }}>{isZh ? 'LCU 实机验收 (0.5.1)' : 'LCU Live Verifier (0.5.1)'}</strong>
+              <span className={`${styles.pill} ${Boolean(asRecord(draft.loops)['live-verify']) && liveMode !== 'off' ? styles.pillSuccess : ''}`}>
+                {liveMode === 'off' ? (isZh ? '已关闭' : 'Off') : Boolean(asRecord(draft.loops)['live-verify']) ? 'Ready' : '—'}
+              </span>
+            </div>
+            <span style={{ fontSize: 11.5, color: 'var(--fw-text-muted)' }}>
+              {isZh ? 'DSH + dsh-plugin-lcu 托管浏览器取证' : 'DSH + dsh-plugin-lcu managed browser capture'}
+            </span>
+          </div>
+          <div className={styles.healthCard} data-testid="health-card-jev">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <strong style={{ fontSize: 12.5 }}>{isZh ? 'JEV 语义决策器' : 'JEV Semantic Router'}</strong>
+              <span className={`${styles.pill} ${jevEnabled ? styles.pillSuccess : ''}`}>
+                {jevEnabled ? (isZh ? '已启用' : 'On') : (isZh ? '已关闭' : 'Off')}
+              </span>
+            </div>
+            <span style={{ fontSize: 11.5, color: 'var(--fw-text-muted)' }}>
+              {jevBackend === 'http'
+                ? `${String(jevDraft.model || 'jev')} · HTTP`
+                : `${jevProfile || 'subscription'} · CLI`}
+            </span>
+          </div>
         </div>
       </section>
 
@@ -1282,11 +1349,11 @@ export function SettingsPage({
                   id="fw-jev-max-calls"
                   type="number"
                   min={1}
-                  max={100}
+                  max={500}
                   step={1}
                   className={styles.input}
                   data-testid="jev-max-calls-input"
-                  value={jevNumValue('max-calls', 8)}
+                  value={jevNumValue('max-calls', 100)}
                   onChange={e => handleJevNumChange('max-calls', e.target.value, true)}
                 />
                 {jevErrors.maxCalls && <span className={styles.fieldError} role="alert">{jevErrors.maxCalls}</span>}
@@ -1301,7 +1368,7 @@ export function SettingsPage({
                   step={500}
                   className={styles.input}
                   data-testid="jev-timeout-ms-input"
-                  value={jevNumValue('timeout-ms', 30000)}
+                  value={jevNumValue('timeout-ms', 10000)}
                   onChange={e => handleJevNumChange('timeout-ms', e.target.value, true)}
                 />
                 {jevErrors.timeoutMs && <span className={styles.fieldError} role="alert">{jevErrors.timeoutMs}</span>}
@@ -1316,7 +1383,7 @@ export function SettingsPage({
                   step={0.05}
                   className={styles.input}
                   data-testid="jev-min-applicability-input"
-                  value={jevNumValue('min-applicability', 0.8)}
+                  value={jevNumValue('min-applicability', 0.65)}
                   onChange={e => handleJevNumChange('min-applicability', e.target.value, false)}
                 />
                 {jevErrors.minApplicability && <span className={styles.fieldError} role="alert">{jevErrors.minApplicability}</span>}
@@ -1331,7 +1398,7 @@ export function SettingsPage({
                   step={0.05}
                   className={styles.input}
                   data-testid="jev-min-choice-input"
-                  value={jevNumValue('min-choice', 0.6)}
+                  value={jevNumValue('min-choice', 0.55)}
                   onChange={e => handleJevNumChange('min-choice', e.target.value, false)}
                 />
                 {jevErrors.minChoice && <span className={styles.fieldError} role="alert">{jevErrors.minChoice}</span>}
@@ -1400,6 +1467,7 @@ export function SettingsPage({
                   <th>{t('settings.harnessCol')}</th>
                   <th>{t('settings.modelCol')}</th>
                   <th>{t('settings.thinkingCol')}</th>
+                  <th>{t('settings.nativeProfileCol')}</th>
                   <th>{t('settings.permCol')}</th>
                 </tr>
               </thead>
@@ -1502,6 +1570,31 @@ export function SettingsPage({
                         })()}
                       </td>
                       <td>
+                        <select
+                          className={styles.matrixSelect}
+                          aria-label={`${spec.id} native-profile`}
+                          data-testid={`role-native-profile-${spec.id}`}
+                          value={resolved.nativeProfile}
+                          disabled={fieldsDisabled}
+                          onChange={e =>
+                            setDraft(d => applyStageFieldChange(d, spec, { 'native-profile': e.target.value }))
+                          }
+                        >
+                          <option value="">{t('settings.nativeProfileNone')}</option>
+                          {resolved.nativeProfile && !nativeProfileNames.includes(resolved.nativeProfile) && (
+                            <option value={resolved.nativeProfile}>{resolved.nativeProfile}</option>
+                          )}
+                          {nativeProfileNames
+                            .filter(name => {
+                              const np = asRecord(nativeProfilesMap[name]);
+                              return !np.harness || np.harness === resolved.harness;
+                            })
+                            .map(name => (
+                              <option key={name} value={name}>{name}</option>
+                            ))}
+                        </select>
+                      </td>
+                      <td>
                         {isReadOnly ? (
                           <span className={`${styles.pill} ${styles.pillSuccess}`}>{t('settings.readOnlyBadge')}</span>
                         ) : (
@@ -1586,6 +1679,33 @@ export function SettingsPage({
 
         <div className={styles.settingRow}>
           <div className={styles.settingRowText}>
+            <span className={styles.settingRowTitle}>{t('settings.sessionContext')}</span>
+            <span className={styles.settingRowDesc}>{t('settings.sessionContextDesc')}</span>
+          </div>
+          <div className={styles.segmented} role="tablist" aria-label={t('settings.sessionContext')} data-testid="settings-session-context">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sessionContext === 'verified-incremental'}
+              className={`${styles.segmentedBtn} ${sessionContext === 'verified-incremental' ? styles.segmentedBtnActive : ''}`}
+              onClick={() => setDraft(d => setNested(d, ['sessions', 'context'], 'verified-incremental'))}
+            >
+              {t('settings.sessionContext.incremental')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={sessionContext === 'full'}
+              className={`${styles.segmentedBtn} ${sessionContext === 'full' ? styles.segmentedBtnActive : ''}`}
+              onClick={() => setDraft(d => setNested(d, ['sessions', 'context'], 'full'))}
+            >
+              {t('settings.sessionContext.full')}
+            </button>
+          </div>
+        </div>
+
+        <div className={styles.settingRow}>
+          <div className={styles.settingRowText}>
             <span className={styles.settingRowTitle}>{t('settings.dualDraft')}</span>
             <span className={styles.settingRowDesc}>{t('settings.dualDraftDesc')}</span>
           </div>
@@ -1603,22 +1723,77 @@ export function SettingsPage({
 
         <div className={styles.settingRow}>
           <div className={styles.settingRowText}>
-            <span className={styles.settingRowTitle}>{t('settings.uxAudit')}</span>
-            <span className={styles.settingRowDesc}>{t('settings.uxAuditDesc')}</span>
+            <span className={styles.settingRowTitle}>{t('settings.clarifyMode')}</span>
+            <span className={styles.settingRowDesc}>{t('settings.clarifyModeDesc')}</span>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={uxAuditEnabled}
-            aria-label={t('settings.uxAudit')}
-            className={`${styles.switchBtn} ${uxAuditEnabled ? styles.switchBtnOn : ''}`}
-            onClick={() => setDraft(d => setNested(d, ['frontend-ux-review', 'enabled'], !uxAuditEnabled))}
+          <select
+            className={styles.select}
+            style={{ width: 200 }}
+            aria-label={t('settings.clarifyMode')}
+            data-testid="settings-clarify-mode"
+            value={clarifyMode}
+            onChange={e => setDraft(d => setNested(d, ['planning', 'clarify', 'mode'], e.target.value))}
           >
-            <span className={styles.switchThumb} />
-          </button>
+            <option value="auto">{t('settings.mode.auto')}</option>
+            <option value="always">{t('settings.mode.always')}</option>
+            <option value="off">{t('settings.mode.off')}</option>
+          </select>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10, paddingTop: 6 }}>
+        <div className={styles.settingRow}>
+          <div className={styles.settingRowText}>
+            <span className={styles.settingRowTitle}>{t('settings.acceptance.finalTier')}</span>
+            <span className={styles.settingRowDesc}>{t('settings.acceptance.finalTierDesc')}</span>
+          </div>
+          <select
+            className={styles.select}
+            style={{ width: 200 }}
+            aria-label={t('settings.acceptance.finalTier')}
+            data-testid="settings-acceptance-final-tier"
+            value={finalTier}
+            onChange={e => setDraft(d => setNested(d, ['acceptance', 'final-tier'], e.target.value))}
+          >
+            <option value="auto">{t('settings.mode.auto')}</option>
+            <option value="always">{t('settings.mode.always')}</option>
+            <option value="off">{t('settings.mode.off')}</option>
+          </select>
+        </div>
+
+        <div className={styles.settingRow}>
+          <div className={styles.settingRowText}>
+            <span className={styles.settingRowTitle}>{t('settings.acceptance.liveMode')}</span>
+            <span className={styles.settingRowDesc}>{t('settings.acceptance.liveModeDesc')}</span>
+          </div>
+          <select
+            className={styles.select}
+            style={{ width: 200 }}
+            aria-label={t('settings.acceptance.liveMode')}
+            data-testid="settings-acceptance-live-mode"
+            value={liveMode}
+            onChange={e => setDraft(d => setNested(d, ['acceptance', 'live-mode'], e.target.value))}
+          >
+            <option value="auto">{t('settings.mode.auto')}</option>
+            <option value="required">{t('settings.mode.required')}</option>
+            <option value="off">{t('settings.mode.off')}</option>
+          </select>
+        </div>
+
+        <div className={styles.field} style={{ paddingTop: 4 }}>
+          <label className={styles.fieldLabel} htmlFor="fw-acceptance-viewports">{t('settings.acceptance.viewports')}</label>
+          <input
+            id="fw-acceptance-viewports"
+            className={styles.input}
+            data-testid="settings-acceptance-viewports"
+            placeholder="1280x800, 840x848, 375x667"
+            value={viewportsList.join(', ')}
+            onChange={e => {
+              const items = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
+              setDraft(d => setNested(d, ['acceptance', 'viewports'], items));
+            }}
+          />
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 10, paddingTop: 6 }}>
           <div className={styles.field}>
             <label className={styles.fieldLabel}>{t('settings.deliveryEndpoint')}</label>
             <select
@@ -1637,8 +1812,9 @@ export function SettingsPage({
             <input
               type="number"
               min={1}
-              max={10}
+              max={20}
               className={styles.input}
+              data-testid="settings-max-attempts"
               value={maxAttempts}
               onChange={e => setDraft(d => setNested(d, ['guardrails', 'max-packet-attempts'], Number(e.target.value)))}
             />
@@ -1648,8 +1824,9 @@ export function SettingsPage({
             <input
               type="number"
               min={1}
-              max={5}
+              max={10}
               className={styles.input}
+              data-testid="settings-max-review-rounds"
               value={maxReviewRounds}
               onChange={e => setDraft(d => setNested(d, ['guardrails', 'max-review-rounds'], Number(e.target.value)))}
             />
@@ -1659,10 +1836,23 @@ export function SettingsPage({
             <input
               type="number"
               min={5}
-              max={500}
+              max={2000}
               className={styles.input}
+              data-testid="settings-max-task-calls"
               value={maxTaskCalls}
               onChange={e => setDraft(d => setNested(d, ['guardrails', 'max-task-calls'], Number(e.target.value)))}
+            />
+          </div>
+          <div className={styles.field}>
+            <label className={styles.fieldLabel}>{t('settings.convergenceFuse')}</label>
+            <input
+              type="number"
+              min={1}
+              max={20}
+              className={styles.input}
+              data-testid="settings-convergence-fuse"
+              value={convergenceFuse}
+              onChange={e => setDraft(d => setNested(d, ['guardrails', 'convergence-fuse'], Number(e.target.value)))}
             />
           </div>
         </div>
@@ -1720,7 +1910,7 @@ export function SettingsPage({
               className={styles.input}
               data-testid="runtime-max-parallel-input"
               disabled={schedulerMode === 'serial'}
-              value={runtimeInputVal('maxParallel', Number(schedulerDraft['max-parallel'] ?? 2))}
+              value={runtimeInputVal('maxParallel', Number(schedulerDraft['max-parallel'] ?? 3))}
               onChange={e => handleSchedulerParallelChange(e.target.value)}
             />
             {runtimeErrors.maxParallel && (
@@ -1831,6 +2021,54 @@ export function SettingsPage({
               )}
               {runtimeErrors.planIdleTimeout && (
                 <span className={styles.fieldError} role="alert">{runtimeErrors.planIdleTimeout}</span>
+              )}
+            </div>
+            <div className={styles.field}>
+              <label className={styles.fieldLabel} htmlFor="fw-wd-exec-idle">
+                {t('settings.runtime.execIdleTimeoutSec')}
+              </label>
+              <input
+                id="fw-wd-exec-idle"
+                type="number"
+                min={1}
+                max={86400}
+                step={60}
+                className={styles.input}
+                data-testid="runtime-exec-idle-timeout-input"
+                value={runtimeInputVal('execIdleTimeout', execIdleTimeoutSecNum)}
+                onChange={e => handleRuntimeSecChange('execIdleTimeout', e.target.value)}
+              />
+              {!runtimeErrors.execIdleTimeout && (
+                <span style={{ fontSize: 11, color: 'var(--fw-text-subtle)' }}>
+                  {formatSecondsHint(execIdleTimeoutSecNum, isZh)}
+                </span>
+              )}
+              {runtimeErrors.execIdleTimeout && (
+                <span className={styles.fieldError} role="alert">{runtimeErrors.execIdleTimeout}</span>
+              )}
+            </div>
+            <div className={styles.field}>
+              <label className={styles.fieldLabel} htmlFor="fw-wd-live-idle">
+                {t('settings.runtime.liveIdleTimeoutSec')}
+              </label>
+              <input
+                id="fw-wd-live-idle"
+                type="number"
+                min={1}
+                max={86400}
+                step={60}
+                className={styles.input}
+                data-testid="runtime-live-idle-timeout-input"
+                value={runtimeInputVal('liveIdleTimeout', liveIdleTimeoutSecNum)}
+                onChange={e => handleRuntimeSecChange('liveIdleTimeout', e.target.value)}
+              />
+              {!runtimeErrors.liveIdleTimeout && (
+                <span style={{ fontSize: 11, color: 'var(--fw-text-subtle)' }}>
+                  {formatSecondsHint(liveIdleTimeoutSecNum, isZh)}
+                </span>
+              )}
+              {runtimeErrors.liveIdleTimeout && (
+                <span className={styles.fieldError} role="alert">{runtimeErrors.liveIdleTimeout}</span>
               )}
             </div>
             <div className={styles.field}>

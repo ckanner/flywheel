@@ -43,13 +43,11 @@ flowchart TD
   INT --> POST["8. 交付终点: local / draft-pr / pr-review / auto-merge"]
 ```
 
-- **运行护栏（替代默认美元预算）**：订阅优先模式下 `budget.enforce` 默认 `"off"`，改由确定性的
-  **运行护栏**防止死循环与调用失控：`max-packet-attempts: 3`、`max-review-rounds: 2`、
-  `max-task-calls: 60`（单任务调用计数持久化于 `state.budget.totals.calls`）。需要美元预算时
+- **运行护栏与收敛保险丝（替代默认美元预算）**：订阅优先模式下 `budget.enforce` 默认 `"off"`，改由收敛驱动内核与确定性的
+  **运行护栏**防止死循环与调用失控：`max-packet-attempts: 5`、`max-review-rounds: 3`、
+  `max-task-calls: 500`、`convergence-fuse: 8`、`max-plan-revisions: 3`（单任务调用计数持久化于 `state.budget.totals.calls`）。需要美元预算时
   仍可显式开启 `budget.enforce: "soft" | "hard"`。
-- **Frontend 路由默认交互与微文案审查**：`frontend` 路由节点在 L1 通过之后、独立 Codex Review 之前，
-  默认由只读 `Gemini 4 Neon` 审查交互状态与微文案，结果写入 `reports/<id>.ux-review.json`。仅当
-  裁决为 `needs_polish` 时允许主执行者（Claude）做至多 1 次取舍改稿并复跑 L1。
+- **L4 实机浏览器/桌面验收与分形自愈闭环**：原基于 `git diff` 盲审的 `frontend-ux-review` 已移除，改为 Go 托管本地服务 + 零代码篡改树校验（`beforeIdentity == afterIdentity`）+ `loops.live-verify`（DSH + `dsh-plugin-lcu@0.5.1`）实机截图归档并直传只读多模态 `Judge`。当里程碑门禁（L2/L3/L4）/ `Milestone Judge` 或 Tier 3 `System Final Acceptance` 发现阻塞缺口时，由 `EvaluateConvergence` 与 JEV 分流（`targeted-fix-packet` / `milestone-replan` / `escalate-human`）自动签发标准补漏包 `MXX-FIX-NN` / `FINAL-FIX-NN` 修复并复验，停滞或反弹立即熔断上报 `inbox`。
 - **分级审查（`blocking` vs `advisory`）、单调收敛与回归测试门禁**：Review 区分 `blocking`（带稳定 `id`/`severity`/`target`/`evidence`/`fix`/`status` 的结构化 `findings`）与 `advisory`（仅展示不触发返工）。未闭合的 `blocker`/`major` 缺陷会跨轮自动注入执行与复审提示词：未闭合项数量严格递减时允许继续收敛而不被 `max-review-rounds` 过早截断；普通代码缺陷若未收敛则直接转交人工 `inbox`，不再误触发整里程碑 Plan Loop 重写（自动退回规划层仅保留给 `verification-gap`）。因 `REVIEW_RETURNED` 触发的重试必须补齐对应回归或防护测试。
 - **可配置交付终点（`delivery.endpoint`）**：支持 `local`（默认）、`draft-pr`（传递 `--draft`）、
   `pr-review` 与 `auto-merge`（严格保留显式确认与 `--match-head-commit`）。

@@ -75,16 +75,22 @@ type BudgetConfig struct {
 }
 
 // GuardrailsConfig bounds loop iterations without dollar/token throttling.
+// Healthy strictly-converging loops continue up to ConvergenceFuse; stalled or
+// rebounding loops circuit-break immediately.
 type GuardrailsConfig struct {
 	MaxPacketAttempts *int `json:"max-packet-attempts"`
 	MaxReviewRounds   *int `json:"max-review-rounds"`
 	MaxTaskCalls      *int `json:"max-task-calls"`
+	ConvergenceFuse   *int `json:"convergence-fuse,omitempty"`
+	MaxPlanRevisions  *int `json:"max-plan-revisions,omitempty"`
 }
 
-// FrontendUXReviewConfig configures the UX and microcopy audit before Codex review.
-type FrontendUXReviewConfig struct {
-	Enabled bool   `json:"enabled"`
-	Profile string `json:"profile,omitempty"`
+// AcceptanceConfig configures Tier 3 final system acceptance and L4 Live/LCU verification.
+type AcceptanceConfig struct {
+	FinalTier            string   `json:"final-tier,omitempty"` // auto | always | off
+	LiveMode             string   `json:"live-mode,omitempty"`  // auto | required | off
+	Viewports            []string `json:"viewports,omitempty"`
+	ServerReadyTimeoutMs int64    `json:"server-ready-timeout-ms,omitempty"`
 }
 
 // DeliveryConfig selects the remote delivery target after local completion.
@@ -177,36 +183,36 @@ type SchedulerConfig struct {
 }
 
 type Config struct {
-	Subscription     *SubscriptionPolicy      `json:"subscription,omitempty"`
-	Planning         PlanningConfig           `json:"planning,omitzero"`
-	NativeProfiles   map[string]NativeProfile `json:"native-profiles,omitempty"`
-	ExecutionPolicy  *ExecutionPolicy         `json:"execution-policy,omitempty"`
-	JEV              JEVConfig                `json:"jev"`
-	Scheduler        SchedulerConfig          `json:"scheduler"`
-	Version          *int                     `json:"version"`
-	Drivers          map[string]string        `json:"drivers"`
-	Loops            map[string]LoopBinding   `json:"loops"`
-	Routes           map[string]RouteBinding  `json:"routes"`
-	Channels         map[string]Channel       `json:"channels"`
-	Profiles         map[string]ModelProfile  `json:"profiles,omitempty"`
-	ProfileRefs      map[string]string        `json:"-"`
-	Budget           BudgetConfig             `json:"budget"`
-	Guardrails       GuardrailsConfig         `json:"guardrails,omitzero"`
-	FrontendUXReview FrontendUXReviewConfig   `json:"frontend-ux-review,omitzero"`
-	Delivery         DeliveryConfig           `json:"delivery,omitzero"`
-	Watchdog         WatchdogConfig           `json:"watchdog"`
-	Retry            RetryConfig              `json:"retry"`
-	Credentials      CredentialsConfig        `json:"credentials"`
-	Verify           VerifyConfig             `json:"verify"`
-	DefectInjection  DefectInjectionConfig    `json:"defect-injection"`
-	Worktree         WorktreeConfig           `json:"worktree"`
-	Permissions      PermissionsConfig        `json:"permissions"`
-	Sessions         SessionsConfig           `json:"sessions"`
-	JudgePanel       *LoopBinding             `json:"judge-panel"` // v0.18 A3：里程碑终验第二意见（nil=关闭）；与 loops.judge 主判异厂商
-	Intake           IntakeConfig             `json:"intake"`
-	Pricing          map[string]Price         `json:"pricing"`
-	MockBehaviors    map[string]any           `json:"mock-behaviors"`
-	File             string                   `json:"-"`
+	Subscription    *SubscriptionPolicy      `json:"subscription,omitempty"`
+	Planning        PlanningConfig           `json:"planning,omitzero"`
+	NativeProfiles  map[string]NativeProfile `json:"native-profiles,omitempty"`
+	ExecutionPolicy *ExecutionPolicy         `json:"execution-policy,omitempty"`
+	JEV             JEVConfig                `json:"jev"`
+	Scheduler       SchedulerConfig          `json:"scheduler"`
+	Version         *int                     `json:"version"`
+	Drivers         map[string]string        `json:"drivers"`
+	Loops           map[string]LoopBinding   `json:"loops"`
+	Routes          map[string]RouteBinding  `json:"routes"`
+	Channels        map[string]Channel       `json:"channels"`
+	Profiles        map[string]ModelProfile  `json:"profiles,omitempty"`
+	ProfileRefs     map[string]string        `json:"-"`
+	Budget          BudgetConfig             `json:"budget"`
+	Guardrails      GuardrailsConfig         `json:"guardrails,omitzero"`
+	Acceptance      AcceptanceConfig         `json:"acceptance,omitzero"`
+	Delivery        DeliveryConfig           `json:"delivery,omitzero"`
+	Watchdog        WatchdogConfig           `json:"watchdog"`
+	Retry           RetryConfig              `json:"retry"`
+	Credentials     CredentialsConfig        `json:"credentials"`
+	Verify          VerifyConfig             `json:"verify"`
+	DefectInjection DefectInjectionConfig    `json:"defect-injection"`
+	Worktree        WorktreeConfig           `json:"worktree"`
+	Permissions     PermissionsConfig        `json:"permissions"`
+	Sessions        SessionsConfig           `json:"sessions"`
+	JudgePanel      *LoopBinding             `json:"judge-panel"` // v0.18 A3：里程碑终验第二意见（nil=关闭）；与 loops.judge 主判异厂商
+	Intake          IntakeConfig             `json:"intake"`
+	Pricing         map[string]Price         `json:"pricing"`
+	MockBehaviors   map[string]any           `json:"mock-behaviors"`
+	File            string                   `json:"-"`
 }
 
 // Default 返回 §13 法定默认值表（Go 迁移时与 Node CONFIG_DEFAULTS 逐字一致；
@@ -214,28 +220,41 @@ type Config struct {
 func Default() Config {
 	return Config{
 		JEV: JEVConfig{
-			Model: "jev-1.14.0", KeyEnv: "MEROUTER_API_KEY", TimeoutMS: 5000, MaxCalls: 8,
-			MinApplicability: 0.8, MinChoice: 0.6,
+			Model: "jev-1.14.0", KeyEnv: "MEROUTER_API_KEY", TimeoutMS: 10000, MaxCalls: 100,
+			MinApplicability: 0.65, MinChoice: 0.55,
 			AllowedData: []decision.Category{decision.TaskSummary, decision.DiagnosticFacts, decision.Source},
 		},
-		Drivers:    map[string]string{"plan": "real", "execute": "real", "review": "real"},
-		Budget:     BudgetConfig{Enforce: "off", DailyTokenLimit: nil},
-		Guardrails: GuardrailsConfig{MaxPacketAttempts: new(3), MaxReviewRounds: new(2), MaxTaskCalls: new(60)},
-		Delivery:   DeliveryConfig{Endpoint: "local"},
+		Drivers: map[string]string{"plan": "real", "execute": "real", "review": "real"},
+		Budget:  BudgetConfig{Enforce: "off", DailyTokenLimit: nil},
+		Guardrails: GuardrailsConfig{
+			MaxPacketAttempts: new(5),
+			MaxReviewRounds:   new(3),
+			MaxTaskCalls:      new(500),
+			ConvergenceFuse:   new(8),
+			MaxPlanRevisions:  new(3),
+		},
+		Acceptance: AcceptanceConfig{
+			FinalTier:            "auto",
+			LiveMode:             "auto",
+			Viewports:            []string{"1280x800", "840x848", "375x667"},
+			ServerReadyTimeoutMs: 15_000,
+		},
+		Delivery: DeliveryConfig{Endpoint: "local"},
 		Watchdog: WatchdogConfig{
 			IdleTimeoutMs: 300_000,
-			WallTimeoutMs: 3_600_000,
+			WallTimeoutMs: 7_200_000,
 			KillGraceMs:   5_000,
 			// Design and plan calls can legitimately wait for a model or an
-			// observed native subagent without stdout activity. Execute gets a
-			// 10-minute idle allowance for heavy build/test turns while review
-			// and other roles keep the tighter generic hang detector.
+			// observed native subagent without stdout activity. Execute and
+			// live-verify get a 10-minute idle allowance for heavy build/test
+			// or real browser turns while review keeps tighter hang detection.
 			Roles: map[string]WatchdogRoleConfig{
-				"design-plan":   {IdleTimeoutMs: 900_000},
-				"design-review": {IdleTimeoutMs: 900_000},
-				"plan":          {IdleTimeoutMs: 900_000},
-				"plan-review":   {IdleTimeoutMs: 900_000},
+				"design-plan":   {IdleTimeoutMs: 1_200_000},
+				"design-review": {IdleTimeoutMs: 1_200_000},
+				"plan":          {IdleTimeoutMs: 1_200_000},
+				"plan-review":   {IdleTimeoutMs: 1_200_000},
 				"execute":       {IdleTimeoutMs: 600_000},
+				"live-verify":   {IdleTimeoutMs: 600_000},
 			},
 		},
 		Retry: RetryConfig{
@@ -248,8 +267,8 @@ func Default() Config {
 		Verify:          VerifyConfig{CommandTimeoutMs: 300_000},
 		Worktree:        WorktreeConfig{Enabled: boolPtr(true)},
 		Permissions:     PermissionsConfig{Mode: "role-based"},
-		Scheduler:       SchedulerConfig{Mode: "parallel", MaxParallel: 2, Dispatch: "batch"},
-		Sessions:        SessionsConfig{Mode: "fresh", PolicyVersion: SessionPolicyVersion},
+		Scheduler:       SchedulerConfig{Mode: "parallel", MaxParallel: 3, Dispatch: "ready-queue"},
+		Sessions:        SessionsConfig{Mode: "scoped", PolicyVersion: SessionPolicyVersion, Context: "verified-incremental"},
 		Credentials:     CredentialsConfig{PollIntervalMs: 30_000, TimeoutMs: 86_400_000},
 	}
 }
@@ -264,10 +283,10 @@ func (c *Config) Normalize() {
 		c.Scheduler.Mode = "serial"
 	}
 	if c.Scheduler.MaxParallel == 0 {
-		c.Scheduler.MaxParallel = 2
+		c.Scheduler.MaxParallel = d.Scheduler.MaxParallel
 	}
 	if c.Scheduler.Dispatch == "" {
-		c.Scheduler.Dispatch = "batch"
+		c.Scheduler.Dispatch = d.Scheduler.Dispatch
 	}
 	if c.Sessions.Mode == "" && c.Sessions.PolicyVersion == 0 && c.Sessions.Roles == nil && c.Sessions.Quality == (SessionQualityPolicy{}) && c.Sessions.Context == "" {
 		c.Sessions = d.Sessions
@@ -282,13 +301,31 @@ func (c *Config) Normalize() {
 		c.Budget.Enforce = "off"
 	}
 	if c.Guardrails.MaxPacketAttempts == nil {
-		c.Guardrails.MaxPacketAttempts = new(3)
+		c.Guardrails.MaxPacketAttempts = new(5)
 	}
 	if c.Guardrails.MaxReviewRounds == nil {
-		c.Guardrails.MaxReviewRounds = new(2)
+		c.Guardrails.MaxReviewRounds = new(3)
 	}
 	if c.Guardrails.MaxTaskCalls == nil {
-		c.Guardrails.MaxTaskCalls = new(60)
+		c.Guardrails.MaxTaskCalls = new(500)
+	}
+	if c.Guardrails.ConvergenceFuse == nil {
+		c.Guardrails.ConvergenceFuse = new(8)
+	}
+	if c.Guardrails.MaxPlanRevisions == nil {
+		c.Guardrails.MaxPlanRevisions = new(3)
+	}
+	if c.Acceptance.FinalTier == "" {
+		c.Acceptance.FinalTier = d.Acceptance.FinalTier
+	}
+	if c.Acceptance.LiveMode == "" {
+		c.Acceptance.LiveMode = d.Acceptance.LiveMode
+	}
+	if len(c.Acceptance.Viewports) == 0 {
+		c.Acceptance.Viewports = append([]string{}, d.Acceptance.Viewports...)
+	}
+	if c.Acceptance.ServerReadyTimeoutMs == 0 {
+		c.Acceptance.ServerReadyTimeoutMs = d.Acceptance.ServerReadyTimeoutMs
 	}
 	if c.Delivery.Endpoint == "" {
 		c.Delivery.Endpoint = "local"
@@ -360,7 +397,7 @@ func (c *Config) Normalize() {
 
 var watchdogRoles = map[string]bool{
 	"plan": true, "execute": true, "review": true, "judge": true, "judge-panel": true,
-	"design-plan": true, "design-review": true, "plan-review": true, "investigate": true, "frontend-ux-review": true,
+	"design-plan": true, "design-review": true, "plan-review": true, "investigate": true, "live-verify": true,
 }
 
 // validateWatchdog keeps the per-role map machine-checkable. Zero values were
@@ -396,6 +433,30 @@ func (c *Config) validateWatchdog() error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+var viewportPattern = regexp.MustCompile(`^[1-9][0-9]{2,3}x[1-9][0-9]{2,3}$`)
+
+func (c *Config) validateAcceptance() error {
+	switch c.Acceptance.FinalTier {
+	case "", "auto", "always", "off":
+	default:
+		return errors.New("acceptance.final-tier must be auto|always|off")
+	}
+	switch c.Acceptance.LiveMode {
+	case "", "auto", "required", "off":
+	default:
+		return errors.New("acceptance.live-mode must be auto|required|off")
+	}
+	for _, vp := range c.Acceptance.Viewports {
+		if !viewportPattern.MatchString(vp) {
+			return fmt.Errorf("acceptance.viewports contains invalid viewport %q (expected WxH)", vp)
+		}
+	}
+	if c.Acceptance.ServerReadyTimeoutMs < 1000 || c.Acceptance.ServerReadyTimeoutMs > 120_000 {
+		return errors.New("acceptance.server-ready-timeout-ms must be between 1000 and 120000")
 	}
 	return nil
 }
@@ -464,18 +525,22 @@ func (c *Config) Validate() error {
 	if c.Guardrails.MaxReviewRounds != nil && (*c.Guardrails.MaxReviewRounds < 1 || *c.Guardrails.MaxReviewRounds > 10) {
 		return errors.New("guardrails.max-review-rounds must be between 1 and 10")
 	}
-	if c.Guardrails.MaxTaskCalls != nil && (*c.Guardrails.MaxTaskCalls < 1 || *c.Guardrails.MaxTaskCalls > 1000) {
-		return errors.New("guardrails.max-task-calls must be between 1 and 1000")
+	if c.Guardrails.MaxTaskCalls != nil && (*c.Guardrails.MaxTaskCalls < 1 || *c.Guardrails.MaxTaskCalls > 2000) {
+		return errors.New("guardrails.max-task-calls must be between 1 and 2000")
+	}
+	if c.Guardrails.ConvergenceFuse != nil && (*c.Guardrails.ConvergenceFuse < 1 || *c.Guardrails.ConvergenceFuse > 20) {
+		return errors.New("guardrails.convergence-fuse must be between 1 and 20")
+	}
+	if c.Guardrails.MaxPlanRevisions != nil && (*c.Guardrails.MaxPlanRevisions < 1 || *c.Guardrails.MaxPlanRevisions > 10) {
+		return errors.New("guardrails.max-plan-revisions must be between 1 and 10")
+	}
+	if err := c.validateAcceptance(); err != nil {
+		return err
 	}
 	switch c.Delivery.Endpoint {
 	case "", "local", "draft-pr", "pr-review", "auto-merge":
 	default:
 		return errors.New("delivery.endpoint must be local|draft-pr|pr-review|auto-merge")
-	}
-	if c.FrontendUXReview.Enabled {
-		if _, ok := c.Profiles[c.FrontendUXReview.Profile]; !ok {
-			return fmt.Errorf("frontend-ux-review.profile references unknown profile %q", c.FrontendUXReview.Profile)
-		}
 	}
 	if c.Retry.Jitter != nil && *c.Retry.Jitter < 0 {
 		return errors.New("retry.jitter must be >= 0")

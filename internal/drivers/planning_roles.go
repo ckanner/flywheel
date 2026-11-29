@@ -37,6 +37,11 @@ func (d *Drivers) ForRole(role string) Driver {
 			return d.Investigate
 		}
 		return d.Plan
+	case "live-verify":
+		if d.LiveVerify != nil {
+			return d.LiveVerify
+		}
+		return d.Execute
 	default:
 		return nil
 	}

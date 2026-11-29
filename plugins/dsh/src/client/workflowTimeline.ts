@@ -66,7 +66,9 @@ export interface MilestoneTimelineNode {
 
 export function extractMilestoneIdFromPacket(packetId?: string | null): string | null {
   if (!packetId) return null;
-  const m = /^M(\d+)-T\d+$/i.exec(packetId.trim());
+  const trimmed = packetId.trim();
+  if (/^FINAL-FIX-\d{2,}$/i.test(trimmed)) return 'FINAL';
+  const m = /^M(\d+)-(?:T|FIX-)\d+$/i.exec(trimmed);
   if (!m) return null;
   return `M-${m[1]!.padStart(2, '0')}`;
 }
@@ -83,9 +85,10 @@ export function extractMilestoneIdFromScope(
     return extractMilestoneIdFromPacket(request['scope-id']);
   }
   const s = (scope ?? '').trim();
+  if (/^FINAL$/i.test(s) || /^FINAL-FIX-\d{2,}$/i.test(s)) return 'FINAL';
   const direct = /(?:^|[:/])(M-\d{2,})(?:$|[:/])/i.exec(s);
   if (direct) return direct[1]!.toUpperCase();
-  const fromPkt = /(M\d{2,}-T\d{2,})/i.exec(s);
+  const fromPkt = /(M\d{2,}-(?:T|FIX-)\d{2,}|FINAL-FIX-\d{2,})/i.exec(s);
   if (fromPkt) return extractMilestoneIdFromPacket(fromPkt[1]);
   // Compact unhyphenated packet/milestone tokens inside slugged request IDs (e.g. "strengthen-m01t01-l1").
   const compactPkt = /(?:^|[^a-z0-9])m(\d{1,2})t\d{1,2}(?:[^a-z0-9]|$)/i.exec(s);
@@ -481,7 +484,7 @@ export function buildPlanningScopeGroups(params: {
   // Collect packet execution/review events per milestone in chronological order.
   const execEventsByMs = new Map<string, Array<{ ts: number; packetId: string }>>();
   for (const tr of allTraces) {
-    if (!['execute', 'review', 'frontend-ux-review'].includes(tr.role) || !tr.scope) continue;
+    if (!['execute', 'review'].includes(tr.role) || !tr.scope) continue;
     const pktId = tr.scope.replace(/^final:/, '').toUpperCase();
     const mid = extractMilestoneIdFromPacket(pktId);
     if (!mid) continue;
@@ -751,10 +754,9 @@ export function buildMilestoneTimeline(params: {
     }
   }
 
-  const packetIdSet = new Set(packets.map(p => p.id));
   const verifyByMs = new Map<string, TraceSummary[]>();
   for (const tr of traces) {
-    if (tr.role !== 'judge' && !(tr.role === 'frontend-ux-review' && (!tr.scope || !packetIdSet.has(tr.scope)))) {
+    if (tr.role !== 'judge' && tr.role !== 'live-verify') {
       continue;
     }
     const mid = extractMilestoneIdFromScope(tr.scope);

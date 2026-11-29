@@ -187,6 +187,9 @@ func newFixture(t *testing.T) fixture {
 	// handling itself is exercised explicitly in path_identity_test.go.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
+	if os.Getenv(config.GlobalConfigEnv) == "" {
+		t.Setenv(config.GlobalConfigEnv, filepath.Join(root, ".absent-global-config.json"))
+	}
 	fx := fixture{root: root, taskDir: filepath.Join(root, "docs", "minitask"), slug: "minitask"}
 	writeFile(t, filepath.Join(fx.taskDir, "spec.md"), fixtureSpec)
 	writeFile(t, filepath.Join(fx.taskDir, "task-packet-M01-T01.md"), fixturePacket("M01-T01", "R-01"))

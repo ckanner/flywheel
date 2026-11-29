@@ -490,7 +490,7 @@
           "minProperties": 1,
           "maxProperties": 256,
           "patternProperties": {
-            "^(spec\\.md|task-packet-M[0-9]{2,}-T[0-9]{2,}\\.md|oracles/verify-[A-Za-z0-9._-]+\\.(mjs|sh))$": {
+            "^(spec\\.md|task-packet-(M[0-9]{2,}-(T|FIX-)[0-9]{2,}|FINAL-FIX-[0-9]{2,})\\.md|oracles/verify-[A-Za-z0-9._-]+\\.(mjs|sh))$": {
               "type": "string",
               "minLength": 1,
               "maxLength": 131072,
@@ -977,7 +977,7 @@
           "minProperties": 1,
           "maxProperties": 256,
           "patternProperties": {
-            "^(spec\\.md|task-packet-M[0-9]{2,}-T[0-9]{2,}\\.md|oracles/verify-[A-Za-z0-9._-]+\\.(mjs|sh))$": {
+            "^(spec\\.md|task-packet-(M[0-9]{2,}-(T|FIX-)[0-9]{2,}|FINAL-FIX-[0-9]{2,})\\.md|oracles/verify-[A-Za-z0-9._-]+\\.(mjs|sh))$": {
               "type": "string",
               "pattern": "^[0-9a-f]{64}$"
             }
@@ -989,7 +989,7 @@
           "minProperties": 0,
           "maxProperties": 256,
           "patternProperties": {
-            "^(spec\\.md|task-packet-M[0-9]{2,}-T[0-9]{2,}\\.md|oracles/verify-[A-Za-z0-9._-]+\\.(mjs|sh))$": {
+            "^(spec\\.md|task-packet-(M[0-9]{2,}-(T|FIX-)[0-9]{2,}|FINAL-FIX-[0-9]{2,})\\.md|oracles/verify-[A-Za-z0-9._-]+\\.(mjs|sh))$": {
               "type": "string",
               "pattern": "^[0-9a-f]{64}$"
             }

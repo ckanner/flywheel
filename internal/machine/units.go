@@ -179,7 +179,7 @@ func (c *Context) escalatePacket(packet *contract.Packet) (string, error) {
 	}
 	onFail := packet.Escalation.OnFail
 
-	if onFail == "return-to-planner" && ps.PlanRevisions < 1 {
+	if onFail == "return-to-planner" && ps.PlanRevisions < c.maxPlanRevisions() {
 		milestone, found := c.milestoneByID(ps.Milestone)
 		if !found {
 			return "", fmt.Errorf("packet %s references unknown milestone %q", id, ps.Milestone)
@@ -780,18 +780,7 @@ func (c *Context) processPacket(packet *contract.Packet, opts processOpts) (outc
 				}
 				continue // 修订后契约 → 子环重入
 			}
-			// r.Green：L1 全绿。前端路由在进 Codex Review 前先做只读 UX 与微文案审计。
-			needsRefine, uxStopped, uxErr := c.frontendUXAuditStep(packet)
-			if uxErr != nil {
-				return "", uxErr
-			}
-			if uxStopped {
-				return "stop", nil
-			}
-			if needsRefine {
-				continue
-			}
-			// 缺陷注入抽检在 L1 与 Review 之间（§4.3）。
+			// r.Green：L1 全绿。缺陷注入抽检在 L1 与 Review 之间（§4.3）。
 			oi, err := c.unitReviewInjection(packet)
 			if err != nil {
 				return "", err
@@ -918,12 +907,12 @@ func (c *Context) processPacket(packet *contract.Packet, opts processOpts) (outc
 			dec := EvaluateConvergence(ConvergenceInput{
 				History:                executionConvergenceHistory(ps),
 				GraceUsed:              executionGraceCount(ps),
-				MaxGrace:               MaxExecutionGraceRounds,
+				MaxGrace:               c.convergenceFuse(),
 				PriorNonReviewFailures: priorNonReviewFailureCount(ps),
 			})
 			if dec.AllowGrace {
 				c.recordRetry(ps, "attempt", string(code), dec.Policy)
-				c.Log(fmt.Sprintf("%s: granting bounded convergence continuation +%d/%d (%s)", id, executionGraceCount(ps), MaxExecutionGraceRounds, dec.Reason))
+				c.Log(fmt.Sprintf("%s: granting bounded convergence continuation +%d/%d (%s)", id, executionGraceCount(ps), c.convergenceFuse(), dec.Reason))
 				c.save()
 				continue
 			}
@@ -942,6 +931,20 @@ func (c *Context) processPacket(packet *contract.Packet, opts processOpts) (outc
 			}
 		}
 	}
+}
+
+func (c *Context) convergenceFuse() int {
+	if c.Config != nil && c.Config.Guardrails.ConvergenceFuse != nil && *c.Config.Guardrails.ConvergenceFuse > 0 {
+		return *c.Config.Guardrails.ConvergenceFuse
+	}
+	return MaxExecutionGraceRounds
+}
+
+func (c *Context) maxPlanRevisions() int {
+	if c.Config != nil && c.Config.Guardrails.MaxPlanRevisions != nil && *c.Config.Guardrails.MaxPlanRevisions > 0 {
+		return *c.Config.Guardrails.MaxPlanRevisions
+	}
+	return 3
 }
 
 func (c *Context) packetMaxRetries(packet *contract.Packet) int {

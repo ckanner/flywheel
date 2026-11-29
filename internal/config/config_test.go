@@ -16,11 +16,18 @@ func TestDefaults(t *testing.T) {
 	assert.Equal(t, "real", d.Drivers["execute"])
 	assert.Equal(t, "off", d.Budget.Enforce)
 	assert.Nil(t, d.Budget.DailyTokenLimit)
-	assert.Equal(t, 3, *d.Guardrails.MaxPacketAttempts)
-	assert.Equal(t, 2, *d.Guardrails.MaxReviewRounds)
-	assert.Equal(t, 60, *d.Guardrails.MaxTaskCalls)
+	assert.Equal(t, 5, *d.Guardrails.MaxPacketAttempts)
+	assert.Equal(t, 3, *d.Guardrails.MaxReviewRounds)
+	assert.Equal(t, 500, *d.Guardrails.MaxTaskCalls)
+	assert.Equal(t, 8, *d.Guardrails.ConvergenceFuse)
+	assert.Equal(t, 3, *d.Guardrails.MaxPlanRevisions)
+	assert.Equal(t, "auto", d.Acceptance.FinalTier)
+	assert.Equal(t, "auto", d.Acceptance.LiveMode)
+	assert.Equal(t, []string{"1280x800", "840x848", "375x667"}, d.Acceptance.Viewports)
+	assert.Equal(t, int64(15_000), d.Acceptance.ServerReadyTimeoutMs)
 	assert.Equal(t, "local", d.Delivery.Endpoint)
-	assert.False(t, d.FrontendUXReview.Enabled)
+	assert.Equal(t, "scoped", d.Sessions.Mode)
+	assert.Equal(t, "verified-incremental", d.Sessions.Context)
 	assert.Equal(t, int64(300_000), d.Watchdog.IdleTimeoutMs)
 	assert.Equal(t, int64(5_000), d.Watchdog.KillGraceMs)
 	assert.Equal(t, 0.1, *d.Retry.Jitter)
@@ -36,9 +43,13 @@ func TestNormalizeFillsZeros(t *testing.T) {
 	d := Default()
 	assert.Equal(t, d.Drivers, c.Drivers)
 	assert.Equal(t, "off", c.Budget.Enforce)
-	assert.Equal(t, 3, *c.Guardrails.MaxPacketAttempts)
-	assert.Equal(t, 2, *c.Guardrails.MaxReviewRounds)
-	assert.Equal(t, 60, *c.Guardrails.MaxTaskCalls)
+	assert.Equal(t, 5, *c.Guardrails.MaxPacketAttempts)
+	assert.Equal(t, 3, *c.Guardrails.MaxReviewRounds)
+	assert.Equal(t, 500, *c.Guardrails.MaxTaskCalls)
+	assert.Equal(t, 8, *c.Guardrails.ConvergenceFuse)
+	assert.Equal(t, 3, *c.Guardrails.MaxPlanRevisions)
+	assert.Equal(t, "auto", c.Acceptance.FinalTier)
+	assert.Equal(t, "auto", c.Acceptance.LiveMode)
 	assert.Equal(t, "local", c.Delivery.Endpoint)
 	assert.Equal(t, int64(300_000), c.Watchdog.IdleTimeoutMs)
 	assert.True(t, *c.Worktree.Enabled)
@@ -76,16 +87,39 @@ func TestValidate(t *testing.T) {
 	assert.ErrorContains(t, badRounds.Validate(), "guardrails.max-review-rounds")
 
 	badCalls := Default()
-	badCalls.Guardrails.MaxTaskCalls = new(1001)
+	badCalls.Guardrails.MaxTaskCalls = new(2001)
 	assert.ErrorContains(t, badCalls.Validate(), "guardrails.max-task-calls")
+
+	badFuse := Default()
+	badFuse.Guardrails.ConvergenceFuse = new(0)
+	assert.ErrorContains(t, badFuse.Validate(), "guardrails.convergence-fuse")
+
+	badPlanRev := Default()
+	badPlanRev.Guardrails.MaxPlanRevisions = new(11)
+	assert.ErrorContains(t, badPlanRev.Validate(), "guardrails.max-plan-revisions")
+
+	badTier := Default()
+	badTier.Acceptance.FinalTier = "never"
+	assert.ErrorContains(t, badTier.Validate(), "acceptance.final-tier")
+
+	badLive := Default()
+	badLive.Acceptance.LiveMode = "maybe"
+	assert.ErrorContains(t, badLive.Validate(), "acceptance.live-mode")
+
+	badVP := Default()
+	badVP.Acceptance.Viewports = []string{"wide"}
+	assert.ErrorContains(t, badVP.Validate(), "acceptance.viewports")
+
+	badReady := Default()
+	badReady.Acceptance.ServerReadyTimeoutMs = 500
+	assert.ErrorContains(t, badReady.Validate(), "acceptance.server-ready-timeout-ms")
 
 	badDelivery := Default()
 	badDelivery.Delivery.Endpoint = "prod"
 	assert.ErrorContains(t, badDelivery.Validate(), "delivery.endpoint")
 
-	badUX := Default()
-	badUX.FrontendUXReview = FrontendUXReviewConfig{Enabled: true, Profile: "missing"}
-	assert.ErrorContains(t, badUX.Validate(), "frontend-ux-review.profile")
+	def := Default()
+	assert.Equal(t, "danger-full-access", def.PermissionMode("live-verify", "dsh"))
 
 	for _, ep := range []string{"", "local", "draft-pr", "pr-review", "auto-merge"} {
 		okDelivery := Default()

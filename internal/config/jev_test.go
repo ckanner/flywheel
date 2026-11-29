@@ -17,13 +17,13 @@ func TestJEVOptionalDefaultsAndSingleAdoptionPolicy(t *testing.T) {
 		cfg, err := parseConfig([]byte(raw), "test")
 		require.NoError(t, err)
 		require.False(t, cfg.JEV.Enabled)
-		require.Equal(t, int64(5000), cfg.JEV.TimeoutMS)
+		require.Equal(t, int64(10000), cfg.JEV.TimeoutMS)
 		require.Equal(t, "MEROUTER_API_KEY", cfg.JEV.KeyEnv)
 		require.Equal(t, "jev-1.14.0", cfg.JEV.Model)
 		require.Equal(t, decision.Off, cfg.JEV.DecisionPolicy().Mode)
-		require.Equal(t, 8, cfg.JEV.MaxCalls)
-		require.Equal(t, 0.8, cfg.JEV.MinApplicability)
-		require.Equal(t, 0.6, cfg.JEV.MinChoice)
+		require.Equal(t, 100, cfg.JEV.MaxCalls)
+		require.Equal(t, 0.65, cfg.JEV.MinApplicability)
+		require.Equal(t, 0.55, cfg.JEV.MinChoice)
 	}
 	cfg, err := parseConfig([]byte(`{"jev":{"enabled":true,"endpoint":"https://example.org/v1/systemone","model":"jev-1.15.0","key-env":"TEST_KEY","timeout-ms":50,"max-calls":3,"min-applicability":0.9,"min-choice":0.7,"allowed-data":["task-summary","diagnostic-facts","source"]}}`), "test")
 	require.NoError(t, err)
@@ -48,7 +48,7 @@ func TestJEVOptionalDefaultsAndSingleAdoptionPolicy(t *testing.T) {
 }
 
 func TestJEVStrictConfigurationAndEnabledTarget(t *testing.T) {
-	for _, raw := range []string{`null`, `false`, `{"enabled":"false"}`, `{"api-key":"secret"}`, `{"mode":"shadow"}`, `{"expected-model":"jev-1.14.0"}`, `{"timeout-ms":0}`, `{"timeout-ms":30001}`, `{"model":"jev-latest"}`, `{"key-env":"a=b"}`, `{"max-calls":0}`, `{"max-calls":101}`, `{"min-choice":0}`, `{"min-applicability":1.1}`, `{"allowed-data":["secret"]}`, `{"allowed-data":["source","source"]}`} {
+	for _, raw := range []string{`null`, `false`, `{"enabled":"false"}`, `{"api-key":"secret"}`, `{"mode":"shadow"}`, `{"expected-model":"jev-1.14.0"}`, `{"timeout-ms":0}`, `{"timeout-ms":30001}`, `{"model":"jev-latest"}`, `{"key-env":"a=b"}`, `{"max-calls":0}`, `{"max-calls":501}`, `{"min-choice":0}`, `{"min-applicability":1.1}`, `{"allowed-data":["secret"]}`, `{"allowed-data":["source","source"]}`} {
 		t.Run(raw, func(t *testing.T) {
 			_, err := parseConfig([]byte(`{"jev":`+raw+`}`), "test")
 			require.Error(t, err)

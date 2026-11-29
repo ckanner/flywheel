@@ -206,7 +206,7 @@ func DesignGranularity(s *State, r Request) string {
 }
 
 var milestoneScopePattern = regexp.MustCompile(`^M-[0-9]{2,}$`)
-var packetScopePattern = regexp.MustCompile(`^M[0-9]{2,}-T[0-9]{2,}$`)
+var packetScopePattern = regexp.MustCompile(`^(M[0-9]{2,}-(T|FIX-)[0-9]{2,}|FINAL-FIX-[0-9]{2,})$`)
 
 // CanonicalScope keeps the Replan command from creating another authority or
 // finding bucket for the same underlying design, milestone or packet.

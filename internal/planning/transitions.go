@@ -213,8 +213,9 @@ func ApplyFeedback(s *State, feedback Feedback) error {
 	return nil
 }
 
-// MaxPlanningGraceRounds caps bounded convergence grace rounds per planning request.
-const MaxPlanningGraceRounds = 3
+// MaxPlanningGraceRounds is the physical safety fuse capping convergence-driven
+// continuation rounds per planning request.
+const MaxPlanningGraceRounds = 8
 
 func BeginRequest(s *State, request Request) error {
 	if request.MaxRounds == 0 {

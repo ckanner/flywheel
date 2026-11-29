@@ -36,17 +36,21 @@ const PROBE_IMAGE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAA
 
 /** Execute the actual selected PTC path, without a model request or desktop action. */
 export async function probePtc(ctx, agent, composition, signal = AbortSignal.timeout(10000)) {
-  if (!ctx.get('tools') || !ctx.get('systemPrompt') || !ctx.get('ptcRuntime')) throw new Error('Native DSH requires public PTC runtime services');
-  const assembly = await ctx.systemPrompt.assemble({ scope: agent });
+  const tools = ctx.get('tools');
+  const systemPrompt = ctx.get('systemPrompt');
+  const ptcRuntime = ctx.get('ptcRuntime');
+  if (!tools || !systemPrompt || !ptcRuntime) throw new Error('Native DSH requires public PTC runtime services');
+  const assembly = await systemPrompt.assemble({ scope: agent });
   const schemas = assembly.tools.map(tool => tool.name);
   if (schemas.length !== 1 || schemas[0] !== 'run_code') throw new Error('Native DSH requires exactly the PTC run_code executor');
-  if (ctx.ptcRuntime.language !== 'typescript') throw new Error('Native DSH requires the TypeScript PTC runtime');
+  if (ptcRuntime.language !== 'typescript') throw new Error('Native DSH requires the TypeScript PTC runtime');
   const store = ctx.get('attachments');
   const image = store ? (await store.saveImages([{ data: PROBE_IMAGE, mediaType: 'image/png', name: 'flywheel-ptc-probe.png' }]))[0] : undefined;
   const marker = `flywheel_probe_${nativeDigest(composition).slice(0, 16)}`;
   const disposers = [];
   let result;
   try {
+    const agentTools = agent.ctx.get('tools');
     const definition = (name, images) => ({
       name, description: 'Internal no-effect initialization probe.', parameters: {},
       output: { schema: { type: 'object', required: ['marker', '__handle'], properties: { marker: { type: 'string' },
@@ -54,12 +58,12 @@ export async function probePtc(ctx, agent, composition, signal = AbortSignal.tim
         render: () => [{ type: 'text', text: marker }, ...Array.from({ length: image ? images : 0 }, () => ({ type: 'image', attachment: image }))] },
       execute: async () => ({ marker, __handle: 'probe-handle' }),
     });
-    disposers.push(agent.ctx.tools.register(definition('flywheel_ptc_probe', 1)));
-    disposers.push(agent.ctx.tools.register(definition('flywheel_ptc_multi_probe', 2)));
+    disposers.push(agentTools.register(definition('flywheel_ptc_probe', 1)));
+    disposers.push(agentTools.register(definition('flywheel_ptc_multi_probe', 2)));
     // The new executor reserves read_image for conversion into its PtcImage.
     // This temporary agent-scoped tool returns only our known in-memory image;
     // it tests transport identity, not filesystem access or screenshot capture.
-    if (image) disposers.push(agent.ctx.tools.register(definition('read_image', 1)));
+    if (image) disposers.push(agentTools.register(definition('read_image', 1)));
     const code = `await (async () => {
 const v = await tools.flywheel_ptc_probe({});
 const many = await tools.flywheel_ptc_multi_probe({});
@@ -74,7 +78,7 @@ if (typeof inspect === 'function') {
   console.log('flywheel-deferred-v1');
 }
 })();`;
-    result = await ctx.tools.execute({ agent, signal, calls: [{ type: 'tool-call', id: marker, name: 'run_code', arguments: JSON.stringify({ code, description: 'Verify PTC canonical values, multi-image projection and selected output transport without model inference' }) }] });
+    result = await tools.execute({ agent, signal, calls: [{ type: 'tool-call', id: marker, name: 'run_code', arguments: JSON.stringify({ code, description: 'Verify PTC canonical values, multi-image projection and selected output transport without model inference' }) }] });
   } finally { for (const dispose of disposers.reverse()) dispose(); }
   const content = result.results?.[0]?.result?.content ?? [];
   const text = content.filter(block => block.type === 'text').map(block => block.text).join('\n');
@@ -211,10 +215,11 @@ export async function createNativePolicy(ctx, config) {
       rootSessionId: config.sessionId, identityOf, verifyLease: () => verifyGuiLease(config.managed.lease), onEvent: emit });
   }
   const checkTools = async (agent, signal = AbortSignal.timeout(10000)) => {
-    const registered = ctx.tools.schemas(agent).map(tool => tool.name).sort();
-    const toolSet = await ctx.tools.resolve({ agent, modelSelection: agent.model.current(), signal });
+    const tools = ctx.get('tools');
+    const registered = tools.schemas(agent).map(tool => tool.name).sort();
+    const toolSet = await tools.resolve({ agent, modelSelection: agent.model.current(), signal });
     let capabilities;
-    try { capabilities = ctx.tools.schemas(agent, toolSet).map(tool => tool.name).sort(); }
+    try { capabilities = tools.schemas(agent, toolSet).map(tool => tool.name).sort(); }
     finally { toolSet.dispose(); }
     const required = [
       ...(config.native.agents?.enabled ? AGENT_TOOLS : []), ...(config.native.team?.enabled ? TEAM_TOOLS : []),
@@ -348,7 +353,7 @@ export async function createNativePolicy(ctx, config) {
           if (!ready.has(id) || !liveLineage(agent)) throw new Error('Native Agent lineage is no longer live');
           if (agent !== rootAgent && ctx.get('subagents')?.rootOf(agent) !== rootAgent) throw new Error('Native Agent has no runtime ownership in the admitted tree');
           checkRoute(agent); checkDepth(agent); await checkTools(agent, payload.signal);
-          const assembly = await ctx.systemPrompt.assemble({ scope: agent });
+          const assembly = await ctx.get('systemPrompt').assemble({ scope: agent });
           if (assembly.tools.length !== 1 || assembly.tools[0].name !== 'run_code') throw new Error('Native Agent lost its admitted PTC executor');
           return next();
         });

@@ -13,7 +13,7 @@ import (
 // frozen acceptance, and evidence identity remain independent of host access.
 func (c *Config) PermissionMode(role, harness string, bindingIDs ...string) string {
 	id := "loops." + role
-	if role == "judge-panel" || role == "frontend-ux-review" {
+	if role == "judge-panel" {
 		id = role
 	}
 	if len(bindingIDs) > 0 {
@@ -26,8 +26,10 @@ func (c *Config) PermissionMode(role, harness string, bindingIDs ...string) stri
 		return "danger-full-access"
 	}
 	switch role {
-	case "review", "judge", "judge-panel", "design-review", "plan-review", "investigate", "frontend-ux-review":
+	case "review", "judge", "judge-panel", "design-review", "plan-review", "investigate":
 		return "read-only"
+	case "live-verify":
+		return "danger-full-access"
 	case "intake", "garden":
 		if harness == "dsh" || harness == "codex" || harness == "codex-pro" || harness == "claude-code-pro" {
 			return "read-only"

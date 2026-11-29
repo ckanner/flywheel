@@ -37,7 +37,7 @@ func TestExecutionPolicyExplicitCompleteBindings(t *testing.T) {
 	legacy, err := parseConfig([]byte(`{}`), "legacy.json")
 	require.NoError(t, err)
 	require.Nil(t, legacy.ExecutionPolicy)
-	require.Empty(t, legacy.Sessions.Context)
+	require.Equal(t, "verified-incremental", legacy.Sessions.Context)
 }
 
 func TestExecutionPolicyRejectsInvalidOrUnauthorizedBindings(t *testing.T) {

@@ -66,11 +66,11 @@ export async function validateControl(input, defaultCwd) {
   }
   if (input.action === 'step') {
     if (!['plan', 'execute', 'review', 'verify', 'integrate', 'final'].includes(input.only) || !Number.isSafeInteger(input.revision) || input.revision < 1 ||
-        (input.packet !== undefined && (typeof input.packet !== 'string' || !/^M\d+-T\d+$/.test(input.packet)))) {
+        (input.packet !== undefined && (typeof input.packet !== 'string' || !/^(?:M\d{2,}-(?:T|FIX-)\d{2,}|FINAL-FIX-\d{2,})$/.test(input.packet)))) {
       throw new Error('step requires a valid stage, state revision and optional packet id');
     }
   } else if (input.action === 'node') {
-    if (typeof input.packet !== 'string' || !/^M\d+-T\d+$/.test(input.packet) || 'only' in input || 'revision' in input) throw new Error('node requires an exact packet ID');
+    if (typeof input.packet !== 'string' || !/^(?:M\d{2,}-(?:T|FIX-)\d{2,}|FINAL-FIX-\d{2,})$/.test(input.packet) || 'only' in input || 'revision' in input) throw new Error('node requires an exact packet ID');
   } else if (input.action === 'packet') {
     if (!validPacketTriageCommand(input.packet) || 'only' in input || 'revision' in input || 'milestone' in input) {
       throw new Error('packet requires a typed revision-bound triage command');

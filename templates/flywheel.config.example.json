@@ -2,12 +2,16 @@
   "jev": {
     "enabled": false,
     "backend": "subscription",
-    "profile": "hydrogen-summary"
+    "profile": "hydrogen-summary",
+    "max-calls": 100,
+    "min-applicability": 0.65,
+    "min-choice": 0.55
   },
   "version": 1,
   "sessions": {
     "mode": "scoped",
-    "policy-version": 1
+    "policy-version": 1,
+    "context": "verified-incremental"
   },
   "drivers": {
     "plan": "real",
@@ -44,6 +48,9 @@
     },
     "investigate": {
       "profile": "neon"
+    },
+    "live-verify": {
+      "profile": "lcu-verifier"
     }
   },
   "routes": {
@@ -85,6 +92,9 @@
     "kimi-subscription": {
       "harness": "kimi",
       "env-key": null
+    },
+    "chatgpt": {
+      "env-key": null
     }
   },
   "budget": {
@@ -92,33 +102,47 @@
     "daily-token-limit": null
   },
   "guardrails": {
-    "max-packet-attempts": 3,
-    "max-review-rounds": 2,
-    "max-task-calls": 60
+    "max-packet-attempts": 5,
+    "max-review-rounds": 3,
+    "max-task-calls": 500,
+    "convergence-fuse": 8,
+    "max-plan-revisions": 3
   },
-  "frontend-ux-review": {
-    "enabled": true,
-    "profile": "neon"
+  "acceptance": {
+    "final-tier": "auto",
+    "live-mode": "auto",
+    "viewports": [
+      "1280x800",
+      "840x848",
+      "375x667"
+    ],
+    "server-ready-timeout-ms": 15000
   },
   "delivery": {
     "endpoint": "local"
   },
   "watchdog": {
     "idle-timeout-ms": 300000,
-    "wall-timeout-ms": 3600000,
+    "wall-timeout-ms": 7200000,
     "kill-grace-ms": 5000,
     "roles": {
       "design-plan": {
-        "idle-timeout-ms": 900000
+        "idle-timeout-ms": 1200000
       },
       "design-review": {
-        "idle-timeout-ms": 900000
+        "idle-timeout-ms": 1200000
       },
       "plan": {
-        "idle-timeout-ms": 900000
+        "idle-timeout-ms": 1200000
       },
       "plan-review": {
-        "idle-timeout-ms": 900000
+        "idle-timeout-ms": 1200000
+      },
+      "execute": {
+        "idle-timeout-ms": 600000
+      },
+      "live-verify": {
+        "idle-timeout-ms": 600000
       }
     }
   },
@@ -155,8 +179,8 @@
   },
   "scheduler": {
     "mode": "parallel",
-    "max-parallel": 2,
-    "dispatch": "batch",
+    "max-parallel": 3,
+    "dispatch": "ready-queue",
     "prewarm": false
   },
   "worktree": {
@@ -165,14 +189,14 @@
   "pricing": {},
   "permissions": {
     "mode": "full-access",
-    "_note": "明确授权执行阶段完全权限与非交互运行；DSH/Codex approval=never，Kimi print=auto。Design/Plan Review、Code Review、Judge、Investigate 与 Frontend UX Audit 显式锁定 read-only 只读沙箱；角色职责、契约边界和验收身份仍由 Go 校验。",
+    "_note": "明确授权执行阶段与 L4 实机取证权限；Design/Plan Review、Code Review、Judge 与 Investigate 显式锁定 read-only 只读沙箱；L4 实机取证前后强校验候选树零篡改。",
     "bindings": {
       "loops.design-review": "read-only",
       "loops.plan-review": "read-only",
       "loops.review": "read-only",
       "loops.judge": "read-only",
       "loops.investigate": "read-only",
-      "frontend-ux-review": "read-only"
+      "loops.live-verify": "danger-full-access"
     }
   },
   "subscription": {
@@ -300,6 +324,13 @@
       "channel": "kimi-subscription",
       "thinking": "max",
       "native-profile": "kimi-subscription-agent"
+    },
+    "lcu-verifier": {
+      "harness": "dsh",
+      "model": "gpt-6.2-sol",
+      "channel": "chatgpt",
+      "thinking": "high",
+      "native-profile": "dsh-lcu-verifier"
     }
   },
   "planning": {
@@ -311,6 +342,9 @@
       "enabled": true,
       "secondary-profile": "opus-plan",
       "synthesizer-profile": "opus-plan"
+    },
+    "clarify": {
+      "mode": "auto"
     }
   },
   "judge-panel": null,
@@ -358,6 +392,19 @@
         "version": 1,
         "mode": "swarm",
         "maxObservedAgents": 4
+      }
+    },
+    "dsh-lcu-verifier": {
+      "harness": "dsh",
+      "options": {
+        "version": 1,
+        "preset": "heavy",
+        "lcu": {
+          "enabled": true,
+          "config": {
+            "chrome": true
+          }
+        }
       }
     }
   },

@@ -25,10 +25,10 @@ CLI 调用 medium 思考等级的 Gemini 4 Hydrogen。JEV 继续表示 Flywheel 
     "enabled": true,
     "backend": "subscription",
     "profile": "hydrogen-local",
-    "timeout-ms": 30000,
-    "max-calls": 8,
-    "min-applicability": 0.8,
-    "min-choice": 0.6,
+    "timeout-ms": 10000,
+    "max-calls": 100,
+    "min-applicability": 0.65,
+    "min-choice": 0.55,
     "allowed-data": ["task-summary", "diagnostic-facts", "source"]
   }
 }

@@ -114,12 +114,5 @@ func (c *Config) validateNativeProfiles() error {
 			}
 		}
 	}
-	if c.FrontendUXReview.Enabled {
-		if b, exists := c.Profiles[c.FrontendUXReview.Profile]; exists {
-			if err := check("frontend-ux-review.profile", b.Harness, b.NativeProfile, false); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
 }
