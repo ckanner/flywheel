@@ -155,7 +155,7 @@ func (c *Context) runUIPrototypeStage() (bool, error) {
 	args.OnEvent = trace.event
 	res := driver.Plan(args)
 	trace.finish(res)
-	c.recordSpawnMetrics(spawnMetricsArgs{role: "design-plan", model: b.Model, channel: b.Channel, prompt: prompt, result: &res})
+	c.recordSpawnMetrics(spawnMetricsArgs{role: "ui-prototype", invocationID: invID, model: b.Model, channel: b.Channel, prompt: prompt, result: &res})
 	if err := c.stopForUnconfirmedCleanup("design-plan", "", res); err != nil {
 		return false, err
 	}
@@ -235,7 +235,7 @@ func (c *Context) reviewUIPrototype(p *planning.State, design *planning.Design, 
 	args.OnEvent = trace.event
 	res := driver.Review(args)
 	trace.finish(res)
-	c.recordSpawnMetrics(spawnMetricsArgs{role: "design-review", model: b.Model, channel: b.Channel, prompt: prompt, result: &res})
+	c.recordSpawnMetrics(spawnMetricsArgs{role: "ui-prototype-review", invocationID: invID, model: b.Model, channel: b.Channel, prompt: prompt, result: &res})
 	if planningResultCode(res) != "" {
 		return nil
 	}

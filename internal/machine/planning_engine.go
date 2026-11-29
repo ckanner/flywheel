@@ -346,6 +346,7 @@ func (c *Context) retryPlanning(r *planning.Request, role string, code errs.Erro
 	c.consumeSession(role, planningSessionScope(r))
 	r.Retries++
 	c.State.Planning.Reason = planningReason(reason)
+	c.Log(fmt.Sprintf("planning %s retry %d (%s): %s", r.ID, r.Retries, code, c.State.Planning.Reason))
 	if r.Retries > c.Config.Retry.MaxTransportRetries+planValidationRetries {
 		return c.planningRequestStop(r, "blocked", "规划调用/输出重试已耗尽："+reason)
 	}

@@ -16,7 +16,7 @@ import (
 const (
 	MaxInlineDesignDocBytes = 8_192
 	MaxInlineContractBytes  = 24_000
-	MaxInlineDraftBytes     = 24_000
+	MaxInlineDraftBytes     = 48_000
 	MaxInlineHTMLBytes      = 24_000
 
 	// PlanningLayer3Heading separates the stable Layer 1+2 planning prefix from
@@ -189,21 +189,99 @@ type UIPrototypeReviewOutput struct {
 }
 
 func DecodePlanningOutput(text string, into any) error {
-	text = strings.TrimSpace(text)
-	if strings.HasPrefix(text, "```json\n") && strings.HasSuffix(text, "```") {
-		text = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(text, "```json\n"), "```"))
+	payload, err := extractSinglePlanningJSONObject(text, 1<<20)
+	if err != nil {
+		return err
 	}
-	if len(text) > 1<<20 || !strings.HasPrefix(text, "{") {
-		return fmt.Errorf("planning output must be one JSON object of at most 1 MiB")
-	}
-	if !json.Valid([]byte(text)) {
-		var sink any
-		err := json.Unmarshal([]byte(text), &sink)
-		return fmt.Errorf("planning output must be one JSON object of at most 1 MiB (%v)", err)
-	}
-	d := json.NewDecoder(bytes.NewBufferString(text))
+	d := json.NewDecoder(bytes.NewBufferString(payload))
 	d.DisallowUnknownFields()
 	return d.Decode(into)
+}
+
+// extractSinglePlanningJSONObject extracts exactly one valid JSON object
+// (at most maxBytes) from model output. Accepts bare JSON, fenced JSON
+// (```json or ```), or prose commentary surrounding a single balanced JSON
+// object, while strictly rejecting empty input, unterminated fences,
+// ambiguous multiple JSON objects, malformed JSON, or oversized payloads.
+func extractSinglePlanningJSONObject(text string, maxBytes int) (string, error) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return "", fmt.Errorf("planning output must be one JSON object of at most 1 MiB")
+	}
+	if strings.HasPrefix(trimmed, "```") {
+		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
+			body := trimmed[nl+1:]
+			closeIdx := strings.LastIndex(body, "```")
+			if closeIdx < 0 {
+				return "", fmt.Errorf("planning output has an unterminated code fence")
+			}
+			inner := strings.TrimSpace(body[:closeIdx])
+			if len(inner) > maxBytes || !strings.HasPrefix(inner, "{") || !json.Valid([]byte(inner)) {
+				return "", fmt.Errorf("planning output must be one JSON object of at most 1 MiB")
+			}
+			return inner, nil
+		}
+		return "", fmt.Errorf("planning output has an unterminated code fence")
+	}
+	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") && json.Valid([]byte(trimmed)) {
+		if len(trimmed) > maxBytes {
+			return "", fmt.Errorf("planning output must be one JSON object of at most 1 MiB")
+		}
+		return trimmed, nil
+	}
+	// Scan top-level balanced {...} spans respecting JSON string escapes.
+	// Accept iff there is exactly one valid JSON object (rejecting multiple values).
+	var found []string
+	inString := false
+	escaped := false
+	depth := 0
+	start := -1
+	for i := 0; i < len(trimmed); i++ {
+		ch := trimmed[i]
+		if inString {
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		if ch == '"' {
+			if depth > 0 {
+				inString = true
+			}
+			continue
+		}
+		if ch == '{' {
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		} else if ch == '}' && depth > 0 {
+			depth--
+			if depth == 0 && start >= 0 {
+				cand := trimmed[start : i+1]
+				if json.Valid([]byte(cand)) {
+					found = append(found, cand)
+				}
+				start = -1
+			}
+		}
+	}
+	if len(found) == 1 {
+		if len(found[0]) > maxBytes {
+			return "", fmt.Errorf("planning output must be one JSON object of at most 1 MiB")
+		}
+		return found[0], nil
+	}
+	if len(found) > 1 {
+		return "", fmt.Errorf("planning output must contain exactly one JSON object (found %d)", len(found))
+	}
+	var sink any
+	err := json.Unmarshal([]byte(trimmed), &sink)
+	return "", fmt.Errorf("planning output must be one JSON object of at most 1 MiB (%v)", err)
 }
 
 // DecodeUIPrototypeOutput decodes Stage 1.5 HTML/CSS/SVG prototype JSON.
@@ -402,12 +480,35 @@ func compactReviewHistory(history []planning.Review) (*planning.Review, []planni
 	return &last, out
 }
 
+func compactDesignDraftForSynthesis(d DesignDraftInput, label string) any {
+	var parsed DesignOutput
+	if DecodePlanningOutput(d.Text, &parsed) == nil && parsed.Document != "" {
+		// Never truncate structured requirements/decisions/milestones/scope;
+		// bound only the verbose Markdown document with an explicit disk pointer.
+		return map[string]any{
+			"profile":              d.Profile,
+			"harness":              d.Harness,
+			"model":                d.Model,
+			"document":             boundText(parsed.Document, MaxInlineDraftBytes, fmt.Sprintf("\n... [%s document truncated at %d bytes; read full file in design-candidates/]", label, MaxInlineDraftBytes)),
+			"implementation-scope": parsed.ImplementationScope,
+			"requirements":         parsed.Requirements,
+			"decisions":            parsed.Decisions,
+			"milestones":           parsed.Milestones,
+		}
+	}
+	out := d
+	out.Text = boundText(out.Text, MaxInlineDraftBytes, fmt.Sprintf("\n... [%s truncated at %d bytes; read full file in design-candidates/]", label, MaxInlineDraftBytes))
+	return out
+}
+
 // BuildDesignSynthesisPrompt synthesizes two blind independent design drafts into
 // one canonical DesignOutput containing a provenance comparison table.
 // Strict 3-layer prefix ordering: Layer 1 Static → Layer 2 Stable Brief → Layer 3 Drafts/Feedback.
 func BuildDesignSynthesisPrompt(p *planning.State, request planning.Request, primary, secondary DesignDraftInput, options ...PlanningPromptOptions) string {
 	stable := map[string]any{
-		"brief": p.Brief,
+		"brief":   p.Brief,
+		"draft-a": compactDesignDraftForSynthesis(primary, "draft-a"),
+		"draft-b": compactDesignDraftForSynthesis(secondary, "draft-b"),
 	}
 	if p.Clarification != nil {
 		stable["clarification"] = p.Clarification
@@ -415,16 +516,11 @@ func BuildDesignSynthesisPrompt(p *planning.State, request planning.Request, pri
 	if pc := readProjectContext(planningOptionsOf(options...).TaskDir); pc != "" {
 		stable["project-context"] = pc
 	}
-	pDraft := primary
-	pDraft.Text = boundText(pDraft.Text, MaxInlineDraftBytes, "\n... [draft-a truncated at 24000 bytes; read full file in design-candidates/]")
-	sDraft := secondary
-	sDraft.Text = boundText(sDraft.Text, MaxInlineDraftBytes, "\n... [draft-b truncated at 24000 bytes; read full file in design-candidates/]")
 	volatile := map[string]any{
 		"input-revision":   p.InputRevision,
 		"request-feedback": request.Feedback,
 		"feedback":         p.Feedback,
-		"draft-a":          pDraft,
-		"draft-b":          sDraft,
+		"previous-result":  p.Reason,
 	}
 	stableRaw, _ := json.MarshalIndent(stable, "", "  ")
 	volatileRaw, _ := json.MarshalIndent(volatile, "", "  ")
@@ -434,9 +530,9 @@ func BuildDesignSynthesisPrompt(p *planning.State, request planning.Request, pri
 		"1. 用户原始需求（brief）及已确认的需求澄清与可量化质量门禁（clarification.answers / selected-gates）为最高公理。若其中一份草稿擅自改题、拒写或偏离用户明确诉求，直接以忠于用户需求的草稿为基线，仅吸收另一份兼容的工程架构优点，不得把改题冲突带入评审。\n" +
 		"2. 严守设计期与实现期边界：冻结模块边界、接口、状态不变量、失败恢复和可机械验证的验收门禁（如单测覆盖率阈值、解耦断言），不要在设计正文里过度展开实现期微观代码细节。\n" +
 		"3. 最终 document Markdown 必须包含一张《来源对照表》（Provenance Table），逐条列明核心设计决策采纳自 draft-a / draft-b / synthesis，以及未采纳备选的原因。\n" +
-		`只返回 JSON {"document":"完整Markdown设计（含来源对照表）","implementation-scope":["相对路径或."],"requirements":[{"id":"R-01","title":"需求","milestone":"M-01","verification":"验收底线"}],"decisions":[{"id":"D-01","kind":"fixed|delegated|unresolved","statement":"决定","rationale":"依据"}],"milestones":[{"id":"M-01","title":"目标","gate":"交付标准"}]}。所有需求必须有去向；不要返回 ref、审批或调用身份字段。` +
+		`直接以 { 开头只返回单个纯 JSON 对象（不要在 JSON 前后附加说明文字或代码块围栏）：{"document":"完整Markdown设计（含来源对照表）","implementation-scope":["相对路径或."],"requirements":[{"id":"R-01","title":"需求","milestone":"M-01","verification":"验收底线"}],"decisions":[{"id":"D-01","kind":"fixed|delegated|unresolved","statement":"决定","rationale":"依据"}],"milestones":[{"id":"M-01","title":"目标","gate":"交付标准"}]}。所有需求必须有去向；不要返回 ref、审批或调用身份字段。` +
 		"\n\n## 稳定背景（Layer 2）\n" + string(stableRaw) +
-		"\n\n## 本轮候选与反馈（Layer 3）\n" + string(volatileRaw)
+		"\n" + PlanningLayer3Heading + string(volatileRaw)
 }
 
 // BuildPlanningPrompt builds design/plan/review prompts using strict 3-layer
@@ -541,14 +637,14 @@ func BuildPlanningPrompt(p *planning.State, request planning.Request, reviewer b
 	}
 	if rootScope {
 		return common + "你是整体方案Planner。完成真正设计：原始需求、目标/非目标、现状证据、合理备选及取舍、架构职责和接口/状态/数据流、失败恢复、兼容迁移、安全与成本约束、里程碑与依赖、可机械验证的客观质量门禁（将 brief/clarification 中的质量指标落实为具体测试、覆盖率或解耦验收底线）及近期任务。\n" +
-			"设计原则：忠实执行用户明确需求及已确认澄清项，不擅自改题；严守设计期与实现期边界，冻结架构、接口、不变量与客观验收标准而不过度陷入微观代码行；区分 fixed/delegated/unresolved 决定，必要产品取舍不能自行假设；返修时优先彻底闭合独立 review 的 blocker/major 并保持整体一致。\n" +
-			"只返回JSON {\"document\":\"完整Markdown设计\",\"implementation-scope\":[\"相对路径或.\"],\"requirements\":[{\"id\":\"R-01\",\"title\":\"需求\",\"milestone\":\"M-01\",\"verification\":\"验收底线\"}],\"decisions\":[{\"id\":\"D-01\",\"kind\":\"fixed|delegated|unresolved\",\"statement\":\"决定\",\"rationale\":\"依据\"}],\"milestones\":[{\"id\":\"M-01\",\"title\":\"目标\",\"gate\":\"交付标准\"}]}。所有需求必须有去向；不要返回ref、审批或调用身份字段。" + inputTail
+			"设计原则：忠实执行用户明确需求及已确认澄清项，不擅自改题；严守设计期与实现期边界，冻结架构、接口、不变量与客观验收标准而不过度陷入微观代码行；区分 fixed/delegated/unresolved 决定，必要产品取舍不能自行假设；返修时优先彻底闭合独立 review 的 blocker/major 并保持整体一致。若任务涉及 Web/桌面 UI 或本地服务，需明确 L4 实机验收（live-acceptance: server.cmd / ready-url / viewports / journeys）与跨里程碑 system-journeys 验收策略。\n" +
+			"直接以 { 开头只返回单个纯 JSON 对象（不要在 JSON 前后附加说明文字）：{\"document\":\"完整Markdown设计\",\"implementation-scope\":[\"相对路径或.\"],\"requirements\":[{\"id\":\"R-01\",\"title\":\"需求\",\"milestone\":\"M-01\",\"verification\":\"验收底线\"}],\"decisions\":[{\"id\":\"D-01\",\"kind\":\"fixed|delegated|unresolved\",\"statement\":\"决定\",\"rationale\":\"依据\"}],\"milestones\":[{\"id\":\"M-01\",\"title\":\"目标\",\"gate\":\"交付标准\"}]}。所有需求必须有去向；不要返回ref、审批或调用身份字段。" + inputTail
 	}
 	specSchema, _ := templates.FS.ReadFile("spec.schema.json")
 	packetSchema, _ := templates.FS.ReadFile("task-packet.schema.json")
 	specExample, _ := templates.FS.ReadFile("spec.example.md")
 	packetExample, _ := templates.FS.ReadFile("task-packet.example.md")
-	return common + "你负责已批准根设计下的实施计划细化。若输入包含 approved-ui-prototype，必须将已批准的视觉原型（html-file、design-tokens、states）与可量化质量门禁（clarification.selected-gates）完整落入对应 task-packet 的验收条件（L1/L2）与实现步骤。返回完整或增量更新的当前任务投影文件（保留未受影响/已完成packets）。根goal、requirements和milestone目标/验收底线保持；当前scope细化为真实步骤、写入边界/依赖、具体可执行验收。契约抽象层级纪律：task-packet-*.md 必须聚焦模块边界、公开接口与可验证行为，禁止把微观词法/正则极端边界样例写进任务包契约。Worktree 依赖约定：Worktree 模式下，跨包 L2/L3 门禁命令在主仓库执行（单元 worktree 中的未跟踪依赖目录不会随 git merge 进入主仓库），因此 L2/L3 门禁命令应对未跟踪依赖自包含（或配合 flywheel.config.json 中的 verify.prepare-cmd 准备主仓库依赖）。三层验收规范：① YAML acceptance.L1 只写简洁运行命令（如 npm run typecheck / vitest / node docs/<slug>/oracles/verify-<id>.mjs）并在正文写清必须覆盖的行为断言清单，严禁在 YAML 内联超长（>10 行）JS/Shell 脚本，严禁仅用源码字符串 includes 检查敷衍，也严禁将 Flywheel 编排器内部状态（state.json、orchestrator.pid、.sessions/、受管账本回执）写入业务验收；② 需要独立防作弊黑盒校验时，输出独立脚本文件 `oracles/verify-<packet-id>.mjs`（或 `.sh`），Go 会自动做语法预检并锁定只读；③ 普通单测与回归测试由执行器写入正式测试目录并经独立 Review 与缺陷注入核验。每个packet必须有schedule.after及明确schedule.writes且在根implementation-scope内。只有确有2–8个可独立完成、写入范围互不重叠的子任务时，才声明collaboration:{version:1,tasks:[{goal,writes}]}；每项writes必须属于schedule.writes，分工随整份契约受审。此类任务使用Full，不可放入compact/Quick；没有合理分工时省略该字段，不为启用蜂群制造子任务。未来无packet里程碑标记planning: deferred，已有packet标记ready。不要造空packet/true验收，不能改外部oracle或配置，不能写planning-ref（Go会注入）。若批准设计不可行，保留事实供独立review识别material-change，不擅自改变整体约束。\n\n" +
+	return common + "你负责已批准根设计下的实施计划细化。若输入包含 approved-ui-prototype，必须将已批准的视觉原型（html-file、design-tokens、states）与可量化质量门禁（clarification.selected-gates）完整落入对应 task-packet 的验收条件（L1/L2）与实现步骤。若任务涉及 Web/桌面 UI 或本地服务，请在 spec.md frontmatter 中按 spec.schema.json 声明 `live-acceptance`（`mode: required|optional`, `server: {cmd, ready-url, ready-timeout-ms}`, `viewports: [\"1280x800\",\"840x848\",\"375x667\"]`, `journeys: [{id, milestone, requirements, goal}]`）与 `system-journeys: [{id, requirements, goal}]`（其中 `server.cmd` 与 `ready-url` 使用 `${PORT}` 占位符，Go 会自动分配空闲端口并注入 `PORT` 环境变量与单次 loopback `allowedOrigins`）。返回完整或增量更新的当前任务投影文件（保留未受影响/已完成packets）。根goal、requirements和milestone目标/验收底线保持；当前scope细化为真实步骤、写入边界/依赖、具体可执行验收。契约抽象层级纪律：task-packet-*.md 必须聚焦模块边界、公开接口与可验证行为，禁止把微观词法/正则极端边界样例写进任务包契约。Worktree 依赖约定：Worktree 模式下，跨包 L2/L3 门禁命令在主仓库执行（单元 worktree 中的未跟踪依赖目录不会随 git merge 进入主仓库），因此 L2/L3 门禁命令应对未跟踪依赖自包含（或配合 flywheel.config.json 中的 verify.prepare-cmd 准备主仓库依赖）。三层验收规范：① YAML acceptance.L1 只写简洁运行命令（如 npm run typecheck / vitest / node docs/<slug>/oracles/verify-<id>.mjs）并在正文写清必须覆盖的行为断言清单，严禁在 YAML 内联超长（>10 行）JS/Shell 脚本，严禁仅用源码字符串 includes 检查敷衍，也严禁将 Flywheel 编排器内部状态（state.json、orchestrator.pid、.sessions/、受管账本回执）写入业务验收；② 需要独立防作弊黑盒校验时，输出独立脚本文件 `oracles/verify-<packet-id>.mjs`（或 `.sh`），Go 会自动做语法预检并锁定只读；③ 普通单测与回归测试由执行器写入正式测试目录并经独立 Review 与缺陷注入核验。每个packet必须有schedule.after及明确schedule.writes且在根implementation-scope内。只有确有2–8个可独立完成、写入范围互不重叠的子任务时，才声明collaboration:{version:1,tasks:[{goal,writes}]}；每项writes必须属于schedule.writes，分工随整份契约受审。此类任务使用Full，不可放入compact/Quick；没有合理分工时省略该字段，不为启用蜂群制造子任务。未来无packet里程碑标记planning: deferred，已有packet标记ready。不要造空packet/true验收，不能改外部oracle或配置，不能写planning-ref（Go会注入）。若批准设计不可行，保留事实供独立review识别material-change，不擅自改变整体约束。\n\n" +
 		"## 输出格式（推荐免转义多文件块，零 JSON 转义错误；亦兼容传统 JSON）\n" +
 		"优先使用免转义多文件块输出（增量修订时用 mode:\"patch\" 只输出变更文件，keep 列出沿用的未改动/已完成文件，勿重复输出未改包；若 spec.md 无需修改，必须将 \"spec.md\" 放入 keep，禁止从记忆重写未变更的冻结契约）：\n" +
 		"<<<FLYWHEEL_PLAN_META>>>\n{\"mode\":\"patch\",\"keep\":[\"spec.md\",\"task-packet-M01-T01.md\"],\"remove\":[]}\n<<<END_FLYWHEEL_PLAN_META>>>\n" +

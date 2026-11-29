@@ -156,7 +156,7 @@ func (c *Context) runClarificationStage() (bool, error) {
 	args.OnEvent = trace.event
 	res := driver.Plan(args)
 	trace.finish(res)
-	c.recordSpawnMetrics(spawnMetricsArgs{role: "design-plan", model: b.Model, channel: b.Channel, prompt: prompt, result: &res})
+	c.recordSpawnMetrics(spawnMetricsArgs{role: "clarify", invocationID: invID, model: b.Model, channel: b.Channel, prompt: prompt, result: &res})
 	if err := c.stopForUnconfirmedCleanup("design-plan", "", res); err != nil {
 		return false, err
 	}

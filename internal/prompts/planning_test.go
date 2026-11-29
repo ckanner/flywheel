@@ -14,24 +14,33 @@ import (
 
 func TestDecodePlanningOutputStrictProposalBoundary(t *testing.T) {
 	valid := `{"document":"方案\n# Recovery","requirements":[{"id":"R-01","title":"Recover","milestone":"M01","verification":"restart test"}],"decisions":[{"id":"D-01","kind":"fixed","statement":"Checkpoint first","rationale":"No lost work"}],"milestones":[{"id":"M01","title":"Durable queue","gate":"restart test"}],"implementation-scope":["src/queue"]}`
-	for _, input := range []string{valid, "\n  " + valid + "\t", "```json\n" + valid + "\n```"} {
+	for _, input := range []string{
+		valid,
+		"\n  " + valid + "\t",
+		"```json\n" + valid + "\n```",
+		"```\n" + valid + "\n```",
+		"I inspected src/queue.go and verified the constraints.\n\n" + valid,
+		"Summary of \"checks\" before JSON:\n```json\n" + valid + "\n```\n",
+		"Note: {non-json-placeholder} ignored.\n" + `{"document":"方案\n# \"Escaped\" \\ Recovery","requirements":[{"id":"R-01","title":"Recover","milestone":"M01","verification":"restart test"}],"decisions":[{"id":"D-01","kind":"fixed","statement":"Checkpoint first","rationale":"No lost work"}],"milestones":[{"id":"M01","title":"Durable queue","gate":"restart test"}],"implementation-scope":["src/queue"]}`,
+	} {
 		var output DesignOutput
 		require.NoError(t, DecodePlanningOutput(input, &output))
-		assert.Equal(t, "方案\n# Recovery", output.Document)
+		assert.Contains(t, output.Document, "Recovery")
 		require.Len(t, output.Requirements, 1)
 		assert.Equal(t, "restart test", output.Requirements[0].Verification)
 		assert.Equal(t, []string{"src/queue"}, output.ImplementationScope)
 	}
 	for name, input := range map[string]string{
 		"empty": "", "null": "null", "array": "[]", "string": `"plan"`, "boolean": "true",
-		"commentary":      "Here is the plan: " + valid,
 		"multiple values": valid + "\n{}", "bad JSON": `{"document":`,
-		"untyped fence": "```\n" + valid + "\n```", "unterminated fence": "```json\n" + valid,
+		"unterminated fence": "```json\n" + valid, "bare fence": "```json",
+		"invalid fenced JSON":   "```json\n{bad}\n```",
 		"orchestrator identity": `{"document":"draft","ref":{"revision":1,"digest":"forged"}}`,
 		"approval authority":    `{"document":"draft","approved":true}`,
 		"nested unknown":        `{"requirements":[{"id":"R-01","actor":"user"}]}`,
 		"incorrect field type":  `{"document":42}`,
 		"size limit":            `{"document":"` + strings.Repeat("x", 1<<20) + `"}`,
+		"commentary size limit": "Here is the plan:\n" + `{"document":"` + strings.Repeat("x", 1<<20) + `"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			var output DesignOutput
@@ -394,12 +403,26 @@ func TestPlanningPromptPointerFirstBudgetingAndProjectContext(t *testing.T) {
 	assert.Contains(t, string(data["contracts"]), "Small target packet")
 	assert.NotContains(t, string(data["contracts"]), "pkt1 line")
 
+	// Structured DesignOutput draft preserves 100% of requirements/decisions/milestones
+	// even when its Markdown document exceeds MaxInlineDraftBytes.
+	largeStructured, err := json.Marshal(DesignOutput{
+		Document:            strings.Repeat("section line\n", 4500),
+		ImplementationScope: []string{"src/app.ts"},
+		Requirements:        []planning.Requirement{{ID: "R-99", Title: "Must never be truncated", Milestone: "M-01", Verification: "vitest"}},
+		Decisions:           []planning.Decision{{ID: "D-99", Kind: "fixed", Statement: "Keep structured fields intact", Rationale: "Lossless synthesis"}},
+		Milestones:          []planning.Milestone{{ID: "M-01", Title: "Core", Gate: "tests pass"}},
+	})
+	require.NoError(t, err)
 	synth := BuildDesignSynthesisPrompt(st, planning.Request{Scope: "design"},
-		DesignDraftInput{Text: strings.Repeat("a\n", 15000)},
-		DesignDraftInput{Text: "short"},
+		DesignDraftInput{Text: string(largeStructured)},
+		DesignDraftInput{Text: strings.Repeat("b\n", 26000)},
 		PlanningPromptOptions{TaskDir: dir})
-	assert.Contains(t, synth, "draft-a truncated at 24000 bytes")
+	assert.Contains(t, synth, "draft-a document truncated at 48000 bytes")
+	assert.Contains(t, synth, "Must never be truncated")
+	assert.Contains(t, synth, "Keep structured fields intact")
+	assert.Contains(t, synth, "draft-b truncated at 48000 bytes")
 	assert.Contains(t, synth, "Vite + TS")
+	assert.Contains(t, synth, PlanningLayer3Heading)
 
 	// Cover nil design branch cleanly.
 	assert.Nil(t, compactDesignForPrompt(nil))

@@ -171,7 +171,7 @@ func (c *Context) recordSpawnMetrics(a spawnMetricsArgs) {
 		c.parallel.metrics(c, a)
 		return
 	}
-	invocationID, receiptDigest := "", ""
+	invocationID, receiptDigest := a.invocationID, ""
 	var sessionRecord *state.SessionRecord
 	if a.result != nil && a.result.Session != nil && c.State.Sessions != nil {
 		for _, record := range c.State.Sessions.Records {
@@ -355,14 +355,15 @@ func (c *Context) recordSpawnMetrics(a spawnMetricsArgs) {
 }
 
 type spawnMetricsArgs struct {
-	role      string
-	packetID  string
-	model     string
-	channel   string
-	prompt    string
-	result    *drivers.Result
-	errorCode errs.ErrorCode
-	attempt   *int
+	role         string
+	invocationID string
+	packetID     string
+	model        string
+	channel      string
+	prompt       string
+	result       *drivers.Result
+	errorCode    errs.ErrorCode
+	attempt      *int
 }
 
 func reasoningCharsOf(r *drivers.Result) any {

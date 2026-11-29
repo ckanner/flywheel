@@ -432,5 +432,103 @@ func TestDualDraftPartialFailureAwaitsExplicitUserDecision(t *testing.T) {
 		require.NoError(t, err)
 		_, ok := c.loadMatchingDualDraftPartial(1, 1)
 		require.False(t, ok)
+		_, ok = c.loadMatchingDualDraftCompleted(1, 1)
+		require.False(t, ok)
+	})
+}
+
+func TestDualDraftCheckpointReusesBlindDraftsAndIncrementalSynthesisOnRetry(t *testing.T) {
+	t.Run("synthesizer retry reuses persisted blind drafts, uses verified-incremental, and records distinct metrics", func(t *testing.T) {
+		fx, opts := dualDraftFixture(t)
+		opts.Config.Sessions = config.SessionsConfig{Mode: "scoped", PolicyVersion: 1, Context: "verified-incremental"}
+		opts.Config.Drivers["design-plan"] = "real"
+		ch := opts.Config.Channels["kimi-subscription"]
+		ch.EnvKey = nil
+		opts.Config.Channels["kimi-subscription"] = ch
+		var logs []string
+		opts.Log = func(line string) { logs = append(logs, line) }
+
+		var draftCalls atomic.Int32
+		var synthCalls atomic.Int32
+		var synthPrompts []string
+		opts.Drivers.DesignPlan = &fnDriver{role: "design-plan", base: drivers.CreateDrivers(opts.Config).DesignPlan, fn: func(a drivers.CallArgs) drivers.Result {
+			// Synthesizer is invoked via invokeScoped with ContextTemplateVersion set.
+			if a.ContextTemplateVersion > 0 {
+				n := synthCalls.Add(1)
+				synthPrompts = append(synthPrompts, a.Prompt)
+				if n == 1 {
+					// Return invalid design (missing requirements/milestones) on a completed session turn to trigger Synthesizer retry.
+					return sessionResult(a, drivers.MockResult(func(r *drivers.Result) {
+						r.Text = `{"document":"incomplete"}`
+					}))
+				}
+				return sessionResult(a, planningJSONResult(t, engineDesignOutput(t)))
+			}
+			draftCalls.Add(1)
+			out := engineDesignOutput(t)
+			out.Document = "# Blind draft by " + a.Model
+			return planningJSONResult(t, out)
+		}}
+
+		summary, err := RunTask(opts)
+		require.NoError(t, err)
+		require.Equal(t, "awaiting-design-approval", summary.PlanningPhase, "reason=%s logs=%v", loadFixtureState(t, fx).Planning.Reason, logs)
+		// Blind drafts ran ONLY ONCE (2 calls total), while Synthesizer ran twice!
+		require.Equal(t, int32(2), draftCalls.Load())
+		require.Equal(t, int32(2), synthCalls.Load())
+		require.Len(t, synthPrompts, 2)
+		require.Contains(t, synthPrompts[0], "draft-a")
+		require.Contains(t, synthPrompts[0], "draft-b")
+		// Second synthesizer attempt resumed incrementally: omitted Layer 2 draft-a/draft-b and sent Layer 3 previous-result!
+		require.NotContains(t, synthPrompts[1], `"draft-a"`)
+		require.Contains(t, synthPrompts[1], `"previous-result"`)
+		require.Less(t, len(synthPrompts[1]), len(synthPrompts[0]))
+
+		// Check logs recorded both checkpoint reuse and exact retry reason.
+		joinedLogs := strings.Join(logs, "\n")
+		require.Contains(t, joinedLogs, "reusing persisted blind drafts for synthesis")
+		require.Contains(t, joinedLogs, "retry 1 (INVALID_REQUEST)")
+
+		// Check metrics.jsonl recorded distinct roles and non-empty invocation-ids.
+		rawMetrics, err := os.ReadFile(filepath.Join(fx.taskDir, "metrics.jsonl"))
+		require.NoError(t, err)
+		var sawPrimary, sawSecondary bool
+		for _, line := range strings.Split(strings.TrimSpace(string(rawMetrics)), "\n") {
+			var row map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &row))
+			if row["role"] == "design-draft-primary" {
+				sawPrimary = true
+				require.NotEmpty(t, row["invocation-id"])
+			}
+			if row["role"] == "design-draft-secondary" {
+				sawSecondary = true
+				require.NotEmpty(t, row["invocation-id"])
+			}
+		}
+		require.True(t, sawPrimary)
+		require.True(t, sawSecondary)
+	})
+
+	t.Run("completed checkpoint write error blocks cleanly and corrupt checkpoint falls back", func(t *testing.T) {
+		fx, opts := dualDraftFixture(t)
+		origWrite := writeDualDraftFile
+		writeDualDraftFile = func(name string, data []byte, perm os.FileMode) error {
+			if strings.HasSuffix(name, "-drafts.json") {
+				return errors.New("checkpoint write boom")
+			}
+			return origWrite(name, data, perm)
+		}
+		t.Cleanup(func() { writeDualDraftFile = origWrite })
+		summary, err := RunTask(opts)
+		require.NoError(t, err)
+		require.Equal(t, "blocked", summary.PlanningPhase)
+		writeDualDraftFile = origWrite
+
+		// Corrupt drafts.json falls back cleanly.
+		require.NoError(t, os.WriteFile(filepath.Join(fx.taskDir, "design-candidates", "rev-000001-drafts.json"), []byte("{bad"), 0o600))
+		c, err := CreateContext(Opts{TaskDir: fx.taskDir, Cwd: fx.root, Config: opts.Config, Drivers: opts.Drivers, Log: func(string) {}})
+		require.NoError(t, err)
+		_, ok := c.loadMatchingDualDraftCompleted(1, 1)
+		require.False(t, ok)
 	})
 }
