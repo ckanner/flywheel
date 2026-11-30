@@ -2551,8 +2551,16 @@ export function ChatStreamView({
 
           {/* Stage 2: Milestone-Nested Execution Timeline (or flat waves fallback for non-milestone tasks) */}
           {(() => {
-            const renderPlanScopeCard = (rev: PlanScopeGroup) => {
+            const renderPlanScopeCard = (rev: PlanScopeGroup, inlineInPacket = false) => {
               const durStr = formatDurationShort(rev.totalDurationMs);
+              const planCount = rev.steps.filter(s => s.trace.role === 'plan').length;
+              const reviewCount = rev.steps.filter(s => s.trace.role === 'plan-review').length;
+              const stepBreakdownLabel =
+                planCount > 0 && reviewCount > 0
+                  ? (isZh ? `${planCount} 规划 + ${reviewCount} 审查` : `${planCount} plan + ${reviewCount} review`)
+                  : planCount > 0
+                    ? (isZh ? `${planCount} 规划 · 未审查` : `${planCount} plan · unreviewed`)
+                    : (isZh ? `${rev.steps.length} 个步骤` : `${rev.steps.length} steps`);
               const cardBorderClass = rev.running
                 ? styles.runningFlowCard
                 : rev.tone === 'danger'
@@ -2565,20 +2573,25 @@ export function ChatStreamView({
                   key={rev.scope}
                   className={`${styles.planRevisionCard} ${cardBorderClass}`}
                   data-testid={`plan-revision-card-${rev.requestId}`}
+                  data-inline-in-packet={inlineInPacket ? 'true' : undefined}
+                  data-revision-tone={rev.tone}
                   open={rev.running}
+                  style={inlineInPacket ? { margin: 0, background: 'var(--fw-bg-subtle)' } : undefined}
                 >
                   <summary className={styles.roundGroupHead}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span className={`${styles.statusDot} ${semanticDotClass(rev.tone)}`} />
-                      <strong>{rev.label}</strong>
+                      <strong>
+                        {inlineInPacket
+                          ? (isZh ? `局部契约修订 · ${rev.requestId}` : `Local Plan Revision · ${rev.requestId}`)
+                          : rev.label}
+                      </strong>
                       {rev.triggerPacketId && (
-                        <span className={`${styles.pill} ${styles.pillWarn}`}>
+                        <span className={inlineInPacket || rev.tone === 'neutral' ? styles.pill : `${styles.pill} ${styles.pillWarn}`}>
                           {isZh ? `触发源 · ${rev.triggerPacketId}` : `From ${rev.triggerPacketId}`}
                         </span>
                       )}
-                      <span className={styles.pill}>
-                        {isZh ? `${rev.steps.length} 个步骤` : `${rev.steps.length} steps`}
-                      </span>
+                      <span className={styles.pill}>{stepBreakdownLabel}</span>
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--fw-text-subtle)' }}>
                       {durStr && <span>{isZh ? `用时 ${durStr}` : durStr}</span>}
@@ -3337,13 +3350,23 @@ export function ChatStreamView({
                             if (entry.kind === 'revision') {
                               const rev = entry.rev;
                               const latestRevTr = rev.items[rev.items.length - 1];
+                              const revPlanCount = rev.steps.filter(s => s.trace.role === 'plan').length;
+                              const revReviewCount = rev.steps.filter(s => s.trace.role === 'plan-review').length;
+                              const revChipClass = rev.running
+                                ? styles.packetStepChipRunning
+                                : rev.tone === 'neutral'
+                                  ? ''
+                                  : rev.tone === 'danger'
+                                    ? styles.packetStepChipFail
+                                    : styles.packetStepChipWarn;
                               return (
                                 <span key={rev.scope} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                                   {sIdx > 0 && <span className={styles.packetStepArrow} aria-hidden="true">→</span>}
                                   <button
                                     type="button"
-                                    className={`${styles.packetStepChip} ${rev.running ? styles.packetStepChipRunning : styles.packetStepChipWarn}`}
+                                    className={`${styles.packetStepChip} ${revChipClass}`.trim()}
                                     data-testid={`packet-revision-link-${rev.requestId}`}
+                                    title={`${rev.label} · ${revPlanCount} ${isZh ? '规划' : 'plan'} + ${revReviewCount} ${isZh ? '审查' : 'review'} · ${rev.statusLabel}`}
                                     onClick={() => {
                                       if (latestRevTr) {
                                         store.drillIntoNode(latestRevTr.scope || latestRevTr.role, {
@@ -3353,8 +3376,12 @@ export function ChatStreamView({
                                       }
                                     }}
                                   >
-                                    <span>🔄</span>
-                                    <span>{isZh ? '计划修订' : 'Plan Rev'}</span>
+                                    <span>{rev.tone === 'neutral' ? '⊘' : '🔄'}</span>
+                                    <span>
+                                      {rev.tone === 'neutral'
+                                        ? (isZh ? '计划修订 · 已取消' : 'Plan Rev · Cancelled')
+                                        : (isZh ? '计划修订' : 'Plan Rev')}
+                                    </span>
                                   </button>
                                 </span>
                               );
@@ -3419,16 +3446,20 @@ export function ChatStreamView({
                       </div>
                       );
                     })()}
+                    {pktRevisions.length > 0 && (
+                      <div
+                        className={styles.roundTimeline}
+                        data-testid={`packet-revisions-${packet.id}`}
+                        style={{
+                          borderTop: '1px solid var(--fw-border-subtle)',
+                          padding: '8px 14px 10px',
+                          gap: 6,
+                        }}
+                      >
+                        {pktRevisions.map(rev => renderPlanScopeCard(rev, true))}
+                      </div>
+                    )}
                   </div>
-                  {pktRevisions.length > 0 && (
-                    <div
-                      className={styles.roundTimeline}
-                      data-testid={`packet-revisions-${packet.id}`}
-                      style={{ marginTop: 6, marginLeft: 12 }}
-                    >
-                      {pktRevisions.map(renderPlanScopeCard)}
-                    </div>
-                  )}
                   {inboxTriage && (
                     <div style={{ marginTop: 6 }} data-testid={`packet-triage-slot-${packet.id}`} data-fw-active-focus="true">
                       {renderPacketTriageCard(inboxTriage)}
@@ -3679,7 +3710,7 @@ export function ChatStreamView({
                                   </div>
                                   {ms.planningGroups.length > 0 && (
                                     <div className={styles.roundTimeline}>
-                                      {ms.planningGroups.map(renderPlanScopeCard)}
+                                      {ms.planningGroups.map(rev => renderPlanScopeCard(rev, false))}
                                     </div>
                                   )}
                                   {!snap.running && (ms.hasBlockedPlanning || msBlockedSessions.length > 0) && (() => {
@@ -3822,7 +3853,7 @@ export function ChatStreamView({
                                     {isZh ? '执行期局部修订与补强' : 'Local Plan Revisions'}
                                   </div>
                                   <div className={styles.roundTimeline}>
-                                    {standaloneLocalRevisions.map(renderPlanScopeCard)}
+                                    {standaloneLocalRevisions.map(rev => renderPlanScopeCard(rev, false))}
                                   </div>
                                 </div>
                               )}
@@ -3892,7 +3923,7 @@ export function ChatStreamView({
                       </div>
                       <div className={styles.orchIndent}>
                         <div className={styles.roundTimeline}>
-                          {milestoneTimeline.unassignedRevisions.map(renderPlanScopeCard)}
+                          {milestoneTimeline.unassignedRevisions.map(rev => renderPlanScopeCard(rev, false))}
                         </div>
                       </div>
                     </section>
@@ -3923,7 +3954,7 @@ export function ChatStreamView({
                     </div>
                     <div className={styles.orchIndent}>
                       <div className={styles.roundTimeline}>
-                        {standaloneFlatRevisions.map(renderPlanScopeCard)}
+                        {standaloneFlatRevisions.map(rev => renderPlanScopeCard(rev, false))}
                       </div>
                     </div>
                   </section>

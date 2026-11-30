@@ -419,6 +419,7 @@ export function WorkbenchPage({
       for (const st of grp.steps) {
         const tr = st.trace;
         const modelMeta = formatModelBadge(tr.model, tr.thinking, isZh) || tr.harness || '';
+        const prefix = !grp.isMilestonePlan ? (isZh ? '局部修订 · ' : 'Local Rev · ') : '';
         const suffix = !grp.isMilestonePlan && grp.triggerPacketId
           ? ` · ${grp.triggerPacketId}`
           : !grp.isMilestonePlan && grp.requestId && !grp.requestId.startsWith('milestone/')
@@ -428,7 +429,7 @@ export function WorkbenchPage({
           id: tr.scope || tr.id,
           groupKey,
           groupTitle,
-          label: `${st.title}${suffix}`,
+          label: `${prefix}${st.title}${suffix}`,
           meta: modelMeta,
           timeText: formatShortTime(tr.startedAt || tr.updatedAt),
           durationText: !tr.running ? formatNodeDuration(tr.durationMs) : '',
@@ -578,15 +579,17 @@ export function WorkbenchPage({
         } else {
           assignedPackets.add(item.pkt.id);
           pushPacketItem(item.pkt, finalGroupKey, finalGroupTitle);
+          for (const rev of segmentedPlanGroups.filter(
+            x => !assignedGroupScopes.has(x.scope) && !x.isMilestonePlan && x.triggerPacketId === item.pkt.id,
+          )) {
+            assignedGroupScopes.add(rev.scope);
+            pushPlanGroupSteps(rev, finalGroupKey, finalGroupTitle);
+          }
         }
       }
     }
 
     // 3. Fallback for any non-milestone plan scopes, packets, or post-packet traces
-    for (const grp of segmentedPlanGroups) {
-      if (assignedGroupScopes.has(grp.scope)) continue;
-      pushPlanGroupSteps(grp, 'fallback-plan', isZh ? '实施拆包规划' : 'Milestone Plan');
-    }
     const remainingPackets = packetEntries
       .filter(p => !assignedPackets.has(p.id))
       .sort((a, b) => {
@@ -595,8 +598,21 @@ export function WorkbenchPage({
         if (aRem !== bRem) return aRem - bRem;
         return getDepth(a.id) - getDepth(b.id) || a.id.localeCompare(b.id);
       });
+    const remainingPacketIds = new Set(remainingPackets.map(p => p.id));
+    for (const grp of segmentedPlanGroups) {
+      if (assignedGroupScopes.has(grp.scope)) continue;
+      if (!grp.isMilestonePlan && grp.triggerPacketId && remainingPacketIds.has(grp.triggerPacketId)) continue;
+      assignedGroupScopes.add(grp.scope);
+      pushPlanGroupSteps(grp, 'fallback-plan', isZh ? '实施拆包规划' : 'Milestone Plan');
+    }
     for (const p of remainingPackets) {
       pushPacketItem(p, 'fallback-exec', isZh ? 'Wave 执行与审查' : 'Wave Execution & Review');
+      for (const rev of segmentedPlanGroups.filter(
+        x => !assignedGroupScopes.has(x.scope) && !x.isMilestonePlan && x.triggerPacketId === p.id,
+      )) {
+        assignedGroupScopes.add(rev.scope);
+        pushPlanGroupSteps(rev, 'fallback-exec', isZh ? 'Wave 执行与审查' : 'Wave Execution & Review');
+      }
     }
     for (const tr of chronological) {
       if (assignedPostTraceIds.has(tr.id)) continue;

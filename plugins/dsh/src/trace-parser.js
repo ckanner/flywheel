@@ -722,6 +722,8 @@ function inferModelContextWindow(model) {
   if (typeof model !== 'string' || !model.trim()) return 0;
   const m = model.toLowerCase();
   if (m.includes('[1m]') || m.includes('1m-context')) return 1_000_000;
+  if (/claude-(?:fable|opus|sonnet|mythos)-5\b/.test(m)) return 1_000_000;
+  if (m.includes('gpt-6')) return 1_050_000;
   if (m.includes('gemini-4') || m.includes('gemini-3') || m.includes('gemini-2') || m.includes('gemini-pro')) return 1_000_000;
   if (m.includes('claude')) return 200_000;
   return 0;

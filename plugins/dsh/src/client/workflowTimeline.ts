@@ -871,7 +871,7 @@ export function resolvePlanGroupTone(
   const rs = (reqStatus ?? '').toLowerCase();
   if (rs === 'budget-stopped') return { tone: 'danger', statusLabel: isZh ? '已达轮次上限' : 'Round Limit' };
   if (rs === 'blocked' || rs === 'failed') return { tone: 'danger', statusLabel: isZh ? '规划阻塞' : 'Plan Blocked' };
-  if (rs === 'cancelled') return { tone: 'warn', statusLabel: isZh ? '已取消' : 'Cancelled' };
+  if (rs === 'cancelled') return { tone: 'neutral', statusLabel: isZh ? '已取消' : 'Cancelled' };
   if (rs === 'completed') return { tone: 'ok', statusLabel: isZh ? '已完成' : 'Completed' };
   const last = steps[steps.length - 1];
   if (last?.tone === 'danger') return { tone: 'danger', statusLabel: isZh ? '失败' : 'Failed' };
@@ -879,6 +879,24 @@ export function resolvePlanGroupTone(
     return { tone: 'warn', statusLabel: isZh ? '待修订' : 'Needs Revision' };
   }
   return { tone: 'ok', statusLabel: isZh ? '已完成' : 'Completed' };
+}
+
+function normalizeCancelledPlanSteps(
+  steps: AnnotatedPlanStep[],
+  reqStatus: string | undefined,
+  running: boolean,
+  isZh: boolean,
+): AnnotatedPlanStep[] {
+  if (running || (reqStatus ?? '').toLowerCase() !== 'cancelled') return steps;
+  return steps.map(st =>
+    st.tone === 'running'
+      ? st
+      : {
+          ...st,
+          tone: 'neutral' as SemanticTone,
+          statusLabel: st.tone === 'danger' || st.tone === 'warn' ? (isZh ? '已取消' : 'Cancelled') : st.statusLabel,
+        },
+  );
 }
 
 function summarizeFeedbackShort(feedback: string | undefined, isZh: boolean): {
@@ -1052,8 +1070,9 @@ export function buildPlanningScopeGroups(params: {
           (sum, t) => sum + (typeof t.durationMs === 'number' && Number.isFinite(t.durationMs) ? t.durationMs : 0),
           0,
         );
-        const steps = annotatePlanSteps(ep.items, isZh);
+        const rawSteps = annotatePlanSteps(ep.items, isZh);
         const reqStatus = matchedReq?.status;
+        const steps = normalizeCancelledPlanSteps(rawSteps, reqStatus, running, isZh);
         const resolved = resolvePlanGroupTone(steps, reqStatus, running, isZh);
         const fb = summarizeFeedbackShort(matchedReq?.feedback, isZh);
         const reqId = matchedReq?.id ?? (ep.isInitial ? rawReqId : `${rawReqId}#rev-${epIdx}`);
@@ -1094,7 +1113,8 @@ export function buildPlanningScopeGroups(params: {
       (sum, t) => sum + (typeof t.durationMs === 'number' && Number.isFinite(t.durationMs) ? t.durationMs : 0),
       0,
     );
-    const steps = annotatePlanSteps(scopeTraces, isZh);
+    const rawSteps = annotatePlanSteps(scopeTraces, isZh);
+    const steps = normalizeCancelledPlanSteps(rawSteps, directReq?.status, running, isZh);
     const resolved = resolvePlanGroupTone(steps, directReq?.status, running, isZh);
     const label = isMilestonePlan && milestoneId
       ? (isZh ? `里程碑拆包规划 · ${milestoneId}` : `Milestone Plan · ${milestoneId}`)

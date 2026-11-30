@@ -394,3 +394,32 @@ test('OBS-47: Antigravity PLANNER_RESPONSE extracts contextUsage from input_toke
   assert.equal(detail.trace.contextUsage.lastCacheRead, 454999);
   assert.equal(detail.trace.contextUsage.used, 3206 + 454999 + 707);
 });
+
+test('OBS-55: Claude 5.x (Fable 5.2 / Opus 5.5) infers 1M context window instead of 200K', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'fw-trace-obs55-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, '.traces'), { recursive: true });
+
+  const lines = [
+    JSON.stringify({ kind: 'start', ts: '2026-11-30T08:55:00Z', invocationId: 'inv-obs55-fable', key: 'execute/M02-T01', role: 'execute', scope: 'M02-T01', harness: 'claude-code-pro', model: 'claude-fable-5-2' }),
+    JSON.stringify({
+      kind: 'event',
+      ts: '2026-11-30T08:55:10Z',
+      line: JSON.stringify({
+        type: 'assistant',
+        message: {
+          model: 'claude-fable-5-2',
+          usage: { input_tokens: 1500, cache_read_input_tokens: 221000, cache_creation_input_tokens: 0, output_tokens: 400 },
+          content: [{ type: 'text', text: 'Working through M02-T01 core engine.' }],
+        },
+      }),
+    }),
+    JSON.stringify({ kind: 'end', ts: '2026-11-30T08:55:12Z', exitCode: 0, text: 'Done.' }),
+  ];
+  await writeFile(join(dir, '.traces', 'live-inv-obs55-fable.jsonl'), lines.join('\n') + '\n', 'utf8');
+
+  const detail = await readTaskTraceDetail(dir, 'inv-obs55-fable');
+  assert.ok(detail.trace.contextUsage);
+  assert.equal(detail.trace.contextUsage.size, 1_000_000);
+  assert.equal(detail.trace.contextUsage.used, 222_900);
+});

@@ -869,3 +869,78 @@ test('OBS-54: milestone-scoped blocked planning session renders ONE unified card
     'unified recovery button must atomically abandon blocked session, cancel interrupted replan request, and start execution',
   );
 });
+
+test('OBS-56: packet-owned local revisions render inline inside packet shell (no indented outer card), show plan+review counts, and mute cancelled revisions across Main Stream and TopBar', async t => {
+  const taskDir = '/repo/docs/obs56-inline-revisions';
+  const ui = await mountWorkbench(t, {
+    query: async ({ action }) => {
+      if (action === 'runs') {
+        return envelope({ protocol: 1, ok: true, cwd: '/repo', runs: [{ slug: 'obs56-inline-revisions', taskDir, cwd: '/repo', status: 'running', running: false }] });
+      }
+      if (action === 'status') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          running: false,
+          state: {
+            slug: 'obs56-inline-revisions',
+            status: 'running',
+            'current-milestone': 'M-02',
+            planning: {
+              phase: 'ready',
+              design: {
+                revision: 1,
+                status: 'approved',
+                milestones: [{ id: 'M-02', title: 'Core Engine' }],
+              },
+              requests: [
+                { id: 'engine-1-6', scope: 'milestone', 'scope-id': 'M-02', status: 'completed', stage: 'finished' },
+                { id: 'engine-1-7', scope: 'milestone', 'scope-id': 'M-02', status: 'cancelled', stage: 'planner', feedback: 'Returned packet M02-T01: TRANSPORT' },
+              ],
+            },
+            milestones: {
+              'M-02': { status: 'in-progress', plan: { status: 'passed' } },
+            },
+            packets: {
+              'M02-T01': { milestone: 'M-02', status: 'completed', route: 'complex', attempts: 4, model: 'claude-fable-5-2' },
+            },
+          },
+        });
+      }
+      if (action === 'traces') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          traces: [
+            { id: 'call-plan-init', role: 'plan', scope: 'planning:milestone/M-02', key: 'plan/planning:milestone/M-02', status: 'completed', exitCode: 0, startedAt: '2026-11-30T05:31:00Z', updatedAt: '2026-11-30T05:35:00Z' },
+            { id: 'call-plan-rev-init', role: 'plan-review', scope: 'planning:milestone/M-02', key: 'plan-review/planning:milestone/M-02', status: 'completed', exitCode: 0, startedAt: '2026-11-30T05:36:00Z', updatedAt: '2026-11-30T05:37:00Z', preview: '{"verdict":"pass"}' },
+            { id: 'call-exec-1', role: 'execute', scope: 'M02-T01', key: 'execute/M02-T01', status: 'failed', exitCode: 1, startedAt: '2026-11-30T06:08:00Z', updatedAt: '2026-11-30T06:09:00Z' },
+            { id: 'call-plan-cancel', role: 'plan', scope: 'planning:milestone/M-02', key: 'plan/planning:milestone/M-02', status: 'failed', exitCode: 1, startedAt: '2026-11-30T06:10:00Z', updatedAt: '2026-11-30T06:10:02Z', errorSummary: 'MODEL_PLACEHOLDER_M532' },
+            { id: 'call-exec-2', role: 'execute', scope: 'M02-T01', key: 'execute/M02-T01', status: 'completed', exitCode: 0, startedAt: '2026-11-30T08:42:00Z', updatedAt: '2026-11-30T09:15:00Z', model: 'claude-fable-5-2' },
+          ],
+        });
+      }
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir, traces: [] });
+    },
+    act: async () => envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir }),
+  });
+
+  const shell = ui.container.querySelector('[data-testid="packet-shell-M02-T01"]');
+  const revSlot = ui.container.querySelector('[data-testid="packet-revisions-M02-T01"]');
+  assert.ok(shell && revSlot, 'expected packet shell and inline packet revisions');
+  assert.ok(shell.contains(revSlot), 'packet-owned local revisions must render INSIDE packet-shell rather than as an indented sibling outside');
+  const revCard = revSlot.querySelector('[data-testid="plan-revision-card-engine-1-7"]');
+  assert.ok(revCard, 'expected cancelled revision card inside packet shell');
+  assert.equal(revCard.getAttribute('data-inline-in-packet'), 'true');
+  assert.equal(revCard.getAttribute('data-revision-tone'), 'neutral', 'cancelled revision must use calm neutral gray tone, not amber warn or red danger');
+  assert.match(revCard.textContent, /1 规划 · 未审查/);
+  assert.match(revCard.textContent, /已取消/);
+
+  const initPlanCard = ui.container.querySelector('[data-testid="plan-revision-card-engine-1-6"]');
+  assert.ok(initPlanCard);
+  assert.match(initPlanCard.textContent, /1 规划 \+ 1 审查/, 'completed planning card must clearly show plan + review loop counts');
+});
