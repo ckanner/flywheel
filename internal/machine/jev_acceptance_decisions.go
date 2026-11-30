@@ -191,6 +191,7 @@ func (c *Context) triageRemediation(scope string, findings []prompts.Remediation
 		scope, round, len(lines), strings.Join(lines, "\n"))
 	actions := []decision.Action{
 		{ID: "targeted-fix-packet", Kind: decision.Repair, Description: "Generate a minimal standard FIX packet (MXX-FIX-NN / FINAL-FIX-NN) to fix localized missing requirements, bugs, or visual defects.", BindingHash: sessionHash("targeted-fix-packet")},
+		{ID: "rerun-verification", Kind: decision.Repair, Description: "Re-run Gate/L4/Judge without modifying code when findings reflect transient verification environment/session faults or missing receipts rather than product bugs.", BindingHash: sessionHash("rerun-verification")},
 		{ID: "escalate-human", Kind: decision.Replan, Description: "Escalate immediately to human inbox because findings indicate requirement ambiguity, external blockers, or unresolvable policy conflicts.", BindingHash: sessionHash("escalate-human")},
 	}
 	if scope != "FINAL" {
@@ -209,7 +210,7 @@ func (c *Context) triageRemediation(scope string, findings []prompts.Remediation
 		actions,
 		"targeted-fix-packet",
 	)
-	if adopted && (sel.ActionID == "targeted-fix-packet" || sel.ActionID == "milestone-replan" || sel.ActionID == "escalate-human") {
+	if adopted && (sel.ActionID == "targeted-fix-packet" || sel.ActionID == "rerun-verification" || sel.ActionID == "milestone-replan" || sel.ActionID == "escalate-human") {
 		return sel.ActionID, firstNonEmpty(sel.Reason, "JEV selected "+sel.ActionID)
 	}
 	return "targeted-fix-packet", "default convergence-driven targeted remediation packet"

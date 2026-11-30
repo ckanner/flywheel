@@ -5,6 +5,7 @@ import type { ClientRuntime } from '../context.ts';
 import { buildTraceRoundLabels, formatModelBadge, normalizePackets, resolvePlanningView, resolveTaskDisplayStatus, type DisplayStatusTone } from '../planning.ts';
 import { resolveStageGate } from '../stageGate.ts';
 import {
+  buildChronologicalVerificationItems,
   buildPlanningScopeGroups,
   compareMilestoneIds,
   computeMilestoneStartTimestamps,
@@ -14,11 +15,13 @@ import {
   formatRetryPlanningLabel,
   inferMilestoneByTimestamp,
   isPacketEffectivelyRunning,
+  isRemediationPacketId,
   type PlanScopeGroup,
   resolveRetryPlanningTarget,
+  resolveVerificationTraceStatus,
 } from '../workflowTimeline.ts';
 import type { FlywheelStore } from '../store.ts';
-import type { Translate } from '../types.ts';
+import type { TraceSummary, Translate } from '../types.ts';
 import { ChatStreamView } from './ChatStreamView.tsx';
 import { CreateTaskModal } from './CreateTaskModal.tsx';
 import { DeliveryTrack } from './DeliveryTrack.tsx';
@@ -208,20 +211,32 @@ export function WorkbenchPage({
     const packetIdSet = new Set(packetEntries.map(p => p.id));
     const milestonesMap = (snap.state as { milestones?: Record<string, { status?: string }> } | null)?.milestones ?? null;
     const milestoneIdsSet = new Set<string>();
-    for (const id of Object.keys(milestonesMap ?? {})) milestoneIdsSet.add(id.toUpperCase());
+    for (const id of Object.keys(milestonesMap ?? {})) {
+      const upper = id.toUpperCase();
+      if (upper !== 'FINAL') milestoneIdsSet.add(upper);
+    }
     for (const p of packetEntries) {
       const mid = extractMilestoneIdFromPacket(p.id);
-      if (mid) milestoneIdsSet.add(mid);
+      if (mid && mid !== 'FINAL') milestoneIdsSet.add(mid);
     }
     for (const tr of chronological) {
-      if (tr.role === 'plan' || tr.role === 'plan-review' || tr.role === 'judge') {
+      if (tr.role === 'plan' || tr.role === 'plan-review' || tr.role === 'judge' || tr.role === 'live-verify') {
         const reqId = (tr.scope ?? '').replace(/^planning:/, '');
         const req = requests.find(r => r.id === reqId || `planning:${r.id}` === tr.scope);
         const mid = extractMilestoneIdFromScope(tr.scope, null, req);
-        if (mid) milestoneIdsSet.add(mid);
+        if (mid && mid !== 'FINAL') milestoneIdsSet.add(mid);
       }
     }
     const orderedMilestones = [...milestoneIdsSet].sort(compareMilestoneIds);
+
+    const packetTracesMap = new Map<string, TraceSummary[]>();
+    for (const tr of chronological) {
+      if ((tr.role !== 'execute' && tr.role !== 'review') || !tr.scope) continue;
+      const pktId = tr.scope.replace(/^final:/, '');
+      const existing = packetTracesMap.get(pktId) ?? [];
+      existing.push(tr);
+      packetTracesMap.set(pktId, existing);
+    }
 
     const toneToDot = (tone: string) =>
       tone === 'running'
@@ -315,11 +330,14 @@ export function WorkbenchPage({
     };
 
     const pushPacketItem = (p: (typeof packetEntries)[number], groupKey: string, groupTitle: string) => {
-      const pktTraces = chronological.filter(
-        x => x.scope === p.id || x.key === `execute/${p.id}` || x.key === `review/${p.id}`,
-      );
+      const pktTraces =
+        packetTracesMap.get(p.id) ??
+        chronological.filter(
+          x => x.scope === p.id || x.scope === `final:${p.id}` || x.key === `execute/${p.id}` || x.key === `review/${p.id}`,
+        );
       const latestTr = pktTraces[pktTraces.length - 1] ?? null;
       const pktRunning = isPacketEffectivelyRunning(p, pktTraces, snap.running);
+      const isRem = isRemediationPacketId(p.id);
       const waveNum = getDepth(p.id) + 1;
       const pill = nodeStatusPill(p.status, pktRunning, isZh);
       const timeRaw = latestTr?.startedAt || latestTr?.updatedAt || p.startedAt;
@@ -335,11 +353,12 @@ export function WorkbenchPage({
       const stepTag = packetStepLabel(latestTr?.role);
       const countMeta = pktTraces.length > 1 ? (isZh ? `共 ${pktTraces.length} 轮` : `${pktTraces.length} runs`) : '';
       const cleanTitle = p.title && p.title !== p.id ? `${p.id} ${p.title}` : p.id;
+      const prefix = isRem ? (isZh ? '验收补漏' : 'Remediation') : `Wave ${waveNum}`;
       list.push({
         id: p.id,
         groupKey,
         groupTitle,
-        label: `Wave ${waveNum} · ${cleanTitle}`,
+        label: `${prefix} · ${cleanTitle}`,
         meta: [stepTag, modelMeta, countMeta].filter(Boolean).join(' · '),
         timeText: formatShortTime(timeRaw),
         durationText: !pktRunning ? formatNodeDuration(latestTr?.durationMs) : '',
@@ -350,6 +369,31 @@ export function WorkbenchPage({
         traceId: latestTr?.id ?? null,
         sessionKey: latestTr?.key || p.sessionKey || `execute/${p.id}`,
         packetId: p.id,
+      });
+    };
+
+    const pushVerificationTrace = (
+      tr: TraceSummary,
+      groupKey: string,
+      groupTitle: string,
+      fallbackLabel: string,
+    ) => {
+      const vStatus = resolveVerificationTraceStatus(tr, isZh);
+      const modelMeta = formatModelBadge(tr.model, tr.thinking, isZh) || tr.harness || '';
+      list.push({
+        id: tr.scope || tr.id,
+        groupKey,
+        groupTitle,
+        label: roundLabels.get(tr.id) || fallbackLabel,
+        meta: modelMeta,
+        timeText: formatShortTime(tr.startedAt || tr.updatedAt),
+        durationText: !tr.running ? formatNodeDuration(tr.durationMs) : '',
+        statusLabel: vStatus.label,
+        statusPillClass: toneToPill(vStatus.tone),
+        dotClass: toneToDot(vStatus.tone),
+        running: Boolean(tr.running),
+        traceId: tr.id,
+        sessionKey: tr.key,
       });
     };
 
@@ -441,9 +485,12 @@ export function WorkbenchPage({
       for (const g of msPlanGroups.filter(x => x.isMilestonePlan)) {
         pushPlanGroupSteps(g, groupKey, groupTitle);
       }
-      // 2b. Milestone execution packets in wave order, with packet-triggered local revisions immediately after their packet
+      // 2b. Regular milestone execution packets in wave order, with packet-triggered local revisions immediately after their packet
+      const msRegularPackets = msPackets.filter(p => !isRemediationPacketId(p.id));
+      const msRemediationPackets = msPackets.filter(p => isRemediationPacketId(p.id));
+      const msRemediationPacketIds = new Set(msRemediationPackets.map(p => p.id));
       const renderedRevScopes = new Set<string>();
-      for (const p of msPackets) {
+      for (const p of msRegularPackets) {
         assignedPackets.add(p.id);
         pushPacketItem(p, groupKey, groupTitle);
         for (const rev of msPlanGroups.filter(x => !x.isMilestonePlan && x.triggerPacketId === p.id)) {
@@ -451,30 +498,78 @@ export function WorkbenchPage({
           pushPlanGroupSteps(rev, groupKey, groupTitle);
         }
       }
-      // 2c. Any remaining non-packet-triggered local revisions within this milestone
-      for (const rev of msPlanGroups.filter(x => !x.isMilestonePlan && !renderedRevScopes.has(x.scope))) {
+      // 2c. Any remaining non-remediation-packet-triggered local revisions within this milestone
+      for (const rev of msPlanGroups.filter(
+        x => !x.isMilestonePlan && !renderedRevScopes.has(x.scope) && (!x.triggerPacketId || !msRemediationPacketIds.has(x.triggerPacketId)),
+      )) {
+        renderedRevScopes.add(rev.scope);
         pushPlanGroupSteps(rev, groupKey, groupTitle);
       }
-      // 2d. Milestone verification (Judge / UX review)
-      for (const tr of msPostTraces) {
-        assignedPostTraceIds.add(tr.id);
-        const pill = nodeStatusPill(tr.status, tr.running, isZh);
-        const modelMeta = formatModelBadge(tr.model, tr.thinking, isZh) || tr.harness || '';
-        list.push({
-          id: tr.scope || tr.id,
-          groupKey,
-          groupTitle,
-          label: roundLabels.get(tr.id) || (isZh ? `里程碑裁决 · ${msId}` : `Milestone Judge · ${msId}`),
-          meta: modelMeta,
-          timeText: formatShortTime(tr.startedAt || tr.updatedAt),
-          durationText: !tr.running ? formatNodeDuration(tr.durationMs) : '',
-          statusLabel: pill.label,
-          statusPillClass: pill.cls,
-          dotClass: statusDotForNode(tr.status, tr.running),
-          running: Boolean(tr.running),
-          traceId: tr.id,
-          sessionKey: tr.key,
-        });
+      // 2d. Milestone verification (L4 Live Verify / Judge) & remediation packets in shared chronological frontier order
+      const verifyItems = buildChronologicalVerificationItems(
+        msPostTraces,
+        msRemediationPackets,
+        packetTracesMap,
+        snap.running,
+      );
+      for (const item of verifyItems) {
+        if (item.kind === 'trace') {
+          assignedPostTraceIds.add(item.tr.id);
+          pushVerificationTrace(
+            item.tr,
+            groupKey,
+            groupTitle,
+            item.tr.role === 'live-verify'
+              ? (isZh ? `L4 实机验收 · ${msId}` : `L4 Live Verify · ${msId}`)
+              : (isZh ? `里程碑裁决 · ${msId}` : `Milestone Judge · ${msId}`),
+          );
+        } else {
+          assignedPackets.add(item.pkt.id);
+          pushPacketItem(item.pkt, groupKey, groupTitle);
+          for (const rev of msPlanGroups.filter(
+            x => !x.isMilestonePlan && !renderedRevScopes.has(x.scope) && x.triggerPacketId === item.pkt.id,
+          )) {
+            renderedRevScopes.add(rev.scope);
+            pushPlanGroupSteps(rev, groupKey, groupTitle);
+          }
+        }
+      }
+    }
+
+    // 2e. Stage 3 Tier 3 System Final Acceptance (`FINAL` traces & `FINAL-FIX-NN` remediation packets)
+    const finalPostTraces = chronological.filter(
+      tr =>
+        !assignedPostTraceIds.has(tr.id) &&
+        (tr.role === 'judge' || tr.role === 'live-verify') &&
+        extractMilestoneIdFromScope(tr.scope) === 'FINAL',
+    );
+    const finalRemediationPackets = packetEntries.filter(
+      p => !assignedPackets.has(p.id) && extractMilestoneIdFromPacket(p.id) === 'FINAL',
+    );
+    if (finalPostTraces.length > 0 || finalRemediationPackets.length > 0) {
+      const finalGroupKey = 'tier3-final';
+      const finalGroupTitle = isZh ? '阶段 3 · 系统终验' : 'Stage 3 · System Final';
+      const finalItems = buildChronologicalVerificationItems(
+        finalPostTraces,
+        finalRemediationPackets,
+        packetTracesMap,
+        snap.running,
+      );
+      for (const item of finalItems) {
+        if (item.kind === 'trace') {
+          assignedPostTraceIds.add(item.tr.id);
+          pushVerificationTrace(
+            item.tr,
+            finalGroupKey,
+            finalGroupTitle,
+            item.tr.role === 'live-verify'
+              ? (isZh ? 'L4 实机验收 · FINAL' : 'L4 Live Verify · FINAL')
+              : (isZh ? '系统终验裁决 · FINAL' : 'System Final Judge · FINAL'),
+          );
+        } else {
+          assignedPackets.add(item.pkt.id);
+          pushPacketItem(item.pkt, finalGroupKey, finalGroupTitle);
+        }
       }
     }
 
@@ -485,34 +580,28 @@ export function WorkbenchPage({
     }
     const remainingPackets = packetEntries
       .filter(p => !assignedPackets.has(p.id))
-      .sort((a, b) => getDepth(a.id) - getDepth(b.id) || a.id.localeCompare(b.id));
+      .sort((a, b) => {
+        const aRem = isRemediationPacketId(a.id) ? 1 : 0;
+        const bRem = isRemediationPacketId(b.id) ? 1 : 0;
+        if (aRem !== bRem) return aRem - bRem;
+        return getDepth(a.id) - getDepth(b.id) || a.id.localeCompare(b.id);
+      });
     for (const p of remainingPackets) {
       pushPacketItem(p, 'fallback-exec', isZh ? 'Wave 执行与审查' : 'Wave Execution & Review');
     }
     for (const tr of chronological) {
       if (assignedPostTraceIds.has(tr.id)) continue;
       if (tr.role !== 'judge' && tr.role !== 'live-verify') continue;
-      const pill = nodeStatusPill(tr.status, tr.running, isZh);
-      const modelMeta = formatModelBadge(tr.model, tr.thinking, isZh) || tr.harness || '';
-      list.push({
-        id: tr.scope || tr.id,
-        groupKey: 'fallback-exec',
-        groupTitle: isZh ? 'Wave 执行与审查' : 'Wave Execution & Review',
-        label: roundLabels.get(tr.id) || `${tr.role}${tr.scope ? ` · ${tr.scope}` : ''}`,
-        meta: modelMeta,
-        timeText: formatShortTime(tr.startedAt || tr.updatedAt),
-        durationText: !tr.running ? formatNodeDuration(tr.durationMs) : '',
-        statusLabel: pill.label,
-        statusPillClass: pill.cls,
-        dotClass: statusDotForNode(tr.status, tr.running),
-        running: Boolean(tr.running),
-        traceId: tr.id,
-        sessionKey: tr.key,
-      });
+      pushVerificationTrace(
+        tr,
+        'fallback-exec',
+        isZh ? 'Wave 执行与审查' : 'Wave Execution & Review',
+        `${tr.role}${tr.scope ? ` · ${tr.scope}` : ''}`,
+      );
     }
 
     return list;
-  }, [snap.traces, packetEntries, planning?.requests, snap.state, isZh]);
+  }, [snap.traces, packetEntries, planning?.requests, snap.state, snap.running, isZh]);
 
   const activeAgent = useMemo(
     () =>

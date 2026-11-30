@@ -309,10 +309,42 @@ func detectRasterMIME(raw []byte) string {
 	}
 }
 
+var lcuInfraFailureMarkers = []string{
+	"unconfirmed cleanup",
+	"unconfirmed gui cleanup",
+	"capability is not available",
+	"stale gui lease",
+	"gui resource",
+	"lcu browser session",
+	"lcu session recovery",
+	"lcu could not recover",
+	"l4 verifier",
+	"l4 验证器",
+	"chrome gui 会话",
+	"not an observed game defect",
+	"not an observed app",
+	"no application defect was observed",
+	"故障发生在游戏收到点击之前",
+}
+
 func isLCUInfraFailureText(s string) bool {
 	lower := strings.ToLower(s)
-	return strings.Contains(lower, "gui resource has unconfirmed cleanup") ||
-		strings.Contains(lower, "capability is not available")
+	for _, marker := range lcuInfraFailureMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// isVerificationGapFinding is the single source of truth classifying whether a
+// finding represents a verification-environment / LCU-verifier / evidence gap
+// rather than an actionable code or product defect.
+func isVerificationGapFinding(f prompts.RemediationFinding) bool {
+	return strings.EqualFold(strings.TrimSpace(f.Category), "verification-gap") ||
+		isLCUInfraFailureText(f.Evidence) ||
+		isLCUInfraFailureText(f.Fix) ||
+		isLCUInfraFailureText(f.Target)
 }
 
 func isTransientLCUInfraFailure(report *prompts.LiveAcceptanceReport) bool {
@@ -324,7 +356,7 @@ func isTransientLCUInfraFailure(report *prompts.LiveAcceptanceReport) bool {
 		if f.Status == "resolved" || f.Severity == "minor" {
 			continue
 		}
-		if isLCUInfraFailureText(f.Evidence) || isLCUInfraFailureText(f.Fix) || isLCUInfraFailureText(f.Target) {
+		if isVerificationGapFinding(f) {
 			matched = true
 		} else {
 			return false
@@ -353,7 +385,7 @@ func extractLiveFindings(scope string, report *prompts.LiveAcceptanceReport) []p
 		if f.Status == "" {
 			f.Status = "open"
 		}
-		if isLCUInfraFailureText(f.Evidence) || isLCUInfraFailureText(f.Fix) {
+		if isVerificationGapFinding(f) {
 			f.Category = "verification-gap"
 		}
 		out = append(out, f)

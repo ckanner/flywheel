@@ -1411,4 +1411,116 @@ func TestV045CoverageExactEdgeBranches(t *testing.T) {
 	cRevRoute.State.ContractFingerprints = map[string]string{"M01-T01": "old-fp"}
 	require.NoError(t, cRevRoute.reconcileContractRevisions())
 	assert.Nil(t, cRevRoute.State.Packets["M01-T01"].ExecutionPolicy)
+
+	// 16. OBS-40..OBS-42: Unified verification-gap taxonomy, dedupe preservation,
+	//     two-axis convergence (bounded verification reruns never trip code-regression
+	//     circuit-break), and JEV rerun-verification routing.
+	assert.True(t, isVerificationGapFinding(prompts.RemediationFinding{
+		ID:       "L4-01",
+		Category: "runtime-error",
+		Target:   "L4 verifier / Chrome GUI session",
+		Evidence: "Subsequent tab access and reset were blocked by unconfirmed GUI cleanup. This is a verification blocker, not an observed game defect.",
+	}))
+	assert.False(t, isVerificationGapFinding(prompts.RemediationFinding{
+		ID:       "F-02",
+		Category: "behavior-mismatch",
+		Target:   "src/app/bootstrap.ts:772",
+		Evidence: "mute click skips audio unlock",
+	}))
+
+	// Judge echoing L4-01 as runtime-error must be normalized to verification-gap and never overwrite L4's verification-gap during dedupe.
+	judgeGapOut := extractJudgeBlockingFindings("M-01", "milestone-judge", &prompts.Verdict{
+		Verdict: "verification-gap",
+		Findings: []prompts.RemediationFinding{
+			{ID: "L4-01", Severity: "blocker", Category: "runtime-error", Target: "L4 验证器 / Chrome GUI 会话", Evidence: "故障发生在游戏收到点击之前"},
+		},
+	})
+	require.Len(t, judgeGapOut, 1)
+	assert.Equal(t, "verification-gap", judgeGapOut[0].Category)
+
+	dedupedGap := dedupeRemediationFindings([]prompts.RemediationFinding{
+		{ID: "L4-01", Source: "l4-live-lcu", Severity: "blocker", Category: "verification-gap", Evidence: "LCU cleanup failed"},
+		{ID: "L4-01", Source: "milestone-judge", Severity: "blocker", Category: "runtime-error", Evidence: "generic restatement"},
+	})
+	require.Len(t, dedupedGap, 1)
+	assert.Equal(t, "verification-gap", dedupedGap[0].Category)
+
+	// Axis 1: After Round 1 code fix (1 major), Round 2 pure verification-gaps (2 blockers)
+	// MUST run bounded rerun-verification (up to maxVerificationReruns=2) instead of false code-regression escalation!
+	_, cTwoAxis := newCtx(t)
+	remTwoAxis := &state.RemediationState{
+		Status: "remediating",
+		Rounds: 1,
+		History: []state.RemediationRound{
+			{Round: 1, OpenMajors: 1, OpenIDs: []string{"F-02"}, Triage: "targeted-fix-packet", PacketID: "M01-FIX-01"},
+		},
+	}
+	gapBatch := []prompts.RemediationFinding{
+		{ID: "L4-01", Severity: "blocker", Category: "runtime-error", Target: "L4 verifier / Chrome GUI session", Evidence: "blocked by unconfirmed GUI cleanup", Status: "open"},
+		{ID: "M-01-L4J-01", Severity: "blocker", Category: "verification-gap", Target: "L4-M01", Evidence: "remaining viewports not run", Status: "open"},
+	}
+	for i := 1; i <= maxVerificationReruns; i++ {
+		okRerun, stopRerun, reasonRerun, rErr := cTwoAxis.runRemediationCycle("M-01", &cTwoAxis.Spec.Milestones[0], remTwoAxis, gapBatch, nil)
+		require.NoError(t, rErr)
+		assert.True(t, okRerun, "verification rerun %d should be allowed", i)
+		assert.False(t, stopRerun)
+		assert.Empty(t, reasonRerun)
+		assert.Equal(t, "rerun-verification", remTwoAxis.LastTriage)
+		assert.Equal(t, i, verificationRerunCount(remTwoAxis.History))
+	}
+	// Next persistent verification-gap exceeds bounded verification rerun cap and escalates cleanly.
+	okCap, stopCap, reasonCap, capErr := cTwoAxis.runRemediationCycle("M-01", &cTwoAxis.Spec.Milestones[0], remTwoAxis, gapBatch, nil)
+	require.NoError(t, capErr)
+	assert.False(t, okCap)
+	assert.False(t, stopCap)
+	assert.Contains(t, reasonCap, "verification-gap persisted")
+	assert.Equal(t, "escalated", remTwoAxis.Status)
+
+	// Axis 2: A prior rerun-verification round must be skipped from code-defect convergence history,
+	// and mixed findings filter out verification-gaps so code FIX packets only receive code defects.
+	_, cSkipGap := newCtx(t)
+	remSkipGap := &state.RemediationState{
+		Status: "remediating",
+		Rounds: 1,
+		History: []state.RemediationRound{
+			{Round: 1, OpenBlockers: 2, OpenIDs: []string{"L4-01", "M-01-L4J-01"}, Triage: "rerun-verification"},
+		},
+	}
+	mixed := []prompts.RemediationFinding{
+		{ID: "L4-01", Severity: "blocker", Category: "verification-gap", Evidence: "LCU cleanup", Status: "open"},
+		{ID: "F-03", Severity: "major", Category: "behavior-mismatch", Evidence: "audio state mismatch", Status: "open"},
+	}
+	codeOnly := filterCodeFindings(mixed)
+	require.Len(t, codeOnly, 1)
+	assert.Equal(t, "F-03", codeOnly[0].ID)
+	allowAfterGap, decAfterGap := cSkipGap.evaluateRemediationContinuation(remSkipGap, codeOnly)
+	assert.True(t, allowAfterGap)
+	assert.Equal(t, "initial-remediation", decAfterGap.Policy)
+
+	// JEV selecting rerun-verification on a finding routes through case "rerun-verification" cleanly.
+	fxJevRerun, cJevRerun := newCtx(t)
+	jevRerunSrv := startMockJEVServer(t, func(choices map[string]string, _ string) string {
+		if _, ok := choices["rerun-verification"]; ok {
+			return "rerun-verification"
+		}
+		for k := range choices {
+			return k
+		}
+		return ""
+	})
+	enableMockJEV(t, fxJevRerun.taskDir, cJevRerun.Config, jevRerunSrv.URL+"/v1/systemone")
+	remJevRerun := &state.RemediationState{Status: "idle"}
+	okJevRerun, stopJevRerun, reasonJevRerun, errJevRerun := cJevRerun.runRemediationCycle(
+		"M-01",
+		&cJevRerun.Spec.Milestones[0],
+		remJevRerun,
+		[]prompts.RemediationFinding{{ID: "F-04", Severity: "major", Category: "behavior-mismatch", Evidence: "transient receipt issue", Status: "open"}},
+		nil,
+	)
+	require.NoError(t, errJevRerun)
+	assert.True(t, okJevRerun)
+	assert.False(t, stopJevRerun)
+	assert.Empty(t, reasonJevRerun)
+	assert.Equal(t, "rerun-verification", remJevRerun.LastTriage)
+	assert.Empty(t, remJevRerun.LastPacketID)
 }

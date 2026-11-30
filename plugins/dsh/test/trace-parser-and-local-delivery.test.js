@@ -327,3 +327,34 @@ test('OBS-19 & OBS-20: preamble+verdict JSON renders structured findings and Ant
   assert.match(agyThinking, /Detailed review provides six actionable findings/);
   assert.doesNotMatch(agyDetail.trace.preview, /\[thought\]|\[tool\]/);
 });
+
+test('OBS-35: L4 LiveAcceptanceReport formats pass/fail summary cleanly and strips Node ExperimentalWarning stderr noise from preview', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'fw-trace-obs35-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, '.traces'), { recursive: true });
+
+  const l4Json = JSON.stringify({
+    pass: false,
+    summary: 'L4 blocked during desktop probe (GUI resource has unconfirmed cleanup)',
+    screenshots: [{ path: 'reports/live-acceptance/M-01/shot-1280x800.jpg' }],
+    journeys: [{ id: 'L4-M01-THEME-AUDIO', pass: false, evidence: ['Menu rendered at 1280x800'] }],
+    findings: [
+      { id: 'L4-01', severity: 'blocker', target: 'L4 Chrome GUI', evidence: 'GUI resource has unconfirmed cleanup', fix: 'Re-run in fresh session' },
+    ],
+  });
+  const l4Lines = [
+    JSON.stringify({ kind: 'start', ts: '2026-11-29T02:19:28Z', invocationId: 'inv-obs35-l4', key: 'live-verify/M-01', role: 'live-verify', scope: 'M-01', harness: 'codex-pro', model: 'gpt-6.2-astra' }),
+    JSON.stringify({ kind: 'event', ts: '2026-11-29T02:19:29Z', line: '(node:64969) ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)' }),
+    JSON.stringify({ kind: 'end', ts: '2026-11-29T02:22:41Z', exitCode: 0, text: l4Json }),
+    JSON.stringify({ kind: 'event', ts: '2026-11-29T02:22:42Z', line: '(node:64969) ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time' }),
+  ];
+  await writeFile(join(dir, '.traces', 'live-inv-obs35-l4.jsonl'), l4Lines.join('\n') + '\n', 'utf8');
+
+  const detail = await readTaskTraceDetail(dir, 'inv-obs35-l4');
+  const out = detail.trace.blocks.find(b => b.kind === 'assistant');
+  assert.ok(out, 'expected formatted assistant block for L4 report');
+  assert.match(out.text, /\*\*实测结论\*\*: `fail` · 截图 1 张/);
+  assert.match(out.text, /L4-M01-THEME-AUDIO/);
+  assert.match(detail.trace.preview, /实测结论: fail/);
+  assert.doesNotMatch(detail.trace.preview, /ExperimentalWarning|stripTypeScriptTypes/);
+});

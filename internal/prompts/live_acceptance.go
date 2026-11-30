@@ -68,11 +68,13 @@ func BuildLiveAcceptancePrompt(a LiveAcceptanceArgs) string {
 		"- NEVER pass `visible` or `visibility` options to `lcu_cua.createBrowserTab(...)` (LCU 0.5.1 rejects `visibility` with `Capability is not available: visibility` and permanently poisons the session cleanup lease). Always omit `visible`.",
 		"- NEVER call unsupported Canvas APIs (such as `canvas.getContext('2d')` / `getImageData`) inside `lcu_cua.evaluate(...)` — LCU's DOM sandbox does not expose `canvas.getContext` and any uncaught exception breaks GUI lease cleanup. Verify canvas/theme visuals via LCU screenshots plus DOM computed styles, bounding rects, and `data-*` state attributes.",
 		"- Wrap EVERY `lcu_cua.evaluate(...)` expression in `(() => { try { ... } catch (e) { return { __evalError: String(e) }; } })()` so NO uncaught JavaScript exception can ever abort `cua_repl` or trigger `GUI resource has unconfirmed cleanup`.",
+		"- Always `await` locator resolution before invoking `.click()` or element methods — NEVER call `.click()` on an unresolved locator Promise.",
 		"",
-		"## L4 vs L3 verification boundary (LCU 0.5.1 sandbox scope)",
+		"## L4 vs L3 verification boundary & finding category discipline (LCU 0.5.1 sandbox scope)",
 		"- L4 owns real browser visual rendering, layout/overflow/clipping/contrast, real user clicks/keyboard/reload interactions, DOM/UI state transitions, localStorage persistence, and LCU browser console errors across all required viewports.",
 		"- LCU 0.5.1's `evaluate` sandbox intentionally does not expose certain low-level APIs (`window.AudioContext`, `canvas.getContext`, Playwright `pageerror` event hooks) and does not run repository CLI commands (such as `npm run verify` or unit tests). Those deterministic checks are already verified by L1/L2/L3 gates before L4 runs.",
 		"- Do NOT mark a journey or the overall L4 report `pass: false` solely because a low-level Web API is unavailable inside LCU's `evaluate` sandbox or because a CLI gate cannot run in the browser — note the sandbox boundary factually in `evidence`, and judge `pass` strictly on observable live browser behavior, visual/layout integrity, real interactions, state persistence, and console errors.",
+		"- Category discipline: use `category: \"runtime-error\"` STRICTLY for actual application console errors, uncaught page errors, or crashes inside the app under test. If L4 is blocked by an LCU/Chrome GUI session error, locator/verifier crash, or `GUI resource has unconfirmed cleanup` with NO observed application defect, you MUST emit `category: \"verification-gap\"` (never `runtime-error`).",
 		"",
 		"## Target live application",
 		"Scope: " + a.Scope,
@@ -96,7 +98,7 @@ func BuildLiveAcceptancePrompt(a LiveAcceptanceArgs) string {
 		"",
 		"## Output",
 		"End your reply with a final line containing ONLY this JSON:",
-		`{"pass":true|false,"summary":"concise factual summary","journeys":[{"id":"J-01","pass":true|false,"evidence":["observed step and result"]}],"console-errors":[],"page-errors":[],"screenshots":[{"path":"`+a.ArtifactDir+`/shot-1280x800.png","viewport":"1280x800","label":"main screen"}],"findings":[{"id":"L4-01","source":"l4-live-lcu","severity":"blocker|major|minor","category":"visual-clipping|runtime-error|behavior-mismatch|missing-requirement","requirement-ids":["R-01"],"target":"viewport or component","evidence":"concrete observed defect and screenshot path","fix":"minimal concrete fix","status":"open|resolved"}]}`,
+		`{"pass":true|false,"summary":"concise factual summary","journeys":[{"id":"J-01","pass":true|false,"evidence":["observed step and result"]}],"console-errors":[],"page-errors":[],"screenshots":[{"path":"`+a.ArtifactDir+`/shot-1280x800.png","viewport":"1280x800","label":"main screen"}],"findings":[{"id":"L4-01","source":"l4-live-lcu","severity":"blocker|major|minor","category":"visual-clipping|runtime-error|behavior-mismatch|missing-requirement|verification-gap","requirement-ids":["R-01"],"target":"viewport or component","evidence":"concrete observed defect and screenshot path","fix":"minimal concrete fix","status":"open|resolved"}]}`,
 	)
 	return strings.Join(sections, "\n")
 }

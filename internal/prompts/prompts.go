@@ -601,7 +601,7 @@ func BuildJudgePrompt(spec *contract.Spec, milestone contract.Milestone, packets
 			"",
 			"## L4 Live Acceptance evidence (orchestrator-managed runtime & LCU capture)",
 			string(l4JSON),
-			"Evaluate all reported journey outcomes, console/page errors, and attached verified screenshots (if visual-delivery is attached). Never claim to have visually inspected screenshots if visual-delivery is unverified. Respect the L4 vs L1/L2/L3 boundary: LCU 0.5.1's evaluate sandbox intentionally lacks low-level APIs (`window.AudioContext`, `canvas.getContext`, Playwright `pageerror` hooks) and CLI execution; when deterministic L1/L2/L3 gates already verify those internals and L4 confirms live rendering, layout, interaction, persistence, and zero console errors, do NOT block the milestone on LCU sandbox limits.",
+			"Evaluate all reported journey outcomes, console/page errors, and attached verified screenshots (if visual-delivery is attached). Never claim to have visually inspected screenshots if visual-delivery is unverified. Respect the L4 vs L1/L2/L3 boundary: LCU 0.5.1's evaluate sandbox intentionally lacks low-level APIs (`window.AudioContext`, `canvas.getContext`, Playwright `pageerror` hooks) and CLI execution; when deterministic L1/L2/L3 gates already verify those internals and L4 confirms live rendering, layout, interaction, persistence, and zero console errors, do NOT block the milestone on LCU sandbox limits. Whenever L4 failed solely due to an LCU/Chrome GUI session, locator, or unconfirmed-cleanup verifier error (not an application bug), ALWAYS classify that finding as `category: \"verification-gap\"` (NEVER `runtime-error`).",
 		)
 	}
 	if len(opt.PriorFindings) > 0 {

@@ -105,6 +105,9 @@ func extractJudgeBlockingFindings(scope, source string, v *prompts.Verdict) []pr
 		if f.Severity == "" {
 			f.Severity = "blocker"
 		}
+		if isVerificationGapFinding(f) {
+			f.Category = "verification-gap"
+		}
 		out = append(out, f)
 	}
 	if len(out) > 0 {
@@ -462,8 +465,7 @@ func (c *Context) extractActionableMilestoneFindings(scope string, ms state.Mile
 	}
 	for _, f := range judgeFindings {
 		if id := strings.TrimSpace(f.ID); id != "" &&
-			(strings.EqualFold(strings.TrimSpace(f.Status), "resolved") ||
-				strings.EqualFold(strings.TrimSpace(f.Category), "verification-gap")) {
+			(strings.EqualFold(strings.TrimSpace(f.Status), "resolved") || isVerificationGapFinding(f)) {
 			suppressed[id] = true
 		}
 	}
@@ -474,7 +476,7 @@ func (c *Context) extractActionableMilestoneFindings(scope string, ms state.Mile
 	for _, f := range raw {
 		if strings.EqualFold(strings.TrimSpace(f.Status), "resolved") ||
 			strings.EqualFold(strings.TrimSpace(f.Severity), "minor") ||
-			strings.EqualFold(strings.TrimSpace(f.Category), "verification-gap") {
+			isVerificationGapFinding(f) {
 			continue
 		}
 		if id := strings.TrimSpace(f.ID); id != "" && suppressed[id] {
@@ -498,12 +500,14 @@ func dedupeRemediationFindings(findings []prompts.RemediationFinding) []prompts.
 	for _, f := range findings {
 		if f.ID != "" {
 			if idx, exists := indexByID[f.ID]; exists {
-				// Later (Judge) entries often carry file/line anchors; keep richer evidence/fix while preserving L4 source if present.
+				// Later (Judge) entries often carry file/line anchors; keep richer evidence/fix while preserving L4 source and verification-gap classification.
 				prev := out[idx]
 				if prev.Source == "l4-live-lcu" {
 					f.Source = prev.Source
 				}
-				if f.Category == "" {
+				if strings.EqualFold(strings.TrimSpace(prev.Category), "verification-gap") || isVerificationGapFinding(f) {
+					f.Category = "verification-gap"
+				} else if f.Category == "" {
 					f.Category = prev.Category
 				}
 				out[idx] = f
@@ -566,14 +570,42 @@ func (c *Context) registerRemediationPlanningFile(fileName string, content []byt
 	c.State.Planning.Active.Files[fileName] = hex.EncodeToString(sum[:])
 }
 
-// evaluateRemediationContinuation appends the current round to rem and uses
-// EvaluateConvergence (with physical safety fuse c.convergenceFuse()) to decide
-// whether bounded remediation may proceed or must circuit-break immediately.
+const maxVerificationReruns = 2
+
+func verificationRerunCount(history []state.RemediationRound) int {
+	n := 0
+	for _, h := range history {
+		if h.Triage == "rerun-verification" {
+			n++
+		}
+	}
+	return n
+}
+
+func filterCodeFindings(findings []prompts.RemediationFinding) []prompts.RemediationFinding {
+	var out []prompts.RemediationFinding
+	for _, f := range findings {
+		if !isVerificationGapFinding(f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// evaluateRemediationContinuation appends the current code-defect round to rem
+// and uses EvaluateConvergence (with physical safety fuse c.convergenceFuse())
+// to decide whether bounded remediation may proceed or must circuit-break.
+// Prior pure verification-gap rerun rounds are excluded from code-convergence
+// comparisons so transient L4/LCU environment faults never masquerade as code
+// regressions.
 func (c *Context) evaluateRemediationContinuation(rem *state.RemediationState, findings []prompts.RemediationFinding) (allow bool, dec ConvergenceDecision) {
 	nextRound := rem.Rounds + 1
 	rec, convRound := remediationRoundFromFindings(nextRound, findings, c.nowISO())
 	history := make([]ConvergenceRound, 0, len(rem.History)+1)
 	for _, h := range rem.History {
+		if h.Triage == "rerun-verification" {
+			continue
+		}
 		history = append(history, ConvergenceRound{
 			OpenBlockers: h.OpenBlockers,
 			OpenMajors:   h.OpenMajors,
@@ -587,7 +619,7 @@ func (c *Context) evaluateRemediationContinuation(rem *state.RemediationState, f
 	rem.History = append(rem.History, rec)
 
 	fuse := c.convergenceFuse()
-	if nextRound == 1 && fuse > 0 {
+	if len(history) == 1 && fuse > 0 && nextRound <= fuse {
 		rem.Status = "remediating"
 		return true, ConvergenceDecision{
 			AllowGrace: true,
@@ -613,32 +645,58 @@ func allFindingsVerificationGaps(findings []prompts.RemediationFinding) bool {
 		return false
 	}
 	for _, f := range findings {
-		if !strings.EqualFold(strings.TrimSpace(f.Category), "verification-gap") {
+		if !isVerificationGapFinding(f) {
 			return false
 		}
 	}
 	return true
 }
 
-// runRemediationCycle runs one convergence-gated remediation action for a
-// milestone or FINAL acceptance failure. Returns (remediated, stopped, stopReason, err).
+// runRemediationCycle runs one two-axis convergence-gated remediation action
+// for a milestone or FINAL acceptance failure:
+//   - Axis 1 (pure verification-gaps, zero code defects): bounded automatic
+//     `rerun-verification` up to maxVerificationReruns without spawning code
+//     FIX packets or tripping code-regression circuit-breakers.
+//   - Axis 2 (open code/product defects): code-only convergence check followed
+//     by JEV triage (`targeted-fix-packet`, `rerun-verification`,
+//     `milestone-replan`, or `escalate-human`).
+//
+// Returns (remediated, stopped, stopReason, err).
 func (c *Context) runRemediationCycle(scope string, milestone *contract.Milestone, rem *state.RemediationState, findings []prompts.RemediationFinding, l4 *liveAcceptanceOutcome) (remediated bool, stopped bool, stopReason string, err error) {
 	if len(findings) == 0 {
 		rem.Status = "escalated"
 		return false, false, "no actionable structured findings", nil
 	}
-	allow, dec := c.evaluateRemediationContinuation(rem, findings)
+	if allFindingsVerificationGaps(findings) {
+		reruns := verificationRerunCount(rem.History)
+		nextRound := rem.Rounds + 1
+		rec, _ := remediationRoundFromFindings(nextRound, findings, c.nowISO())
+		rem.Rounds = nextRound
+		rem.OpenFindings = remediationOpenFindingsAny(findings)
+		if reruns >= maxVerificationReruns || nextRound > c.convergenceFuse() {
+			rem.History = append(rem.History, rec)
+			rem.Status = "escalated"
+			c.save()
+			return false, false, fmt.Sprintf("verification-gap persisted after %d bounded verification rerun(s)", reruns), c.err()
+		}
+		reason := "all open findings are orchestrator-owned verification-gaps; re-running verification without spawning a code packet"
+		rec.Triage = "rerun-verification"
+		rem.History = append(rem.History, rec)
+		rem.Status = "remediating"
+		rem.LastTriage = "rerun-verification"
+		rem.LastTriageReason = reason
+		c.Log(fmt.Sprintf("%s remediation round %d: rerun-verification (%s; verification-rerun %d/%d)", scope, rem.Rounds, reason, reruns+1, maxVerificationReruns))
+		c.save()
+		return true, false, "", c.err()
+	}
+
+	codeFindings := filterCodeFindings(findings)
+	allow, dec := c.evaluateRemediationContinuation(rem, codeFindings)
 	if !allow {
 		c.save()
 		return false, false, "remediation halted: " + dec.Reason, c.err()
 	}
-	var action, reason string
-	if allFindingsVerificationGaps(findings) {
-		action = "rerun-verification"
-		reason = "all open findings are orchestrator-owned verification-gaps; re-running verification without spawning a code packet"
-	} else {
-		action, reason = c.triageRemediation(scope, findings, rem.Rounds)
-	}
+	action, reason := c.triageRemediation(scope, codeFindings, rem.Rounds)
 	rem.LastTriage = action
 	rem.LastTriageReason = reason
 	if len(rem.History) > 0 {
@@ -658,7 +716,7 @@ func (c *Context) runRemediationCycle(scope string, milestone *contract.Mileston
 
 	case "milestone-replan":
 		feedback := fmt.Sprintf("Milestone %s acceptance remediation (round %d, %s): resolve %d open findings",
-			milestone.ID, rem.Rounds, reason, len(findings))
+			milestone.ID, rem.Rounds, reason, len(codeFindings))
 		plan, perr := c.planUntilValidForReason(*milestone, feedback)
 		if perr != nil {
 			return false, false, "", perr
@@ -678,7 +736,7 @@ func (c *Context) runRemediationCycle(scope string, milestone *contract.Mileston
 		return true, false, "", c.err()
 
 	default: // targeted-fix-packet
-		fixPkt, cerr := c.createRemediationPacket(scope, findings, l4)
+		fixPkt, cerr := c.createRemediationPacket(scope, codeFindings, l4)
 		if cerr != nil {
 			return false, false, "", cerr
 		}

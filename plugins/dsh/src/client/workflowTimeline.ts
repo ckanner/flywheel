@@ -71,6 +71,240 @@ export function isRemediationPacketId(packetId?: string | null): boolean {
   return /^(?:M\d+-FIX-\d+|FINAL-FIX-\d+)$/i.test(packetId.trim());
 }
 
+const VERIFICATION_GAP_MARKERS = [
+  'unconfirmed cleanup',
+  'unconfirmed gui cleanup',
+  'capability is not available',
+  'stale gui lease',
+  'gui resource',
+  'lcu browser session',
+  'lcu session recovery',
+  'lcu could not recover',
+  'l4 verifier',
+  'l4 验证器',
+  'chrome gui 会话',
+  'not an observed game defect',
+  'not an observed app',
+  'no application defect was observed',
+  '故障发生在游戏收到点击之前',
+];
+
+/**
+ * Single source of truth mirroring Go's `isVerificationGapFinding` so the DSH
+ * Milestone Triage UI never mislabels an L4 verifier / Chrome GUI session fault
+ * as an actionable application code defect.
+ */
+export function isVerificationGapFindingRecord(f: Record<string, unknown> | null | undefined): boolean {
+  if (!f || typeof f !== 'object') return false;
+  const cat = String(f.category ?? '').trim().toLowerCase();
+  if (cat === 'verification-gap') return true;
+  const haystack = `${String(f.target ?? '')}\n${String(f.evidence ?? '')}\n${String(f.fix ?? '')}`.toLowerCase();
+  return VERIFICATION_GAP_MARKERS.some(marker => haystack.includes(marker));
+}
+
+export interface VerificationTraceStatus {
+  label: string;
+  tone: SemanticTone;
+  icon: string;
+}
+
+/**
+ * Single source of truth for 4-state verdict semantics across Main Stream,
+ * TopBar dropdown, and Traces view:
+ *   - running -> blue `●`
+ *   - failed/blocked (true runtime crash/error) -> red `✗`
+ *   - judge/review/L4 non-pass outcomes (`return` / `revise` / `verification-gap` / L4 `fail`) -> amber `↺`
+ *   - verified pass -> green `✓`
+ */
+export function resolveVerificationTraceStatus(
+  tr: TraceSummary,
+  isZh = true,
+): VerificationTraceStatus {
+  if (tr.running || tr.status === 'running') {
+    return { label: isZh ? '进行中' : 'Running', tone: 'running', icon: '●' };
+  }
+  const st = (tr.status ?? '').toLowerCase();
+  if (st === 'failed' || st === 'blocked') {
+    return { label: isZh ? '异常' : 'Error', tone: 'danger', icon: '✗' };
+  }
+  if (st === 'cancelled' || st === 'stopped') {
+    return { label: isZh ? '已停止' : 'Stopped', tone: 'warn', icon: '⊘' };
+  }
+
+  const text = `${tr.preview ?? ''} ${tr.errorSummary ?? ''}`;
+  const isJudgeOrReview =
+    tr.role === 'judge' ||
+    tr.role === 'review' ||
+    tr.role === 'design-review' ||
+    tr.role === 'plan-review' ||
+    tr.role === 'ui-prototype-review';
+
+  if (isJudgeOrReview) {
+    const verdictMatch =
+      /(?:\*\*)?审查结论(?:\*\*)?[:：]\s*`?([a-z_-]+)`?|"verdict"\s*:\s*"([^"]+)"/i.exec(text);
+    const verdict = (verdictMatch?.[1] || verdictMatch?.[2] || '').toLowerCase();
+    if (verdict === 'pass') {
+      return { label: isZh ? '已通过' : 'Passed', tone: 'ok', icon: '✓' };
+    }
+    if (verdict === 'verification-gap') {
+      return { label: isZh ? '待补验' : 'Gap', tone: 'warn', icon: '↺' };
+    }
+    if (
+      verdict === 'return' ||
+      verdict === 'revise' ||
+      verdict === 'needs_polish' ||
+      verdict === 'needs-user-decision' ||
+      verdict === 'fail' ||
+      verdict === 'split'
+    ) {
+      return { label: isZh ? '需返修' : 'Revise', tone: 'warn', icon: '↺' };
+    }
+    if (verdict === 'blocked' || verdict === 'error') {
+      return { label: isZh ? '阻断' : 'Blocked', tone: 'danger', icon: '✗' };
+    }
+  }
+
+  if (tr.role === 'live-verify') {
+    if (/(?:\*\*)?实测结论(?:\*\*)?[:：]\s*`?pass`?|"pass"\s*:\s*true\b/i.test(text)) {
+      return { label: isZh ? '实测通过' : 'Verified', tone: 'ok', icon: '✓' };
+    }
+    if (
+      /(?:\*\*)?实测结论(?:\*\*)?[:：]\s*`?fail`?|"pass"\s*:\s*false\b|GUI resource has unconfirmed cleanup|Capability is not available|verification-gap/i.test(
+        text,
+      )
+    ) {
+      return { label: isZh ? '待补验' : 'Needs Fix', tone: 'warn', icon: '↺' };
+    }
+  }
+
+  const base = formatLocalizedStepStatus(tr.status, tr.running, isZh);
+  const icon = base.tone === 'ok' ? '✓' : base.tone === 'danger' ? '✗' : base.tone === 'warn' ? '↺' : '·';
+  return { label: base.label, tone: base.tone, icon };
+}
+
+export type ChronologicalVerificationItem =
+  | { kind: 'trace'; ts: number; order: number; running: boolean; tr: TraceSummary }
+  | { kind: 'remediation'; ts: number; order: number; running: boolean; pkt: PacketNode };
+
+/**
+ * Single source of truth for ordering milestone/Tier-3 verification traces
+ * (`live-verify` / `judge`) and remediation packets (`MXX-FIX-NN` / `FINAL-FIX-NN`).
+ * Uses each remediation packet's LATEST active trace timestamp and pins actively
+ * running items to the live bottom frontier so an in-progress fix never appears
+ * trapped in the middle of historical completed verification rounds.
+ */
+export function buildChronologicalVerificationItems(
+  verifyTraces: TraceSummary[],
+  remediationPackets: PacketNode[],
+  packetTracesMap: Map<string, TraceSummary[]>,
+  taskRunning: boolean,
+): ChronologicalVerificationItem[] {
+  const items: ChronologicalVerificationItem[] = [
+    ...verifyTraces.map((tr, idx) => ({
+      kind: 'trace' as const,
+      ts: Date.parse(tr.startedAt || tr.updatedAt || '') || idx,
+      order: idx,
+      running: Boolean(tr.running),
+      tr,
+    })),
+    ...remediationPackets.map((pkt, idx) => {
+      const pktTraces = packetTracesMap.get(pkt.id) ?? [];
+      const latestTr = pktTraces[pktTraces.length - 1];
+      const running = isPacketEffectivelyRunning(pkt, pktTraces, taskRunning);
+      const pktUpdatedAt = typeof pkt.updatedAt === 'string' ? pkt.updatedAt : '';
+      const pktStartedAt = typeof pkt.startedAt === 'string' ? pkt.startedAt : '';
+      const ts =
+        Date.parse(latestTr?.startedAt || latestTr?.updatedAt || pktUpdatedAt || pktStartedAt || '') ||
+        (verifyTraces.length + idx);
+      return {
+        kind: 'remediation' as const,
+        ts,
+        order: verifyTraces.length + idx,
+        running,
+        pkt,
+      };
+    }),
+  ];
+  return items.sort((a, b) => {
+    if (a.running !== b.running) return a.running ? 1 : -1;
+    return (a.ts - b.ts) || (a.order - b.order);
+  });
+}
+
+export interface WaveLane {
+  index: number;
+  kind: 'wave' | 'remediation';
+  items: PacketNode[];
+}
+
+/**
+ * Single source of truth for wave grouping across ExecutionBoard and Main Stream:
+ * regular packets (`MXX-TNN`) are grouped into Wave 1..N; remediation packets
+ * (`MXX-FIX-NN` / `FINAL-FIX-NN`) are placed in a dedicated final Remediation lane.
+ */
+export function groupPacketsIntoWaveLanes(
+  packets: PacketNode[],
+  declaredWaves?: string[][],
+): WaveLane[] {
+  const regular = packets.filter(p => !isRemediationPacketId(p.id));
+  const remediation = packets
+    .filter(p => isRemediationPacketId(p.id))
+    .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+
+  const byId = new Map<string, PacketNode>();
+  for (const p of regular) byId.set(p.id, p);
+
+  let lanes: WaveLane[] = [];
+  if (Array.isArray(declaredWaves) && declaredWaves.length > 0) {
+    const used = new Set<string>();
+    lanes = declaredWaves
+      .map((ids, idx) => {
+        const items = ids.map(id => byId.get(id)).filter((p): p is PacketNode => Boolean(p));
+        for (const p of items) used.add(p.id);
+        return { index: idx + 1, kind: 'wave' as const, items };
+      })
+      .filter(g => g.items.length > 0);
+    const leftovers = regular.filter(p => !used.has(p.id));
+    if (leftovers.length > 0) lanes.push({ index: lanes.length + 1, kind: 'wave', items: leftovers });
+  } else {
+    const depthCache = new Map<string, number>();
+    const visiting = new Set<string>();
+    const getDepth = (id: string): number => {
+      if (depthCache.has(id)) return depthCache.get(id)!;
+      if (visiting.has(id)) return 0;
+      visiting.add(id);
+      const pkt = byId.get(id);
+      let d = typeof pkt?.wave === 'number' && Number.isInteger(pkt.wave) && pkt.wave >= 0 ? pkt.wave : 0;
+      const deps = pkt?.dependsOn ?? pkt?.depends_on ?? [];
+      for (const dep of deps) {
+        if (byId.has(dep)) d = Math.max(d, getDepth(dep) + 1);
+      }
+      visiting.delete(id);
+      depthCache.set(id, d);
+      return d;
+    };
+    const buckets = new Map<number, PacketNode[]>();
+    for (const p of regular) {
+      const w = getDepth(p.id);
+      const list = buckets.get(w) ?? [];
+      list.push(p);
+      buckets.set(w, list);
+    }
+    lanes = [...buckets.keys()]
+      .sort((a, b) => a - b)
+      .map((key, idx) => ({
+        index: idx + 1,
+        kind: 'wave' as const,
+        items: buckets.get(key)!.sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''))),
+      }));
+  }
+
+  if (remediation.length > 0) {
+    lanes.push({ index: lanes.length + 1, kind: 'remediation', items: remediation });
+  }
+  return lanes;
+}
+
 export function extractMilestoneIdFromPacket(packetId?: string | null): string | null {
   if (!packetId) return null;
   const trimmed = packetId.trim();

@@ -300,6 +300,44 @@ export function unwrapStreamingContractMarkdown(raw) {
         lines.push(`*已生成完整自包含交互原型 HTML（${parsed.html.length} 字符），可在主流程卡片中直接预览并审批。*`);
         return { markdown: withPreamble(lines.join('\n\n')), rawJson: raw };
       }
+      // Stage 3/4 L4 Live Acceptance JSON report (`{"pass": true|false, "summary": "...", "journeys": [...], "screenshots": [...], "findings": [...]}`)
+      if (
+        typeof parsed.pass === 'boolean' &&
+        typeof parsed.summary === 'string' &&
+        parsed.summary.trim() &&
+        (Array.isArray(parsed.journeys) || Array.isArray(parsed.screenshots) || Array.isArray(parsed.findings))
+      ) {
+        const lines = [];
+        const shotCount = Array.isArray(parsed.screenshots) ? parsed.screenshots.length : 0;
+        const shotMeta = shotCount > 0 ? ` · 截图 ${shotCount} 张` : '';
+        lines.push(`**实测结论**: \`${parsed.pass ? 'pass' : 'fail'}\`${shotMeta}`);
+        lines.push(parsed.summary.trim());
+        if (Array.isArray(parsed.journeys) && parsed.journeys.length > 0) {
+          lines.push(`### 用户旅程 (${parsed.journeys.length} 项)`);
+          for (const j of parsed.journeys) {
+            if (!j || typeof j !== 'object') continue;
+            const icon = j.pass ? '✓' : '↺';
+            const ev = Array.isArray(j.evidence) ? j.evidence.filter(e => typeof e === 'string' && e.trim()).join('；') : '';
+            lines.push(`- ${icon} \`${j.id || 'journey'}\`${ev ? `：${ev}` : ''}`);
+          }
+        }
+        if (Array.isArray(parsed.findings) && parsed.findings.length > 0) {
+          lines.push(`### 实测发现 (${parsed.findings.length} 项)`);
+          for (const f of parsed.findings) {
+            if (!f || typeof f !== 'object') continue;
+            const idPart = f.id ? `\`${f.id}\` ` : '';
+            const sev = f.severity ? `[${f.severity}] ` : '';
+            const statusPart = f.status && f.status !== 'open' ? `(${f.status}) ` : '';
+            const head = f.target || f.category || f.id || '';
+            const detail = f.evidence || f.summary || '';
+            const fix = f.fix || f.recommendation || '';
+            let bullet = `- ${idPart}${sev}${statusPart}**${head}**${detail ? `：${detail}` : ''}`;
+            if (fix) bullet += `\n  - **建议修复**：${fix}`;
+            lines.push(bullet);
+          }
+        }
+        return { markdown: withPreamble(lines.join('\n\n')), rawJson: raw };
+      }
       if (typeof parsed.summary === 'string' && parsed.summary.trim() && (parsed.verdict || Array.isArray(parsed.findings))) {
         const lines = [];
         const metaParts = [];
@@ -1220,19 +1258,47 @@ function inferStatus(info) {
   return 'completed';
 }
 
+function stripRuntimeWarningNoise(text) {
+  return String(text || '')
+    .split('\n')
+    .filter(line => {
+      const trimmed = line.trim();
+      if (!trimmed) return false;
+      if (/^\(node:\d+\)\s*(?:\[DEP\d+\]\s*)?(?:ExperimentalWarning|DeprecationWarning):/i.test(trimmed)) {
+        return false;
+      }
+      if (/^\(Use `node --trace-warnings/i.test(trimmed)) {
+        return false;
+      }
+      return true;
+    })
+    .join('\n');
+}
+
+function cleanPreviewText(text) {
+  return stripRuntimeWarningNoise(text)
+    .replace(/^…\s*\[truncated\]\s*/i, '')
+    .replace(/^#+\s*/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
 function latestTracePreview(blocks) {
   if (!Array.isArray(blocks) || blocks.length === 0) return '';
+  // Prefer substantive assistant output (verdicts/summaries) over trailing stderr warnings or tool noise.
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const b = blocks[i];
+    if (!b || !b.text || b.kind !== 'assistant') continue;
+    const line = cleanPreviewText(b.text);
+    if (line) return truncateText(line, 220);
+  }
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
     const b = blocks[i];
     if (!b || !b.text || b.kind === 'user_prompt') continue;
     const prefix = b.kind === 'tool_call' && b.title ? `[${b.title}] ` : '';
-    const line = String(b.text)
-      .replace(/^…\s*\[truncated\]\s*/i, '')
-      .replace(/^#+\s*/gm, '')
-      .replace(/\*\*([^*]+)\*\*/g, '$1')
-      .replace(/`([^`]+)`/g, '$1')
-      .trim()
-      .replace(/\s+/g, ' ');
+    const line = cleanPreviewText(b.text);
     if (line) return truncateText(prefix + line, 220);
   }
   return '';

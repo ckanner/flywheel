@@ -453,3 +453,254 @@ test('OBS-31: milestone triage card separates actionable defects from verificati
   assert.equal(remCall.milestone['milestone-id'], 'M-01');
   assert.equal(remCall.milestone.revision, 614);
 });
+
+test('OBS-35..OBS-39: unified status badges, live frontier ordering, TopBar remediation labeling, fresh packet review hints, and startup routing badge', async t => {
+  const taskDir = '/repo/docs/obs35-39-unified';
+  const ui = await mountWorkbench(t, {
+    query: async input => {
+      if (input.action === 'runs') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          runs: [{ taskDir, cwd: '/repo', slug: 'obs35-39-unified', status: 'running', running: true }],
+        });
+      }
+      if (input.action === 'config') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          configuration: {
+            config: {
+              channels: {
+                'google-subscription': { harness: 'antigravity' },
+                'claude-native': { harness: 'claude-code-pro' },
+                'chatgpt-subscription': { harness: 'codex-pro' },
+              },
+            },
+          },
+        });
+      }
+      if (input.action === 'status') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          running: true,
+          state: {
+            slug: 'obs35-39-unified',
+            status: 'running',
+            revision: 651,
+            'current-milestone': 'M-01',
+            packets: {
+              'M01-T01': { id: 'M01-T01', title: 'Themes', status: 'completed', milestone: 'M-01' },
+              'M01-FIX-01': { id: 'M01-FIX-01', title: 'Audio Fix', status: 'executing', milestone: 'M-01' },
+            },
+            milestones: {
+              'M-01': { status: 'in-progress', remediation: { status: 'remediating', 'last-packet-id': 'M01-FIX-01' } },
+              'M-02': { status: 'pending' },
+            },
+          },
+        });
+      }
+      if (input.action === 'traces') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          taskDir,
+          traces: [
+            {
+              id: 'tr-fix-exec-2',
+              key: 'execute/M01-FIX-01',
+              role: 'execute',
+              scope: 'M01-FIX-01',
+              status: 'running',
+              running: true,
+              startedAt: '2026-11-29T02:30:00Z',
+              preview: '[antigravity] 正在修复 F-02',
+            },
+            {
+              id: 'tr-judge-r2',
+              key: 'judge/M-01',
+              role: 'judge',
+              scope: 'M-01',
+              status: 'completed',
+              running: false,
+              startedAt: '2026-11-29T02:22:41Z',
+              preview: '审查结论: verification-gap · 评分: 0.8',
+            },
+            {
+              id: 'tr-l4-r2',
+              key: 'live-verify/M-01',
+              role: 'live-verify',
+              scope: 'M-01',
+              status: 'completed',
+              running: false,
+              startedAt: '2026-11-29T02:19:28Z',
+              preview: '实测结论: fail · 截图 1 张 · GUI resource has unconfirmed cleanup',
+            },
+            {
+              id: 'tr-fix-rev-1',
+              key: 'review/M01-FIX-01',
+              role: 'review',
+              scope: 'M01-FIX-01',
+              status: 'completed',
+              running: false,
+              startedAt: '2026-11-29T02:15:00Z',
+              preview: '审查结论: pass · 评分: 0.95 审查意见 (5 项) - 本轮按空的变更清单评审',
+            },
+            {
+              id: 'tr-fix-exec-1',
+              key: 'execute/M01-FIX-01',
+              role: 'execute',
+              scope: 'M01-FIX-01',
+              status: 'completed',
+              running: false,
+              startedAt: '2026-11-29T02:12:00Z',
+              preview: 'Round 1 exec complete',
+            },
+          ],
+        });
+      }
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir });
+    },
+    act: async () => envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir }),
+  });
+
+  // OBS-36: Startup config preload immediately shows accurate 3-subscription label (not fallback "多订阅路由")
+  assert.match(ui.container.textContent, /三订阅路由/, 'expected preloaded 3-subscription routing label on startup');
+
+  // OBS-35: Verification cards show amber "待补验" rather than green "已完成"
+  const l4Card = ui.container.querySelector('[data-testid="agent-card-tr-l4-r2"]');
+  const judgeCard = ui.container.querySelector('[data-testid="agent-card-tr-judge-r2"]');
+  assert.ok(l4Card && judgeCard);
+  assert.equal(l4Card.getAttribute('data-verification-tone'), 'warn');
+  assert.equal(judgeCard.getAttribute('data-verification-tone'), 'warn');
+  assert.match(l4Card.textContent, /待补验/);
+  assert.match(judgeCard.textContent, /待补验/);
+
+  // OBS-37: Running M01-FIX-01 Execution #2 must NOT show stale Round 1 "审查结论: pass" hint
+  assert.equal(
+    ui.container.querySelector('[data-testid="packet-review-hint-M01-FIX-01"]'),
+    null,
+    'stale Round 1 review hint must be hidden while Execution #2 is running',
+  );
+
+  // OBS-38: Inside milestone verification section, running M01-FIX-01 must come AFTER historical L4 and Judge
+  const verifySection = ui.container.querySelector('[data-testid="milestone-verification-M-01"]');
+  assert.ok(verifySection);
+  const orderedIds = [...verifySection.querySelectorAll('[data-testid^="agent-card-"], [data-testid^="packet-wrapper-"]')].map(el =>
+    el.getAttribute('data-testid'),
+  );
+  assert.deepEqual(orderedIds, ['agent-card-tr-l4-r2', 'agent-card-tr-judge-r2', 'packet-wrapper-M01-FIX-01']);
+
+  // OBS-39 + OBS-38 + OBS-35 in TopBar node switcher dropdown
+  await act(async () => {
+    ui.container.querySelector('[data-testid="flywheel-agent-switcher"]').click();
+  });
+  const pop = ui.container.querySelector('[data-testid="flywheel-agent-popover"]');
+  assert.ok(pop);
+  const popText = pop.textContent || '';
+  assert.doesNotMatch(popText, /Wave 1 · M01-FIX-01/, 'M01-FIX-01 must NEVER be labeled Wave 1 in TopBar dropdown');
+  assert.match(popText, /验收补漏 · M01-FIX-01/, 'M01-FIX-01 must be labeled 验收补漏 in TopBar dropdown');
+  const popButtons = [...pop.querySelectorAll('button')].map(b => b.textContent || '');
+  // Button 0 is main flow; button 1 is pinned running shortcut (must ALSO say 验收补漏, never Wave 1);
+  // buttons 2..end are the chronological milestone group items.
+  assert.match(popButtons[1], /验收补漏 · M01-FIX-01/, 'pinned running shortcut must label remediation packet as 验收补漏');
+  const milestoneButtons = popButtons.slice(2);
+  const idxT01 = milestoneButtons.findIndex(t => t.includes('Wave 1 · M01-T01'));
+  const idxL4 = milestoneButtons.findIndex(t => t.includes('L4 实机验收'));
+  const idxJudge = milestoneButtons.findIndex(t => t.includes('里程碑裁决'));
+  const idxFix = milestoneButtons.findIndex(t => t.includes('验收补漏 · M01-FIX-01'));
+  assert.ok(
+    idxT01 >= 0 && idxL4 > idxT01 && idxJudge > idxL4 && idxFix > idxJudge,
+    `expected T01 < L4 < Judge < running M01-FIX-01, got ${JSON.stringify({ idxT01, idxL4, idxJudge, idxFix, milestoneButtons })}`,
+  );
+  assert.match(milestoneButtons[idxJudge], /待补验/, 'TopBar Judge row must share amber 待补验 verdict badge');
+  assert.match(milestoneButtons[idxL4], /待补验/, 'TopBar L4 row must share amber 待补验 verdict badge');
+});
+
+test('OBS-41: Milestone Triage classifies LCU verifier runtime-error into verification-gaps and hides misleading code-fix button', async t => {
+  const taskDir = '/repo/docs/obs41-lcu-gap';
+  const ui = await mountWorkbench(t, {
+    query: async input => {
+      if (input.action === 'runs') {
+        return envelope({ protocol: 1, ok: true, cwd: '/repo', runs: [{ taskDir, cwd: '/repo', slug: 'obs41-lcu-gap', status: 'escalated', running: false }] });
+      }
+      if (input.action === 'status') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          running: false,
+          state: {
+            slug: 'obs41-lcu-gap',
+            status: 'escalated',
+            revision: 680,
+            'current-milestone': 'M-01',
+            packets: { 'M01-T01': { id: 'M01-T01', status: 'completed', milestone: 'M-01' } },
+            milestones: {
+              'M-01': {
+                status: 'in-progress',
+                gate: {
+                  pass: true,
+                  judge: {
+                    verdict: 'verification-gap',
+                    score: 0.85,
+                    reasons: ['F-02 resolved; L4 GUI cleanup blocked'],
+                    findings: [
+                      { id: 'F-02', severity: 'major', category: 'behavior-mismatch', status: 'resolved' },
+                      {
+                        id: 'L4-01',
+                        severity: 'blocker',
+                        category: 'runtime-error',
+                        target: 'L4 验证器 / Chrome GUI 会话',
+                        evidence: '随后访问标签页和重置会话均返回 GUI resource has unconfirmed cleanup。故障发生在游戏收到点击之前。',
+                        status: 'open',
+                      },
+                    ],
+                  },
+                },
+                remediation: {
+                  status: 'escalated',
+                  rounds: 2,
+                  'open-findings': [
+                    {
+                      id: 'L4-01',
+                      severity: 'blocker',
+                      category: 'runtime-error',
+                      target: 'L4 验证器 / Chrome GUI 会话',
+                      evidence: 'GUI resource has unconfirmed cleanup',
+                      status: 'open',
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        });
+      }
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir, traces: [] });
+    },
+    act: async () => envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir }),
+  });
+
+  assert.equal(
+    ui.container.querySelector('[data-testid="milestone-actionable-findings-M-01"]'),
+    null,
+    'LCU verifier fault must NEVER appear under actionable code defects',
+  );
+  assert.equal(
+    ui.container.querySelector('[data-testid="milestone-triage-remediate-M-01"]'),
+    null,
+    'remediate code-fix button must be hidden when only LCU verification gaps remain',
+  );
+  const gapsEl = ui.container.querySelector('[data-testid="milestone-verification-gaps-M-01"]');
+  assert.ok(gapsEl, 'L4-01 must be placed in verification-gaps disclosure');
+  assert.match(gapsEl.textContent, /L4-01/);
+  assert.ok(ui.container.querySelector('[data-testid="milestone-triage-retry-M-01"]'));
+  assert.ok(ui.container.querySelector('[data-testid="milestone-triage-accept-M-01"]'));
+});

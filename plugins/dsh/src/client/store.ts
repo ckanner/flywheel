@@ -341,8 +341,24 @@ export class FlywheelStore {
       document.addEventListener('visibilitychange', this.visibilityHandler);
     }
     void this.refreshRuns().then(() => {
-      if (this.started && !this.disposed) this.schedulePoll();
+      if (this.started && !this.disposed) {
+        void this.preloadEffectiveConfig();
+        this.schedulePoll();
+      }
     });
+  }
+
+  private async preloadEffectiveConfig(): Promise<void> {
+    try {
+      const cwdArg = this.snapshot.selectedCwd ? { cwd: this.snapshot.selectedCwd } : {};
+      const taskArg = this.snapshot.selectedTaskDir ? { taskDir: this.snapshot.selectedTaskDir } : {};
+      const res = await this.remote.query({ action: 'config', ...cwdArg, ...taskArg });
+      if (!this.disposed && res?.configuration) {
+        this.setState({ effectiveConfig: res.configuration });
+      }
+    } catch {
+      // Silent startup preload: do not surface errors when a host/mock omits config.
+    }
   }
 
   stop(): void {

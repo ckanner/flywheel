@@ -3,63 +3,11 @@ import { styles } from 'virtual:flywheel-styles';
 import type { ClientRuntime } from '../context.ts';
 import { resolvePlanningView } from '../planning.ts';
 import { normalizePackets } from '../planning.ts';
-import { isPacketEffectivelyRunning } from '../workflowTimeline.ts';
+import { groupPacketsIntoWaveLanes, isPacketEffectivelyRunning } from '../workflowTimeline.ts';
 import type { FlywheelSnapshot, FlywheelStore } from '../store.ts';
 import type { PacketNode, Translate } from '../types.ts';
 import { DagCanvas } from './DagCanvas.tsx';
 import { NodeInspector } from './NodeInspector.tsx';
-
-function groupIntoWaves(packets: PacketNode[], declaredWaves?: string[][]): Array<{ index: number; items: PacketNode[] }> {
-  const byId = new Map<string, PacketNode>();
-  for (const p of packets) byId.set(p.id, p);
-
-  if (Array.isArray(declaredWaves) && declaredWaves.length > 0) {
-    const used = new Set<string>();
-    const groups = declaredWaves.map((ids, idx) => {
-      const items = ids.map(id => byId.get(id)).filter((p): p is PacketNode => Boolean(p));
-      for (const p of items) used.add(p.id);
-      return { index: idx + 1, items };
-    }).filter(g => g.items.length > 0);
-    const leftovers = packets.filter(p => !used.has(p.id));
-    if (leftovers.length > 0) groups.push({ index: groups.length + 1, items: leftovers });
-    return groups;
-  }
-
-  const depth = new Map<string, number>();
-  const visiting = new Set<string>();
-  const getDepth = (id: string): number => {
-    if (depth.has(id)) return depth.get(id)!;
-    if (visiting.has(id)) return 0;
-    visiting.add(id);
-    const p = byId.get(id);
-    if (!p) return 0;
-    if (typeof p.wave === 'number' && Number.isInteger(p.wave) && p.wave >= 0) {
-      depth.set(id, p.wave);
-      visiting.delete(id);
-      return p.wave;
-    }
-    const deps = (p.dependsOn ?? p.depends_on ?? []).filter(d => byId.has(d));
-    const d = deps.length === 0 ? 0 : Math.max(...deps.map(getDepth)) + 1;
-    depth.set(id, d);
-    visiting.delete(id);
-    return d;
-  };
-  for (const p of packets) getDepth(p.id);
-
-  const buckets = new Map<number, PacketNode[]>();
-  for (const p of packets) {
-    const d = depth.get(p.id) ?? 0;
-    const list = buckets.get(d) ?? [];
-    list.push(p);
-    buckets.set(d, list);
-  }
-  return [...buckets.keys()]
-    .sort((a, b) => a - b)
-    .map((key, idx) => ({
-      index: idx + 1,
-      items: buckets.get(key)!.sort((a, b) => a.id.localeCompare(b.id)),
-    }));
-}
 
 function statusPillClass(status?: string): string {
   const s = (status ?? '').toLowerCase();
@@ -92,7 +40,8 @@ export function ExecutionBoard({
 }) {
   const packets = useMemo<PacketNode[]>(() => normalizePackets(snap.state?.packets), [snap.state?.packets]);
 
-  const waves = useMemo(() => groupIntoWaves(packets, snap.state?.waves), [packets, snap.state?.waves]);
+  const isZh = t('tab.traces') === '运行记录';
+  const waves = useMemo(() => groupPacketsIntoWaveLanes(packets, snap.state?.waves), [packets, snap.state?.waves]);
   const selectedPacket = snap.selectedPacketId
     ? packets.find(p => p.id === snap.selectedPacketId) ?? null
     : null;
@@ -174,9 +123,17 @@ export function ExecutionBoard({
       ) : snap.executionView === 'waves' ? (
         <div className={styles.waveGrid} data-testid="flywheel-wave-swimlanes">
           {waves.map(wave => (
-            <section key={wave.index} className={styles.waveColumn}>
+            <section
+              key={`${wave.kind}-${wave.index}`}
+              className={styles.waveColumn}
+              data-lane-kind={wave.kind}
+            >
               <div className={styles.waveHeader}>
-                <span>{t('exec.waveTitle', { n: wave.index })}</span>
+                <span>
+                  {wave.kind === 'remediation'
+                    ? (isZh ? '验收补漏' : 'Remediation')
+                    : t('exec.waveTitle', { n: wave.index })}
+                </span>
                 <span>{wave.items.length}</span>
               </div>
               {wave.items.map(p => {

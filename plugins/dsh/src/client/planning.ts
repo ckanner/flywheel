@@ -116,7 +116,7 @@ export function buildTraceRoundLabels(traces: TraceSummary[], isZh: boolean): Ma
     } else if (tr.role === 'judge') {
       map.set(tr.id, isZh ? `里程碑裁决${tr.scope ? ` · ${tr.scope}` : ''}` : `Milestone Judge${tr.scope ? ` · ${tr.scope}` : ''}`);
     } else if (tr.role === 'live-verify') {
-      map.set(tr.id, isZh ? `前端 UX 审查${tr.scope ? ` · ${tr.scope}` : ''}` : `Frontend UX Review${tr.scope ? ` · ${tr.scope}` : ''}`);
+      map.set(tr.id, isZh ? `L4 实机验收${tr.scope ? ` · ${tr.scope}` : ''}` : `L4 Live Verify${tr.scope ? ` · ${tr.scope}` : ''}`);
     } else if (tr.role === 'investigate') {
       map.set(tr.id, isZh ? '只读根因调查' : 'Investigation');
     } else {

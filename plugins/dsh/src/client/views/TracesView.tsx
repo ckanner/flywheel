@@ -3,6 +3,7 @@ import { styles } from 'virtual:flywheel-styles';
 import { MarkdownView } from '../components/MarkdownView.tsx';
 import type { ClientRuntime, UIWorkspaceService } from '../context.ts';
 import { formatModelBadge } from '../planning.ts';
+import { resolveVerificationTraceStatus, type SemanticTone } from '../workflowTimeline.ts';
 import type { FlywheelSnapshot, FlywheelStore } from '../store.ts';
 import type { TraceDetail, TraceSummary, Translate } from '../types.ts';
 
@@ -27,19 +28,19 @@ function roleLabel(role: string, isZh: boolean): string {
   return ROLE_LABELS_ZH[role] ?? role;
 }
 
-function statusDotClass(status: string, running: boolean): string {
-  if (running || status === 'running') return styles.statusDotRunning;
-  if (status === 'completed') return styles.statusDotSuccess;
-  if (status === 'failed' || status === 'blocked') return styles.statusDotDanger;
-  if (status === 'cancelled') return styles.statusDotWarn;
+function toneDotClass(tone: SemanticTone): string {
+  if (tone === 'running') return styles.statusDotRunning;
+  if (tone === 'ok') return styles.statusDotSuccess;
+  if (tone === 'danger') return styles.statusDotDanger;
+  if (tone === 'warn') return styles.statusDotWarn;
   return '';
 }
 
-function statusPillClass(status: string, running: boolean): string {
-  if (running || status === 'running') return styles.pillRunning;
-  if (status === 'completed') return styles.pillSuccess;
-  if (status === 'failed' || status === 'blocked') return styles.pillDanger;
-  if (status === 'cancelled') return styles.pillWarn;
+function tonePillClass(tone: SemanticTone): string {
+  if (tone === 'running') return styles.pillRunning;
+  if (tone === 'ok') return styles.pillSuccess;
+  if (tone === 'danger') return styles.pillDanger;
+  if (tone === 'warn') return styles.pillWarn;
   return '';
 }
 
@@ -122,6 +123,7 @@ export function TraceStreamPanel({
   };
 
   const durationText = formatDuration(trace.durationMs);
+  const traceStatus = resolveVerificationTraceStatus(trace, isZh);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }} data-testid="flywheel-trace-stream">
@@ -129,13 +131,13 @@ export function TraceStreamPanel({
       <div className={styles.card}>
         <div className={styles.cardHeader} style={{ flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span className={`${styles.statusDot} ${statusDotClass(trace.status, trace.running)}`} />
+            <span className={`${styles.statusDot} ${toneDotClass(traceStatus.tone)}`} />
             <strong style={{ fontSize: 13.5 }}>
               {roleLabel(trace.role, isZh)}
               {trace.scope ? ` · ${trace.scope}` : ''}
             </strong>
-            <span className={`${styles.pill} ${statusPillClass(trace.status, trace.running)}`}>
-              {trace.running ? t('traces.liveBadge') : trace.status}
+            <span className={`${styles.pill} ${tonePillClass(traceStatus.tone)}`}>
+              {trace.running ? t('traces.liveBadge') : traceStatus.label}
             </span>
             {trace.exitCode !== null && trace.exitCode !== undefined && trace.exitCode !== 0 && (
               <span className={`${styles.pill} ${styles.pillDanger}`}>exit {trace.exitCode}</span>
@@ -454,6 +456,7 @@ export function TracesView({
             {filtered.map(tr => {
               const active = tr.id === snap.selectedTraceId;
               const dur = formatDuration(tr.durationMs);
+              const trStatus = resolveVerificationTraceStatus(tr, isZh);
               return (
                 <button
                   key={tr.id}
@@ -464,13 +467,13 @@ export function TracesView({
                 >
                   <div className={styles.traceItemTop}>
                     <span className={styles.traceItemTitle}>
-                      <span className={`${styles.statusDot} ${statusDotClass(tr.status, tr.running)}`} />
+                      <span className={`${styles.statusDot} ${toneDotClass(trStatus.tone)}`} />
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                         {roleLabel(tr.role, isZh)}
                       </span>
                     </span>
-                    <span className={`${styles.pill} ${statusPillClass(tr.status, tr.running)}`}>
-                      {tr.running ? t('traces.liveBadge') : tr.status}
+                    <span className={`${styles.pill} ${tonePillClass(trStatus.tone)}`}>
+                      {tr.running ? t('traces.liveBadge') : trStatus.label}
                     </span>
                   </div>
                   {tr.scope && (

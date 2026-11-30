@@ -4,17 +4,20 @@ import { FlywheelRemoteClient, remoteContribution } from '../src/client/remote.t
 import { validPlanningCommand } from '../src/planning-control.js';
 import {
   annotatePlanSteps,
+  buildChronologicalVerificationItems,
   buildMilestoneTimeline,
   buildPlanningScopeGroups,
   computeMilestoneStartTimestamps,
   extractMilestoneIdFromScope,
   formatLocalizedStepStatus,
   formatRetryPlanningLabel,
+  groupPacketsIntoWaveLanes,
   inferMilestoneByTimestamp,
   isPacketEffectivelyRunning,
   isRemediationPacketId,
   resolvePlanGroupTone,
   resolveRetryPlanningTarget,
+  resolveVerificationTraceStatus,
 } from '../src/client/workflowTimeline.ts';
 
 function makeTrace(overrides = {}) {
@@ -374,4 +377,96 @@ test('OBS-26 invariants: remediation packets separate from Wave 1 regularPackets
   assert.deepEqual(tl.milestones[0].remediationPackets.map(p => p.id), ['M01-FIX-01']);
   assert.deepEqual(tl.finalRemediationPackets.map(p => p.id), ['FINAL-FIX-01']);
   assert.deepEqual(tl.finalVerificationTraces.map(t => t.id), ['final-l4']);
+});
+
+test('OBS-35: resolveVerificationTraceStatus differentiates pass, verification-gap, return, L4 fail, running, and error', () => {
+  assert.equal(
+    resolveVerificationTraceStatus(
+      makeTrace({ role: 'judge', status: 'completed', preview: '审查结论: pass · 评分: 0.96' }),
+      true,
+    ).tone,
+    'ok',
+  );
+  const gap = resolveVerificationTraceStatus(
+    makeTrace({ role: 'judge', status: 'completed', preview: '审查结论: verification-gap · 评分: 0.8' }),
+    true,
+  );
+  assert.equal(gap.tone, 'warn');
+  assert.equal(gap.label, '待补验');
+
+  const ret = resolveVerificationTraceStatus(
+    makeTrace({ role: 'judge', status: 'completed', preview: '审查结论: return · 评分: 0.72' }),
+    true,
+  );
+  assert.equal(ret.tone, 'warn');
+  assert.equal(ret.label, '需返修');
+
+  const l4Pass = resolveVerificationTraceStatus(
+    makeTrace({ role: 'live-verify', status: 'completed', preview: '实测结论: pass · 截图 3 张' }),
+    true,
+  );
+  assert.equal(l4Pass.tone, 'ok');
+  assert.equal(l4Pass.label, '实测通过');
+
+  const l4Fail = resolveVerificationTraceStatus(
+    makeTrace({ role: 'live-verify', status: 'completed', preview: '实测结论: fail · GUI resource has unconfirmed cleanup' }),
+    true,
+  );
+  assert.equal(l4Fail.tone, 'warn');
+  assert.equal(l4Fail.label, '待补验');
+
+  const running = resolveVerificationTraceStatus(
+    makeTrace({ role: 'live-verify', status: 'running', running: true }),
+    true,
+  );
+  assert.equal(running.tone, 'running');
+
+  const crashed = resolveVerificationTraceStatus(
+    makeTrace({ role: 'judge', status: 'failed', running: false }),
+    true,
+  );
+  assert.equal(crashed.tone, 'danger');
+});
+
+test('OBS-38 & OBS-39: chronological verification pins running reopened remediation to bottom frontier and Wave lanes isolate remediation', () => {
+  const verifyTraces = [
+    makeTrace({ id: 'l4-r1', role: 'live-verify', scope: 'M-01', startedAt: '2026-11-29T02:10:36Z' }),
+    makeTrace({ id: 'judge-r1', role: 'judge', scope: 'M-01', startedAt: '2026-11-29T02:11:41Z' }),
+    makeTrace({ id: 'l4-r2', role: 'live-verify', scope: 'M-01', startedAt: '2026-11-29T02:19:28Z' }),
+    makeTrace({ id: 'judge-r2', role: 'judge', scope: 'M-01', startedAt: '2026-11-29T02:22:41Z' }),
+  ];
+  const fixPacket = { id: 'M01-FIX-01', status: 'executing' };
+  const packetTracesMap = new Map([
+    [
+      'M01-FIX-01',
+      [
+        makeTrace({ id: 'fix-exec-1', role: 'execute', scope: 'M01-FIX-01', status: 'completed', startedAt: '2026-11-29T02:12:00Z' }),
+        makeTrace({ id: 'fix-rev-1', role: 'review', scope: 'M01-FIX-01', status: 'completed', startedAt: '2026-11-29T02:15:30Z' }),
+        makeTrace({ id: 'fix-exec-2', role: 'execute', scope: 'M01-FIX-01', status: 'running', running: true, startedAt: '2026-11-29T02:30:00Z' }),
+      ],
+    ],
+  ]);
+
+  const ordered = buildChronologicalVerificationItems(verifyTraces, [fixPacket], packetTracesMap, true);
+  assert.deepEqual(
+    ordered.map(item => (item.kind === 'trace' ? item.tr.id : item.pkt.id)),
+    ['l4-r1', 'judge-r1', 'l4-r2', 'judge-r2', 'M01-FIX-01'],
+    'running reopened M01-FIX-01 must appear at the live bottom frontier, never trapped between round 1 and round 2',
+  );
+
+  // Wave lane grouping must isolate remediation packets from Wave 1..N
+  const lanes = groupPacketsIntoWaveLanes([
+    { id: 'M01-FIX-01', status: 'executing' },
+    { id: 'M01-T01', status: 'completed' },
+    { id: 'M01-T02', status: 'completed' },
+    { id: 'M01-T03', status: 'completed', dependsOn: ['M01-T01'] },
+  ]);
+  assert.deepEqual(
+    lanes.map(l => ({ kind: l.kind, ids: l.items.map(p => p.id) })),
+    [
+      { kind: 'wave', ids: ['M01-T01', 'M01-T02'] },
+      { kind: 'wave', ids: ['M01-T03'] },
+      { kind: 'remediation', ids: ['M01-FIX-01'] },
+    ],
+  );
 });

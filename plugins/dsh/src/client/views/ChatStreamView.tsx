@@ -6,16 +6,21 @@ import { TriageCard } from '../components/TriageCard.tsx';
 import { formatModelBadge, normalizePackets, resolveCandidateLabels, resolvePlanningView } from '../planning.ts';
 import { resolvePipelineRoadmap, resolveStageGate } from '../stageGate.ts';
 import {
+  buildChronologicalVerificationItems,
   buildMilestoneTimeline,
   buildPlanningScopeGroups,
   extractMilestoneIdFromPacket,
   formatLocalizedStepStatus,
   formatRetryPlanningLabel,
+  groupPacketsIntoWaveLanes,
   isPacketEffectivelyRunning,
   isRemediationPacketId,
+  isVerificationGapFindingRecord,
   type PlanScopeGroup,
   resolveRetryPlanningTarget,
+  resolveVerificationTraceStatus,
   type SemanticTone,
+  type WaveLane,
 } from '../workflowTimeline.ts';
 import { useSmartAutoScroll } from '../scroll.ts';
 import type { FlywheelSnapshot, FlywheelStore } from '../store.ts';
@@ -271,54 +276,20 @@ function traceTone(status: string, running: boolean): { dot: string; pill: strin
   return { dot: '', pill: '' };
 }
 
-function groupIntoWaves(packets: PacketNode[], declaredWaves?: string[][]): Array<{ index: number; items: PacketNode[] }> {
-  const byId = new Map<string, PacketNode>();
-  for (const p of packets) byId.set(p.id, p);
+function semanticDotClass(tone: SemanticTone): string {
+  if (tone === 'running') return styles.statusDotRunning;
+  if (tone === 'ok') return styles.statusDotSuccess;
+  if (tone === 'danger') return styles.statusDotDanger;
+  if (tone === 'warn') return styles.statusDotWarn;
+  return '';
+}
 
-  if (Array.isArray(declaredWaves) && declaredWaves.length > 0) {
-    const used = new Set<string>();
-    const groups = declaredWaves
-      .map((ids, idx) => {
-        const items = ids.map(id => byId.get(id)).filter((p): p is PacketNode => Boolean(p));
-        for (const p of items) used.add(p.id);
-        return { index: idx + 1, items };
-      })
-      .filter(g => g.items.length > 0);
-    const leftovers = packets.filter(p => !used.has(p.id));
-    if (leftovers.length > 0) groups.push({ index: groups.length + 1, items: leftovers });
-    return groups;
-  }
-
-  const depthCache = new Map<string, number>();
-  const visiting = new Set<string>();
-  const getDepth = (id: string): number => {
-    if (depthCache.has(id)) return depthCache.get(id)!;
-    if (visiting.has(id)) return 0;
-    visiting.add(id);
-    const pkt = byId.get(id);
-    let d = typeof pkt?.wave === 'number' && Number.isInteger(pkt.wave) && pkt.wave >= 0 ? pkt.wave : 0;
-    const deps = pkt?.dependsOn ?? pkt?.depends_on ?? [];
-    for (const dep of deps) {
-      if (byId.has(dep)) d = Math.max(d, getDepth(dep) + 1);
-    }
-    visiting.delete(id);
-    depthCache.set(id, d);
-    return d;
-  };
-
-  const buckets = new Map<number, PacketNode[]>();
-  for (const p of packets) {
-    const w = getDepth(p.id);
-    const list = buckets.get(w) ?? [];
-    list.push(p);
-    buckets.set(w, list);
-  }
-  return [...buckets.keys()]
-    .sort((a, b) => a - b)
-    .map((key, idx) => ({
-      index: idx + 1,
-      items: buckets.get(key)!.sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''))),
-    }));
+function semanticPillClass(tone: SemanticTone): string {
+  if (tone === 'running') return styles.pillRunning;
+  if (tone === 'ok') return styles.pillSuccess;
+  if (tone === 'danger') return styles.pillDanger;
+  if (tone === 'warn') return styles.pillWarn;
+  return '';
 }
 
 function formatRoutingLinkLabel(snap: FlywheelSnapshot, isZh: boolean, fallback: string): string {
@@ -652,11 +623,10 @@ export function ChatStreamView({
       for (const f of rawJudgeFindings) {
         const fid = typeof f.id === 'string' ? f.id.trim() : '';
         const st = String(f.status ?? '').toLowerCase();
-        const cat = String(f.category ?? '').toLowerCase();
         if (st === 'resolved') {
           if (fid) resolvedIds.add(fid);
           resolvedFindings.push(f);
-        } else if (cat === 'verification-gap' && fid) {
+        } else if (isVerificationGapFindingRecord(f) && fid) {
           gapIds.add(fid);
         }
       }
@@ -667,10 +637,9 @@ export function ChatStreamView({
         const fid = typeof f.id === 'string' ? f.id.trim() : '';
         const st = String(f.status ?? '').toLowerCase();
         const sev = String(f.severity ?? '').toLowerCase();
-        const cat = String(f.category ?? '').toLowerCase();
         if (st === 'resolved' || (fid && resolvedIds.has(fid)) || sev === 'minor') continue;
         const key = fid || `anon-${++anonIdx}`;
-        if (cat === 'verification-gap' || (fid && gapIds.has(fid))) {
+        if (isVerificationGapFindingRecord(f) || (fid && gapIds.has(fid))) {
           seenGaps.set(key, f);
         } else {
           seenActionable.set(key, f);
@@ -756,7 +725,7 @@ export function ChatStreamView({
     activeTargetSelector: '[data-fw-active-focus="true"]',
   });
 
-  const waves = useMemo(() => groupIntoWaves(packets, snap.state?.waves), [packets, snap.state?.waves]);
+  const waves = useMemo(() => groupPacketsIntoWaveLanes(packets, snap.state?.waves), [packets, snap.state?.waves]);
 
   const firstExecTs = useMemo(() => {
     let minTs = Number.POSITIVE_INFINITY;
@@ -2551,27 +2520,6 @@ export function ChatStreamView({
 
           {/* Stage 2: Milestone-Nested Execution Timeline (or flat waves fallback for non-milestone tasks) */}
           {(() => {
-            const semanticDotClass = (tone: SemanticTone) =>
-              tone === 'running'
-                ? styles.statusDotRunning
-                : tone === 'ok'
-                  ? styles.statusDotSuccess
-                  : tone === 'danger'
-                    ? styles.statusDotDanger
-                    : tone === 'warn'
-                      ? styles.statusDotWarn
-                      : '';
-            const semanticPillClass = (tone: SemanticTone) =>
-              tone === 'running'
-                ? styles.pillRunning
-                : tone === 'ok'
-                  ? styles.pillSuccess
-                  : tone === 'danger'
-                    ? styles.pillDanger
-                    : tone === 'warn'
-                      ? styles.pillWarn
-                      : '';
-
             const renderPlanScopeCard = (rev: PlanScopeGroup) => {
               const durStr = formatDurationShort(rev.totalDurationMs);
               const cardBorderClass = rev.running
@@ -3252,10 +3200,17 @@ export function ChatStreamView({
                 : '';
               const pktModelLabel = formatModelBadge(packet.model || tr?.model, pktThinking || tr?.thinking, isZh) || packet.route;
               const inboxTriage = !snap.running ? inboxTriageByPacketId.get(packet.id) ?? null : null;
-              const latestReviewTrace = [...pktTraces]
-                .reverse()
-                .find(item => item.role === 'review') ?? null;
+              const latestReviewIdx = pktTraces.reduce((acc, item, idx) => (item.role === 'review' ? idx : acc), -1);
+              const latestExecIdx = pktTraces.reduce((acc, item, idx) => (item.role === 'execute' ? idx : acc), -1);
+              const latestReviewTrace = latestReviewIdx >= 0 ? pktTraces[latestReviewIdx]! : null;
               const isCompleted = ['done', 'completed', 'passed'].includes((packet.status ?? '').toLowerCase());
+              const showLatestReviewHint = Boolean(
+                !isCompleted &&
+                !hasRunningPacketTrace &&
+                latestReviewTrace &&
+                latestReviewTrace.preview &&
+                latestReviewIdx >= latestExecIdx,
+              );
               const roleCounts: Record<string, number> = {};
               return (
                 <div
@@ -3425,8 +3380,8 @@ export function ChatStreamView({
                             );
                           })}
                         </div>
-                        {!isCompleted && latestReviewTrace && latestReviewTrace.preview && (
-                          <div className={styles.packetLatestReviewHint}>
+                        {showLatestReviewHint && latestReviewTrace && (
+                          <div className={styles.packetLatestReviewHint} data-testid={`packet-review-hint-${packet.id}`}>
                             {latestReviewTrace.preview}
                           </div>
                         )}
@@ -3453,7 +3408,7 @@ export function ChatStreamView({
             };
 
             const renderVerificationTraceRow = (tr: TraceSummary, fallbackScope: string) => {
-              const loc = formatLocalizedStepStatus(tr.status, tr.running, isZh);
+              const vStatus = resolveVerificationTraceStatus(tr, isZh);
               const timeStr = formatClock(tr.startedAt || tr.updatedAt);
               const stepDur = formatDurationShort(tr.durationMs);
               return (
@@ -3462,6 +3417,7 @@ export function ChatStreamView({
                   type="button"
                   className={`${styles.roundStepRow} ${tr.running ? styles.runningFlowCard : ''}`}
                   data-testid={`agent-card-${tr.id}`}
+                  data-verification-tone={vStatus.tone}
                   data-fw-active-focus={tr.running ? 'true' : undefined}
                   onClick={() =>
                     store.drillIntoNode(tr.scope || fallbackScope, {
@@ -3472,7 +3428,7 @@ export function ChatStreamView({
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
-                      <span className={`${styles.statusDot} ${semanticDotClass(loc.tone)}`} />
+                      <span className={`${styles.statusDot} ${semanticDotClass(vStatus.tone)}`} />
                       <span>{roleLabel(tr.role, isZh, tr.scope, tr.sessionTitle)}</span>
                       {tr.model && (
                         <span className={styles.pill} title={tr.model}>
@@ -3480,8 +3436,8 @@ export function ChatStreamView({
                         </span>
                       )}
                     </span>
-                    <span className={`${styles.pill} ${semanticPillClass(loc.tone)}`}>
-                      {tr.running ? t('traces.liveBadge') : loc.label}
+                    <span className={`${styles.pill} ${semanticPillClass(vStatus.tone)}`}>
+                      {tr.running ? t('traces.liveBadge') : vStatus.label}
                     </span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--fw-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -3501,44 +3457,24 @@ export function ChatStreamView({
               );
             };
 
-            const buildChronologicalVerificationItems = (
-              verifyTraces: TraceSummary[],
-              remPackets: PacketNode[],
-            ) => {
-              type VerifyItem =
-                | { kind: 'trace'; ts: number; order: number; tr: TraceSummary }
-                | { kind: 'remediation'; ts: number; order: number; pkt: PacketNode };
-              const items: VerifyItem[] = [
-                ...verifyTraces.map((tr, idx) => ({
-                  kind: 'trace' as const,
-                  ts: Date.parse(tr.startedAt || tr.updatedAt || '') || idx,
-                  order: idx,
-                  tr,
-                })),
-                ...remPackets.map((pkt, idx) => {
-                  const firstTr = (packetTracesMap.get(pkt.id) ?? [])[0];
-                  const ts = Date.parse(firstTr?.startedAt || firstTr?.updatedAt || '') || (verifyTraces.length + idx);
-                  return {
-                    kind: 'remediation' as const,
-                    ts,
-                    order: verifyTraces.length + idx,
-                    pkt,
-                  };
-                }),
-              ];
-              return items.sort((a, b) => (a.ts - b.ts) || (a.order - b.order));
-            };
-
-            const renderWaveSection = (wave: { index: number; items: PacketNode[] }, keyPrefix: string, showDagButton: boolean) => {
+            const renderWaveSection = (wave: WaveLane, keyPrefix: string, showDagButton: boolean) => {
               const doneCount = wave.items.filter(p =>
                 ['done', 'completed', 'passed'].includes((p.status ?? '').toLowerCase()),
               ).length;
+              const heading =
+                wave.kind === 'remediation'
+                  ? (isZh ? '验收补漏与修复' : 'Acceptance Remediation')
+                  : t('chat.stage.execution', { n: wave.index });
               return (
-                <section key={`${keyPrefix}-wave-${wave.index}`} className={styles.orchBlock} data-testid={`flywheel-wave-${wave.index}`}>
+                <section
+                  key={`${keyPrefix}-${wave.kind}-${wave.index}`}
+                  className={styles.orchBlock}
+                  data-testid={wave.kind === 'remediation' ? 'flywheel-wave-remediation' : `flywheel-wave-${wave.index}`}
+                >
                   <div className={styles.orchBlockHead}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span className={styles.orchAvatar}>◎</span>
-                      <strong style={{ fontSize: 13.5 }}>{t('chat.stage.execution', { n: wave.index })}</strong>
+                      <span className={styles.orchAvatar}>{wave.kind === 'remediation' ? '↺' : '◎'}</span>
+                      <strong style={{ fontSize: 13.5 }}>{heading}</strong>
                       <span className={styles.pill}>{doneCount}/{wave.items.length}</span>
                     </div>
                     {showDagButton && (
@@ -3563,7 +3499,7 @@ export function ChatStreamView({
               return (
                 <>
                   {milestoneTimeline.milestones.map((ms, msIdx) => {
-                    const msWaves = groupIntoWaves(ms.regularPackets, snap.state?.waves);
+                    const msWaves = groupPacketsIntoWaveLanes(ms.regularPackets, snap.state?.waves);
                     const msDur = formatDurationShort(ms.totalDurationMs);
                     const msTone: SemanticTone = ms.tone;
                     const msStatusLabel = ms.statusLabel;
@@ -3576,6 +3512,8 @@ export function ChatStreamView({
                     const verifyChronological = buildChronologicalVerificationItems(
                       ms.verificationTraces,
                       ms.remediationPackets,
+                      packetTracesMap,
+                      snap.running,
                     );
                     const showVerificationSection =
                       verifyChronological.length > 0 || Boolean(escalatedMsItem);
@@ -3739,7 +3677,7 @@ export function ChatStreamView({
                     );
                   })}
                   {milestoneTimeline.unassignedPackets.length > 0 &&
-                    groupIntoWaves(milestoneTimeline.unassignedPackets, snap.state?.waves).map(w =>
+                    groupPacketsIntoWaveLanes(milestoneTimeline.unassignedPackets, snap.state?.waves).map(w =>
                       renderWaveSection(w, 'unassigned', false),
                     )}
                   {milestoneTimeline.unassignedRevisions.length > 0 && (
@@ -3815,26 +3753,12 @@ export function ChatStreamView({
                   : pipelineRoadmap.tier3Status === 'running'
                     ? '◎'
                     : '○';
-            const finalItems = [
-              ...milestoneTimeline.finalVerificationTraces.map((tr, idx) => ({
-                kind: 'trace' as const,
-                ts: Date.parse(tr.startedAt || tr.updatedAt || '') || idx,
-                order: idx,
-                tr,
-              })),
-              ...milestoneTimeline.finalRemediationPackets.map((pkt, idx) => {
-                const firstTr = (packetTracesMap.get(pkt.id) ?? [])[0];
-                const ts =
-                  Date.parse(firstTr?.startedAt || firstTr?.updatedAt || '') ||
-                  (milestoneTimeline.finalVerificationTraces.length + idx);
-                return {
-                  kind: 'remediation' as const,
-                  ts,
-                  order: milestoneTimeline.finalVerificationTraces.length + idx,
-                  pkt,
-                };
-              }),
-            ].sort((a, b) => (a.ts - b.ts) || (a.order - b.order));
+            const finalItems = buildChronologicalVerificationItems(
+              milestoneTimeline.finalVerificationTraces,
+              milestoneTimeline.finalRemediationPackets,
+              packetTracesMap,
+              snap.running,
+            );
             return (
             <section
               className={styles.orchBlock}
@@ -3876,53 +3800,58 @@ export function ChatStreamView({
               <div className={styles.orchIndent}>
                 {finalItems.length > 0 ? (
                   <div className={styles.roundStepsList} data-testid="flywheel-stage-tier3-items">
-                    {finalItems.map(item =>
-                      item.kind === 'trace' ? (
-                        <button
-                          key={item.tr.id}
-                          type="button"
-                          className={`${styles.roundStepRow} ${item.tr.running ? styles.runningFlowCard : ''}`}
-                          data-testid={`agent-card-${item.tr.id}`}
-                          data-fw-active-focus={item.tr.running ? 'true' : undefined}
-                          onClick={() =>
-                            store.drillIntoNode(item.tr.scope || 'FINAL', {
-                              traceId: item.tr.id,
-                              sessionKey: item.tr.key,
-                            })
-                          }
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
-                              <span
-                                className={`${styles.statusDot} ${traceTone(item.tr.status, item.tr.running).dot}`}
-                              />
-                              <span>{roleLabel(item.tr.role, isZh, item.tr.scope, item.tr.sessionTitle)}</span>
-                              {item.tr.model && (
-                                <span className={styles.pill} title={item.tr.model}>
-                                  {formatModelBadge(item.tr.model, item.tr.thinking, isZh)}
-                                </span>
-                              )}
-                            </span>
-                            <span
-                              className={`${styles.pill} ${traceTone(item.tr.status, item.tr.running).pill}`}
-                            >
-                              {item.tr.running
-                                ? t('traces.liveBadge')
-                                : formatLocalizedStepStatus(item.tr.status, item.tr.running, isZh).label}
-                            </span>
-                          </div>
-                          <div style={{ fontSize: 12, color: 'var(--fw-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {item.tr.preview || item.tr.errorSummary || (item.tr.running ? t('design.liveWaiting') : '—')}
-                          </div>
-                        </button>
-                      ) : (
+                    {finalItems.map(item => {
+                      if (item.kind === 'trace') {
+                        const vStatus = resolveVerificationTraceStatus(item.tr, isZh);
+                        return (
+                          <button
+                            key={item.tr.id}
+                            type="button"
+                            className={`${styles.roundStepRow} ${item.tr.running ? styles.runningFlowCard : ''}`}
+                            data-testid={`agent-card-${item.tr.id}`}
+                            data-verification-tone={vStatus.tone}
+                            data-fw-active-focus={item.tr.running ? 'true' : undefined}
+                            onClick={() =>
+                              store.drillIntoNode(item.tr.scope || 'FINAL', {
+                                traceId: item.tr.id,
+                                sessionKey: item.tr.key,
+                              })
+                            }
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
+                                <span className={`${styles.statusDot} ${semanticDotClass(vStatus.tone)}`} />
+                                <span>{roleLabel(item.tr.role, isZh, item.tr.scope, item.tr.sessionTitle)}</span>
+                                {item.tr.model && (
+                                  <span className={styles.pill} title={item.tr.model}>
+                                    {formatModelBadge(item.tr.model, item.tr.thinking, isZh)}
+                                  </span>
+                                )}
+                              </span>
+                              <span className={`${styles.pill} ${semanticPillClass(vStatus.tone)}`}>
+                                {item.tr.running ? t('traces.liveBadge') : vStatus.label}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 12, color: 'var(--fw-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {item.tr.preview || item.tr.errorSummary || (item.tr.running ? t('design.liveWaiting') : '—')}
+                            </div>
+                          </button>
+                        );
+                      }
+                      const remRunning = isPacketEffectivelyRunning(
+                        item.pkt,
+                        packetTracesMap.get(item.pkt.id) ?? [],
+                        snap.running,
+                      );
+                      const remLoc = formatLocalizedStepStatus(item.pkt.status, remRunning, isZh);
+                      return (
                         <button
                           key={item.pkt.id}
                           type="button"
-                          className={`${styles.roundStepRow} ${isPacketEffectivelyRunning(item.pkt, packetTracesMap.get(item.pkt.id) ?? [], snap.running) ? styles.runningFlowCard : ''}`}
+                          className={`${styles.roundStepRow} ${remRunning ? styles.runningFlowCard : ''}`}
                           data-testid={`packet-card-${item.pkt.id}`}
                           data-remediation-packet="true"
-                          data-fw-active-focus={isPacketEffectivelyRunning(item.pkt, packetTracesMap.get(item.pkt.id) ?? [], snap.running) ? 'true' : undefined}
+                          data-fw-active-focus={remRunning ? 'true' : undefined}
                           onClick={() =>
                             store.drillIntoNode(item.pkt.id, {
                               traceId: traceByPacket.get(item.pkt.id)?.id ?? null,
@@ -3933,17 +3862,18 @@ export function ChatStreamView({
                         >
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
+                              <span className={`${styles.statusDot} ${semanticDotClass(remLoc.tone)}`} />
                               <span className={styles.packetId}>{item.pkt.id}</span>
                               <span className={`${styles.pill} ${styles.pillWarn}`}>{isZh ? '系统终验补漏' : 'Final Remediation'}</span>
                               <span>{item.pkt.title || item.pkt.goal || item.pkt.id}</span>
                             </span>
-                            <span className={styles.pill}>
-                              {formatLocalizedStepStatus(item.pkt.status, isPacketEffectivelyRunning(item.pkt, packetTracesMap.get(item.pkt.id) ?? [], snap.running), isZh).label}
+                            <span className={`${styles.pill} ${semanticPillClass(remLoc.tone)}`}>
+                              {remLoc.label}
                             </span>
                           </div>
                         </button>
-                      ),
-                    )}
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className={styles.stagePlannedCard}>
