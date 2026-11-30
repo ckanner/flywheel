@@ -285,3 +285,81 @@ func TestExecutionPolicyRejectsChangedFallbackAndExhaustedTokenBudget(t *testing
 	require.Equal(t, "budget-stopped", c.State.Status)
 	require.Empty(t, ps.ExecutionPolicy.History)
 }
+
+func TestProviderModelFailureSkipsReplanAndRebindsAfterBindingRemoval(t *testing.T) {
+	// 1. Non-plan-recoverable provider/model failures (INVALID_REQUEST/AUTH/QUOTA)
+	// must escalate directly to inbox without triggering return-to-planner.
+	fx := newGitFixture(t)
+	sd := happyDrivers()
+	replanCalls := 0
+	sd.planFn = func(a drivers.CallArgs) drivers.Result {
+		if strings.Contains(a.Prompt, "Returned packet") {
+			replanCalls++
+		}
+		return sd.mock.Plan(a)
+	}
+	sd.execFn = func(a drivers.CallArgs) drivers.Result {
+		return drivers.MockResult(func(r *drivers.Result) {
+			r.ExitCode = new(1)
+			r.ErrorCode = errs.INVALID_REQUEST
+			r.ErrorMessage = new("Antigravity run failure (provider): failed to construct executor: plan model not specified; you must specify a valid model")
+			r.Settled = false
+		})
+	}
+	summary, err := RunTask(runOpts(fx, sd.set()))
+	require.NoError(t, err)
+	require.Equal(t, "escalated", summary.Status)
+	require.Zero(t, replanCalls, "provider/model INVALID_REQUEST must never trigger milestone replan")
+	st := loadFixtureState(t, fx)
+	ps := st.Packets["M01-T01"]
+	require.Equal(t, "inbox", ps.Status)
+	require.Zero(t, ps.PlanRevisions)
+
+	// 2. Removing a broken binding from route.Allowed after zero-evidence provider
+	// failure cleanly rebinds the packet and resets failed-attempts on resume,
+	// while still refusing rebind when evidence exists, failure is non-provider,
+	// or an execute session is unconsumed.
+	_, c := sessionFixture(t)
+	enableExecutionPolicy(c)
+	p := c.Packets["M01-T01"]
+	_, _, err = c.executionPolicy(p)
+	require.NoError(t, err)
+	ps = c.State.Packets[p.PacketID]
+	ps.Attempts, ps.FailedAttempts = 3, 3
+	ps.LastFeedback = map[string]any{"error-code": string(errs.TRANSPORT)}
+
+	// Remove "low" from route.Allowed and switch initial to "high".
+	route := c.Config.ExecutionPolicy.Routes["default"]
+	route.Initial = "high"
+	route.Allowed = []string{"high", "backup"}
+	c.Config.ExecutionPolicy.Routes["default"] = route
+
+	// Guard 1: evidence present blocks rebind.
+	ps.Evidence.Executor = map[string]any{"done-report": "done.json"}
+	c.rebindRemovedBrokenPolicy(p)
+	require.NotNil(t, ps.ExecutionPolicy)
+	ps.Evidence.Executor = nil
+
+	// Guard 2: non-provider failure code (L1_FAILED) blocks rebind.
+	ps.LastFeedback = map[string]any{"error-code": string(errL1Failed)}
+	c.rebindRemovedBrokenPolicy(p)
+	require.NotNil(t, ps.ExecutionPolicy)
+	ps.LastFeedback = map[string]any{"error-code": string(errs.TRANSPORT)}
+
+	// Guard 3: unconsumed execute session blocks rebind.
+	c.State.Sessions = &state.SessionLedger{Version: 2, Records: map[string]*state.SessionRecord{
+		"execute/M01-T01": {Last: &state.SessionInvocation{Status: "blocked"}},
+	}}
+	c.rebindRemovedBrokenPolicy(p)
+	require.NotNil(t, ps.ExecutionPolicy)
+	c.State.Sessions = nil
+
+	// Guard 4: with guards satisfied, runExecuteLoop rebinds cleanly to "high" and succeeds.
+	sd2 := happyDrivers()
+	c.Drivers = sessionDriverSet(sd2)
+	out, err := c.runExecuteLoop(p)
+	require.NoError(t, err)
+	require.True(t, out.Green)
+	require.Equal(t, "high", c.State.Packets[p.PacketID].ExecutionPolicy.Current)
+	require.Equal(t, "high", sd2.log.exec[0].Binding.Thinking)
+}

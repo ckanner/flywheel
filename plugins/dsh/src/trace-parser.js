@@ -722,6 +722,7 @@ function inferModelContextWindow(model) {
   if (typeof model !== 'string' || !model.trim()) return 0;
   const m = model.toLowerCase();
   if (m.includes('[1m]') || m.includes('1m-context')) return 1_000_000;
+  if (m.includes('gemini-4') || m.includes('gemini-3') || m.includes('gemini-2') || m.includes('gemini-pro')) return 1_000_000;
   if (m.includes('claude')) return 200_000;
   return 0;
 }
@@ -819,6 +820,20 @@ function parseJsonLine(rawLine, ts, blocks, sessionRef, activitySteps = []) {
   // 0. Antigravity CLI native transcript (`PLANNER_RESPONSE`, `GENERIC`, `ERROR_MESSAGE`)
   if (obj.type === 'PLANNER_RESPONSE') {
     const itemTs = obj.created_at || ts;
+    const agyInput =
+      (typeof obj.input_tokens === 'number' ? obj.input_tokens : 0) +
+      (typeof obj.cache_read_tokens === 'number' ? obj.cache_read_tokens : 0);
+    const agyOutput = typeof obj.output_tokens === 'number' ? obj.output_tokens : 0;
+    const agyWin = inferModelContextWindow(typeof obj.model === 'string' && obj.model ? obj.model : sessionRef.model || '');
+    if (agyInput > 0 && agyWin > 0) {
+      sessionRef.contextUsage = {
+        used: agyInput + agyOutput,
+        size: agyWin,
+        source: 'antigravity-last-turn',
+        lastInput: agyInput,
+        lastCacheRead: typeof obj.cache_read_tokens === 'number' ? obj.cache_read_tokens : 0,
+      };
+    }
     if (typeof obj.thinking === 'string' && obj.thinking.trim()) {
       pushBlock(blocks, { kind: 'thinking', ts: itemTs, text: obj.thinking.trim(), separate: true });
     }
@@ -1807,7 +1822,7 @@ async function enrichDetailWithNativeTranscript(selected, taskDir) {
     if (sessionRef.contextUsage && sessionRef.contextUsage !== prevCtx && startedMs > 0) {
       try {
         const parsedLine = JSON.parse(line);
-        const lineMs = Date.parse(parsedLine?.timestamp || '') || 0;
+        const lineMs = Date.parse(parsedLine?.timestamp || parsedLine?.created_at || '') || 0;
         if (lineMs >= startedMs - 5_000 && (!endedMs || lineMs <= endedMs + 15_000)) {
           windowedContextUsage = sessionRef.contextUsage;
         }

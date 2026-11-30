@@ -12,7 +12,44 @@ import (
 	"github.com/ckanner/flywheel/internal/state"
 )
 
+func isProviderFailureForRebind(code errs.ErrorCode) bool {
+	return isNonPlanRecoverableCode(code) || code == errs.TRANSPORT
+}
+
+// rebindRemovedBrokenPolicy resets a frozen execution policy when the user
+// explicitly removed its broken binding from route.Allowed after zero-evidence
+// provider/model failures, so the packet can immediately run on the repaired route.
+func (c *Context) rebindRemovedBrokenPolicy(packet *contract.Packet) {
+	ps := c.State.Packets[packet.PacketID]
+	record := ps.ExecutionPolicy
+	p := c.Config.ExecutionPolicy
+	if record == nil || p == nil || record.Route != packet.Route || record.Switches != 0 {
+		return
+	}
+	route, enabled := p.Routes[packet.Route]
+	if !enabled || slices.Contains(route.Allowed, record.Current) {
+		return
+	}
+	if ps.Evidence.Executor != nil || ps.Evidence.L1 != nil || ps.Evidence.Review != nil {
+		return
+	}
+	lastCode := errs.ErrorCode(lastFeedbackErrorCode(ps))
+	if !isProviderFailureForRebind(lastCode) {
+		return
+	}
+	if r := c.sessionRecord("execute", packet.PacketID); r != nil && r.Last != nil && r.Last.Status != "consumed" {
+		return
+	}
+	c.Log(fmt.Sprintf("execution %s: removed binding %q after %s with no code evidence — rebinding to %q",
+		packet.PacketID, record.Current, lastCode, route.Initial))
+	ps.ExecutionPolicy = nil
+	ps.FailedAttempts = 0
+	ps.LastFailureSignature = nil
+	c.save()
+}
+
 func (c *Context) executionPolicy(packet *contract.Packet) (*state.ExecutionPolicyRecord, config.ExecutionRoute, error) {
+	c.rebindRemovedBrokenPolicy(packet)
 	ps := c.State.Packets[packet.PacketID]
 	record := ps.ExecutionPolicy
 	if record != nil && record.Route != packet.Route &&

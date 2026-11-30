@@ -801,6 +801,23 @@ export function ChatStreamView({
     });
   }, [resolvedPlanning?.design?.milestones, snap.state, snap.running, packets, midExecPlanRevisions, snap.traces, planning?.requests, planning?.phase, isZh]);
 
+  const { stage1PlanningBlockedSessions, milestoneBlockedSessionsById } = useMemo(() => {
+    const renderedMilestoneIds = new Set(milestoneTimeline.milestones.map(m => m.id));
+    const byMs = new Map<string, typeof planningBlockedSessions>();
+    const stage1: typeof planningBlockedSessions = [];
+    for (const item of planningBlockedSessions) {
+      const m = /^(?:plan|plan-review)\/planning:milestone\/([^/]+)$/.exec(item.key);
+      if (m && renderedMilestoneIds.has(m[1])) {
+        const list = byMs.get(m[1]) ?? [];
+        list.push(item);
+        byMs.set(m[1], list);
+      } else {
+        stage1.push(item);
+      }
+    }
+    return { stage1PlanningBlockedSessions: stage1, milestoneBlockedSessionsById: byMs };
+  }, [planningBlockedSessions, milestoneTimeline.milestones]);
+
   const timelineRounds = useMemo(
     () => groupPlanningTracesIntoRounds(initialPlanningTraces, isZh),
     [initialPlanningTraces, isZh],
@@ -1665,10 +1682,10 @@ export function ChatStreamView({
               </div>
 
               <div className={styles.orchIndent}>
-                {/* Human-Friendly Interrupted Session Recovery Card (Stage 1 planning roles only) */}
-                {planningBlockedSessions.length > 0 && !snap.running && (
+                {/* Human-Friendly Interrupted Session Recovery Card (Stage 1 root planning roles only; milestone-scoped sessions render inside their milestone block) */}
+                {stage1PlanningBlockedSessions.length > 0 && !snap.running && (
                   <div className={styles.blockedBanner} data-testid="main-blocked-sessions">
-                    {planningBlockedSessions.map(item => {
+                    {stage1PlanningBlockedSessions.map(item => {
                       const val = abandonReasons[item.key] ?? '';
                       const stageName = humanizeBlockedKey(item.key, isZh);
                       const isReadOnlyPlanning =
@@ -3601,7 +3618,9 @@ export function ChatStreamView({
                       rev => !rev.triggerPacketId || !msPacketIds.has(rev.triggerPacketId),
                     );
                     const escalatedMsItem = !snap.running ? escalatedMilestoneById.get(ms.id) ?? null : null;
-                    const showPlanningSection = ms.planningGroups.length > 0 || (!snap.running && ms.hasBlockedPlanning);
+                    const msBlockedSessions = milestoneBlockedSessionsById.get(ms.id) ?? [];
+                    const showPlanningSection =
+                      ms.planningGroups.length > 0 || (!snap.running && (ms.hasBlockedPlanning || msBlockedSessions.length > 0));
                     const verifyRounds = buildVerificationRounds(
                       ms.verificationTraces,
                       ms.remediationPackets,
@@ -3663,72 +3682,130 @@ export function ChatStreamView({
                                       {ms.planningGroups.map(renderPlanScopeCard)}
                                     </div>
                                   )}
-                                  {!snap.running && ms.hasBlockedPlanning && (
-                                    <TriageCard
-                                      testId={`milestone-plan-triage-${ms.id}`}
-                                      tone="danger"
-                                      headerLeft={
-                                        <>
-                                          <span className={styles.packetId}>{ms.id}</span>
-                                          <strong style={{ fontSize: 13 }}>
-                                            {ms.status === 'budget-stopped'
-                                              ? (isZh ? '里程碑拆包规划已达轮次上限' : 'Milestone Planning Round Limit')
-                                              : (isZh ? '里程碑拆包规划已阻塞' : 'Milestone Planning Blocked')}
-                                          </strong>
-                                          <span className={`${styles.pill} ${styles.pillDanger}`}>{ms.statusLabel}</span>
-                                        </>
+                                  {!snap.running && (ms.hasBlockedPlanning || msBlockedSessions.length > 0) && (() => {
+                                    const hasCancellableMsReq =
+                                      retryTarget.scope === 'milestone' &&
+                                      retryTarget.scopeId === ms.id &&
+                                      Boolean(retryTarget.cancellableRequestId);
+                                    const canResumePacketsDirectly = hasCancellableMsReq && ms.packets.length > 0;
+                                    const clearMsBlockedSessions = async (): Promise<boolean> => {
+                                      for (const item of msBlockedSessions) {
+                                        const res = await store.abandonSession(
+                                          item.key,
+                                          item.invocation,
+                                          `Human confirmed read-only milestone planning recovery for ${ms.id}`,
+                                        );
+                                        const ctrl = (res?.['session-control'] ?? res?.sessionControl) as { applied?: boolean; message?: string } | undefined;
+                                        if (!res?.ok || (ctrl && ctrl.applied === false)) {
+                                          setAbandonErrors(prev => ({
+                                            ...prev,
+                                            [item.key]: ctrl?.message || res?.error || 'Failed to clear blocked session',
+                                          }));
+                                          return false;
+                                        }
                                       }
-                                      body={
-                                        <div style={{ fontSize: 12.5, color: 'var(--fw-text)', lineHeight: 1.55 }}>
-                                          {ms.planningBlockedDetail ||
-                                            (isZh
-                                              ? `${ms.id} 的拆包规划请求未完成并已暂停。点击下方按钮重试该里程碑拆包规划并继续执行。`
-                                              : `${ms.id} planning request was blocked and paused. Retry milestone planning below to continue.`)}
-                                        </div>
-                                      }
-                                      actions={
-                                        <>
-                                          <button
-                                            type="button"
-                                            className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
-                                            data-testid={`milestone-plan-retry-${ms.id}`}
-                                            disabled={snap.busyAction !== null}
-                                            onClick={() =>
-                                              void store.retryPlanning({
-                                                scope: 'milestone',
-                                                scopeId: ms.id,
-                                                continueExecution: Boolean(planning?.['start-authorized']),
-                                              })
-                                            }
-                                          >
-                                            {formatRetryPlanningLabel(
-                                              {
-                                                scope: 'milestone',
-                                                scopeId: ms.id,
-                                                continueExecution: Boolean(planning?.['start-authorized']),
-                                                failedRequestId: '',
-                                                cancellableRequestId: '',
-                                              },
-                                              isZh,
+                                      return true;
+                                    };
+                                    const msAbandonError = msBlockedSessions.map(s => abandonErrors[s.key]).find(Boolean);
+                                    return (
+                                      <TriageCard
+                                        testId={`milestone-plan-triage-${ms.id}`}
+                                        tone="danger"
+                                        headerLeft={
+                                          <>
+                                            <span className={styles.packetId}>{ms.id}</span>
+                                            <strong style={{ fontSize: 13 }}>
+                                              {msBlockedSessions.length > 0
+                                                ? (isZh ? '里程碑规划会话意外中断，可一键恢复' : 'Milestone Planning Session Interrupted')
+                                                : ms.status === 'budget-stopped'
+                                                  ? (isZh ? '里程碑拆包规划已达轮次上限' : 'Milestone Planning Round Limit')
+                                                  : (isZh ? '里程碑拆包规划已阻塞' : 'Milestone Planning Blocked')}
+                                            </strong>
+                                            <span className={`${styles.pill} ${styles.pillDanger}`}>{ms.statusLabel}</span>
+                                          </>
+                                        }
+                                        body={
+                                          <div style={{ fontSize: 12.5, color: 'var(--fw-text)', lineHeight: 1.55, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                                            <div>
+                                              {ms.planningBlockedDetail ||
+                                                msBlockedSessions[0]?.reason ||
+                                                (isZh
+                                                  ? `${ms.id} 的拆包规划请求未完成并已暂停。点击下方按钮恢复并继续执行。`
+                                                  : `${ms.id} planning request was blocked and paused. Recover below to continue.`)}
+                                            </div>
+                                            {msBlockedSessions.length > 0 && (
+                                              <div style={{ fontSize: 12, color: 'var(--fw-text-muted)' }}>
+                                                {isZh
+                                                  ? '该阶段为只读规划调用（不修改业务代码），点击下方按钮将自动清理中断会话记录并继续。'
+                                                  : 'This read-only planning call made no code edits. Click below to clear the interrupted session record and continue.'}
+                                              </div>
                                             )}
-                                          </button>
-                                          {retryTarget.scope === 'milestone' &&
-                                            retryTarget.scopeId === ms.id &&
-                                            retryTarget.cancellableRequestId && (
+                                            {msAbandonError && (
+                                              <div style={{ fontSize: 12, color: 'var(--fw-danger)' }}>{msAbandonError}</div>
+                                            )}
+                                          </div>
+                                        }
+                                        actions={
+                                          <>
+                                            {canResumePacketsDirectly && (
+                                              <button
+                                                type="button"
+                                                className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                                                data-testid={`milestone-plan-cancel-and-run-${ms.id}`}
+                                                disabled={snap.busyAction !== null}
+                                                onClick={async () => {
+                                                  if (!(await clearMsBlockedSessions())) return;
+                                                  await store.cancelPlanningRequest(retryTarget.cancellableRequestId);
+                                                  await store.startRun();
+                                                }}
+                                              >
+                                                {isZh ? '取消中断修订并继续执行任务包' : 'Cancel Interrupted Revision & Resume Packets'}
+                                              </button>
+                                            )}
+                                            <button
+                                              type="button"
+                                              className={`${styles.btn} ${canResumePacketsDirectly ? '' : styles.btnPrimary} ${styles.btnSm}`}
+                                              data-testid={`milestone-plan-retry-${ms.id}`}
+                                              disabled={snap.busyAction !== null}
+                                              onClick={async () => {
+                                                if (!(await clearMsBlockedSessions())) return;
+                                                await store.retryPlanning({
+                                                  scope: 'milestone',
+                                                  scopeId: ms.id,
+                                                  continueExecution: Boolean(planning?.['start-authorized']),
+                                                });
+                                              }}
+                                            >
+                                              {formatRetryPlanningLabel(
+                                                {
+                                                  scope: 'milestone',
+                                                  scopeId: ms.id,
+                                                  continueExecution: Boolean(planning?.['start-authorized']),
+                                                  failedRequestId: '',
+                                                  cancellableRequestId: '',
+                                                },
+                                                isZh,
+                                              )}
+                                            </button>
+                                            {hasCancellableMsReq && !canResumePacketsDirectly && (
                                               <button
                                                 type="button"
                                                 className={`${styles.btn} ${styles.btnSm}`}
                                                 data-testid={`milestone-plan-cancel-${ms.id}`}
                                                 disabled={snap.busyAction !== null}
-                                                onClick={() => void store.cancelPlanningRequest(retryTarget.cancellableRequestId)}
+                                                onClick={async () => {
+                                                  if (!(await clearMsBlockedSessions())) return;
+                                                  await store.cancelPlanningRequest(retryTarget.cancellableRequestId);
+                                                }}
                                               >
                                                 {isZh ? '取消中断规划请求' : 'Cancel Interrupted Request'}
                                               </button>
                                             )}
-                                        </>
-                                      }
-                                    />
-                                  )}
+                                          </>
+                                        }
+                                      />
+                                    );
+                                  })()}
                                 </div>
                               )}
                               {msWaves.length > 0 && (
@@ -4161,7 +4238,8 @@ export function ChatStreamView({
             const anyInlineTriageRendered =
               inboxTriagePackets.some(item => renderedPacketIds.has(item.packet.id)) ||
               escalatedMilestones.some(ms => renderedMilestoneIds.has(ms.id)) ||
-              milestoneTimeline.milestones.some(ms => ms.hasBlockedPlanning);
+              milestoneTimeline.milestones.some(ms => ms.hasBlockedPlanning) ||
+              milestoneBlockedSessionsById.size > 0;
             const ctrl = (snap.state as { control?: { status?: string; message?: string } } | null)?.control;
             const hasControlFailure = ctrl?.status === 'failed' && typeof ctrl.message === 'string' && ctrl.message.trim() !== '';
             const showGlobalEscalation =

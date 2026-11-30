@@ -789,3 +789,83 @@ test('OBS-41: Milestone Triage classifies LCU verifier runtime-error into verifi
   assert.ok(ui.container.querySelector('[data-testid="milestone-triage-retry-M-01"]'));
   assert.ok(ui.container.querySelector('[data-testid="milestone-triage-accept-M-01"]'));
 });
+
+test('OBS-54: milestone-scoped blocked planning session renders ONE unified card inside milestone section and suppresses duplicate Stage 1 main-blocked-sessions', async t => {
+  const taskDir = '/repo/docs/obs54-dedupe';
+  const actions = [];
+  const ui = await mountWorkbench(t, {
+    query: async ({ action }) => {
+      if (action === 'runs') {
+        return envelope({ protocol: 1, ok: true, cwd: '/repo', runs: [{ slug: 'obs54-dedupe', taskDir, cwd: '/repo', status: 'escalated', running: false }] });
+      }
+      if (action === 'status') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          running: false,
+          state: {
+            slug: 'obs54-dedupe',
+            status: 'escalated',
+            'current-milestone': 'M-02',
+            planning: {
+              phase: 'ready',
+              'start-authorized': true,
+              design: {
+                revision: 1,
+                status: 'approved',
+                milestones: [{ id: 'M-02', title: 'Core Engine' }],
+              },
+              requests: [
+                { id: 'engine-1-6', scope: 'milestone', 'scope-id': 'M-02', status: 'completed', stage: 'finished' },
+                { id: 'engine-1-7', scope: 'milestone', 'scope-id': 'M-02', status: 'running', stage: 'planner', feedback: 'Returned packet M02-T01: TRANSPORT' },
+              ],
+            },
+            milestones: {
+              'M-02': { status: 'in-progress', plan: { status: 'passed' } },
+            },
+            packets: {
+              'M02-T01': { milestone: 'M-02', status: 'executing', route: 'complex', attempts: 3 },
+            },
+            sessions: {
+              records: {
+                'plan/planning:milestone/M-02': {
+                  reason: 'session plan/planning:milestone/M-02 requires reconciliation',
+                  last: { id: 'call-obs54-blocked', status: 'blocked' },
+                },
+              },
+            },
+          },
+        });
+      }
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir, traces: [] });
+    },
+    act: async ({ action, args }) => {
+      actions.push({ action, args });
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir, 'session-control': { applied: true } });
+    },
+  });
+
+  assert.equal(
+    ui.container.querySelector('[data-testid="main-blocked-sessions"]'),
+    null,
+    'Stage 1 main-blocked-sessions must NOT duplicate milestone-scoped plan/planning:milestone/M-02',
+  );
+  const msCard = ui.container.querySelector('[data-testid="milestone-plan-triage-M-02"]');
+  assert.ok(msCard, 'expected single unified triage card inside M-02 planning section');
+  const cancelAndRunBtn = ui.container.querySelector('[data-testid="milestone-plan-cancel-and-run-M-02"]');
+  assert.ok(cancelAndRunBtn, 'expected one-click cancel-interrupted-revision-and-resume-packets button');
+
+  await act(async () => {
+    cancelAndRunBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  assert.deepEqual(
+    actions.map(a => a.action),
+    ['session', 'planning', 'start'],
+    'unified recovery button must atomically abandon blocked session, cancel interrupted replan request, and start execution',
+  );
+});

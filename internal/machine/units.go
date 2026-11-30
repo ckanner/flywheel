@@ -167,6 +167,10 @@ func packetEscalationFeedback(ps *state.PacketState) string {
 	return "{}"
 }
 
+func isNonPlanRecoverableCode(code errs.ErrorCode) bool {
+	return code == errs.INVALID_REQUEST || code == errs.AUTH || code == errs.QUOTA
+}
+
 // escalatePacket 重试耗尽后的升级（§4.2/§6）：return-to-planner 修订 packet
 // （多给一轮完整循环）；仍在失败 → inbox 叫人并停。
 func (c *Context) escalatePacket(packet *contract.Packet) (string, error) {
@@ -180,6 +184,13 @@ func (c *Context) escalatePacket(packet *contract.Packet) (string, error) {
 	onFail := packet.Escalation.OnFail
 
 	if onFail == "return-to-planner" && ps.PlanRevisions < c.maxPlanRevisions() {
+		if lastErrCode := errs.ErrorCode(lastFeedbackErrorCode(ps)); isNonPlanRecoverableCode(lastErrCode) &&
+			ps.Evidence.Executor == nil && ps.Evidence.L1 == nil && ps.Evidence.Review == nil {
+			c.Log(fmt.Sprintf("%s: skipping plan revision on provider/model failure (%s) — escalating directly to inbox", id, lastErrCode))
+			reason := fmt.Sprintf("packet %s failed with provider/model error (%s); fix model/provider configuration or retry from inbox.", id, lastErrCode)
+			c.escalateToInbox(packet, reason)
+			return "inbox", nil
+		}
 		milestone, found := c.milestoneByID(ps.Milestone)
 		if !found {
 			return "", fmt.Errorf("packet %s references unknown milestone %q", id, ps.Milestone)
@@ -589,6 +600,7 @@ func (c *Context) runExecuteLoop(packet *contract.Packet, manualReason ...string
 	if c.resumeRuntimeDecision(packet) == "spin" {
 		return execLoopOutcome{Spun: true}, c.err()
 	}
+	c.rebindRemovedBrokenPolicy(packet)
 	for {
 		if ferr := c.err(); ferr != nil {
 			return execLoopOutcome{Stopped: true}, ferr

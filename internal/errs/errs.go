@@ -92,7 +92,7 @@ var patterns = []struct {
 	{SERVER, regexp.MustCompile(`(?i)` + statusCode("5\\d\\d") + `|server error|internal error|bad gateway|service unavailable|overloaded`)},
 	{TIMEOUT, regexp.MustCompile(`(?i)\btimed?\s?out\b|\bdeadline exceeded\b`)},
 	{TRANSPORT, regexp.MustCompile(`(?i)econnrefused|econnreset|enotfound|eai_again|socket hang up|network error|fetch failed|connection refused|dns`)},
-	{INVALID_REQUEST, regexp.MustCompile(`(?i)` + statusCode("400") + `|invalid request|bad request|malformed`)},
+	{INVALID_REQUEST, regexp.MustCompile(`(?i)` + statusCode("400") + `|invalid request|bad request|malformed|plan model not specified|specify a valid model|unknown model key|model not found|does not support reasoning effort|absent from the acp runtime model options`)},
 	{EMPTY_RESPONSE, regexp.MustCompile(`(?i)\bempty response\b`)},
 }
 

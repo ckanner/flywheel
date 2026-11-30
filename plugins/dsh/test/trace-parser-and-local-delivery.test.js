@@ -358,3 +358,39 @@ test('OBS-35: L4 LiveAcceptanceReport formats pass/fail summary cleanly and stri
   assert.match(detail.trace.preview, /实测结论: fail/);
   assert.doesNotMatch(detail.trace.preview, /ExperimentalWarning|stripTypeScriptTypes/);
 });
+
+test('OBS-47: Antigravity PLANNER_RESPONSE extracts contextUsage from input_tokens + cache_read_tokens', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'fw-trace-obs47-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, '.traces'), { recursive: true });
+
+  const lines = [
+    JSON.stringify({ kind: 'start', ts: '2026-11-29T06:20:00Z', invocationId: 'inv-obs47-agy', key: 'execute/M01-T03', role: 'execute', scope: 'M01-T03', harness: 'antigravity', model: 'gemini-4-hydrogen-high' }),
+    JSON.stringify({
+      kind: 'event',
+      ts: '2026-11-29T06:26:05Z',
+      line: JSON.stringify({
+        step_index: 212,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-11-29T06:26:05Z',
+        model: 'gemini-4-hydrogen-high',
+        input_tokens: 3206,
+        cache_read_tokens: 454999,
+        output_tokens: 707,
+        content: 'Verified worktree changes cleanly.',
+      }),
+    }),
+    JSON.stringify({ kind: 'end', ts: '2026-11-29T06:26:06Z', exitCode: 0, text: 'Verified worktree changes cleanly.' }),
+  ];
+  await writeFile(join(dir, '.traces', 'live-inv-obs47-agy.jsonl'), lines.join('\n') + '\n', 'utf8');
+
+  const detail = await readTaskTraceDetail(dir, 'inv-obs47-agy');
+  assert.ok(detail.trace.contextUsage, 'expected contextUsage populated from Antigravity PLANNER_RESPONSE');
+  assert.equal(detail.trace.contextUsage.source, 'antigravity-last-turn');
+  assert.equal(detail.trace.contextUsage.size, 1_000_000);
+  assert.equal(detail.trace.contextUsage.lastInput, 3206 + 454999);
+  assert.equal(detail.trace.contextUsage.lastCacheRead, 454999);
+  assert.equal(detail.trace.contextUsage.used, 3206 + 454999 + 707);
+});

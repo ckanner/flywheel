@@ -433,7 +433,7 @@ func claudeCodeProFailureCode(category, detail string) errs.ErrorCode {
 	case "invalid-result":
 		return errs.EMPTY_RESPONSE
 	default:
-		if classified := errs.ClassifyError(errs.SpawnResult{Stderr: detail}); classified == errs.QUOTA || classified == errs.RATE_LIMIT {
+		if classified := errs.ClassifyError(errs.SpawnResult{Stderr: detail}); classified == errs.QUOTA || classified == errs.RATE_LIMIT || classified == errs.INVALID_REQUEST {
 			return classified
 		}
 		return errs.TRANSPORT // ambiguous CLI limits/prose do not select a paid fallback

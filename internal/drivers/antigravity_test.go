@@ -478,4 +478,6 @@ func TestAntigravityFactoryRecoveryAndEvidenceAdmission(t *testing.T) {
 	t.Setenv(AntigravityWorkerEnv, filepath.Join(t.TempDir(), "missing-recovery-worker"))
 	_, err = RecoverMachine(MachineRecoveryArgs{Harness: "antigravity", RequestID: r.RequestID, RunID: "recorded-run", RecoveryDirectory: filepath.Join(r.Cwd, "recovery"), Cwd: r.Cwd, Model: r.Model, ReasoningEffort: r.ReasoningEffort, PermissionMode: r.PermissionMode, Subscription: r.Subscription})
 	require.ErrorContains(t, err, "did not complete cleanly")
+	assert.Equal(t, errs.INVALID_REQUEST, antigravityFailureCode("provider", "failed to construct executor: plan model not specified; you must specify a valid model"))
+	assert.Equal(t, errs.INVALID_REQUEST, antigravityFailureCode("provider", "unknown model key MODEL_PLACEHOLDER_M532: model not found"))
 }
