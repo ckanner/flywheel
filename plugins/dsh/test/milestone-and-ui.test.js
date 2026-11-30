@@ -471,14 +471,13 @@ test('OBS-35..OBS-39: unified status badges, live frontier ordering, TopBar reme
           protocol: 1,
           ok: true,
           cwd: '/repo',
+          // Real `flywheel control config` wire shape uses `bindings[]` with `.channel`
           configuration: {
-            config: {
-              channels: {
-                'google-subscription': { harness: 'antigravity' },
-                'claude-native': { harness: 'claude-code-pro' },
-                'chatgpt-subscription': { harness: 'codex-pro' },
-              },
-            },
+            bindings: [
+              { role: 'design-plan', channel: 'google-subscription', harness: 'antigravity' },
+              { role: 'execute', channel: 'claude-native', harness: 'claude-code-pro' },
+              { role: 'design-review', channel: 'chatgpt-subscription', harness: 'codex-pro' },
+            ],
           },
         });
       }
@@ -561,6 +560,16 @@ test('OBS-35..OBS-39: unified status badges, live frontier ordering, TopBar reme
               startedAt: '2026-11-29T02:12:00Z',
               preview: 'Round 1 exec complete',
             },
+            {
+              id: 'tr-design-rev-1',
+              key: 'design-review/planning:design',
+              role: 'design-review',
+              scope: 'planning:design',
+              status: 'completed',
+              running: false,
+              startedAt: '2026-11-28T21:31:00Z',
+              preview: '审查结论: revise · 范围判定: within-envelope',
+            },
           ],
         });
       }
@@ -620,6 +629,9 @@ test('OBS-35..OBS-39: unified status badges, live frontier ordering, TopBar reme
   );
   assert.match(milestoneButtons[idxJudge], /待补验/, 'TopBar Judge row must share amber 待补验 verdict badge');
   assert.match(milestoneButtons[idxL4], /待补验/, 'TopBar L4 row must share amber 待补验 verdict badge');
+  const designRevBtn = popButtons.find(t => t.includes('设计架构审查'));
+  assert.ok(designRevBtn, 'expected design-review item in TopBar dropdown');
+  assert.match(designRevBtn, /需返修/, 'TopBar design-review revise round must show amber 需返修, not green 已完成');
 });
 
 test('OBS-41: Milestone Triage classifies LCU verifier runtime-error into verification-gaps and hides misleading code-fix button', async t => {

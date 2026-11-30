@@ -293,14 +293,27 @@ function semanticPillClass(tone: SemanticTone): string {
 }
 
 function formatRoutingLinkLabel(snap: FlywheelSnapshot, isZh: boolean, fallback: string): string {
+  const subKeys = ['google-subscription', 'claude-native', 'chatgpt-subscription', 'kimi-subscription'];
   const cfg =
     (snap.effectiveConfig as { config?: { channels?: Record<string, unknown> } } | null)?.config ??
     (snap.configEditor as { config?: { channels?: Record<string, unknown> } } | null)?.config ??
     null;
   const channels = cfg?.channels;
-  if (!channels || typeof channels !== 'object') return fallback;
-  const subKeys = ['google-subscription', 'claude-native', 'chatgpt-subscription', 'kimi-subscription'];
-  const activeCount = subKeys.filter(k => Boolean((channels as Record<string, unknown>)[k])).length;
+  let activeCount = 0;
+  if (channels && typeof channels === 'object') {
+    activeCount = subKeys.filter(k => Boolean((channels as Record<string, unknown>)[k])).length;
+  } else {
+    // Real `flywheel control config` returns effective `bindings[]` with `.channel`.
+    const bindings = (snap.effectiveConfig as { bindings?: Array<{ channel?: unknown }> } | null)?.bindings;
+    if (Array.isArray(bindings) && bindings.length > 0) {
+      const seen = new Set<string>();
+      for (const b of bindings) {
+        const ch = typeof b?.channel === 'string' ? b.channel.trim() : '';
+        if (ch && subKeys.includes(ch)) seen.add(ch);
+      }
+      activeCount = seen.size;
+    }
+  }
   if (activeCount <= 0) return fallback;
   if (isZh) {
     const zhNum: Record<number, string> = { 1: '单', 2: '双', 3: '三', 4: '四' };

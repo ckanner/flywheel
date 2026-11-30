@@ -415,6 +415,13 @@ test('OBS-35: resolveVerificationTraceStatus differentiates pass, verification-g
   assert.equal(l4Fail.tone, 'warn');
   assert.equal(l4Fail.label, '待补验');
 
+  const l4ProseBlocked = resolveVerificationTraceStatus(
+    makeTrace({ role: 'live-verify', status: 'completed', preview: 'M-01 L4 acceptance: blocked. Missing audio observation.' }),
+    true,
+  );
+  assert.equal(l4ProseBlocked.tone, 'warn');
+  assert.equal(l4ProseBlocked.label, '待补验');
+
   const running = resolveVerificationTraceStatus(
     makeTrace({ role: 'live-verify', status: 'running', running: true }),
     true,

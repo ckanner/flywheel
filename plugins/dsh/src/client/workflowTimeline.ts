@@ -169,7 +169,7 @@ export function resolveVerificationTraceStatus(
       return { label: isZh ? '实测通过' : 'Verified', tone: 'ok', icon: '✓' };
     }
     if (
-      /(?:\*\*)?实测结论(?:\*\*)?[:：]\s*`?fail`?|"pass"\s*:\s*false\b|GUI resource has unconfirmed cleanup|Capability is not available|verification-gap/i.test(
+      /(?:\*\*)?实测结论(?:\*\*)?[:：]\s*`?fail`?|"pass"\s*:\s*false\b|L4 acceptance:\s*(?:blocked|fail(?:ed)?)|acceptance\s+(?:is|remains)\s+blocked|GUI resource has unconfirmed cleanup|Capability is not available|verification-gap/i.test(
         text,
       )
     ) {

@@ -285,7 +285,10 @@ export function WorkbenchPage({
     });
     for (const entry of sortedGlobal) {
       const { latest, label, count } = entry;
-      const pill = nodeStatusPill(latest.status, latest.running, isZh);
+      const isReviewStep = latest.role === 'design-review' || latest.role === 'ui-prototype-review';
+      const vStatus = isReviewStep ? resolveVerificationTraceStatus(latest, isZh) : null;
+      const pill = vStatus ? { label: vStatus.label, cls: toneToPill(vStatus.tone) } : nodeStatusPill(latest.status, latest.running, isZh);
+      const dotCls = vStatus ? toneToDot(vStatus.tone) : statusDotForNode(latest.status, latest.running);
       const modelMeta = formatModelBadge(latest.model, latest.thinking, isZh) || latest.harness || '';
       const countMeta = count > 1 ? (isZh ? `共 ${count} 次` : `${count} runs`) : '';
       const isProto = latest.role === 'ui-prototype' || latest.role === 'ui-prototype-review';
@@ -299,7 +302,7 @@ export function WorkbenchPage({
         durationText: !latest.running ? formatNodeDuration(latest.durationMs) : '',
         statusLabel: pill.label,
         statusPillClass: pill.cls,
-        dotClass: statusDotForNode(latest.status, latest.running),
+        dotClass: dotCls,
         running: Boolean(latest.running),
         traceId: latest.id,
         sessionKey: latest.key,
