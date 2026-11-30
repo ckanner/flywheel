@@ -13,7 +13,13 @@ import (
 )
 
 func (c *Context) executionPolicy(packet *contract.Packet) (*state.ExecutionPolicyRecord, config.ExecutionRoute, error) {
-	record := c.State.Packets[packet.PacketID].ExecutionPolicy
+	ps := c.State.Packets[packet.PacketID]
+	record := ps.ExecutionPolicy
+	if record != nil && record.Route != packet.Route &&
+		ps.Evidence.Executor == nil && ps.Evidence.L1 == nil && ps.Evidence.Review == nil && len(ps.EvidenceHistory) > 0 {
+		record = nil
+		ps.ExecutionPolicy = nil
+	}
 	p := c.Config.ExecutionPolicy
 	var route config.ExecutionRoute
 	enabled := false

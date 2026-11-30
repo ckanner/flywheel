@@ -81,6 +81,10 @@ func (c *Context) reconcileContractRevisions() error {
 			// A delivered unit has no unfinished branch to preserve. Reopen it
 			// from the current main HEAD, not from its obsolete delivery base.
 			ps.BaseRef = nil
+			ps.ExecutionPolicy = nil
+		}
+		if ps.Route != p.Route {
+			ps.ExecutionPolicy = nil
 		}
 		ps.ContractSyncPending = ps.BaseRef != nil
 		invalidateEvidence(ps)

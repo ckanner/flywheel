@@ -1386,4 +1386,29 @@ func TestV045CoverageExactEdgeBranches(t *testing.T) {
 	assert.True(t, okDirChanged)
 	assert.Equal(t, 1, changedGateCalls)
 	assert.Empty(t, remDirChanged.LastPacketID)
+
+	// 15. OBS-32 & OBS-33: nextRemediationPacketID scans retired state.Packets,
+	//     and reopened route-changed packets reset stale ExecutionPolicy cleanly.
+	_, cFixID := newCtx(t)
+	cFixID.State.Packets["M01-FIX-01"] = &state.PacketState{Status: "completed", Milestone: "M-01"}
+	assert.Equal(t, "M01-FIX-02", cFixID.nextRemediationPacketID("M-01"))
+
+	_, cPolReset := newCtx(t)
+	enableExecutionPolicy(cPolReset)
+	pReset := cPolReset.Packets["M01-T01"]
+	psReset := cPolReset.State.Packets[pReset.PacketID]
+	psReset.ExecutionPolicy = &state.ExecutionPolicyRecord{Version: 1, Route: "frontend", Current: "opus-ui", Identity: strings.Repeat("a", 64)}
+	psReset.EvidenceHistory = []any{map[string]any{"at": "2026-01-01T00:00:00Z"}}
+	recReset, _, err := cPolReset.executionPolicy(pReset)
+	require.NoError(t, err)
+	require.NotNil(t, recReset)
+	assert.Equal(t, "default", recReset.Route)
+
+	// Contract revision with changed route resets ExecutionPolicy on reload.
+	_, cRevRoute := newCtx(t)
+	cRevRoute.State.Packets["M01-T01"].Route = "frontend"
+	cRevRoute.State.Packets["M01-T01"].ExecutionPolicy = &state.ExecutionPolicyRecord{Version: 1, Route: "frontend", Current: "opus-ui"}
+	cRevRoute.State.ContractFingerprints = map[string]string{"M01-T01": "old-fp"}
+	require.NoError(t, cRevRoute.reconcileContractRevisions())
+	assert.Nil(t, cRevRoute.State.Packets["M01-T01"].ExecutionPolicy)
 }

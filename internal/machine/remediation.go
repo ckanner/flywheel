@@ -194,11 +194,19 @@ func (c *Context) nextRemediationPacketID(scope string) string {
 		prefix = "M" + num + "-FIX-"
 	}
 	maxN := 0
-	for id := range c.Packets {
+	scan := func(id string) {
 		if strings.HasPrefix(id, prefix) {
 			if n, err := strconv.Atoi(strings.TrimPrefix(id, prefix)); err == nil && n > maxN {
 				maxN = n
 			}
+		}
+	}
+	for id := range c.Packets {
+		scan(id)
+	}
+	if c.State != nil {
+		for id := range c.State.Packets {
+			scan(id)
 		}
 	}
 	return fmt.Sprintf("%s%02d", prefix, maxN+1)

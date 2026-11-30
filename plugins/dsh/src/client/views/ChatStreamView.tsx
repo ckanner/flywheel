@@ -8,6 +8,7 @@ import { resolvePipelineRoadmap, resolveStageGate } from '../stageGate.ts';
 import {
   buildMilestoneTimeline,
   buildPlanningScopeGroups,
+  extractMilestoneIdFromPacket,
   formatLocalizedStepStatus,
   formatRetryPlanningLabel,
   isPacketEffectivelyRunning,
@@ -633,6 +634,15 @@ export function ChatStreamView({
         ? (judge!.findings as Array<Record<string, unknown>>).filter(f => f && typeof f === 'object')
         : [];
       const remObj = ms.remediation && typeof ms.remediation === 'object' ? (ms.remediation as Record<string, unknown>) : null;
+      const hasPendingRemediationPacket =
+        String(remObj?.status ?? '').toLowerCase() === 'remediating' &&
+        packets.some(
+          p =>
+            isRemediationPacketId(p.id) &&
+            extractMilestoneIdFromPacket(p.id) === id &&
+            !['completed', 'done', 'passed'].includes((p.status ?? '').toLowerCase()),
+        );
+      if (hasPendingRemediationPacket) continue;
       const rawRemFindings = Array.isArray(remObj?.['open-findings'])
         ? (remObj!['open-findings'] as Array<Record<string, unknown>>).filter(f => f && typeof f === 'object')
         : [];
@@ -716,7 +726,7 @@ export function ChatStreamView({
       });
     }
     return items;
-  }, [snap.state]);
+  }, [snap.state, packets]);
 
   const latestGeneralInboxReason = useMemo(() => {
     const inboxList = Array.isArray((snap.state as { inbox?: unknown } | null)?.inbox)
