@@ -9,6 +9,7 @@ import {
   buildPlanningScopeGroups,
   compareMilestoneIds,
   computeMilestoneStartTimestamps,
+  computeSupersededTraceIds,
   extractMilestoneIdFromPacket,
   extractMilestoneIdFromScope,
   formatLocalizedStepStatus,
@@ -201,6 +202,7 @@ export function WorkbenchPage({
   const agentItems = useMemo<AgentSwitchItem[]>(() => {
     const list: AgentSwitchItem[] = [];
     const roundLabels = buildTraceRoundLabels(snap.traces, isZh);
+    const supersededTraceIds = computeSupersededTraceIds(snap.traces);
     const chronological = [...snap.traces].sort((a, b) => {
       const ta = Date.parse(a.startedAt || a.updatedAt || '') || 0;
       const tb = Date.parse(b.startedAt || b.updatedAt || '') || 0;
@@ -286,7 +288,9 @@ export function WorkbenchPage({
     for (const entry of sortedGlobal) {
       const { latest, label, count } = entry;
       const isReviewStep = latest.role === 'design-review' || latest.role === 'ui-prototype-review';
-      const vStatus = isReviewStep ? resolveVerificationTraceStatus(latest, isZh) : null;
+      const vStatus = isReviewStep
+        ? resolveVerificationTraceStatus(latest, isZh, { superseded: supersededTraceIds.has(latest.id) })
+        : null;
       const pill = vStatus ? { label: vStatus.label, cls: toneToPill(vStatus.tone) } : nodeStatusPill(latest.status, latest.running, isZh);
       const dotCls = vStatus ? toneToDot(vStatus.tone) : statusDotForNode(latest.status, latest.running);
       const modelMeta = formatModelBadge(latest.model, latest.thinking, isZh) || latest.harness || '';
@@ -381,7 +385,9 @@ export function WorkbenchPage({
       groupTitle: string,
       fallbackLabel: string,
     ) => {
-      const vStatus = resolveVerificationTraceStatus(tr, isZh);
+      const vStatus = resolveVerificationTraceStatus(tr, isZh, {
+        superseded: supersededTraceIds.has(tr.id),
+      });
       const modelMeta = formatModelBadge(tr.model, tr.thinking, isZh) || tr.harness || '';
       list.push({
         id: tr.scope || tr.id,

@@ -109,35 +109,41 @@ export interface VerificationTraceStatus {
 }
 
 /**
- * Single source of truth for 4-state verdict semantics across Main Stream,
- * TopBar dropdown, and Traces view:
- *   - running -> blue `●`
- *   - failed/blocked (true runtime crash/error) -> red `✗`
- *   - judge/review/L4 non-pass outcomes (`return` / `revise` / `verification-gap` / L4 `fail`) -> amber `↺`
- *   - verified pass -> green `✓`
+ * Single source of truth for 4-state past-tense factual verdict semantics
+ * across Main Stream, TopBar dropdown, and Traces view:
+ *   - running -> blue `●` (`进行中`)
+ *   - failed/blocked (true runtime crash/error) -> red `✗` (`异常`, muted when superseded)
+ *   - judge/review/L4 non-pass outcomes -> past-tense factual labels
+ *     (`验证缺口` / `退回返修` / `退回修订` / `未通过`) in amber `↺` on the
+ *     active frontier, or calm neutral gray when superseded by a newer round
+ *   - verified pass -> green `✓` (`已通过` / `实测通过`)
  */
 export function resolveVerificationTraceStatus(
   tr: TraceSummary,
   isZh = true,
+  opts?: { superseded?: boolean },
 ): VerificationTraceStatus {
+  const superseded = Boolean(opts?.superseded);
+  const muteIfSuperseded = (tone: SemanticTone): SemanticTone =>
+    superseded && (tone === 'warn' || tone === 'danger') ? 'neutral' : tone;
+
   if (tr.running || tr.status === 'running') {
     return { label: isZh ? '进行中' : 'Running', tone: 'running', icon: '●' };
   }
   const st = (tr.status ?? '').toLowerCase();
   if (st === 'failed' || st === 'blocked') {
-    return { label: isZh ? '异常' : 'Error', tone: 'danger', icon: '✗' };
+    return { label: isZh ? '异常' : 'Error', tone: muteIfSuperseded('danger'), icon: '✗' };
   }
   if (st === 'cancelled' || st === 'stopped') {
-    return { label: isZh ? '已停止' : 'Stopped', tone: 'warn', icon: '⊘' };
+    return { label: isZh ? '已停止' : 'Stopped', tone: muteIfSuperseded('warn'), icon: '⊘' };
   }
 
   const text = `${tr.preview ?? ''} ${tr.errorSummary ?? ''}`;
-  const isJudgeOrReview =
-    tr.role === 'judge' ||
-    tr.role === 'review' ||
+  const isPlanOrDesignReview =
     tr.role === 'design-review' ||
     tr.role === 'plan-review' ||
     tr.role === 'ui-prototype-review';
+  const isJudgeOrReview = isPlanOrDesignReview || tr.role === 'judge' || tr.role === 'review';
 
   if (isJudgeOrReview) {
     const verdictMatch =
@@ -147,7 +153,7 @@ export function resolveVerificationTraceStatus(
       return { label: isZh ? '已通过' : 'Passed', tone: 'ok', icon: '✓' };
     }
     if (verdict === 'verification-gap') {
-      return { label: isZh ? '待补验' : 'Gap', tone: 'warn', icon: '↺' };
+      return { label: isZh ? '验证缺口' : 'Evidence Gap', tone: muteIfSuperseded('warn'), icon: '↺' };
     }
     if (
       verdict === 'return' ||
@@ -157,10 +163,13 @@ export function resolveVerificationTraceStatus(
       verdict === 'fail' ||
       verdict === 'split'
     ) {
-      return { label: isZh ? '需返修' : 'Revise', tone: 'warn', icon: '↺' };
+      const label = isPlanOrDesignReview
+        ? (isZh ? '退回修订' : 'Revised')
+        : (isZh ? '退回返修' : 'Returned');
+      return { label, tone: muteIfSuperseded('warn'), icon: '↺' };
     }
     if (verdict === 'blocked' || verdict === 'error') {
-      return { label: isZh ? '阻断' : 'Blocked', tone: 'danger', icon: '✗' };
+      return { label: isZh ? '阻断' : 'Blocked', tone: muteIfSuperseded('danger'), icon: '✗' };
     }
   }
 
@@ -169,22 +178,236 @@ export function resolveVerificationTraceStatus(
       return { label: isZh ? '实测通过' : 'Verified', tone: 'ok', icon: '✓' };
     }
     if (
-      /(?:\*\*)?实测结论(?:\*\*)?[:：]\s*`?fail`?|"pass"\s*:\s*false\b|L4 acceptance:\s*(?:blocked|fail(?:ed)?)|acceptance\s+(?:is|remains)\s+blocked|GUI resource has unconfirmed cleanup|Capability is not available|verification-gap/i.test(
+      /(?:\*\*)?实测结论(?:\*\*)?[:：]\s*`?fail`?|"pass"\s*:\s*false\b|L4 (?:acceptance|sign-off)(?::|\s+(?:is|remains))\s*(?:blocked|fail(?:ed)?)|acceptance\s+(?:is|remains)\s+blocked|GUI resource has unconfirmed cleanup|Capability is not available|verification-gap/i.test(
         text,
       )
     ) {
-      return { label: isZh ? '待补验' : 'Needs Fix', tone: 'warn', icon: '↺' };
+      return { label: isZh ? '未通过' : 'Not Passed', tone: muteIfSuperseded('warn'), icon: '↺' };
     }
   }
 
   const base = formatLocalizedStepStatus(tr.status, tr.running, isZh);
   const icon = base.tone === 'ok' ? '✓' : base.tone === 'danger' ? '✗' : base.tone === 'warn' ? '↺' : '·';
-  return { label: base.label, tone: base.tone, icon };
+  return { label: base.label, tone: muteIfSuperseded(base.tone), icon };
+}
+
+/**
+ * Identifies historical non-running traces that have already been superseded by
+ * a newer round of the same stage/scope so superseded rounds render in calm
+ * neutral styling rather than screaming amber/red alongside the live frontier.
+ */
+export function computeSupersededTraceIds(traces: TraceSummary[]): Set<string> {
+  const ordered = [...traces].sort((a, b) => {
+    const ta = Date.parse(a.startedAt || a.updatedAt || '') || 0;
+    const tb = Date.parse(b.startedAt || b.updatedAt || '') || 0;
+    return ta - tb;
+  });
+  const superseded = new Set<string>();
+
+  // 1. Repeatable review roles:
+  //    - `design-review` & `ui-prototype-review` are task-global stages (scopes vary per round),
+  //      so key by role alone;
+  //    - `plan-review` is keyed by `(role, scope)`.
+  const lastByRoleScope = new Map<string, string>();
+  for (const tr of ordered) {
+    if (tr.role === 'design-review' || tr.role === 'ui-prototype-review' || tr.role === 'plan-review') {
+      const key =
+        tr.role === 'plan-review'
+          ? `${tr.role}::${(tr.scope || '').toUpperCase()}`
+          : tr.role;
+      const prev = lastByRoleScope.get(key);
+      if (prev) superseded.add(prev);
+      lastByRoleScope.set(key, tr.id);
+    }
+  }
+
+  // 2. Milestone & FINAL verification rounds (`live-verify` / `judge`)
+  const verifyByScope = new Map<string, TraceSummary[]>();
+  for (const tr of ordered) {
+    if (tr.role !== 'live-verify' && tr.role !== 'judge') continue;
+    const scopeKey = (tr.scope || '').toUpperCase() || '__default__';
+    const list = verifyByScope.get(scopeKey) ?? [];
+    list.push(tr);
+    verifyByScope.set(scopeKey, list);
+  }
+  for (const list of verifyByScope.values()) {
+    const rounds: TraceSummary[][] = [];
+    let current: TraceSummary[] = [];
+    let seenJudge = false;
+    for (const tr of list) {
+      if (current.length === 0 || (seenJudge && (tr.role === 'live-verify' || tr.role === 'judge'))) {
+        if (current.length > 0) rounds.push(current);
+        current = [tr];
+        seenJudge = tr.role === 'judge';
+      } else {
+        current.push(tr);
+        if (tr.role === 'judge') seenJudge = true;
+      }
+    }
+    if (current.length > 0) rounds.push(current);
+
+    for (let rIdx = 0; rIdx < rounds.length; rIdx += 1) {
+      const roundItems = rounds[rIdx]!;
+      const isOlderRound = rIdx < rounds.length - 1;
+      let lastL4Id: string | null = null;
+      for (const tr of roundItems) {
+        if (isOlderRound && !tr.running) {
+          superseded.add(tr.id);
+        } else if (tr.role === 'live-verify') {
+          if (lastL4Id) superseded.add(lastL4Id);
+          lastL4Id = tr.id;
+        }
+      }
+    }
+  }
+  return superseded;
 }
 
 export type ChronologicalVerificationItem =
   | { kind: 'trace'; ts: number; order: number; running: boolean; tr: TraceSummary }
   | { kind: 'remediation'; ts: number; order: number; running: boolean; pkt: PacketNode };
+
+export interface VerificationRoundGroup {
+  round: number;
+  items: ChronologicalVerificationItem[];
+  running: boolean;
+  isSuperseded: boolean;
+  tone: SemanticTone;
+  statusLabel: string;
+  totalDurationMs: number;
+  startedAt: string;
+  traceLabels: Map<string, string>;
+  supersededTraceIds: Set<string>;
+}
+
+/**
+ * Single source of truth for grouping Milestone/Tier-3 verification traces
+ * (`live-verify` / `judge`) and remediation packets (`MXX-FIX-NN` / `FINAL-FIX-NN`)
+ * into causal Verification Rounds (`第 1 轮终验` .. `第 N 轮终验`):
+ *   - Historical rounds (`isSuperseded = true`) default collapsed with calm
+ *     neutral styling (`已接续 · 验证缺口`).
+ *   - Only the latest/active round defaults expanded at the live frontier.
+ */
+export function buildVerificationRounds(
+  verifyTraces: TraceSummary[],
+  remediationPackets: PacketNode[],
+  packetTracesMap: Map<string, TraceSummary[]>,
+  taskRunning: boolean,
+  isZh = true,
+): VerificationRoundGroup[] {
+  const flat = buildChronologicalVerificationItems(
+    verifyTraces,
+    remediationPackets,
+    packetTracesMap,
+    taskRunning,
+  );
+  if (flat.length === 0) return [];
+
+  const rawRounds: ChronologicalVerificationItem[][] = [];
+  let current: ChronologicalVerificationItem[] = [];
+  let seenJudgeOrRem = false;
+
+  for (const item of flat) {
+    const startsNew =
+      current.length === 0 ||
+      (seenJudgeOrRem && item.kind === 'trace' && (item.tr.role === 'live-verify' || item.tr.role === 'judge'));
+    if (startsNew) {
+      if (current.length > 0) rawRounds.push(current);
+      current = [item];
+      seenJudgeOrRem = item.kind === 'remediation' || (item.kind === 'trace' && item.tr.role === 'judge');
+    } else {
+      current.push(item);
+      if (item.kind === 'remediation' || (item.kind === 'trace' && item.tr.role === 'judge')) {
+        seenJudgeOrRem = true;
+      }
+    }
+  }
+  if (current.length > 0) rawRounds.push(current);
+
+  const totalRounds = rawRounds.length;
+  return rawRounds.map((items, idx) => {
+    const round = idx + 1;
+    const isSuperseded = idx < totalRounds - 1;
+    const running = items.some(it => it.running);
+    const traceLabels = new Map<string, string>();
+    const supersededTraceIds = new Set<string>();
+    let l4Idx = 0;
+    let totalDurationMs = 0;
+    let startedAt = '';
+    let lastTrace: TraceSummary | null = null;
+    let lastL4Id: string | null = null;
+
+    for (const item of items) {
+      if (item.kind === 'trace') {
+        const tr = item.tr;
+        if (!startedAt && (tr.startedAt || tr.updatedAt)) startedAt = tr.startedAt || tr.updatedAt || '';
+        if (typeof tr.durationMs === 'number' && Number.isFinite(tr.durationMs) && tr.durationMs > 0) {
+          totalDurationMs += tr.durationMs;
+        }
+        lastTrace = tr;
+        if (isSuperseded && !tr.running) {
+          supersededTraceIds.add(tr.id);
+        }
+        const roundPrefix = totalRounds > 1 ? (isZh ? `第 ${round} 轮 · ` : `R${round} · `) : '';
+        if (tr.role === 'live-verify') {
+          l4Idx += 1;
+          if (!isSuperseded && lastL4Id) supersededTraceIds.add(lastL4Id);
+          lastL4Id = tr.id;
+          const retryTag = l4Idx > 1 ? (isZh ? `（重试 #${l4Idx - 1}）` : ` (Retry #${l4Idx - 1})`) : '';
+          traceLabels.set(tr.id, isZh ? `${roundPrefix}L4 实机验收${retryTag}` : `${roundPrefix}L4 Live Verify${retryTag}`);
+        } else {
+          const isFinal = (tr.scope ?? '').toUpperCase() === 'FINAL';
+          const base = isFinal ? (isZh ? '系统终验裁决' : 'System Final Judge') : (isZh ? '里程碑裁决' : 'Milestone Judge');
+          traceLabels.set(tr.id, `${roundPrefix}${base}`);
+        }
+      } else {
+        const pktTraces = packetTracesMap.get(item.pkt.id) ?? [];
+        for (const pt of pktTraces) {
+          if (!startedAt && (pt.startedAt || pt.updatedAt)) startedAt = pt.startedAt || pt.updatedAt || '';
+          if (typeof pt.durationMs === 'number' && Number.isFinite(pt.durationMs) && pt.durationMs > 0) {
+            totalDurationMs += pt.durationMs;
+          }
+        }
+      }
+    }
+
+    let tone: SemanticTone = 'neutral';
+    let statusLabel = isZh ? '已完成' : 'Completed';
+    if (running) {
+      tone = 'running';
+      statusLabel = isZh ? '进行中' : 'Running';
+    } else if (lastTrace) {
+      const v = resolveVerificationTraceStatus(lastTrace, isZh);
+      if (isSuperseded) {
+        tone = 'neutral';
+        statusLabel = isZh ? `已接续 · ${v.label}` : `Superseded · ${v.label}`;
+      } else {
+        tone = v.tone;
+        statusLabel = v.label;
+      }
+    } else {
+      const lastRem = items[items.length - 1];
+      if (lastRem && lastRem.kind === 'remediation') {
+        const loc = formatLocalizedStepStatus(lastRem.pkt.status, lastRem.running, isZh);
+        tone = isSuperseded ? 'neutral' : loc.tone;
+        statusLabel = isSuperseded ? (isZh ? `已接续 · ${loc.label}` : `Superseded · ${loc.label}`) : loc.label;
+      }
+    }
+
+    return {
+      round,
+      items,
+      running,
+      isSuperseded,
+      tone,
+      statusLabel,
+      totalDurationMs,
+      startedAt,
+      traceLabels,
+      supersededTraceIds,
+    };
+  });
+}
 
 /**
  * Single source of truth for ordering milestone/Tier-3 verification traces
@@ -606,18 +829,19 @@ export function annotatePlanSteps(items: TraceSummary[], isZh: boolean): Annotat
       let statusLabel = tr.running ? (isZh ? '进行中' : 'Running') : baseStatus.label;
       let tone: SemanticTone = tr.running ? 'running' : baseStatus.tone;
       if (!tr.running && baseStatus.tone === 'ok') {
+        const isSupersededStep = i < ordered.length - 1;
         if (verdict === 'pass') {
           statusLabel = isZh ? '审查通过' : 'Approved';
           tone = 'ok';
         } else if (verdict === 'revise') {
-          statusLabel = isZh ? '需修订' : 'Revise';
-          tone = 'warn';
+          statusLabel = isZh ? '退回修订' : 'Revised';
+          tone = isSupersededStep ? 'neutral' : 'warn';
         } else if (verdict === 'needs-user-decision') {
           statusLabel = isZh ? '待拍板' : 'Needs Decision';
-          tone = 'warn';
+          tone = isSupersededStep ? 'neutral' : 'warn';
         } else if (verdict === 'blocked') {
           statusLabel = isZh ? '审查阻断' : 'Blocked';
-          tone = 'danger';
+          tone = isSupersededStep ? 'neutral' : 'danger';
         }
       }
       steps.push({

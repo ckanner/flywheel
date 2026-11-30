@@ -581,14 +581,14 @@ test('OBS-35..OBS-39: unified status badges, live frontier ordering, TopBar reme
   // OBS-36: Startup config preload immediately shows accurate 3-subscription label (not fallback "多订阅路由")
   assert.match(ui.container.textContent, /三订阅路由/, 'expected preloaded 3-subscription routing label on startup');
 
-  // OBS-35: Verification cards show amber "待补验" rather than green "已完成"
+  // OBS-35 + OBS-51: Verification cards show past-tense factual labels ("未通过" / "验证缺口") rather than green "已完成"
   const l4Card = ui.container.querySelector('[data-testid="agent-card-tr-l4-r2"]');
   const judgeCard = ui.container.querySelector('[data-testid="agent-card-tr-judge-r2"]');
   assert.ok(l4Card && judgeCard);
   assert.equal(l4Card.getAttribute('data-verification-tone'), 'warn');
   assert.equal(judgeCard.getAttribute('data-verification-tone'), 'warn');
-  assert.match(l4Card.textContent, /待补验/);
-  assert.match(judgeCard.textContent, /待补验/);
+  assert.match(l4Card.textContent, /未通过/);
+  assert.match(judgeCard.textContent, /验证缺口/);
 
   // OBS-37: Running M01-FIX-01 Execution #2 must NOT show stale Round 1 "审查结论: pass" hint
   assert.equal(
@@ -627,11 +627,84 @@ test('OBS-35..OBS-39: unified status badges, live frontier ordering, TopBar reme
     idxT01 >= 0 && idxL4 > idxT01 && idxJudge > idxL4 && idxFix > idxJudge,
     `expected T01 < L4 < Judge < running M01-FIX-01, got ${JSON.stringify({ idxT01, idxL4, idxJudge, idxFix, milestoneButtons })}`,
   );
-  assert.match(milestoneButtons[idxJudge], /待补验/, 'TopBar Judge row must share amber 待补验 verdict badge');
-  assert.match(milestoneButtons[idxL4], /待补验/, 'TopBar L4 row must share amber 待补验 verdict badge');
+  assert.match(milestoneButtons[idxJudge], /验证缺口/, 'TopBar Judge row must share factual 验证缺口 verdict badge');
+  assert.match(milestoneButtons[idxL4], /未通过/, 'TopBar L4 row must share factual 未通过 verdict badge');
   const designRevBtn = popButtons.find(t => t.includes('设计架构审查'));
   assert.ok(designRevBtn, 'expected design-review item in TopBar dropdown');
-  assert.match(designRevBtn, /需返修/, 'TopBar design-review revise round must show amber 需返修, not green 已完成');
+  assert.match(designRevBtn, /退回修订/, 'TopBar design-review revise round must show past-tense 退回修订, not green 已完成');
+});
+
+test('OBS-49..OBS-51: multi-round verification auto-collapses superseded history with neutral tone, numbers L4/Judge rounds, and shows live deterministic gate row', async t => {
+  const taskDir = '/repo/docs/obs49-51-rounds';
+  const ui = await mountWorkbench(t, {
+    query: async input => {
+      if (input.action === 'runs') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          runs: [{ taskDir, cwd: '/repo', slug: 'obs49-51-rounds', status: 'running', running: true }],
+        });
+      }
+      if (input.action === 'status') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          running: true,
+          state: {
+            slug: 'obs49-51-rounds',
+            status: 'running',
+            revision: 710,
+            'current-milestone': 'M-01',
+            packets: {
+              'M01-T01': { id: 'M01-T01', title: 'Themes', status: 'completed', milestone: 'M-01' },
+            },
+            milestones: {
+              'M-01': { status: 'in-progress' },
+            },
+          },
+        });
+      }
+      if (input.action === 'traces') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          taskDir,
+          traces: [
+            { id: 'judge-2', key: 'judge/M-01', role: 'judge', scope: 'M-01', status: 'completed', running: false, startedAt: '2026-11-29T02:22:00Z', preview: '审查结论: verification-gap' },
+            { id: 'l4-2', key: 'live-verify/M-01', role: 'live-verify', scope: 'M-01', status: 'completed', running: false, startedAt: '2026-11-29T02:19:00Z', preview: '实测结论: fail' },
+            { id: 'judge-1', key: 'judge/M-01', role: 'judge', scope: 'M-01', status: 'completed', running: false, startedAt: '2026-11-29T02:11:00Z', preview: '审查结论: verification-gap' },
+            { id: 'l4-1', key: 'live-verify/M-01', role: 'live-verify', scope: 'M-01', status: 'completed', running: false, startedAt: '2026-11-29T02:10:00Z', preview: '实测结论: fail' },
+          ],
+        });
+      }
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir });
+    },
+    act: async () => envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir }),
+  });
+
+  // OBS-51: Round 1 is superseded -> collapsed + neutral gray; Round 2 is latest -> expanded + warn
+  const r1 = ui.container.querySelector('[data-testid="verify-round-M-01-1"]');
+  const r2 = ui.container.querySelector('[data-testid="verify-round-M-01-2"]');
+  assert.ok(r1 && r2, 'expected multi-round verification <details> cards');
+  assert.equal(r1.hasAttribute('open'), false, 'superseded Round 1 must default collapsed');
+  assert.equal(r1.getAttribute('data-round-superseded'), 'true');
+  assert.equal(r1.getAttribute('data-round-tone'), 'neutral');
+  assert.match(r1.querySelector('summary').textContent, /第 1 轮 · 里程碑终验/);
+  assert.match(r1.querySelector('summary').textContent, /已接续 · 验证缺口/);
+  assert.equal(r2.hasAttribute('open'), true, 'latest Round 2 must default expanded');
+  assert.equal(r2.getAttribute('data-round-superseded'), 'false');
+
+  // OBS-50: Inner trace cards carry explicit round numbers
+  assert.match(ui.container.querySelector('[data-testid="agent-card-l4-1"]').textContent, /第 1 轮 · L4 实机验收/);
+  assert.match(ui.container.querySelector('[data-testid="agent-card-judge-2"]').textContent, /第 2 轮 · 里程碑裁决/);
+
+  // OBS-49: Outer M-01 is running with all packets completed and no active LLM trace -> shows live deterministic gate row!
+  const gateRow = ui.container.querySelector('[data-testid="milestone-gate-running-M-01"]');
+  assert.ok(gateRow, 'expected live deterministic L2/L3 gate row while outer milestone spins without an active LLM trace');
+  assert.match(gateRow.textContent, /确定性门禁验证/);
 });
 
 test('OBS-41: Milestone Triage classifies LCU verifier runtime-error into verification-gaps and hides misleading code-fix button', async t => {

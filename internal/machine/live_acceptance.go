@@ -337,16 +337,25 @@ func isLCUInfraFailureText(s string) bool {
 	return false
 }
 
+func isLCUInfraFailureFinding(f prompts.RemediationFinding) bool {
+	return isLCUInfraFailureText(f.Evidence) ||
+		isLCUInfraFailureText(f.Fix) ||
+		isLCUInfraFailureText(f.Target)
+}
+
 // isVerificationGapFinding is the single source of truth classifying whether a
 // finding represents a verification-environment / LCU-verifier / evidence gap
 // rather than an actionable code or product defect.
 func isVerificationGapFinding(f prompts.RemediationFinding) bool {
 	return strings.EqualFold(strings.TrimSpace(f.Category), "verification-gap") ||
-		isLCUInfraFailureText(f.Evidence) ||
-		isLCUInfraFailureText(f.Fix) ||
-		isLCUInfraFailureText(f.Target)
+		isLCUInfraFailureFinding(f)
 }
 
+// isTransientLCUInfraFailure returns true ONLY when an L4 run failed due to a
+// genuine transient LCU/Chrome GUI session, lease, or capability error (zero
+// console/page errors and zero non-infra defects). Completed runs with normal
+// non-crash verification-gaps (such as sandbox limits) are NOT treated as
+// crashed LCU sessions, preventing accidental discard of captured screenshots.
 func isTransientLCUInfraFailure(report *prompts.LiveAcceptanceReport) bool {
 	if report == nil || report.Pass || len(report.ConsoleErrors) > 0 || len(report.PageErrors) > 0 {
 		return false
@@ -356,7 +365,7 @@ func isTransientLCUInfraFailure(report *prompts.LiveAcceptanceReport) bool {
 		if f.Status == "resolved" || f.Severity == "minor" {
 			continue
 		}
-		if isVerificationGapFinding(f) {
+		if isLCUInfraFailureFinding(f) {
 			matched = true
 		} else {
 			return false
@@ -462,7 +471,15 @@ func (c *Context) runLiveAcceptance(scope string, milestone *contract.Milestone,
 	}
 	c.Log(fmt.Sprintf("live-verify %s: transient LCU infrastructure failure detected; retrying once with a fresh LCU session", scope))
 	retryPrior := append(append([]prompts.RemediationFinding{}, priorFindings...), out.Findings...)
-	return c.runLiveAcceptanceOnce(scope, milestone, round, 1, reason, retryPrior)
+	retryOut, retryErr := c.runLiveAcceptanceOnce(scope, milestone, round, 1, reason, retryPrior)
+	if retryErr != nil || retryOut.Stopped || retryOut.Pass {
+		return retryOut, retryErr
+	}
+	if retryOut.ErrorCode != "" || len(retryOut.Screenshots) < len(out.Screenshots) {
+		c.Log(fmt.Sprintf("live-verify %s: fresh-session retry produced weaker evidence (%d vs %d screenshots); preserving attempt 1 outcome", scope, len(retryOut.Screenshots), len(out.Screenshots)))
+		return out, nil
+	}
+	return retryOut, nil
 }
 
 func (c *Context) runLiveAcceptanceOnce(scope string, milestone *contract.Milestone, round, infraAttempt int, reason string, priorFindings []prompts.RemediationFinding) (liveAcceptanceOutcome, error) {
@@ -560,7 +577,7 @@ func (c *Context) runLiveAcceptanceOnce(scope string, milestone *contract.Milest
 	})
 
 	provider := fallback.ResolveProvider(c.Config, binding.Harness, binding.Provider, binding.Channel)
-	invID := "call-lv" + sessionHash([]any{scope, round, infraAttempt, beforeIdentity})[:16]
+	invID := "call-lv" + sessionHash([]any{c.runID, scope, round, infraAttempt, beforeIdentity})[:16]
 	args := drivers.CallArgs{
 		Subscription:   c.Config.Subscription,
 		TaskDir:        c.TaskDir,

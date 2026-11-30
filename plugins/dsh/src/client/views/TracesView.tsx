@@ -3,7 +3,7 @@ import { styles } from 'virtual:flywheel-styles';
 import { MarkdownView } from '../components/MarkdownView.tsx';
 import type { ClientRuntime, UIWorkspaceService } from '../context.ts';
 import { formatModelBadge } from '../planning.ts';
-import { resolveVerificationTraceStatus, type SemanticTone } from '../workflowTimeline.ts';
+import { computeSupersededTraceIds, resolveVerificationTraceStatus, type SemanticTone } from '../workflowTimeline.ts';
 import type { FlywheelSnapshot, FlywheelStore } from '../store.ts';
 import type { TraceDetail, TraceSummary, Translate } from '../types.ts';
 
@@ -382,6 +382,8 @@ export function TracesView({
     }
   }, [store, snap.selectedTaskDir]);
 
+  const supersededIds = useMemo(() => computeSupersededTraceIds(snap.traces), [snap.traces]);
+
   const counts = useMemo(() => ({
     all: snap.traces.length,
     running: snap.traces.filter(tr => tr.running || tr.status === 'running').length,
@@ -456,7 +458,9 @@ export function TracesView({
             {filtered.map(tr => {
               const active = tr.id === snap.selectedTraceId;
               const dur = formatDuration(tr.durationMs);
-              const trStatus = resolveVerificationTraceStatus(tr, isZh);
+              const trStatus = resolveVerificationTraceStatus(tr, isZh, {
+                superseded: supersededIds.has(tr.id),
+              });
               return (
                 <button
                   key={tr.id}

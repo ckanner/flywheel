@@ -6,9 +6,9 @@ import { TriageCard } from '../components/TriageCard.tsx';
 import { formatModelBadge, normalizePackets, resolveCandidateLabels, resolvePlanningView } from '../planning.ts';
 import { resolvePipelineRoadmap, resolveStageGate } from '../stageGate.ts';
 import {
-  buildChronologicalVerificationItems,
   buildMilestoneTimeline,
   buildPlanningScopeGroups,
+  buildVerificationRounds,
   extractMilestoneIdFromPacket,
   formatLocalizedStepStatus,
   formatRetryPlanningLabel,
@@ -20,6 +20,7 @@ import {
   resolveRetryPlanningTarget,
   resolveVerificationTraceStatus,
   type SemanticTone,
+  type VerificationRoundGroup,
   type WaveLane,
 } from '../workflowTimeline.ts';
 import { useSmartAutoScroll } from '../scroll.ts';
@@ -137,7 +138,7 @@ function parseReviewStepSignal(
   if (isReviewRole) {
     if (verdict === 'pass') return { tone: 'pass', icon: '✓', scoreLabel: score, verdictLabel: '' };
     if (verdict === 'verification-gap') {
-      return { tone: 'warn', icon: '↺', scoreLabel: score, verdictLabel: isZh ? '待补验' : 'Gap' };
+      return { tone: 'warn', icon: '↺', scoreLabel: score, verdictLabel: isZh ? '验证缺口' : 'Gap' };
     }
     if (verdict === 'return' || verdict === 'revise' || verdict === 'needs_polish' || verdict === 'fail') {
       return { tone: 'warn', icon: '↺', scoreLabel: score, verdictLabel: isZh ? '返修' : 'Revise' };
@@ -2090,7 +2091,7 @@ export function ChatStreamView({
                               const badgeText = tr.running
                                 ? t('traces.liveBadge')
                                 : isReviewRevision
-                                  ? (isZh ? `↺ ${revSig.verdictLabel || '需修订'}` : `↺ ${revSig.verdictLabel || 'Revise'}`)
+                                  ? (isZh ? `↺ ${revSig.verdictLabel || '退回修订'}` : `↺ ${revSig.verdictLabel || 'Revised'}`)
                                   : locStatus.label;
                               const timeStr = formatClock(tr.startedAt || tr.updatedAt);
                               const stepDur = formatDurationShort(tr.durationMs);
@@ -3420,10 +3421,15 @@ export function ChatStreamView({
               );
             };
 
-            const renderVerificationTraceRow = (tr: TraceSummary, fallbackScope: string) => {
-              const vStatus = resolveVerificationTraceStatus(tr, isZh);
+            const renderVerificationTraceRow = (
+              tr: TraceSummary,
+              fallbackScope: string,
+              opts?: { label?: string; superseded?: boolean },
+            ) => {
+              const vStatus = resolveVerificationTraceStatus(tr, isZh, { superseded: opts?.superseded });
               const timeStr = formatClock(tr.startedAt || tr.updatedAt);
               const stepDur = formatDurationShort(tr.durationMs);
+              const titleText = opts?.label || roleLabel(tr.role, isZh, tr.scope, tr.sessionTitle);
               return (
                 <button
                   key={tr.id}
@@ -3431,6 +3437,7 @@ export function ChatStreamView({
                   className={`${styles.roundStepRow} ${tr.running ? styles.runningFlowCard : ''}`}
                   data-testid={`agent-card-${tr.id}`}
                   data-verification-tone={vStatus.tone}
+                  data-superseded={opts?.superseded ? 'true' : undefined}
                   data-fw-active-focus={tr.running ? 'true' : undefined}
                   onClick={() =>
                     store.drillIntoNode(tr.scope || fallbackScope, {
@@ -3442,7 +3449,7 @@ export function ChatStreamView({
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
                       <span className={`${styles.statusDot} ${semanticDotClass(vStatus.tone)}`} />
-                      <span>{roleLabel(tr.role, isZh, tr.scope, tr.sessionTitle)}</span>
+                      <span>{titleText}</span>
                       {tr.model && (
                         <span className={styles.pill} title={tr.model}>
                           {formatModelBadge(tr.model, tr.thinking, isZh)}
@@ -3467,6 +3474,79 @@ export function ChatStreamView({
                     </span>
                   </div>
                 </button>
+              );
+            };
+
+            const renderVerificationRoundsList = (rounds: VerificationRoundGroup[], scopeId: string) => {
+              if (rounds.length === 0) return null;
+              if (rounds.length === 1) {
+                const only = rounds[0]!;
+                return (
+                  <div className={styles.roundStepsList}>
+                    {only.items.map(item =>
+                      item.kind === 'trace'
+                        ? renderVerificationTraceRow(item.tr, scopeId, {
+                            label: only.traceLabels.get(item.tr.id),
+                            superseded: only.supersededTraceIds.has(item.tr.id),
+                          })
+                        : renderPacketCard(item.pkt, true),
+                    )}
+                  </div>
+                );
+              }
+              return (
+                <div className={styles.roundTimeline} data-testid={`verify-rounds-${scopeId}`}>
+                  {rounds.map(vr => {
+                    const durStr = formatDurationShort(vr.totalDurationMs);
+                    const cardBorderClass = vr.running
+                      ? styles.runningFlowCard
+                      : vr.tone === 'danger'
+                        ? styles.planRevisionCardDanger
+                        : vr.tone === 'warn'
+                          ? styles.planRevisionCardWarn
+                          : '';
+                    const roundTitle =
+                      scopeId === 'FINAL'
+                        ? (isZh ? `第 ${vr.round} 轮 · 系统终验` : `Round ${vr.round} · System Final`)
+                        : (isZh ? `第 ${vr.round} 轮 · 里程碑终验` : `Round ${vr.round} · Milestone Verification`);
+                    return (
+                      <details
+                        key={`${scopeId}-vr-${vr.round}`}
+                        className={`${styles.planRevisionCard} ${cardBorderClass}`}
+                        data-testid={`verify-round-${scopeId}-${vr.round}`}
+                        data-round-superseded={vr.isSuperseded ? 'true' : 'false'}
+                        data-round-tone={vr.tone}
+                        open={!vr.isSuperseded || vr.running}
+                      >
+                        <summary className={styles.roundGroupHead}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <span className={`${styles.statusDot} ${semanticDotClass(vr.tone)}`} />
+                            <strong>{roundTitle}</strong>
+                            <span className={styles.pill}>
+                              {isZh ? `${vr.items.length} 个步骤` : `${vr.items.length} steps`}
+                            </span>
+                          </span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--fw-text-subtle)' }}>
+                            {durStr && <span>{isZh ? `用时 ${durStr}` : durStr}</span>}
+                            <span className={`${styles.pill} ${semanticPillClass(vr.tone)}`}>
+                              {vr.running ? t('traces.liveBadge') : vr.statusLabel}
+                            </span>
+                          </span>
+                        </summary>
+                        <div className={styles.roundStepsList}>
+                          {vr.items.map(item =>
+                            item.kind === 'trace'
+                              ? renderVerificationTraceRow(item.tr, scopeId, {
+                                  label: vr.traceLabels.get(item.tr.id),
+                                  superseded: vr.supersededTraceIds.has(item.tr.id),
+                                })
+                              : renderPacketCard(item.pkt, true),
+                          )}
+                        </div>
+                      </details>
+                    );
+                  })}
+                </div>
               );
             };
 
@@ -3522,14 +3602,26 @@ export function ChatStreamView({
                     );
                     const escalatedMsItem = !snap.running ? escalatedMilestoneById.get(ms.id) ?? null : null;
                     const showPlanningSection = ms.planningGroups.length > 0 || (!snap.running && ms.hasBlockedPlanning);
-                    const verifyChronological = buildChronologicalVerificationItems(
+                    const verifyRounds = buildVerificationRounds(
                       ms.verificationTraces,
                       ms.remediationPackets,
                       packetTracesMap,
                       snap.running,
+                      isZh,
                     );
+                    const hasActiveChildTrace =
+                      ms.planningGroups.some(g => g.running) ||
+                      ms.localRevisions.some(g => g.running) ||
+                      ms.packets.some(p => isPacketEffectivelyRunning(p, packetTracesMap.get(p.id) ?? [], snap.running)) ||
+                      ms.verificationTraces.some(t => t.running);
+                    const showDeterministicGateRunning =
+                      snap.running &&
+                      ms.isRunning &&
+                      !hasActiveChildTrace &&
+                      ms.totalPackets > 0 &&
+                      ms.completedPackets === ms.totalPackets;
                     const showVerificationSection =
-                      verifyChronological.length > 0 || Boolean(escalatedMsItem);
+                      verifyRounds.length > 0 || showDeterministicGateRunning || Boolean(escalatedMsItem);
                     const msClass = [
                       styles.milestoneBlock,
                       ms.isRunning ? styles.runningFlowCard : '',
@@ -3664,18 +3756,33 @@ export function ChatStreamView({
                                       ? (isZh ? '③ 里程碑终验与自动补漏' : '3. Milestone Verification & Remediation')
                                       : (isZh ? '③ 里程碑终验与裁决' : '3. Milestone Verification & Judge')}
                                   </div>
-                                  {verifyChronological.length > 0 && (
-                                    <div className={styles.roundStepsList}>
-                                      {verifyChronological.map(item =>
-                                        item.kind === 'trace'
-                                          ? renderVerificationTraceRow(item.tr, ms.id)
-                                          : renderPacketCard(item.pkt, true),
-                                      )}
+                                  {renderVerificationRoundsList(verifyRounds, ms.id)}
+                                  {showDeterministicGateRunning && (
+                                    <div
+                                      className={`${styles.roundStepRow} ${styles.runningFlowCard}`}
+                                      data-testid={`milestone-gate-running-${ms.id}`}
+                                      data-fw-active-focus="true"
+                                      style={{ marginTop: verifyRounds.length > 0 ? 8 : 0, cursor: 'default' }}
+                                    >
+                                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
+                                          <span className={`${styles.statusDot} ${styles.statusDotRunning}`} />
+                                          <span>{isZh ? '确定性门禁验证（L2 / L3 命令）' : 'Deterministic Gate Verification (L2 / L3)'}</span>
+                                        </span>
+                                        <span className={`${styles.pill} ${styles.pillRunning}`}>
+                                          {isZh ? '执行中' : 'Running'}
+                                        </span>
+                                      </div>
+                                      <div style={{ fontSize: 12, color: 'var(--fw-text-muted)' }}>
+                                        {isZh
+                                          ? '正在运行里程碑确定性测试与构建校验命令，通过后将自动启动 L4 实机验收与裁决…'
+                                          : 'Running deterministic milestone test & verify commands before L4 live acceptance and judge…'}
+                                      </div>
                                     </div>
                                   )}
                                   {escalatedMsItem && (
                                     <div
-                                      style={{ marginTop: verifyChronological.length > 0 ? 8 : 0 }}
+                                      style={{ marginTop: verifyRounds.length > 0 || showDeterministicGateRunning ? 8 : 0 }}
                                       data-fw-active-focus="true"
                                     >
                                       {renderMilestoneTriageCard(escalatedMsItem)}
@@ -3766,11 +3873,12 @@ export function ChatStreamView({
                   : pipelineRoadmap.tier3Status === 'running'
                     ? '◎'
                     : '○';
-            const finalItems = buildChronologicalVerificationItems(
+            const finalRounds = buildVerificationRounds(
               milestoneTimeline.finalVerificationTraces,
               milestoneTimeline.finalRemediationPackets,
               packetTracesMap,
               snap.running,
+              isZh,
             );
             return (
             <section
@@ -3811,80 +3919,126 @@ export function ChatStreamView({
                 </div>
               </div>
               <div className={styles.orchIndent}>
-                {finalItems.length > 0 ? (
-                  <div className={styles.roundStepsList} data-testid="flywheel-stage-tier3-items">
-                    {finalItems.map(item => {
-                      if (item.kind === 'trace') {
-                        const vStatus = resolveVerificationTraceStatus(item.tr, isZh);
+                {finalRounds.length > 0 ? (
+                  <div className={styles.roundTimeline} data-testid="flywheel-stage-tier3-items">
+                    {finalRounds.map(vr => {
+                      const renderItem = (item: VerificationRoundGroup['items'][number]) => {
+                        if (item.kind === 'trace') {
+                          const vStatus = resolveVerificationTraceStatus(item.tr, isZh, {
+                            superseded: vr.supersededTraceIds.has(item.tr.id),
+                          });
+                          return (
+                            <button
+                              key={item.tr.id}
+                              type="button"
+                              className={`${styles.roundStepRow} ${item.tr.running ? styles.runningFlowCard : ''}`}
+                              data-testid={`agent-card-${item.tr.id}`}
+                              data-verification-tone={vStatus.tone}
+                              data-superseded={vr.supersededTraceIds.has(item.tr.id) ? 'true' : undefined}
+                              data-fw-active-focus={item.tr.running ? 'true' : undefined}
+                              onClick={() =>
+                                store.drillIntoNode(item.tr.scope || 'FINAL', {
+                                  traceId: item.tr.id,
+                                  sessionKey: item.tr.key,
+                                })
+                              }
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
+                                  <span className={`${styles.statusDot} ${semanticDotClass(vStatus.tone)}`} />
+                                  <span>{vr.traceLabels.get(item.tr.id) || roleLabel(item.tr.role, isZh, item.tr.scope, item.tr.sessionTitle)}</span>
+                                  {item.tr.model && (
+                                    <span className={styles.pill} title={item.tr.model}>
+                                      {formatModelBadge(item.tr.model, item.tr.thinking, isZh)}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className={`${styles.pill} ${semanticPillClass(vStatus.tone)}`}>
+                                  {item.tr.running ? t('traces.liveBadge') : vStatus.label}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 12, color: 'var(--fw-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {item.tr.preview || item.tr.errorSummary || (item.tr.running ? t('design.liveWaiting') : '—')}
+                              </div>
+                            </button>
+                          );
+                        }
+                        const remRunning = isPacketEffectivelyRunning(
+                          item.pkt,
+                          packetTracesMap.get(item.pkt.id) ?? [],
+                          snap.running,
+                        );
+                        const remLoc = formatLocalizedStepStatus(item.pkt.status, remRunning, isZh);
                         return (
                           <button
-                            key={item.tr.id}
+                            key={item.pkt.id}
                             type="button"
-                            className={`${styles.roundStepRow} ${item.tr.running ? styles.runningFlowCard : ''}`}
-                            data-testid={`agent-card-${item.tr.id}`}
-                            data-verification-tone={vStatus.tone}
-                            data-fw-active-focus={item.tr.running ? 'true' : undefined}
+                            className={`${styles.roundStepRow} ${remRunning ? styles.runningFlowCard : ''}`}
+                            data-testid={`packet-card-${item.pkt.id}`}
+                            data-remediation-packet="true"
+                            data-fw-active-focus={remRunning ? 'true' : undefined}
                             onClick={() =>
-                              store.drillIntoNode(item.tr.scope || 'FINAL', {
-                                traceId: item.tr.id,
-                                sessionKey: item.tr.key,
+                              store.drillIntoNode(item.pkt.id, {
+                                traceId: traceByPacket.get(item.pkt.id)?.id ?? null,
+                                sessionKey: item.pkt.sessionKey || `execute/${item.pkt.id}`,
+                                packetId: item.pkt.id,
                               })
                             }
                           >
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
-                                <span className={`${styles.statusDot} ${semanticDotClass(vStatus.tone)}`} />
-                                <span>{roleLabel(item.tr.role, isZh, item.tr.scope, item.tr.sessionTitle)}</span>
-                                {item.tr.model && (
-                                  <span className={styles.pill} title={item.tr.model}>
-                                    {formatModelBadge(item.tr.model, item.tr.thinking, isZh)}
-                                  </span>
-                                )}
+                                <span className={`${styles.statusDot} ${semanticDotClass(remLoc.tone)}`} />
+                                <span className={styles.packetId}>{item.pkt.id}</span>
+                                <span className={`${styles.pill} ${styles.pillWarn}`}>{isZh ? '系统终验补漏' : 'Final Remediation'}</span>
+                                <span>{item.pkt.title || item.pkt.goal || item.pkt.id}</span>
                               </span>
-                              <span className={`${styles.pill} ${semanticPillClass(vStatus.tone)}`}>
-                                {item.tr.running ? t('traces.liveBadge') : vStatus.label}
+                              <span className={`${styles.pill} ${semanticPillClass(remLoc.tone)}`}>
+                                {remLoc.label}
                               </span>
-                            </div>
-                            <div style={{ fontSize: 12, color: 'var(--fw-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {item.tr.preview || item.tr.errorSummary || (item.tr.running ? t('design.liveWaiting') : '—')}
                             </div>
                           </button>
                         );
-                      }
-                      const remRunning = isPacketEffectivelyRunning(
-                        item.pkt,
-                        packetTracesMap.get(item.pkt.id) ?? [],
-                        snap.running,
-                      );
-                      const remLoc = formatLocalizedStepStatus(item.pkt.status, remRunning, isZh);
-                      return (
-                        <button
-                          key={item.pkt.id}
-                          type="button"
-                          className={`${styles.roundStepRow} ${remRunning ? styles.runningFlowCard : ''}`}
-                          data-testid={`packet-card-${item.pkt.id}`}
-                          data-remediation-packet="true"
-                          data-fw-active-focus={remRunning ? 'true' : undefined}
-                          onClick={() =>
-                            store.drillIntoNode(item.pkt.id, {
-                              traceId: traceByPacket.get(item.pkt.id)?.id ?? null,
-                              sessionKey: item.pkt.sessionKey || `execute/${item.pkt.id}`,
-                              packetId: item.pkt.id,
-                            })
-                          }
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
-                              <span className={`${styles.statusDot} ${semanticDotClass(remLoc.tone)}`} />
-                              <span className={styles.packetId}>{item.pkt.id}</span>
-                              <span className={`${styles.pill} ${styles.pillWarn}`}>{isZh ? '系统终验补漏' : 'Final Remediation'}</span>
-                              <span>{item.pkt.title || item.pkt.goal || item.pkt.id}</span>
-                            </span>
-                            <span className={`${styles.pill} ${semanticPillClass(remLoc.tone)}`}>
-                              {remLoc.label}
-                            </span>
+                      };
+                      if (finalRounds.length === 1) {
+                        return (
+                          <div key="final-single" className={styles.roundStepsList}>
+                            {vr.items.map(renderItem)}
                           </div>
-                        </button>
+                        );
+                      }
+                      const durStr = formatDurationShort(vr.totalDurationMs);
+                      const cardBorderClass = vr.running
+                        ? styles.runningFlowCard
+                        : vr.tone === 'danger'
+                          ? styles.planRevisionCardDanger
+                          : vr.tone === 'warn'
+                            ? styles.planRevisionCardWarn
+                            : '';
+                      return (
+                        <details
+                          key={`final-vr-${vr.round}`}
+                          className={`${styles.planRevisionCard} ${cardBorderClass}`}
+                          data-testid={`verify-round-FINAL-${vr.round}`}
+                          data-round-superseded={vr.isSuperseded ? 'true' : 'false'}
+                          open={!vr.isSuperseded || vr.running}
+                        >
+                          <summary className={styles.roundGroupHead}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span className={`${styles.statusDot} ${semanticDotClass(vr.tone)}`} />
+                              <strong>{isZh ? `第 ${vr.round} 轮 · 系统终验` : `Round ${vr.round} · System Final`}</strong>
+                              <span className={styles.pill}>{isZh ? `${vr.items.length} 个步骤` : `${vr.items.length} steps`}</span>
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 11.5, color: 'var(--fw-text-subtle)' }}>
+                              {durStr && <span>{isZh ? `用时 ${durStr}` : durStr}</span>}
+                              <span className={`${styles.pill} ${semanticPillClass(vr.tone)}`}>
+                                {vr.running ? t('traces.liveBadge') : vr.statusLabel}
+                              </span>
+                            </span>
+                          </summary>
+                          <div className={styles.roundStepsList}>
+                            {vr.items.map(renderItem)}
+                          </div>
+                        </details>
                       );
                     })}
                   </div>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/ckanner/flywheel/internal/config"
 	"github.com/ckanner/flywheel/internal/contract"
 	"github.com/ckanner/flywheel/internal/drivers"
+	"github.com/ckanner/flywheel/internal/errs"
 	"github.com/ckanner/flywheel/internal/imageinput"
 	"github.com/ckanner/flywheel/internal/planning"
 	"github.com/ckanner/flywheel/internal/prompts"
@@ -1523,4 +1525,75 @@ func TestV045CoverageExactEdgeBranches(t *testing.T) {
 	assert.Empty(t, reasonJevRerun)
 	assert.Equal(t, "rerun-verification", remJevRerun.LastTriage)
 	assert.Empty(t, remJevRerun.LastPacketID)
+
+	// 17. OBS-48 & OBS-52: Non-crash verification-gap never triggers transient LCU retry,
+	//     weaker retry preserves richer attempt-1 evidence, and runID scopes L4 invID.
+	assert.False(t, isTransientLCUInfraFailure(&prompts.LiveAcceptanceReport{
+		Pass:        false,
+		Summary:     "All 3 viewports exercised; 19 screenshots saved; background-tab visibilityState stayed visible.",
+		Screenshots: []prompts.LiveScreenshot{{Path: "reports/live-acceptance/M-01-r1/shot.png"}},
+		Findings: []prompts.RemediationFinding{
+			{ID: "M-01-L4J-01", Severity: "blocker", Category: "verification-gap", Evidence: "visibilityState remained visible"},
+		},
+	}))
+
+	// When retry fails with fewer screenshots (or error), runLiveAcceptance preserves attempt 1's richer evidence.
+	_, cPreserve := newCtx(t)
+	cPreserve.Config.Acceptance.LiveMode = "required"
+	cPreserve.Config.Loops["live-verify"] = config.LoopBinding{Harness: "dsh", Model: "gpt-6.2-astra", Channel: "chatgpt"}
+	obs52PngBytes := []byte{
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d,
+		0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+		0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+	preserveCalls := 0
+	cPreserve.Drivers.LiveVerify = &mockCallbackDriver{
+		execFn: func(a drivers.CallArgs) drivers.Result {
+			preserveCalls++
+			if preserveCalls == 1 {
+				shotDir := filepath.Join(cPreserve.TaskDir, "reports", "live-acceptance", "M-01-r1")
+				require.NoError(t, os.MkdirAll(shotDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(shotDir, "shot-1.png"), obs52PngBytes, 0o644))
+				return drivers.MockResult(func(r *drivers.Result) {
+					r.Text = `{"pass":false,"summary":"LCU cleanup warning after capture","screenshots":[{"path":"docs/demo/reports/live-acceptance/M-01-r1/shot-1.png"}],"findings":[{"id":"L4-01","severity":"blocker","category":"verification-gap","evidence":"GUI resource has unconfirmed cleanup"}]}`
+				})
+			}
+			// Retry returns error (0 screenshots, weaker than attempt 1)
+			return drivers.MockResult(func(r *drivers.Result) {
+				code := 1
+				r.ExitCode = &code
+				r.ErrorCode = errs.TRANSPORT
+				r.Text = ""
+			})
+		},
+	}
+	preservedOut, preservedErr := cPreserve.runLiveAcceptance("M-01", &cPreserve.Spec.Milestones[0], 1, nil)
+	require.NoError(t, preservedErr)
+	assert.Equal(t, 2, preserveCalls)
+	assert.Len(t, preservedOut.Screenshots, 1, "richer attempt 1 outcome must be preserved when retry crashes")
+	assert.Empty(t, preservedOut.ErrorCode)
+
+	// When both attempts fail with equal (0) screenshots and no error, return retryOut cleanly.
+	_, cBothFail := newCtx(t)
+	cBothFail.Config.Acceptance.LiveMode = "required"
+	cBothFail.Config.Loops["live-verify"] = config.LoopBinding{Harness: "dsh", Model: "gpt-6.2-astra", Channel: "chatgpt"}
+	bothCalls := 0
+	cBothFail.Drivers.LiveVerify = &mockCallbackDriver{
+		execFn: func(a drivers.CallArgs) drivers.Result {
+			bothCalls++
+			return drivers.MockResult(func(r *drivers.Result) {
+				r.Text = fmt.Sprintf(`{"pass":false,"summary":"attempt %d LCU failed","findings":[{"id":"L4-01","severity":"blocker","category":"verification-gap","evidence":"GUI resource has unconfirmed cleanup"}]}`, bothCalls)
+			})
+		},
+	}
+	bothOut, bothErr := cBothFail.runLiveAcceptance("M-01", &cBothFail.Spec.Milestones[0], 1, nil)
+	require.NoError(t, bothErr)
+	assert.Equal(t, 2, bothCalls)
+	assert.Contains(t, bothOut.Report.Summary, "attempt 2")
 }

@@ -154,7 +154,7 @@ export const DICTS: Record<'zh' | 'en', Record<string, string>> = {
     'design.synthesizedHeader': '统稿方案 (含来源对照表)',
     'design.reviewPanel': 'Astra 独立架构审查',
     'design.reviewPass': '通过',
-    'design.reviewFail': '需修订',
+    'design.reviewFail': '退回修订',
     'design.quoteFinding': '引用提意见',
     'design.noFindings': '暂无阻塞或主要审查问题。',
     'design.structuredReq': '需求清单',

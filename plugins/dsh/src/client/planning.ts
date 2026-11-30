@@ -27,7 +27,9 @@ export function buildTraceRoundLabels(traces: TraceSummary[], isZh: boolean): Ma
   let seenProtoReview = false;
 
   const planStateByScope = new Map<string, { round: number; seenReview: boolean }>();
+  const verifyStateByScope = new Map<string, { round: number; seenJudge: boolean; l4InRound: number }>();
   const traceRoundNum = new Map<string, number>();
+  const traceVerifyAttempt = new Map<string, number>();
 
   for (const tr of chronological) {
     if (tr.role === 'design-plan' || tr.role === 'design-review') {
@@ -69,6 +71,25 @@ export function buildTraceRoundLabels(traces: TraceSummary[], isZh: boolean): Ma
       planStateByScope.set(scopeKey, st);
       traceRoundNum.set(tr.id, Math.max(1, st.round));
       if (tr.role === 'plan-review') st.seenReview = true;
+      continue;
+    }
+
+    if (tr.role === 'live-verify' || tr.role === 'judge') {
+      const scopeKey = (tr.scope || '').toUpperCase() || '__default__';
+      const st = verifyStateByScope.get(scopeKey) ?? { round: 0, seenJudge: false, l4InRound: 0 };
+      if (st.round === 0 || (tr.role === 'live-verify' && st.seenJudge) || (tr.role === 'judge' && st.seenJudge)) {
+        st.round += 1;
+        st.seenJudge = false;
+        st.l4InRound = 0;
+      }
+      if (tr.role === 'live-verify') {
+        st.l4InRound += 1;
+        traceVerifyAttempt.set(tr.id, st.l4InRound);
+      } else {
+        st.seenJudge = true;
+      }
+      verifyStateByScope.set(scopeKey, st);
+      traceRoundNum.set(tr.id, Math.max(1, st.round));
     }
   }
 
@@ -114,9 +135,26 @@ export function buildTraceRoundLabels(traces: TraceSummary[], isZh: boolean): Ma
       const roundTag = totalRounds > 1 ? (isZh ? ` 第 ${round} 轮` : ` R${round}`) : '';
       map.set(tr.id, `${base}${roundTag}${tag ? ` · ${tag}` : ''}`);
     } else if (tr.role === 'judge') {
-      map.set(tr.id, isZh ? `里程碑裁决${tr.scope ? ` · ${tr.scope}` : ''}` : `Milestone Judge${tr.scope ? ` · ${tr.scope}` : ''}`);
+      const scopeKey = (tr.scope || '').toUpperCase() || '__default__';
+      const totalRounds = verifyStateByScope.get(scopeKey)?.round ?? 1;
+      const roundPrefix = totalRounds > 1 ? (isZh ? `第 ${round} 轮 · ` : `R${round} · `) : '';
+      const base =
+        scopeKey === 'FINAL'
+          ? (isZh ? '系统终验裁决' : 'System Final Judge')
+          : (isZh ? '里程碑裁决' : 'Milestone Judge');
+      map.set(tr.id, `${roundPrefix}${base}${tr.scope ? ` · ${tr.scope}` : ''}`);
     } else if (tr.role === 'live-verify') {
-      map.set(tr.id, isZh ? `L4 实机验收${tr.scope ? ` · ${tr.scope}` : ''}` : `L4 Live Verify${tr.scope ? ` · ${tr.scope}` : ''}`);
+      const scopeKey = (tr.scope || '').toUpperCase() || '__default__';
+      const totalRounds = verifyStateByScope.get(scopeKey)?.round ?? 1;
+      const roundPrefix = totalRounds > 1 ? (isZh ? `第 ${round} 轮 · ` : `R${round} · `) : '';
+      const attempt = traceVerifyAttempt.get(tr.id) ?? 1;
+      const retryTag = attempt > 1 ? (isZh ? `（重试 #${attempt - 1}）` : ` (Retry #${attempt - 1})`) : '';
+      map.set(
+        tr.id,
+        isZh
+          ? `${roundPrefix}L4 实机验收${retryTag}${tr.scope ? ` · ${tr.scope}` : ''}`
+          : `${roundPrefix}L4 Live Verify${retryTag}${tr.scope ? ` · ${tr.scope}` : ''}`,
+      );
     } else if (tr.role === 'investigate') {
       map.set(tr.id, isZh ? '只读根因调查' : 'Investigation');
     } else {

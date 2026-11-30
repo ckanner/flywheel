@@ -7,7 +7,9 @@ import {
   buildChronologicalVerificationItems,
   buildMilestoneTimeline,
   buildPlanningScopeGroups,
+  buildVerificationRounds,
   computeMilestoneStartTimestamps,
+  computeSupersededTraceIds,
   extractMilestoneIdFromScope,
   formatLocalizedStepStatus,
   formatRetryPlanningLabel,
@@ -19,6 +21,7 @@ import {
   resolveRetryPlanningTarget,
   resolveVerificationTraceStatus,
 } from '../src/client/workflowTimeline.ts';
+import { buildTraceRoundLabels } from '../src/client/planning.ts';
 
 function makeTrace(overrides = {}) {
   return {
@@ -100,7 +103,7 @@ test('PILLAR-5: annotatePlanSteps distinguishes rounds, schema retries, and loca
     steps.map(s => [s.title, s.statusLabel, s.tone]),
     [
       ['第 1 轮 · 实施计划拆解', '已完成', 'ok'],
-      ['第 1 轮 · 实施计划审查', '需修订', 'warn'],
+      ['第 1 轮 · 实施计划审查', '退回修订', 'neutral'],
       ['第 2 轮 · 实施计划拆解', '校验重试', 'warn'],
       ['第 2 轮 · 实施计划拆解（校验重试 #1）', '已完成', 'ok'],
       ['第 2 轮 · 实施计划审查', '审查通过', 'ok'],
@@ -392,14 +395,29 @@ test('OBS-35: resolveVerificationTraceStatus differentiates pass, verification-g
     true,
   );
   assert.equal(gap.tone, 'warn');
-  assert.equal(gap.label, '待补验');
+  assert.equal(gap.label, '验证缺口');
+
+  const gapSuperseded = resolveVerificationTraceStatus(
+    makeTrace({ role: 'judge', status: 'completed', preview: '审查结论: verification-gap · 评分: 0.8' }),
+    true,
+    { superseded: true },
+  );
+  assert.equal(gapSuperseded.tone, 'neutral');
+  assert.equal(gapSuperseded.label, '验证缺口');
 
   const ret = resolveVerificationTraceStatus(
     makeTrace({ role: 'judge', status: 'completed', preview: '审查结论: return · 评分: 0.72' }),
     true,
   );
   assert.equal(ret.tone, 'warn');
-  assert.equal(ret.label, '需返修');
+  assert.equal(ret.label, '退回返修');
+
+  const designRev = resolveVerificationTraceStatus(
+    makeTrace({ role: 'design-review', status: 'completed', preview: '审查结论: revise' }),
+    true,
+  );
+  assert.equal(designRev.tone, 'warn');
+  assert.equal(designRev.label, '退回修订');
 
   const l4Pass = resolveVerificationTraceStatus(
     makeTrace({ role: 'live-verify', status: 'completed', preview: '实测结论: pass · 截图 3 张' }),
@@ -413,14 +431,14 @@ test('OBS-35: resolveVerificationTraceStatus differentiates pass, verification-g
     true,
   );
   assert.equal(l4Fail.tone, 'warn');
-  assert.equal(l4Fail.label, '待补验');
+  assert.equal(l4Fail.label, '未通过');
 
   const l4ProseBlocked = resolveVerificationTraceStatus(
     makeTrace({ role: 'live-verify', status: 'completed', preview: 'M-01 L4 acceptance: blocked. Missing audio observation.' }),
     true,
   );
   assert.equal(l4ProseBlocked.tone, 'warn');
-  assert.equal(l4ProseBlocked.label, '待补验');
+  assert.equal(l4ProseBlocked.label, '未通过');
 
   const running = resolveVerificationTraceStatus(
     makeTrace({ role: 'live-verify', status: 'running', running: true }),
@@ -476,4 +494,39 @@ test('OBS-38 & OBS-39: chronological verification pins running reopened remediat
       { kind: 'remediation', ids: ['M01-FIX-01'] },
     ],
   );
+});
+
+test('OBS-50 & OBS-51: buildVerificationRounds, buildTraceRoundLabels, and computeSupersededTraceIds number multi-round L4/Judge and mute historical rounds', () => {
+  const traces = [
+    makeTrace({ id: 'l4-1', role: 'live-verify', scope: 'M-01', startedAt: '2026-11-29T02:10:00Z', preview: '实测结论: fail' }),
+    makeTrace({ id: 'judge-1', role: 'judge', scope: 'M-01', startedAt: '2026-11-29T02:11:00Z', preview: '审查结论: verification-gap' }),
+    makeTrace({ id: 'l4-2a', role: 'live-verify', scope: 'M-01', startedAt: '2026-11-29T02:20:00Z', preview: '实测结论: fail' }),
+    makeTrace({ id: 'l4-2b', role: 'live-verify', scope: 'M-01', startedAt: '2026-11-29T02:22:00Z', preview: '实测结论: pass' }),
+    makeTrace({ id: 'judge-2', role: 'judge', scope: 'M-01', startedAt: '2026-11-29T02:25:00Z', preview: '审查结论: pass' }),
+  ];
+
+  const labels = buildTraceRoundLabels(traces, true);
+  assert.equal(labels.get('l4-1'), '第 1 轮 · L4 实机验收 · M-01');
+  assert.equal(labels.get('judge-1'), '第 1 轮 · 里程碑裁决 · M-01');
+  assert.equal(labels.get('l4-2a'), '第 2 轮 · L4 实机验收 · M-01');
+  assert.equal(labels.get('l4-2b'), '第 2 轮 · L4 实机验收（重试 #1） · M-01');
+  assert.equal(labels.get('judge-2'), '第 2 轮 · 里程碑裁决 · M-01');
+
+  const superseded = computeSupersededTraceIds(traces);
+  assert.equal(superseded.has('l4-1'), true);
+  assert.equal(superseded.has('judge-1'), true);
+  assert.equal(superseded.has('l4-2a'), true, 'earlier L4 retry in same round is superseded by l4-2b');
+  assert.equal(superseded.has('l4-2b'), false);
+  assert.equal(superseded.has('judge-2'), false);
+
+  const rounds = buildVerificationRounds(traces, [], new Map(), false, true);
+  assert.equal(rounds.length, 2);
+  assert.equal(rounds[0].round, 1);
+  assert.equal(rounds[0].isSuperseded, true);
+  assert.equal(rounds[0].tone, 'neutral');
+  assert.equal(rounds[0].statusLabel, '已接续 · 验证缺口');
+  assert.equal(rounds[1].round, 2);
+  assert.equal(rounds[1].isSuperseded, false);
+  assert.equal(rounds[1].tone, 'ok');
+  assert.equal(rounds[1].statusLabel, '已通过');
 });
