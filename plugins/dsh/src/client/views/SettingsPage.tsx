@@ -873,10 +873,10 @@ export function SettingsPage({
     Number(asRecord(watchdogRolesDraft['design-plan'])['idle-timeout-ms'] ?? 1_200_000) / 1000,
   );
   const execIdleTimeoutSecNum = Math.round(
-    Number(asRecord(watchdogRolesDraft.execute)['idle-timeout-ms'] ?? 600_000) / 1000,
+    Number(asRecord(watchdogRolesDraft.execute)['idle-timeout-ms'] ?? 780_000) / 1000,
   );
   const liveIdleTimeoutSecNum = Math.round(
-    Number(asRecord(watchdogRolesDraft['live-verify'])['idle-timeout-ms'] ?? 600_000) / 1000,
+    Number(asRecord(watchdogRolesDraft['live-verify'])['idle-timeout-ms'] ?? 780_000) / 1000,
   );
   const wallTimeoutSecNum = Math.round(Number(watchdogDraft['wall-timeout-ms'] ?? 7_200_000) / 1000);
   const killGraceSecNum = Math.round(Number(watchdogDraft['kill-grace-ms'] ?? 5_000) / 1000);

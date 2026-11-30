@@ -12,8 +12,8 @@ func TestWatchdogDefaultsKeepPlanningObservedLonger(t *testing.T) {
 	assert.Equal(t, int64(300_000), d.Watchdog.IdleTimeoutMs)
 	assert.Equal(t, int64(1_200_000), d.Watchdog.Roles["design-plan"].IdleTimeoutMs)
 	assert.Equal(t, int64(1_200_000), d.Watchdog.Roles["plan"].IdleTimeoutMs)
-	assert.Equal(t, int64(600_000), d.Watchdog.Roles["execute"].IdleTimeoutMs)
-	assert.Equal(t, int64(600_000), d.Watchdog.Roles["live-verify"].IdleTimeoutMs)
+	assert.Equal(t, int64(780_000), d.Watchdog.Roles["execute"].IdleTimeoutMs)
+	assert.Equal(t, int64(780_000), d.Watchdog.Roles["live-verify"].IdleTimeoutMs)
 	_, reviewOverride := d.Watchdog.Roles["review"]
 	assert.False(t, reviewOverride)
 }

@@ -246,15 +246,18 @@ func Default() Config {
 			KillGraceMs:   5_000,
 			// Design and plan calls can legitimately wait for a model or an
 			// observed native subagent without stdout activity. Execute and
-			// live-verify get a 10-minute idle allowance for heavy build/test
-			// or real browser turns while review keeps tighter hang detection.
+			// live-verify get a 13-minute idle allowance so providers with an
+			// internal 10m0s SSE stream idle timeout (e.g. agy's 10m0s + 4s
+			// in-session auto-retry) can recover natively before Flywheel's
+			// external watchdog terminates the process group, while review
+			// keeps tighter hang detection.
 			Roles: map[string]WatchdogRoleConfig{
 				"design-plan":   {IdleTimeoutMs: 1_200_000},
 				"design-review": {IdleTimeoutMs: 1_200_000},
 				"plan":          {IdleTimeoutMs: 1_200_000},
 				"plan-review":   {IdleTimeoutMs: 1_200_000},
-				"execute":       {IdleTimeoutMs: 600_000},
-				"live-verify":   {IdleTimeoutMs: 600_000},
+				"execute":       {IdleTimeoutMs: 780_000},
+				"live-verify":   {IdleTimeoutMs: 780_000},
 			},
 		},
 		Retry: RetryConfig{
