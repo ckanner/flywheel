@@ -698,3 +698,22 @@ func TestTrackedAdaptersPreStartCancellationIsNotAnUnknownInvocation(t *testing.
 	assert.NotNil(t, r.Usage)
 	assert.NotNil(t, r.CostUSD)
 }
+
+func TestClaudeCodeProConfirmedFailedResumePreservesResumeAccepted(t *testing.T) {
+	r := claudeCodeProRequest(t)
+	r.Protocol, r.ThreadMode, r.ThreadID = 2, "persistent", "33333333-3333-4333-8333-333333333333"
+	m := claudeCodeProFixture(r)
+	m["ok"], m["output"] = false, []any{}
+	m["failure"] = map[string]any{"stage": "query-run", "category": "limit", "detail": "HTTP 429 rate limit exceeded"}
+	proObject(m, "execution")["outcome"], proObject(m, "execution")["exitCode"] = "failed", 1
+	proObject(m, "session")["resumable"] = false
+	p := parseClaudeCodeProStream(dshJSONL(claudeCodeProFrame(r, m)), r)
+	assert.False(t, p.Settled)
+	assert.Equal(t, errs.RATE_LIMIT, p.ErrorCode)
+	assert.Equal(t, "dispatched", p.Session.Dispatch)
+	assert.Equal(t, "failed", p.Session.Outcome)
+	assert.True(t, p.CleanupConfirmed)
+	assert.Equal(t, r.ThreadID, p.Session.SessionID)
+	assert.True(t, p.Session.ResumeAccepted)
+	assert.False(t, p.Session.ResumeCandidate)
+}

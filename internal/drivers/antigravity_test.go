@@ -481,3 +481,64 @@ func TestAntigravityFactoryRecoveryAndEvidenceAdmission(t *testing.T) {
 	assert.Equal(t, errs.INVALID_REQUEST, antigravityFailureCode("provider", "failed to construct executor: plan model not specified; you must specify a valid model"))
 	assert.Equal(t, errs.INVALID_REQUEST, antigravityFailureCode("provider", "unknown model key MODEL_PLACEHOLDER_M532: model not found"))
 }
+
+func TestAntigravityConfirmedFailureAndSilentAbortPreserveResumeProof(t *testing.T) {
+	t.Run("confirmed failed resume preserves ResumeAccepted and retires damaged thread", func(t *testing.T) {
+		r := agyRequest(t)
+		r.Protocol, r.ThreadMode, r.ThreadID = 2, "persistent", "a645e342-9fda-4cd3-ad2d-f9ecd1ab2311"
+		m := agyReceipt(r)
+		m["ok"] = false
+		m["output"] = []any{}
+		m["failure"] = map[string]any{"stage": "run", "category": "provider", "detail": "⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found"}
+		proObject(m, "execution")["outcome"] = "failed"
+		proObject(m, "execution")["exitCode"] = 1
+		proObject(m, "providerWork")["state"] = "failed"
+		proObject(m, "session")["resumable"] = false
+		proObject(m, "native")["completion"] = map[string]any{"scope": "cli-invocation", "state": "failed", "source": nil, "children": "unknown"}
+		p := parseAgyFixture(r, m)
+		assert.False(t, p.Settled)
+		assert.Equal(t, errs.INVALID_REQUEST, p.ErrorCode)
+		assert.Equal(t, "dispatched", p.Session.Dispatch)
+		assert.Equal(t, "failed", p.Session.Outcome)
+		assert.True(t, p.CleanupConfirmed)
+		assert.Equal(t, r.ThreadID, p.Session.SessionID)
+		assert.True(t, p.Session.ResumeAccepted)
+		assert.False(t, p.Session.ResumeCandidate)
+	})
+	t.Run("exit-0 server disconnect warning turns into confirmed TRANSPORT failure", func(t *testing.T) {
+		r := agyRequest(t)
+		r.Protocol, r.ThreadMode, r.ThreadID = 2, "persistent", "a645e342-9fda-4cd3-ad2d-f9ecd1ab2311"
+		m := agyReceipt(r)
+		m["output"] = []any{map[string]any{"type": "text", "text": "Running npm run verify.\n⚠ There was a network issue connecting to the server, please try again.\n"}}
+		m["usage"] = map[string]any{"scope": "turn", "status": "complete", "inputTokens": 100, "outputTokens": 20, "thinkingTokens": 5, "cacheReadTokens": 50, "totalTokens": 175}
+		p := parseAgyFixture(r, m)
+		assert.False(t, p.Settled)
+		assert.Equal(t, errs.TRANSPORT, p.ErrorCode)
+		assert.Contains(t, p.Error, "Antigravity stream aborted")
+		assert.Equal(t, "dispatched", p.Session.Dispatch)
+		assert.Equal(t, "failed", p.Session.Outcome)
+		assert.True(t, p.CleanupConfirmed)
+		assert.True(t, p.Session.ResumeAccepted)
+		assert.False(t, p.Session.ResumeCandidate)
+		require.NotNil(t, p.Usage)
+		assert.Equal(t, int64(175), p.Usage.TotalTokens)
+	})
+	t.Run("exit-0 executor construct warning turns into INVALID_REQUEST failure", func(t *testing.T) {
+		r := agyRequest(t)
+		m := agyReceipt(r)
+		m["output"] = []any{map[string]any{"type": "text", "text": "⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532\n"}}
+		p := parseAgyFixture(r, m)
+		assert.False(t, p.Settled)
+		assert.Equal(t, errs.INVALID_REQUEST, p.ErrorCode)
+		assert.Equal(t, "failed", p.Session.Outcome)
+		assert.False(t, p.Session.ResumeCandidate)
+	})
+	t.Run("prose mentioning warning before final answer stays settled", func(t *testing.T) {
+		r := agyRequest(t)
+		m := agyReceipt(r)
+		m["output"] = []any{map[string]any{"type": "text", "text": "Observed `⚠ There was a network issue connecting to the server` in logs.\nAll checks now pass.\n"}}
+		p := parseAgyFixture(r, m)
+		assert.True(t, p.Settled)
+		assert.Equal(t, "completed", p.Session.Outcome)
+	})
+}

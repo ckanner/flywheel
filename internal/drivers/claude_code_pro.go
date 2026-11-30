@@ -376,6 +376,7 @@ func parseClaudeCodeProReceipt(raw json.RawMessage, request claudeCodeProStart) 
 			parsed.Usage, parsed.Session.UsageStatus = usage, usageStatus
 			if !*e.Cancelled && !*e.TimedOut {
 				parsed.Session.Outcome = e.Outcome
+				parsed.Session.ResumeAccepted = *s.Resumed
 			}
 		}
 	}

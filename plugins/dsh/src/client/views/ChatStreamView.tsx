@@ -407,15 +407,6 @@ export function ChatStreamView({
     key.startsWith('plan/') ||
     key.startsWith('plan-review/');
 
-  const planningBlockedSessions = useMemo(
-    () => blockedSessions.filter(item => isPlanningBlockedKey(item.key)),
-    [blockedSessions],
-  );
-  const executionBlockedSessions = useMemo(
-    () => blockedSessions.filter(item => !isPlanningBlockedKey(item.key)),
-    [blockedSessions],
-  );
-
   const effectiveCwd = cwdOverride.trim() || snap.selectedCwd || '';
 
   const readDataUrl = (file: File) =>
@@ -801,22 +792,191 @@ export function ChatStreamView({
     });
   }, [resolvedPlanning?.design?.milestones, snap.state, snap.running, packets, midExecPlanRevisions, snap.traces, planning?.requests, planning?.phase, isZh]);
 
-  const { stage1PlanningBlockedSessions, milestoneBlockedSessionsById } = useMemo(() => {
+  const {
+    stage1PlanningBlockedSessions,
+    milestoneBlockedSessionsById,
+    packetBlockedSessionsById,
+    milestoneVerifyBlockedSessionsById,
+    tier3VerifyBlockedSessions,
+    investigationBlockedSessions,
+    unattachedExecutionBlockedSessions,
+  } = useMemo(() => {
     const renderedMilestoneIds = new Set(milestoneTimeline.milestones.map(m => m.id));
-    const byMs = new Map<string, typeof planningBlockedSessions>();
-    const stage1: typeof planningBlockedSessions = [];
-    for (const item of planningBlockedSessions) {
-      const m = /^(?:plan|plan-review)\/planning:milestone\/([^/]+)$/.exec(item.key);
-      if (m && renderedMilestoneIds.has(m[1])) {
-        const list = byMs.get(m[1]) ?? [];
-        list.push(item);
-        byMs.set(m[1], list);
-      } else {
-        stage1.push(item);
+    const renderedPacketIds = new Set(packets.map(p => p.id));
+    const stage1: typeof blockedSessions = [];
+    const byMsPlan = new Map<string, typeof blockedSessions>();
+    const byPacket = new Map<string, typeof blockedSessions>();
+    const byMsVerify = new Map<string, typeof blockedSessions>();
+    const tier3: typeof blockedSessions = [];
+    const inv: typeof blockedSessions = [];
+    const unattached: typeof blockedSessions = [];
+
+    const pushTo = (map: Map<string, typeof blockedSessions>, id: string, item: (typeof blockedSessions)[number]) => {
+      const list = map.get(id) ?? [];
+      list.push(item);
+      map.set(id, list);
+    };
+
+    for (const item of blockedSessions) {
+      // 1. Packet-scoped planning revision (e.g. plan/planning:packet/M02-T01)
+      const pktPlanMatch = /^(?:plan|plan-review)\/planning:packet\/([^/]+)$/.exec(item.key);
+      if (pktPlanMatch && renderedPacketIds.has(pktPlanMatch[1])) {
+        pushTo(byPacket, pktPlanMatch[1], item);
+        continue;
       }
+      // 2. Milestone-scoped planning (e.g. plan/planning:milestone/M-02 or legacy plan/M-02)
+      const msPlanMatch = /^(?:plan|plan-review)\/(?:planning:milestone\/)?(M-\d+)$/.exec(item.key);
+      if (msPlanMatch && renderedMilestoneIds.has(msPlanMatch[1])) {
+        pushTo(byMsPlan, msPlanMatch[1], item);
+        continue;
+      }
+      // 3. Stage 1 root planning (clarify / design / ui-prototype / root plan)
+      if (isPlanningBlockedKey(item.key)) {
+        stage1.push(item);
+        continue;
+      }
+      // 4. Packet execution / review (regular, milestone remediation, Tier 3 FINAL-FIX, flat)
+      const pktExecMatch = /^(?:execute|review)\/(?:final:)?([^/]+)$/.exec(item.key);
+      if (pktExecMatch && renderedPacketIds.has(pktExecMatch[1])) {
+        pushTo(byPacket, pktExecMatch[1], item);
+        continue;
+      }
+      // 5. Milestone verification / judge (Section ③)
+      const msVerifyMatch = /^(?:live-verify|judge)\/(M-\d+)$/.exec(item.key);
+      if (msVerifyMatch && renderedMilestoneIds.has(msVerifyMatch[1])) {
+        pushTo(byMsVerify, msVerifyMatch[1], item);
+        continue;
+      }
+      // 6. Stage 3 Tier 3 verification / judge
+      if (/^(?:live-verify|judge)\/FINAL$/.test(item.key) && pipelineRoadmap.willRunTier3) {
+        tier3.push(item);
+        continue;
+      }
+      // 7. Investigation block
+      if (item.key.startsWith('investigate/') && investigation) {
+        inv.push(item);
+        continue;
+      }
+      // 8. Genuine orphan / unattached fallback
+      unattached.push(item);
     }
-    return { stage1PlanningBlockedSessions: stage1, milestoneBlockedSessionsById: byMs };
-  }, [planningBlockedSessions, milestoneTimeline.milestones]);
+
+    return {
+      stage1PlanningBlockedSessions: stage1,
+      milestoneBlockedSessionsById: byMsPlan,
+      packetBlockedSessionsById: byPacket,
+      milestoneVerifyBlockedSessionsById: byMsVerify,
+      tier3VerifyBlockedSessions: tier3,
+      investigationBlockedSessions: inv,
+      unattachedExecutionBlockedSessions: unattached,
+    };
+  }, [blockedSessions, packets, milestoneTimeline.milestones, pipelineRoadmap.willRunTier3, investigation]);
+
+  const renderBlockedSessionItem = (
+    item: (typeof blockedSessions)[number],
+    opts?: { testIdPrefix?: string },
+  ) => {
+    const prefix = opts?.testIdPrefix ?? '';
+    const val = abandonReasons[item.key] ?? '';
+    const stageName = humanizeBlockedKey(item.key, isZh);
+    const isReadOnlyRole =
+      item.key.startsWith('design-plan/') ||
+      item.key.startsWith('design-review/') ||
+      item.key.startsWith('plan/') ||
+      item.key.startsWith('plan-review/') ||
+      item.key.startsWith('review/') ||
+      item.key.startsWith('live-verify/') ||
+      item.key.startsWith('judge/') ||
+      item.key.startsWith('investigate/');
+    return (
+      <div key={`${prefix}${item.key}`} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div className={styles.blockedHeader}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span className={`${styles.pill} ${styles.pillDanger}`}>
+              {isZh ? '执行中断' : t('status.blocked')}
+            </span>
+            <strong style={{ fontSize: 13 }}>
+              {isZh
+                ? `「${stageName}」意外中断，确认安全后可一键重试`
+                : `${stageName} interrupted unexpectedly`}
+            </strong>
+          </div>
+        </div>
+        <div style={{ fontSize: 12.5, color: 'var(--fw-text-muted)', lineHeight: 1.55 }}>
+          {isReadOnlyRole
+            ? (isZh
+                ? '上一次只读调用未能正常结束，引擎已自动暂停以防状态冲突（该阶段不修改业务代码）。点击右侧按钮即可清理此次中断记录并重新执行。'
+                : 'The previous read-only call ended unexpectedly. Click below to clear the interrupted record and safely retry.')
+            : (isZh
+                ? '上一次执行调用未能正常结束，引擎已暂停保护工作区。请确认本地工作区无异常改动后，点击右侧按钮安全重试。'
+                : 'The previous execution call ended unexpectedly. Confirm the workspace is safe and click below to retry.')}
+        </div>
+        <div
+          data-testid={`${prefix}blocked-summary-${item.invocation}`}
+          style={{ fontSize: 12, color: 'var(--fw-text-subtle)', lineHeight: 1.5 }}
+        >
+          {item.reason}
+        </div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            type="text"
+            className={styles.input}
+            style={{ flex: 1, minWidth: 200 }}
+            data-testid={`${prefix}abandon-reason-${item.invocation}`}
+            value={val}
+            onChange={e => setAbandonReasons(prev => ({ ...prev, [item.key]: e.target.value }))}
+            placeholder={isZh ? '备注原因（可选，留空将自动填充默认安全确认）…' : t('inspector.abandonPlaceholder')}
+          />
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+            data-testid={`${prefix}abandon-submit-${item.invocation}`}
+            disabled={snap.busyAction !== null}
+            onClick={async () => {
+              const reason =
+                val.trim() ||
+                'Human confirmed workspace safe and cleared interrupted invocation to retry';
+              setAbandonErrors(prev => {
+                const next = { ...prev };
+                delete next[item.key];
+                return next;
+              });
+              const res = await store.abandonSession(item.key, item.invocation, reason);
+              const ctrl = (res?.['session-control'] ?? res?.sessionControl) as { applied?: boolean; message?: string } | undefined;
+              if (res?.ok && (ctrl ? ctrl.applied !== false : true)) {
+                setAbandonReasons(prev => ({ ...prev, [item.key]: '' }));
+                await store.startRun();
+              } else {
+                const errMsg =
+                  ctrl?.message ||
+                  (typeof res?.error === 'string' ? res.error : '') ||
+                  (isZh ? '未能清理阻塞会话，请查看引擎状态后重试。' : 'Failed to abandon blocked session.');
+                setAbandonErrors(prev => ({ ...prev, [item.key]: errMsg }));
+              }
+            }}
+          >
+            {isZh ? '确认安全并重试' : 'Confirm Safe & Retry'}
+          </button>
+        </div>
+        {abandonErrors[item.key] && (
+          <div
+            data-testid={`${prefix}abandon-error-${item.invocation}`}
+            style={{ marginTop: 2, fontSize: 12, color: 'var(--fw-danger)', lineHeight: 1.5 }}
+          >
+            {abandonErrors[item.key]}
+          </div>
+        )}
+        <details className={styles.recoveryDetails} data-testid={`${prefix}blocked-details-${item.invocation}`}>
+          <summary>{isZh ? '查看技术详情' : 'Technical details'}</summary>
+          <div className={styles.recoveryDetailsBody}>
+            <div><strong>Session:</strong> {item.key}</div>
+            <div><strong>Call ID:</strong> {item.invocation}</div>
+            <div><strong>Engine:</strong> {item.reason}</div>
+          </div>
+        </details>
+      </div>
+    );
+  };
 
   const timelineRounds = useMemo(
     () => groupPlanningTracesIntoRounds(initialPlanningTraces, isZh),
@@ -1682,100 +1842,10 @@ export function ChatStreamView({
               </div>
 
               <div className={styles.orchIndent}>
-                {/* Human-Friendly Interrupted Session Recovery Card (Stage 1 root planning roles only; milestone-scoped sessions render inside their milestone block) */}
+                {/* Human-Friendly Interrupted Session Recovery Card (Stage 1 root planning roles only; milestone/packet/verify sessions render inside their owning nodes) */}
                 {stage1PlanningBlockedSessions.length > 0 && !snap.running && (
-                  <div className={styles.blockedBanner} data-testid="main-blocked-sessions">
-                    {stage1PlanningBlockedSessions.map(item => {
-                      const val = abandonReasons[item.key] ?? '';
-                      const stageName = humanizeBlockedKey(item.key, isZh);
-                      const isReadOnlyPlanning =
-                        item.key.startsWith('design-plan/') ||
-                        item.key.startsWith('design-review/') ||
-                        item.key.startsWith('plan/') ||
-                        item.key.startsWith('plan-review/');
-                      return (
-                        <div key={item.key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                          <div className={styles.blockedHeader}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <span className={`${styles.pill} ${styles.pillDanger}`}>
-                                {isZh ? '执行中断' : t('status.blocked')}
-                              </span>
-                              <strong style={{ fontSize: 13 }}>
-                                {isZh
-                                  ? `「${stageName}」意外中断，确认安全后可一键重试`
-                                  : `${stageName} interrupted unexpectedly`}
-                              </strong>
-                            </div>
-                          </div>
-                          <div style={{ fontSize: 12.5, color: 'var(--fw-text-muted)', lineHeight: 1.55 }}>
-                            {isReadOnlyPlanning
-                              ? (isZh
-                                  ? '上一次只读规划调用未能正常结束，引擎已自动暂停以防状态冲突（该阶段不修改业务代码）。点击右侧按钮即可清理此次中断记录并重新执行。'
-                                  : 'The previous read-only planning call ended unexpectedly. Click below to clear the interrupted record and safely retry.')
-                              : (isZh
-                                  ? '上一次执行调用未能正常结束，引擎已暂停保护工作区。请确认本地工作区无异常改动后，点击右侧按钮安全重试。'
-                                  : 'The previous execution call ended unexpectedly. Confirm the workspace is safe and click below to retry.')}
-                          </div>
-                          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                            <input
-                              type="text"
-                              className={styles.input}
-                              style={{ flex: 1, minWidth: 200 }}
-                              data-testid={`abandon-reason-${item.invocation}`}
-                              value={val}
-                              onChange={e => setAbandonReasons(prev => ({ ...prev, [item.key]: e.target.value }))}
-                              placeholder={isZh ? '备注原因（可选，留空将自动填充默认安全确认）…' : t('inspector.abandonPlaceholder')}
-                            />
-                            <button
-                              type="button"
-                              className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
-                              data-testid={`abandon-submit-${item.invocation}`}
-                              disabled={snap.busyAction !== null}
-                              onClick={async () => {
-                                const reason =
-                                  val.trim() ||
-                                  'Human confirmed workspace safe and cleared interrupted invocation to retry';
-                                setAbandonErrors(prev => {
-                                  const next = { ...prev };
-                                  delete next[item.key];
-                                  return next;
-                                });
-                                const res = await store.abandonSession(item.key, item.invocation, reason);
-                                const ctrl = (res?.['session-control'] ?? res?.sessionControl) as { applied?: boolean; message?: string } | undefined;
-                                if (res?.ok && (ctrl ? ctrl.applied !== false : true)) {
-                                  setAbandonReasons(prev => ({ ...prev, [item.key]: '' }));
-                                  await store.startRun();
-                                } else {
-                                  const errMsg =
-                                    ctrl?.message ||
-                                    (typeof res?.error === 'string' ? res.error : '') ||
-                                    (isZh ? '未能清理阻塞会话，请查看引擎状态后重试。' : 'Failed to abandon blocked session.');
-                                  setAbandonErrors(prev => ({ ...prev, [item.key]: errMsg }));
-                                }
-                              }}
-                            >
-                              {isZh ? '确认安全并重试' : 'Confirm Safe & Retry'}
-                            </button>
-                          </div>
-                          {abandonErrors[item.key] && (
-                            <div
-                              data-testid={`abandon-error-${item.invocation}`}
-                              style={{ marginTop: 6, fontSize: 12, color: 'var(--fw-danger)', lineHeight: 1.5 }}
-                            >
-                              {abandonErrors[item.key]}
-                            </div>
-                          )}
-                          <details className={styles.recoveryDetails}>
-                            <summary>{isZh ? '查看技术详情' : 'Technical details'}</summary>
-                            <div className={styles.recoveryDetailsBody}>
-                              <div><strong>Session:</strong> {item.key}</div>
-                              <div><strong>Call ID:</strong> {item.invocation}</div>
-                              <div><strong>Engine:</strong> {item.reason}</div>
-                            </div>
-                          </details>
-                        </div>
-                      );
-                    })}
+                  <div className={styles.blockedBanner} data-testid="main-blocked-sessions" data-fw-active-focus="true">
+                    {stage1PlanningBlockedSessions.map(item => renderBlockedSessionItem(item))}
                   </div>
                 )}
 
@@ -2545,6 +2615,16 @@ export function ChatStreamView({
                     </div>
                   </div>
                 )}
+
+                {!snap.running && investigationBlockedSessions.length > 0 && (
+                  <div
+                    className={styles.blockedBanner}
+                    data-testid="investigation-blocked-slot"
+                    data-fw-active-focus="true"
+                  >
+                    {investigationBlockedSessions.map(item => renderBlockedSessionItem(item))}
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -3244,6 +3324,7 @@ export function ChatStreamView({
                 : '';
               const pktModelLabel = formatModelBadge(packet.model || tr?.model, pktThinking || tr?.thinking, isZh) || packet.route;
               const inboxTriage = !snap.running ? inboxTriageByPacketId.get(packet.id) ?? null : null;
+              const pktBlockedSessions = !snap.running ? packetBlockedSessionsById.get(packet.id) ?? [] : [];
               const latestReviewIdx = pktTraces.reduce((acc, item, idx) => (item.role === 'review' ? idx : acc), -1);
               const latestExecIdx = pktTraces.reduce((acc, item, idx) => (item.role === 'execute' ? idx : acc), -1);
               const latestReviewTrace = latestReviewIdx >= 0 ? pktTraces[latestReviewIdx]! : null;
@@ -3460,6 +3541,16 @@ export function ChatStreamView({
                       </div>
                     )}
                   </div>
+                  {pktBlockedSessions.length > 0 && (
+                    <div
+                      className={styles.blockedBanner}
+                      style={{ marginTop: 6 }}
+                      data-testid={`packet-blocked-slot-${packet.id}`}
+                      data-fw-active-focus="true"
+                    >
+                      {pktBlockedSessions.map(item => renderBlockedSessionItem(item))}
+                    </div>
+                  )}
                   {inboxTriage && (
                     <div style={{ marginTop: 6 }} data-testid={`packet-triage-slot-${packet.id}`} data-fw-active-focus="true">
                       {renderPacketTriageCard(inboxTriage)}
@@ -3650,6 +3741,8 @@ export function ChatStreamView({
                     );
                     const escalatedMsItem = !snap.running ? escalatedMilestoneById.get(ms.id) ?? null : null;
                     const msBlockedSessions = milestoneBlockedSessionsById.get(ms.id) ?? [];
+                    const msVerifyBlockedSessions = !snap.running ? milestoneVerifyBlockedSessionsById.get(ms.id) ?? [] : [];
+                    const msHasBlockedPacket = !snap.running && ms.packets.some(p => (packetBlockedSessionsById.get(p.id)?.length ?? 0) > 0);
                     const showPlanningSection =
                       ms.planningGroups.length > 0 || (!snap.running && (ms.hasBlockedPlanning || msBlockedSessions.length > 0));
                     const verifyRounds = buildVerificationRounds(
@@ -3671,7 +3764,10 @@ export function ChatStreamView({
                       ms.totalPackets > 0 &&
                       ms.completedPackets === ms.totalPackets;
                     const showVerificationSection =
-                      verifyRounds.length > 0 || showDeterministicGateRunning || Boolean(escalatedMsItem);
+                      verifyRounds.length > 0 ||
+                      showDeterministicGateRunning ||
+                      Boolean(escalatedMsItem) ||
+                      msVerifyBlockedSessions.length > 0;
                     const msClass = [
                       styles.milestoneBlock,
                       ms.isRunning ? styles.runningFlowCard : '',
@@ -3682,9 +3778,11 @@ export function ChatStreamView({
                     ]
                       .filter(Boolean)
                       .join(' ');
+                    const msHasInlineBlocked =
+                      (!snap.running && (msBlockedSessions.length > 0 || msVerifyBlockedSessions.length > 0 || msHasBlockedPacket));
                     return (
                       <section key={`milestone-sec-${ms.id}`} className={styles.orchBlock} data-testid={`milestone-block-${ms.id}`}>
-                        <details className={msClass} open={!ms.isClosed && !ms.isPending}>
+                        <details className={msClass} open={(!ms.isClosed && !ms.isPending) || msHasInlineBlocked}>
                           <summary className={styles.milestoneBlockHead}>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                               <span className={`${styles.statusDot} ${semanticDotClass(msTone)}`} />
@@ -3701,7 +3799,7 @@ export function ChatStreamView({
                               <span className={`${styles.pill} ${semanticPillClass(msTone)}`}>{msStatusLabel}</span>
                             </span>
                           </summary>
-                          {!ms.isPending && (
+                          {(!ms.isPending || msHasInlineBlocked) && (
                             <div className={styles.milestoneBlockBody}>
                               {showPlanningSection && (
                                 <div className={styles.milestoneSubSection}>
@@ -3888,9 +3986,19 @@ export function ChatStreamView({
                                       </div>
                                     </div>
                                   )}
+                                  {msVerifyBlockedSessions.length > 0 && (
+                                    <div
+                                      className={styles.blockedBanner}
+                                      style={{ marginTop: verifyRounds.length > 0 || showDeterministicGateRunning ? 8 : 0 }}
+                                      data-testid={`milestone-blocked-slot-${ms.id}`}
+                                      data-fw-active-focus="true"
+                                    >
+                                      {msVerifyBlockedSessions.map(item => renderBlockedSessionItem(item))}
+                                    </div>
+                                  )}
                                   {escalatedMsItem && (
                                     <div
-                                      style={{ marginTop: verifyRounds.length > 0 || showDeterministicGateRunning ? 8 : 0 }}
+                                      style={{ marginTop: verifyRounds.length > 0 || showDeterministicGateRunning || msVerifyBlockedSessions.length > 0 ? 8 : 0 }}
                                       data-fw-active-focus="true"
                                     >
                                       {renderMilestoneTriageCard(escalatedMsItem)}
@@ -4077,34 +4185,50 @@ export function ChatStreamView({
                           snap.running,
                         );
                         const remLoc = formatLocalizedStepStatus(item.pkt.status, remRunning, isZh);
+                        const remBlocked = !snap.running ? packetBlockedSessionsById.get(item.pkt.id) ?? [] : [];
                         return (
-                          <button
+                          <div
                             key={item.pkt.id}
-                            type="button"
-                            className={`${styles.roundStepRow} ${remRunning ? styles.runningFlowCard : ''}`}
-                            data-testid={`packet-card-${item.pkt.id}`}
+                            data-testid={`packet-wrapper-${item.pkt.id}`}
                             data-remediation-packet="true"
-                            data-fw-active-focus={remRunning ? 'true' : undefined}
-                            onClick={() =>
-                              store.drillIntoNode(item.pkt.id, {
-                                traceId: traceByPacket.get(item.pkt.id)?.id ?? null,
-                                sessionKey: item.pkt.sessionKey || `execute/${item.pkt.id}`,
-                                packetId: item.pkt.id,
-                              })
-                            }
+                            style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
                           >
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
-                                <span className={`${styles.statusDot} ${semanticDotClass(remLoc.tone)}`} />
-                                <span className={styles.packetId}>{item.pkt.id}</span>
-                                <span className={`${styles.pill} ${styles.pillWarn}`}>{isZh ? '系统终验补漏' : 'Final Remediation'}</span>
-                                <span>{item.pkt.title || item.pkt.goal || item.pkt.id}</span>
-                              </span>
-                              <span className={`${styles.pill} ${semanticPillClass(remLoc.tone)}`}>
-                                {remLoc.label}
-                              </span>
-                            </div>
-                          </button>
+                            <button
+                              type="button"
+                              className={`${styles.roundStepRow} ${remRunning ? styles.runningFlowCard : ''}`}
+                              data-testid={`packet-card-${item.pkt.id}`}
+                              data-remediation-packet="true"
+                              data-fw-active-focus={remRunning ? 'true' : undefined}
+                              onClick={() =>
+                                store.drillIntoNode(item.pkt.id, {
+                                  traceId: traceByPacket.get(item.pkt.id)?.id ?? null,
+                                  sessionKey: item.pkt.sessionKey || `execute/${item.pkt.id}`,
+                                  packetId: item.pkt.id,
+                                })
+                              }
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
+                                  <span className={`${styles.statusDot} ${semanticDotClass(remLoc.tone)}`} />
+                                  <span className={styles.packetId}>{item.pkt.id}</span>
+                                  <span className={`${styles.pill} ${styles.pillWarn}`}>{isZh ? '系统终验补漏' : 'Final Remediation'}</span>
+                                  <span>{item.pkt.title || item.pkt.goal || item.pkt.id}</span>
+                                </span>
+                                <span className={`${styles.pill} ${semanticPillClass(remLoc.tone)}`}>
+                                  {remLoc.label}
+                                </span>
+                              </div>
+                            </button>
+                            {remBlocked.length > 0 && (
+                              <div
+                                className={styles.blockedBanner}
+                                data-testid={`packet-blocked-slot-${item.pkt.id}`}
+                                data-fw-active-focus="true"
+                              >
+                                {remBlocked.map(b => renderBlockedSessionItem(b))}
+                              </div>
+                            )}
+                          </div>
                         );
                       };
                       if (finalRounds.length === 1) {
@@ -4157,6 +4281,16 @@ export function ChatStreamView({
                         ? (isZh ? '所有里程碑及跨模块端到端系统终验（含真实浏览器 L4 实测与截图取证）均已通过。' : 'All milestones and end-to-end Tier 3 / L4 live browser checks passed.')
                         : (isZh ? '全部里程碑闭环后，将自动启动真实浏览器（LCU 0.5.1）执行跨模块端到端系统旅程终验与多视口回归截图。' : 'After all milestones close, runs end-to-end system journeys & multi-viewport L4 live browser verification.')}
                     </span>
+                  </div>
+                )}
+                {!snap.running && tier3VerifyBlockedSessions.length > 0 && (
+                  <div
+                    className={styles.blockedBanner}
+                    style={{ marginTop: 8 }}
+                    data-testid="tier3-blocked-slot"
+                    data-fw-active-focus="true"
+                  >
+                    {tier3VerifyBlockedSessions.map(item => renderBlockedSessionItem(item))}
                   </div>
                 )}
               </div>
@@ -4270,13 +4404,18 @@ export function ChatStreamView({
               inboxTriagePackets.some(item => renderedPacketIds.has(item.packet.id)) ||
               escalatedMilestones.some(ms => renderedMilestoneIds.has(ms.id)) ||
               milestoneTimeline.milestones.some(ms => ms.hasBlockedPlanning) ||
-              milestoneBlockedSessionsById.size > 0;
+              milestoneBlockedSessionsById.size > 0 ||
+              stage1PlanningBlockedSessions.length > 0 ||
+              packetBlockedSessionsById.size > 0 ||
+              milestoneVerifyBlockedSessionsById.size > 0 ||
+              tier3VerifyBlockedSessions.length > 0 ||
+              investigationBlockedSessions.length > 0;
             const ctrl = (snap.state as { control?: { status?: string; message?: string } } | null)?.control;
             const hasControlFailure = ctrl?.status === 'failed' && typeof ctrl.message === 'string' && ctrl.message.trim() !== '';
             const showGlobalEscalation =
               remainingInboxPackets.length > 0 ||
               remainingEscalatedMilestones.length > 0 ||
-              executionBlockedSessions.length > 0 ||
+              unattachedExecutionBlockedSessions.length > 0 ||
               hasControlFailure ||
               ((snap.state?.status === 'escalated' || snap.state?.status === 'budget-stopped') && !anyInlineTriageRendered);
             if (!showGlobalEscalation) return null;
@@ -4289,8 +4428,8 @@ export function ChatStreamView({
                       {isZh ? '任务已暂停 · 需要人工处置' : 'Task Paused · Human Triage Required'}
                     </strong>
                     <span className={`${styles.pill} ${styles.pillWarn}`}>
-                      {executionBlockedSessions.length > 0
-                        ? (isZh ? `${executionBlockedSessions.length} 个阻塞会话` : `${executionBlockedSessions.length} blocked session(s)`)
+                      {unattachedExecutionBlockedSessions.length > 0
+                        ? (isZh ? `${unattachedExecutionBlockedSessions.length} 个阻塞会话` : `${unattachedExecutionBlockedSessions.length} blocked session(s)`)
                         : remainingInboxPackets.length > 0
                           ? (isZh ? `${remainingInboxPackets.length} 个单元待裁决` : `${remainingInboxPackets.length} inbox packet(s)`)
                           : remainingEscalatedMilestones.length > 0
@@ -4303,80 +4442,15 @@ export function ChatStreamView({
                 </div>
 
                 <div className={styles.orchIndent} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  {executionBlockedSessions.length > 0 && (
+                  {unattachedExecutionBlockedSessions.length > 0 && (
                     <div
-                      className={styles.decisionCard}
+                      className={styles.blockedBanner}
                       data-testid="bottom-blocked-sessions"
-                      style={{ borderColor: 'var(--fw-danger-border)', gap: 10 }}
+                      data-fw-active-focus="true"
                     >
-                      {executionBlockedSessions.map(item => (
-                        <div key={`bottom-${item.key}`} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                            <strong style={{ fontSize: 12.5 }}>
-                              {isZh
-                                ? `「${humanizeBlockedKey(item.key, isZh)}」意外中断`
-                                : `${humanizeBlockedKey(item.key, isZh)} interrupted`}
-                            </strong>
-                            <button
-                              type="button"
-                              className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
-                              data-testid={`bottom-abandon-submit-${item.invocation}`}
-                              disabled={snap.busyAction !== null}
-                              onClick={async () => {
-                                const reason =
-                                  (abandonReasons[item.key] ?? '').trim() ||
-                                  'Human confirmed workspace safe and cleared interrupted invocation to retry';
-                                setAbandonErrors(prev => {
-                                  const next = { ...prev };
-                                  delete next[item.key];
-                                  return next;
-                                });
-                                const res = await store.abandonSession(item.key, item.invocation, reason);
-                                const ctrlRes = (res?.['session-control'] ?? res?.sessionControl) as { applied?: boolean; message?: string } | undefined;
-                                if (res?.ok && (ctrlRes ? ctrlRes.applied !== false : true)) {
-                                  await store.startRun();
-                                } else {
-                                  setAbandonErrors(prev => ({
-                                    ...prev,
-                                    [item.key]: ctrlRes?.message || (typeof res?.error === 'string' ? res.error : '') || 'Failed to abandon blocked session.',
-                                  }));
-                                }
-                              }}
-                            >
-                              {isZh ? '确认安全并重试' : 'Confirm Safe & Retry'}
-                            </button>
-                          </div>
-                          <div
-                            data-testid={`bottom-blocked-summary-${item.invocation}`}
-                            style={{ fontSize: 12, color: 'var(--fw-text-muted)', lineHeight: 1.5 }}
-                          >
-                            {item.reason}
-                          </div>
-                          <details data-testid={`bottom-blocked-details-${item.invocation}`} style={{ fontSize: 11.5, color: 'var(--fw-text-muted)' }}>
-                            <summary style={{ cursor: 'pointer', userSelect: 'none' }}>
-                              {isZh ? '查看技术详情' : 'Technical details'}
-                            </summary>
-                            <div
-                              style={{
-                                marginTop: 4,
-                                padding: '6px 8px',
-                                borderRadius: 6,
-                                background: 'var(--fw-bg-subtle)',
-                                fontFamily: 'var(--fw-mono)',
-                                fontSize: 11,
-                                lineHeight: 1.5,
-                                whiteSpace: 'pre-wrap',
-                                wordBreak: 'break-all',
-                              }}
-                            >
-                              {`Session: ${item.key}\nCall ID: ${item.invocation}\nEngine: ${item.reason}`}
-                            </div>
-                          </details>
-                          {abandonErrors[item.key] && (
-                            <div style={{ fontSize: 12, color: 'var(--fw-danger)' }}>{abandonErrors[item.key]}</div>
-                          )}
-                        </div>
-                      ))}
+                      {unattachedExecutionBlockedSessions.map(item =>
+                        renderBlockedSessionItem(item, { testIdPrefix: 'bottom-' }),
+                      )}
                     </div>
                   )}
 
@@ -4391,7 +4465,7 @@ export function ChatStreamView({
                   )}
 
                   {remainingInboxPackets.length === 0 &&
-                    executionBlockedSessions.length === 0 &&
+                    unattachedExecutionBlockedSessions.length === 0 &&
                     remainingEscalatedMilestones.length === 0 &&
                     !hasControlFailure && (
                       <div className={styles.decisionCard} style={{ borderColor: 'var(--fw-warn-border)' }}>
@@ -4416,6 +4490,7 @@ export function ChatStreamView({
           !snap.running &&
           (escalatedMilestones.length > 0 ||
             inboxTriagePackets.length > 0 ||
+            blockedSessions.length > 0 ||
             planning?.clarification?.status === 'awaiting-answers');
         const jumpText = snap.running
           ? (isUp

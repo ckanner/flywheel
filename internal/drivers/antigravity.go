@@ -358,23 +358,47 @@ func parseAntigravityReceipt(raw json.RawMessage, request codexProStart) (p clau
 			p.Error = "empty response: Antigravity returned an empty answer"
 			return
 		}
-		p.Settled = true
-		p.Session.Outcome = "completed"
 		if turnUsage != nil {
 			p.Usage = turnUsage
 			p.Session.UsageStatus = turnUsageStatus
 		}
 		p.Session.ResumeAccepted = *s.Resumed
+		if code, msg := antigravityOutputFailure(p.Text); code != "" {
+			p.Session.Outcome = "failed"
+			p.ErrorCode = code
+			p.Error = msg
+			return
+		}
+		p.Settled = true
+		p.Session.Outcome = "completed"
 		p.Session.ResumeCandidate = request.ThreadMode == "persistent"
 		return
 	}
 	p.Cancelled, p.TimedOut, p.Truncated = *e.Cancelled, *e.TimedOut, *e.Truncated
 	if e.TerminalReceived != nil && *e.TerminalReceived && e.TurnDispatch == "accepted" && *c.Confirmed && w.State == "failed" && !*e.Truncated {
 		p.Session.Outcome = "failed"
+		p.Session.ResumeAccepted = *s.Resumed
 	}
 	p.ErrorCode = antigravityFailureCode(r.Failure.Category, r.Failure.Detail)
 	p.Error = "Antigravity " + r.Failure.Stage + " failure (" + r.Failure.Category + "): " + r.Failure.Detail
 	return
+}
+
+// agy ACP/CLI occasionally exits 0 with ok=true after appending a terminal CLI
+// warning line (e.g. mid-turn server disconnect) instead of a structured error.
+// Inspect only the final non-empty line so prose mentioning warnings is ignored.
+func antigravityOutputFailure(text string) (errs.ErrorCode, string) {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	last := strings.TrimSpace(lines[len(lines)-1])
+	lower := strings.ToLower(last)
+	switch {
+	case strings.HasPrefix(last, "⚠") && strings.Contains(lower, "network issue connecting to the server"):
+		return errs.TRANSPORT, "Antigravity stream aborted: " + last
+	case strings.HasPrefix(last, "⚠") && strings.Contains(lower, "failed to construct executor"):
+		return errs.INVALID_REQUEST, "Antigravity stream aborted: " + last
+	default:
+		return "", ""
+	}
 }
 
 // A completed CLI policy violation or native turn cutoff cannot be repaired by

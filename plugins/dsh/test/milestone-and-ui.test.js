@@ -244,11 +244,17 @@ test('SPEC-10 to SPEC-14: Stage 1 blocked separation, bottom Milestone triage & 
   // SPEC-10: review/M01-T02 blocked session must NOT appear inside Stage 1 inline red banner
   assert.equal(ui.container.querySelector('[data-testid="main-blocked-sessions"]'), null);
 
-  // SPEC-11: Bottom escalation summary shows blocked session details AND Milestone triage card
-  const bottomBlocked = ui.container.querySelector('[data-testid="bottom-blocked-sessions"]');
-  assert.ok(bottomBlocked, 'expected execution/review blocked session in bottom escalation summary');
-  assert.match(bottomBlocked.textContent, /output-limit truncated/);
-  assert.ok(ui.container.querySelector('[data-testid="bottom-blocked-details-call-blocked-rev"]'));
+  // SPEC-11 / OBS-58: review/M01-T02 blocked session is co-located directly inside packet-wrapper-M01-T02
+  // (NOT dumped at the bottom of the page), while Milestone triage card stays co-located inside milestone-block-M-01
+  assert.equal(ui.container.querySelector('[data-testid="bottom-blocked-sessions"]'), null);
+  const pktWrapperM01T02 = ui.container.querySelector('[data-testid="packet-wrapper-M01-T02"]');
+  const pktBlocked = ui.container.querySelector('[data-testid="packet-blocked-slot-M01-T02"]');
+  assert.ok(pktWrapperM01T02 && pktBlocked, 'expected review/M01-T02 blocked session co-located under packet M01-T02');
+  assert.ok(pktWrapperM01T02.contains(pktBlocked), 'packet-blocked-slot-M01-T02 must be inside packet-wrapper-M01-T02');
+  assert.match(pktBlocked.textContent, /output-limit truncated/);
+  assert.ok(pktBlocked.querySelector('[data-testid="blocked-details-call-blocked-rev"]'));
+  assert.ok(pktBlocked.querySelector('[data-testid="abandon-reason-call-blocked-rev"]'));
+  assert.ok(pktBlocked.querySelector('[data-testid="abandon-submit-call-blocked-rev"]'));
 
   const msBlock = ui.container.querySelector('[data-testid="milestone-block-M-01"]');
   const msCard = ui.container.querySelector('[data-testid="milestone-triage-card-M-01"]');
@@ -890,6 +896,7 @@ test('OBS-56: packet-owned local revisions render inline inside packet shell (no
             'current-milestone': 'M-02',
             planning: {
               phase: 'ready',
+              brief: { constraints: ['Tier 3 live-acceptance'] },
               design: {
                 revision: 1,
                 status: 'approved',
@@ -943,4 +950,180 @@ test('OBS-56: packet-owned local revisions render inline inside packet shell (no
   const initPlanCard = ui.container.querySelector('[data-testid="plan-revision-card-engine-1-6"]');
   assert.ok(initPlanCard);
   assert.match(initPlanCard.textContent, /1 规划 \+ 1 审查/, 'completed planning card must clearly show plan + review loop counts');
+});
+
+test('OBS-58: packet, milestone-verify, Tier-3 and orphan blocked sessions co-locate directly under their owning nodes', async t => {
+  const taskDir = '/repo/docs/obs58-colocated-blocked';
+  const actCalls = [];
+  const ui = await mountWorkbench(t, {
+    query: async ({ action }) => {
+      if (action === 'runs') {
+        return envelope({ protocol: 1, ok: true, cwd: '/repo', runs: [{ slug: 'obs58-colocated-blocked', taskDir, cwd: '/repo', status: 'escalated', running: false }] });
+      }
+      if (action === 'status') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          running: false,
+          state: {
+            slug: 'obs58-colocated-blocked',
+            status: 'escalated',
+            revision: 1123,
+            'current-milestone': 'M-02',
+            planning: {
+              phase: 'ready',
+              brief: { constraints: ['Tier 3 live-acceptance'] },
+              design: {
+                revision: 1,
+                status: 'approved',
+                milestones: [
+                  { id: 'M-02', title: 'Core Engine & Audio' },
+                  { id: 'M-03', title: 'Modes & Persistence' },
+                ],
+              },
+              requests: [
+                { id: 'engine-1-6', scope: 'milestone', 'scope-id': 'M-02', status: 'completed', stage: 'finished' },
+              ],
+            },
+            milestones: {
+              'M-02': { status: 'in-progress', plan: { status: 'passed' } },
+              'M-03': { status: 'pending' },
+            },
+            packets: {
+              'M02-T01': { milestone: 'M-02', status: 'completed', route: 'complex', model: 'claude-fable-5-2' },
+              'M02-FIX-01': { milestone: 'M-02', status: 'blocked', route: 'default', model: 'gemini-4-neon-high', 'remediation-of': 'M-02' },
+            },
+            sessions: {
+              records: {
+                'execute/M02-FIX-01': {
+                  reason: 'execute/M02-FIX-01 invocation call-HFJHWUPK requires reconciliation before retry',
+                  last: { id: 'call-HFJHWUPK', status: 'blocked' },
+                },
+                'live-verify/M-02': {
+                  reason: 'live-verify/M-02 interrupted before terminal receipt',
+                  last: { id: 'call-LV-M02', status: 'blocked' },
+                },
+                'live-verify/FINAL': {
+                  reason: 'live-verify/FINAL interrupted before terminal receipt',
+                  last: { id: 'call-LV-FINAL', status: 'blocked' },
+                },
+              },
+            },
+          },
+        });
+      }
+      if (action === 'traces') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          traces: [
+            { id: 'call-HFJHWUPK', role: 'execute', scope: 'M02-FIX-01', key: 'execute/M02-FIX-01', status: 'failed', exitCode: 1, model: 'gemini-4-neon-high' },
+            { id: 'call-LV-FINAL', role: 'live-verify', scope: 'FINAL', key: 'live-verify/FINAL', status: 'failed', exitCode: 1, model: 'gpt-6.2-astra' },
+          ],
+        });
+      }
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir, traces: [] });
+    },
+    act: async input => {
+      actCalls.push(input);
+      if (input.action === 'session') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          taskDir,
+          'session-control': { applied: true, action: input.session?.action },
+        });
+      }
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir });
+    },
+  });
+
+  // 1. Packet remediation blocked session renders INSIDE packet-wrapper-M02-FIX-01 (under M-02), NOT at page bottom
+  const ms02Block = ui.container.querySelector('[data-testid="milestone-block-M-02"]');
+  const fixWrapper = ui.container.querySelector('[data-testid="packet-wrapper-M02-FIX-01"]');
+  const fixBlocked = ui.container.querySelector('[data-testid="packet-blocked-slot-M02-FIX-01"]');
+  assert.ok(ms02Block && fixWrapper && fixBlocked, 'expected M02-FIX-01 blocked card inside M-02');
+  assert.ok(ms02Block.contains(fixBlocked), 'M02-FIX-01 blocked card must sit inside milestone-block-M-02');
+  assert.ok(fixWrapper.contains(fixBlocked), 'M02-FIX-01 blocked card must sit inside packet-wrapper-M02-FIX-01');
+  assert.ok(fixBlocked.querySelector('[data-testid="abandon-reason-call-HFJHWUPK"]'), 'co-located blocked card must include note input');
+  assert.ok(fixBlocked.querySelector('[data-testid="abandon-submit-call-HFJHWUPK"]'), 'co-located blocked card must include confirm & retry button');
+
+  // 2. Milestone verification blocked session renders INSIDE milestone-verification-M-02
+  const ms02Verify = ui.container.querySelector('[data-testid="milestone-verification-M-02"]');
+  const ms02VerifyBlocked = ui.container.querySelector('[data-testid="milestone-blocked-slot-M-02"]');
+  assert.ok(ms02Verify && ms02VerifyBlocked, 'expected live-verify/M-02 blocked card inside milestone-verification-M-02');
+  assert.ok(ms02Verify.contains(ms02VerifyBlocked));
+
+  // 3. Stage 3 Tier 3 blocked session renders INSIDE flywheel-stage-tier3
+  const tier3Block = ui.container.querySelector('[data-testid="flywheel-stage-tier3"]');
+  const tier3Blocked = ui.container.querySelector('[data-testid="tier3-blocked-slot"]');
+  assert.ok(tier3Block && tier3Blocked, 'expected live-verify/FINAL blocked card inside flywheel-stage-tier3');
+  assert.ok(tier3Block.contains(tier3Blocked));
+
+  // 4. Bottom fallback MUST NOT render when all blocked sessions are co-located under their owning nodes
+  assert.equal(ui.container.querySelector('[data-testid="bottom-blocked-sessions"]'), null, 'bottom-blocked-sessions must be absent when all blocked sessions are co-located');
+  assert.equal(ui.container.querySelector('[data-testid="main-escalation-summary"]'), null, 'main-escalation-summary must be absent when all blocked sessions are co-located');
+
+  // 5. Clicking co-located confirm & retry invokes session abandon + start
+  const submitBtn = fixBlocked.querySelector('[data-testid="abandon-submit-call-HFJHWUPK"]');
+  await act(async () => {
+    submitBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  assert.ok(
+    actCalls.some(c => c.action === 'session' && c.session?.key === 'execute/M02-FIX-01' && c.session?.invocation === 'call-HFJHWUPK'),
+    'expected co-located Confirm Safe & Retry to call session abandon for execute/M02-FIX-01',
+  );
+  assert.ok(
+    actCalls.some(c => c.action === 'start'),
+    'expected co-located Confirm Safe & Retry to restart the task after clearing blocked session',
+  );
+});
+
+test('OBS-58 fallback: genuinely orphaned blocked session still renders in bottom-blocked-sessions', async t => {
+  const taskDir = '/repo/docs/obs58-orphan-blocked';
+  const ui = await mountWorkbench(t, {
+    query: async ({ action }) => {
+      if (action === 'runs') {
+        return envelope({ protocol: 1, ok: true, cwd: '/repo', runs: [{ slug: 'obs58-orphan-blocked', taskDir, cwd: '/repo', status: 'escalated', running: false }] });
+      }
+      if (action === 'status') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          running: false,
+          state: {
+            slug: 'obs58-orphan-blocked',
+            status: 'escalated',
+            revision: 12,
+            packets: {},
+            sessions: {
+              records: {
+                'execute/ORPHAN-99': {
+                  reason: 'orphan session with no rendered packet card',
+                  last: { id: 'call-orphan-99', status: 'blocked' },
+                },
+              },
+            },
+          },
+        });
+      }
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir, traces: [] });
+    },
+    act: async () => envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir }),
+  });
+
+  const bottomBlocked = ui.container.querySelector('[data-testid="bottom-blocked-sessions"]');
+  assert.ok(bottomBlocked, 'genuinely orphaned blocked session must fall back to bottom-blocked-sessions');
+  assert.match(bottomBlocked.textContent, /orphan session with no rendered packet card/);
+  assert.ok(bottomBlocked.querySelector('[data-testid="bottom-abandon-reason-call-orphan-99"]'));
+  assert.ok(bottomBlocked.querySelector('[data-testid="bottom-abandon-submit-call-orphan-99"]'));
 });
