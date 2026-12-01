@@ -149,7 +149,13 @@ func (c *Context) reopenConsolePacket(packetID string) error {
 
 // A manual final stage uses the same candidate-bound gate and independent Judge
 // as the workflow, without calling Plan or starting unfinished Execute units.
+// When all milestones are already closed and Tier 3 System Final Acceptance has
+// not passed yet, it runs Stage 3 (runFinalAcceptance) directly instead of
+// re-running the last milestone's Stage 2 Judge.
 func (c *Context) runFinalStage() (bool, error) {
+	if c.currentMilestone() == nil && c.contractsComplete() && !c.finalAcceptanceSatisfied(true) {
+		return c.runFinalAcceptanceStep()
+	}
 	milestone := c.currentMilestone()
 	if milestone == nil {
 		milestone = &c.Spec.Milestones[len(c.Spec.Milestones)-1]
@@ -188,9 +194,26 @@ func (c *Context) runFinalStage() (bool, error) {
 	c.touchProgress()
 	c.save()
 	if c.contractsComplete() {
+		if !c.finalAcceptanceSatisfied(true) {
+			return c.runFinalAcceptanceStep()
+		}
 		return true, c.finishTask()
 	}
 	return true, c.err()
+}
+
+func (c *Context) runFinalAcceptanceStep() (bool, error) {
+	c.State.Status = "running"
+	c.save()
+	passed, err := c.runFinalAcceptance()
+	if err != nil || !passed {
+		if c.State.Status == "running" {
+			c.State.Status = "paused"
+			c.save()
+		}
+		return false, err
+	}
+	return true, c.finishTask()
 }
 
 func (c *Context) finishControl(summary TaskSummary, runErr *error) {

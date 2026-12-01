@@ -178,15 +178,20 @@ export function resolvePipelineRoadmap(opts: {
       /system-journeys|live-acceptance/i.test(designDoc),
   );
   let tier3Status: Tier3StageStatus = 'pending';
+  const controlStage = String((state as Record<string, unknown> | null)?.control && typeof (state as Record<string, unknown>).control === 'object'
+    ? ((state as Record<string, unknown>).control as Record<string, unknown>).stage ?? ''
+    : '').toLowerCase();
   if (finalAcc) {
     const fStatus = String(finalAcc.status ?? '').toLowerCase();
     if (fStatus === 'passed' || fStatus === 'pass' || finalAcc.passed === true) {
       tier3Status = 'passed';
     } else if (fStatus === 'failed' || fStatus === 'fail' || fStatus === 'escalated') {
       tier3Status = 'failed';
-    } else if (running) {
+    } else if (running || fStatus === 'in-progress' || fStatus === 'running') {
       tier3Status = 'running';
     }
+  } else if (running && controlStage === 'final') {
+    tier3Status = 'running';
   } else if ((state?.status ?? '').toLowerCase() === 'completed') {
     // Never fabricate a green Tier 3 pass when final-acceptance has no record.
     tier3Status = 'skipped';

@@ -298,11 +298,15 @@ export function DeliveryHandoffCard({
             type="button"
             className={`${styles.btn} ${styles.btnSm}`}
             data-testid="delivery-run-tier3-btn"
-            disabled={snap.busyAction !== null}
-            onClick={() => void store.stepFinal()}
+            disabled={snap.busyAction !== null || snap.running}
+            onClick={() => {
+              void store.stepFinal().then(() => {
+                document.querySelector('[data-testid="flywheel-stage-tier3"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              });
+            }}
           >
             <IconPlay size={12} />
-            <span>{isZh ? '补跑 Tier 3 最终验收' : 'Run Tier 3 Acceptance'}</span>
+            <span>{snap.running ? (isZh ? 'Tier 3 终验运行中…' : 'Tier 3 Running…') : (isZh ? '补跑 Tier 3 最终验收' : 'Run Tier 3 Acceptance')}</span>
           </button>
         </div>
       )}

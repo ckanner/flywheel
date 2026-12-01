@@ -1078,3 +1078,54 @@ func TestV047DeliveryLocalEdgeAndFaultBranches(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(runsDir, 0700) })
 	require.Error(t, updateRunIndexAfterMigration("/new/task", "/newer/task", "/newer"))
 }
+
+func TestV047RunFinalStageRunsTier3SystemFinalAcceptance(t *testing.T) {
+	// 1. All milestones already closed (legacy completed task missing Tier 3):
+	//    runFinalStage() must run Stage 3 runFinalAcceptance() directly, NOT re-run milestone Judge.
+	fx := newGitFixture(t)
+	d := happyDrivers()
+	opts := runOpts(fx, d.set())
+	_, err := RunTask(opts)
+	require.NoError(t, err)
+
+	c, err := CreateContext(Opts{TaskDir: fx.taskDir, Cwd: fx.root, Config: opts.Config, Drivers: opts.Drivers})
+	require.NoError(t, err)
+	c.Spec.SystemJourneys = []contract.LiveJourney{{ID: "SJ-01"}}
+	c.State.FinalAcceptance = nil
+	ok, err := c.runFinalStage()
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotNil(t, c.State.FinalAcceptance)
+	require.Equal(t, "passed", c.State.FinalAcceptance.Status)
+	require.Equal(t, "completed", c.State.Status)
+
+	// 2. When the last milestone is still open and Tier 3 is required, RunSingleStep(Only: "final") closes it and chains into Tier 3.
+	fx2 := newGitFixture(t)
+	opts2 := runOpts(fx2, happyDrivers().set())
+	opts2.Config.Acceptance.FinalTier = "always"
+	for _, packet := range []string{"M01-T01", "M01-T02"} {
+		for _, stage := range []string{"execute", "review", "integrate"} {
+			res, stepErr := RunSingleStep(RunSingleStepOpts{RunOpts: opts2.RunOpts, Only: stage, PacketID: packet})
+			require.NoError(t, stepErr)
+			require.True(t, res.Step.OK)
+		}
+	}
+	resFinal, err := RunSingleStep(RunSingleStepOpts{RunOpts: opts2.RunOpts, Only: "final"})
+	require.NoError(t, err)
+	require.True(t, resFinal.Step.OK)
+	st2 := loadFixtureState(t, fx2)
+	require.NotNil(t, st2.FinalAcceptance)
+	require.Equal(t, "passed", st2.FinalAcceptance.Status)
+	require.Equal(t, "completed", st2.Status)
+
+	// 3. Cancelled runFinalAcceptanceStep pauses state cleanly instead of leaving it running.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c2, err := CreateContext(Opts{TaskDir: fx2.taskDir, Cwd: fx2.root, Config: opts2.Config, Drivers: opts2.Drivers, Context: cancelCtx})
+	require.NoError(t, err)
+	c2.Spec.SystemJourneys = []contract.LiveJourney{{ID: "SJ-01"}}
+	c2.State.FinalAcceptance = nil
+	ok, err = c2.runFinalAcceptanceStep()
+	require.False(t, ok)
+	require.NotEqual(t, "running", c2.State.Status)
+}

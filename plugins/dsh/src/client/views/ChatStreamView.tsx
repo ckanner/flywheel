@@ -4507,6 +4507,27 @@ export function ChatStreamView({
                       );
                     })}
                   </div>
+                ) : pipelineRoadmap.tier3Status === 'running' ? (
+                  <div
+                    className={`${styles.roundStepRow} ${styles.runningFlowCard}`}
+                    data-testid="flywheel-stage-tier3-running-card"
+                    data-fw-active-focus="true"
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 12.5 }}>
+                        <span className={`${styles.statusDot} ${styles.statusDotRunning}`} />
+                        <span>{isZh ? 'Tier 3 系统级终验（L3 全量门禁 → L4 实机验收 → 终审裁决）' : 'Tier 3 System Final Acceptance (L3 → L4 → Final Judge)'}</span>
+                      </span>
+                      <span className={`${styles.pill} ${styles.pillRunning}`}>
+                        {t('traces.liveBadge')}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--fw-text-muted)' }}>
+                      {isZh
+                        ? '正在执行跨里程碑系统 L3 全量验证门禁，通过后将自动拉起 L4 真实浏览器系统旅程与终审节点…'
+                        : 'Running full-system L3 gate; L4 live browser system journeys and final judge nodes will appear live below…'}
+                    </div>
+                  </div>
                 ) : (
                   <div className={styles.stagePlannedCard}>
                     <span>
