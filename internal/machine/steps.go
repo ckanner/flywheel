@@ -185,8 +185,9 @@ type judgeOutcome struct {
 // ---- 里程碑闸门（§4.4）----
 
 type gateOutcome struct {
-	Pass   bool
-	Levels map[string]any
+	Pass     bool
+	Levels   map[string]any
+	Identity string
 }
 
 // ---- Plan 步骤（§4.1）----

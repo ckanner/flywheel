@@ -170,10 +170,11 @@ type RemediationRound struct {
 // milestone gate/judge or system final acceptance loop.
 type RemediationState struct {
 	Rounds                 int                `json:"rounds"`
-	Status                 string             `json:"status"` // idle | remediating | resolved | escalated
+	Status                 string             `json:"status"` // idle | remediating | pending-reverify | resolved | escalated
 	LastTriage             string             `json:"last-triage,omitempty"`
 	LastTriageReason       string             `json:"last-triage-reason,omitempty"`
 	LastPacketID           string             `json:"last-packet-id,omitempty"`
+	PatchedCandidate       string             `json:"patched-candidate,omitempty"`
 	PendingDirectFix       bool               `json:"pending-direct-fix,omitempty"`
 	PendingDirectCandidate string             `json:"pending-direct-candidate,omitempty"`
 	OpenFindings           []any              `json:"open-findings,omitempty"`
@@ -189,6 +190,8 @@ type FinalAcceptanceState struct {
 	Gate           any               `json:"gate,omitempty"`
 	LiveAcceptance any               `json:"live-acceptance,omitempty"`
 	Judge          any               `json:"judge,omitempty"`
+	HumanGuidance  string            `json:"human-guidance,omitempty"`
+	HumanSignoff   *PacketSignoff    `json:"human-signoff,omitempty"`
 	Remediation    *RemediationState `json:"remediation,omitempty"`
 	CompletedAt    *string           `json:"completed-at,omitempty"`
 }

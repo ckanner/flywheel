@@ -59,10 +59,15 @@ DSH 和 Pro 插件的活动从真实观察合并而来，只包含事件类型�
 保留状态与最终结果的上限仍然有效。
 
 DSH 调用中断后，完整且身份匹配的回执与正常进程退出，可以独立保留实际
-Session ID、dispatch 事实及 SDK cleanupConfirmed；业务 outcome 仍为 unknown，
-自动重放仍被阻止。截断／损坏传输、物理终止信号、缺少退出证据或清理未知，
-不能提供这种证明。应使用下文既有的核对和人工规划退役入口；修改 timeout
-不会解除先前未知调用的责任。
+Session ID、dispatch 事实及 SDK cleanupConfirmed；业务 outcome 仍为 unknown。
+仅当触发真实看门狗 `TIMEOUT`（非用户取消、非截断）、已核验 `dispatch == "dispatched"`、
+已确认进程组清理（`cleanupConfirmed == true` 且无 `CleanupError`）且满足角色安全边界
+（只读角色 `guardBefore == guardAfter`；`execute` 角色 `!needs-live-credentials`）时，
+引擎会诚实入账后以 `abandon.authority: "engine-timeout-policy"` 自动退役该超时线程，
+清空增量检查点并交由既有有界退避重试循环在下一代次冷启动续做（`execute` 保留工作区已有改动）。
+对于未满足该边界的超时、截断／损坏传输、物理终止信号、`dispatch == "unknown"`（如 Kimi print）、
+带外部实时凭据的 `execute` 包或清理未知情况，自动重放仍被严格阻止，须使用下文的人工核对与
+`authority: "human"` 退役入口；修改 timeout 不会解除先前 `blocked` 调用的责任。
 Pro 回执遵循相同边界：内层 ownership 不匹配、缺少 lifecycle 证据或外层流损坏，
 都不能提供可信的 timeout、cancelled 或 cleanup 事实。原始回执仍保留供检查；
 Go 自身观察到的超时和调用方取消不因此失效。

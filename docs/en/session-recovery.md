@@ -74,11 +74,22 @@ budget. Frame, retained-state and final-result bounds remain enforced.
 
 After an interrupted DSH call, an intact correlated receipt and normal process
 exit can independently preserve the actual Session ID, dispatch fact and
-confirmed SDK cleanup. The business outcome stays unknown and automatic replay
-stays blocked. A truncated/corrupt stream, physical termination signal, missing
-exit evidence or unconfirmed cleanup cannot supply that proof. Use the existing
-reconciliation and explicit planning-retirement controls below; changing a
-timeout does not resolve an earlier unknown invocation.
+confirmed SDK cleanup; the business outcome stays unknown.
+Only when a real watchdog `TIMEOUT` (not user cancellation and not truncation)
+has verified `dispatch == "dispatched"`, confirmed process-group cleanup
+(`cleanupConfirmed == true` and no `CleanupError`), intact terminal candidate
+checks, and satisfies the role side-effect boundary (read-only roles with
+`guardBefore == guardAfter`; `execute` packets with `!needs-live-credentials`),
+the engine accounts the invocation honestly, retires the timed-out thread under
+`abandon.authority: "engine-timeout-policy"` (preserving `outcome: "unknown"`,
+clearing incremental checkpoints, and never resuming the killed thread), and
+hands control back to the existing bounded backoff/retry loop for a fresh
+generation (preserving worktree edits for `execute`). All other cases —
+unconfirmed cleanup, truncated/corrupt streams, non-timeout failures,
+`dispatch == "unknown"` (such as Kimi print), `needs-live-credentials` execute
+packets, or changed read-only guards — remain strictly `blocked` and require
+reconciliation or explicit `authority: "human"` abandonment below; changing a
+timeout does not resolve an earlier `blocked` invocation.
 The same rule applies to Pro receipts: an invalid inner ownership binding,
 missing lifecycle evidence or damaged outer stream cannot supply a trusted
 timeout, cancellation or cleanup fact. The original receipt remains available

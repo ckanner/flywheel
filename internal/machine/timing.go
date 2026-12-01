@@ -56,7 +56,7 @@ func (c *Context) measurePhaseWithInvocation(name, scope string, invocation func
 // other sleeps retain their own semantics and are not relabelled as retry time.
 func (c *Context) waitRetry(delay time.Duration, scope string) {
 	defer c.measurePhase("retry-wait", scope)()
-	if c.err() == nil {
+	if c.err() == nil && c.Sleep != nil {
 		c.Sleep(delay)
 	}
 }

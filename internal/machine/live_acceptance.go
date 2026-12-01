@@ -36,6 +36,7 @@ type liveAcceptanceOutcome struct {
 	Pass           bool
 	Stopped        bool
 	ErrorCode      errs.ErrorCode
+	ErrorMessage   string
 	Report         *prompts.LiveAcceptanceReport
 	VerifiedImages []imageinput.Image
 	Screenshots    []prompts.LiveScreenshot
@@ -453,33 +454,90 @@ func extractLiveFindings(scope string, report *prompts.LiveAcceptanceReport) []p
 	return out
 }
 
+const maxLiveVerifyTransientRetries = 2
+
+func liveVerifyErrorMessage(res drivers.Result, errCode errs.ErrorCode, parseErr error, driverFailed bool) string {
+	if driverFailed {
+		if res.ErrorMessage != nil && strings.TrimSpace(*res.ErrorMessage) != "" {
+			return boundedDecisionText(strings.TrimSpace(*res.ErrorMessage), 400)
+		}
+		if strings.TrimSpace(res.SpawnError) != "" {
+			return boundedDecisionText(strings.TrimSpace(res.SpawnError), 400)
+		}
+		if strings.TrimSpace(res.Stderr) != "" {
+			return boundedDecisionText(strings.TrimSpace(res.Stderr), 400)
+		}
+		return string(errCode)
+	}
+	return parseErr.Error()
+}
+
 // runLiveAcceptance executes L4 Live Runtime & GUI Acceptance (managed app server
 // + LCU 0.5.1 live-verify worker + beforeIdentity == afterIdentity zero-mutation
 // guard + verified screenshot archival for multimodal Judge adjudication).
-// When an attempt fails solely due to a transient LCU GUI lease / capability
-// error (zero console/page errors and zero app defects), it automatically retries
-// once with a fresh LCU session before returning the outcome.
+// Transient upstream provider/transport failures (SERVER/TRANSPORT/RATE_LIMIT/
+// TIMEOUT/EMPTY_RESPONSE) retry with bounded exponential backoff up to
+// min(retry.max-transport-retries, 2); transient LCU GUI lease/capability
+// failures retry once with a fresh LCU session and isolated screenshot
+// subdirectory, without consuming outer convergence rounds.
 func (c *Context) runLiveAcceptance(scope string, milestone *contract.Milestone, round int, priorFindings []prompts.RemediationFinding) (liveAcceptanceOutcome, error) {
 	applicable, reason := c.selectL4Applicability(scope, milestone)
 	if !applicable {
 		return liveAcceptanceOutcome{Applicable: false, SkipReason: reason, Pass: true, VisualDelivery: "none"}, nil
 	}
 	defer c.measurePhase("live-verify", scope)()
-	out, err := c.runLiveAcceptanceOnce(scope, milestone, round, 0, reason, priorFindings)
-	if err != nil || out.Stopped || out.Pass || out.ErrorCode != "" || !isTransientLCUInfraFailure(out.Report) {
-		return out, err
+
+	maxTransport := c.Config.Retry.MaxTransportRetries
+	if maxTransport > maxLiveVerifyTransientRetries {
+		maxTransport = maxLiveVerifyTransientRetries
 	}
-	c.Log(fmt.Sprintf("live-verify %s: transient LCU infrastructure failure detected; retrying once with a fresh LCU session", scope))
-	retryPrior := append(append([]prompts.RemediationFinding{}, priorFindings...), out.Findings...)
-	retryOut, retryErr := c.runLiveAcceptanceOnce(scope, milestone, round, 1, reason, retryPrior)
-	if retryErr != nil || retryOut.Stopped || retryOut.Pass {
-		return retryOut, retryErr
+	maxTotalExtra := maxTransport
+	if maxTotalExtra < 1 {
+		maxTotalExtra = 1
 	}
-	if retryOut.ErrorCode != "" || len(retryOut.Screenshots) < len(out.Screenshots) {
-		c.Log(fmt.Sprintf("live-verify %s: fresh-session retry produced weaker evidence (%d vs %d screenshots); preserving attempt 1 outcome", scope, len(retryOut.Screenshots), len(out.Screenshots)))
+
+	transportRetries := 0
+	lcuRetried := false
+	prior := priorFindings
+	var bestLCU *liveAcceptanceOutcome
+
+	for attempt := 0; ; attempt++ {
+		out, err := c.runLiveAcceptanceOnce(scope, milestone, round, attempt, reason, prior)
+		if err != nil || out.Stopped || out.Pass {
+			return out, err
+		}
+		if bestLCU != nil && (out.ErrorCode != "" || len(out.Screenshots) < len(bestLCU.Screenshots)) {
+			c.Log(fmt.Sprintf("live-verify %s: fresh-session retry produced weaker evidence (%d vs %d screenshots); preserving earlier outcome", scope, len(out.Screenshots), len(bestLCU.Screenshots)))
+			return *bestLCU, nil
+		}
+		if attempt >= maxTotalExtra || c.err() != nil {
+			return out, nil
+		}
+		if out.ErrorCode != "" {
+			if errs.IsRetryable(out.ErrorCode) && transportRetries < maxTransport {
+				delay := errs.ComputeBackoff(transportRetries, errs.BackoffOptions{
+					BaseDelayMs: c.Config.Retry.BaseDelayMs,
+					MaxDelayMs:  c.Config.Retry.MaxDelayMs,
+					Jitter:      c.Config.Retry.Jitter,
+				})
+				transportRetries++
+				c.Log(fmt.Sprintf("live-verify %s: transient error (%s: %s); retrying (%d/%d) after backoff",
+					scope, out.ErrorCode, firstNonEmpty(out.ErrorMessage, string(out.ErrorCode)), transportRetries, maxTransport))
+				c.waitRetry(time.Duration(delay)*time.Millisecond, "")
+				continue
+			}
+			return out, nil
+		}
+		if !lcuRetried && isTransientLCUInfraFailure(out.Report) {
+			lcuRetried = true
+			copied := out
+			bestLCU = &copied
+			c.Log(fmt.Sprintf("live-verify %s: transient LCU infrastructure failure detected; retrying once with a fresh LCU session", scope))
+			prior = append(append([]prompts.RemediationFinding{}, priorFindings...), out.Findings...)
+			continue
+		}
 		return out, nil
 	}
-	return retryOut, nil
 }
 
 func (c *Context) runLiveAcceptanceOnce(scope string, milestone *contract.Milestone, round, infraAttempt int, reason string, priorFindings []prompts.RemediationFinding) (liveAcceptanceOutcome, error) {
@@ -558,11 +616,15 @@ func (c *Context) runLiveAcceptanceOnce(scope string, milestone *contract.Milest
 		stopServer = stop
 	}
 
-	artifactDirAbs := filepath.Join(c.TaskDir, "reports", "live-acceptance", fmt.Sprintf("%s-r%d", scope, round))
+	runDirName := fmt.Sprintf("%s-r%d", scope, round)
+	if infraAttempt > 0 {
+		runDirName = fmt.Sprintf("%s-r%d-a%d", scope, round, infraAttempt)
+	}
+	artifactDirAbs := filepath.Join(c.TaskDir, "reports", "live-acceptance", runDirName)
 	_ = os.MkdirAll(artifactDirAbs, 0o755)
 	artifactRel, relErr := filepath.Rel(c.Cwd, artifactDirAbs)
 	if relErr != nil || strings.HasPrefix(artifactRel, "..") {
-		artifactRel = filepath.ToSlash(filepath.Join("reports", "live-acceptance", fmt.Sprintf("%s-r%d", scope, round)))
+		artifactRel = filepath.ToSlash(filepath.Join("reports", "live-acceptance", runDirName))
 	}
 	artifactRel = filepath.ToSlash(artifactRel)
 
@@ -672,24 +734,29 @@ func (c *Context) runLiveAcceptanceOnce(scope string, milestone *contract.Milest
 	if text == "" {
 		text = res.Stdout
 	}
-	report, parseErr := prompts.ParseLiveAcceptanceReport(text)
-	if parseErr != nil || res.ExitCode == nil || *res.ExitCode != 0 || !res.Settled || res.TimedOut || res.Cancelled {
+	driverFailed := res.ExitCode == nil || *res.ExitCode != 0 || !res.Settled ||
+		res.TimedOut || res.Cancelled || res.ErrorCode != "" || res.SpawnError != ""
+	var report *prompts.LiveAcceptanceReport
+	var parseErr error
+	if !driverFailed {
+		report, parseErr = prompts.ParseLiveAcceptanceReport(text)
+	}
+	if driverFailed || parseErr != nil {
 		errCode := errs.ClassifyError(toSpawnResult(res))
 		if errCode == "" {
 			errCode = errs.EMPTY_RESPONSE
 		}
-		errMsg := string(errCode)
-		if parseErr != nil {
-			errMsg = parseErr.Error()
-		}
+		errMsg := liveVerifyErrorMessage(res, errCode, parseErr, driverFailed)
 		return liveAcceptanceOutcome{
 			Applicable:     true,
 			Pass:           false,
 			ErrorCode:      errCode,
+			ErrorMessage:   errMsg,
 			VisualDelivery: "none",
 			Record: map[string]any{
 				"pass": false, "applicable": true, "reason": reason, "url": appURL,
-				"identity": afterIdentity, "error": errMsg, "visual-delivery": "none", "at": c.nowISO(),
+				"identity": afterIdentity, "error-code": string(errCode), "error": errMsg,
+				"visual-delivery": "none", "at": c.nowISO(),
 			},
 		}, nil
 	}

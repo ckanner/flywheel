@@ -116,6 +116,39 @@ func milestoneControlReceipt(st, before *state.State, request *machine.Milestone
 		return receipt
 	}
 	receipt.Revision = st.Revision
+	if request.MilestoneID == "FINAL" {
+		fa := st.FinalAcceptance
+		if fa == nil {
+			receipt.Message = "system final acceptance not found"
+			return receipt
+		}
+		receipt.Status = fa.Status
+		if before == nil || before.FinalAcceptance == nil {
+			receipt.Message = "the milestone command's effect could not be verified because pre-command state is unavailable; refresh status"
+			return receipt
+		}
+		beforeFA := before.FinalAcceptance
+		switch request.Action {
+		case "remediate":
+			receipt.Applied = beforeFA.Status != "passed" && st.Status == "paused" && st.Revision > before.Revision &&
+				fa.Remediation != nil && fa.Remediation.PendingDirectFix
+			if !receipt.Applied {
+				receipt.Message = "system final acceptance was not armed for direct remediation"
+			}
+		case "retry":
+			receipt.Applied = beforeFA.Status != "passed" && st.Status == "paused" && st.Revision > before.Revision
+			if !receipt.Applied {
+				receipt.Message = "system final acceptance was not re-armed for re-verification"
+			}
+		default: // accept
+			receipt.Applied = beforeFA.Status != "passed" && fa.Status == "passed" &&
+				fa.HumanSignoff != nil && fa.HumanSignoff.Reason == request.Reason
+			if !receipt.Applied {
+				receipt.Message = "system final acceptance was not signed off and closed"
+			}
+		}
+		return receipt
+	}
 	ms, ok := st.Milestones[request.MilestoneID]
 	if !ok {
 		receipt.Message = "milestone not found"

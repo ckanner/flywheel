@@ -315,7 +315,12 @@ func (c *Context) executeStep(packet *contract.Packet) (execOutcome, error) {
 
 		// Evaluate 不变量：!OK ⇒ Reasons 至少一条——空串兜底为死代码（同上删除）。
 		reasons := strings.Join(contractRes.Reasons, "; ")
-		ps.LastFeedback = map[string]any{"error-code": code, "details": contractRes.Reasons, "at": c.nowISO()}
+		details := contractRes.Reasons
+		if res.TimedOut {
+			details = append(append([]string{}, details...),
+				"Prior attempt timed out after confirmed process cleanup and its thread was retired; inspect existing worktree changes (git status / git diff) and continue cleanly without discarding valid progress.")
+		}
+		ps.LastFeedback = map[string]any{"error-code": code, "details": details, "at": c.nowISO()}
 		c.consumeSession("execute", id)
 		c.Log(fmt.Sprintf("execute %s attempt %d transport %d: %s (%s)", id, ps.Attempts, t, code, reasons))
 

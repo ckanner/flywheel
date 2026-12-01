@@ -535,6 +535,9 @@ func (c *Context) finishTask() error {
 	if !c.contractsComplete() {
 		return fmt.Errorf("current contracts contain unfinished units; refusing completed status")
 	}
+	if !c.finalAcceptanceSatisfied(true) {
+		return fmt.Errorf("tier-3 system final acceptance is required and has not passed; refusing completed status")
+	}
 	if _, err := verify.PersistedHead(c.Cwd, c.ledgerExcludes()); err != nil {
 		c.State.Status = "escalated"
 		c.save()

@@ -16,7 +16,7 @@ export type UIPrototypeStageStatus =
   | 'skipped'
   | 'paused';
 
-export type Tier3StageStatus = 'pending' | 'running' | 'passed' | 'failed';
+export type Tier3StageStatus = 'pending' | 'running' | 'passed' | 'failed' | 'skipped';
 
 export interface NextStagePreview {
   id: 'ui-prototype' | 'milestone';
@@ -188,7 +188,8 @@ export function resolvePipelineRoadmap(opts: {
       tier3Status = 'running';
     }
   } else if ((state?.status ?? '').toLowerCase() === 'completed') {
-    tier3Status = 'passed';
+    // Never fabricate a green Tier 3 pass when final-acceptance has no record.
+    tier3Status = 'skipped';
   }
 
   return {

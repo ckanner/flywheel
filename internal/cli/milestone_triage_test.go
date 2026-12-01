@@ -164,6 +164,24 @@ func TestMilestoneControlReceiptTransitions(t *testing.T) {
 	afterAcceptOK := &state.State{Revision: 3, Status: "completed", Milestones: map[string]state.MilestoneState{"M-01": {Status: "closed", HumanSignoff: &state.PacketSignoff{Reason: "ok"}}}}
 	assert.True(t, milestoneControlReceipt(afterAcceptOK, before, reqAccept).Applied)
 	assert.False(t, milestoneControlReceipt(afterRetryOK, before, reqAccept).Applied)
+
+	// Stage 3 FINAL symmetric triage receipts.
+	finalRem := &machine.MilestoneCommand{Action: "remediate", MilestoneID: "FINAL", Revision: 2, Reason: "fix"}
+	finalRetry := &machine.MilestoneCommand{Action: "retry", MilestoneID: "FINAL", Revision: 2, Reason: "r"}
+	finalAccept := &machine.MilestoneCommand{Action: "accept", MilestoneID: "FINAL", Revision: 2, Reason: "ok"}
+	assert.False(t, milestoneControlReceipt(&state.State{Revision: 3}, nil, finalRetry).Applied)
+	assert.False(t, milestoneControlReceipt(&state.State{Revision: 3, FinalAcceptance: &state.FinalAcceptanceState{Status: "escalated"}}, nil, finalRetry).Applied)
+	assert.False(t, milestoneControlReceipt(&state.State{Revision: 3, FinalAcceptance: &state.FinalAcceptanceState{Status: "escalated"}}, &state.State{Revision: 2}, finalRetry).Applied)
+	beforeFA := &state.State{Revision: 2, Status: "escalated", FinalAcceptance: &state.FinalAcceptanceState{Status: "escalated"}}
+	afterFARemOK := &state.State{Revision: 3, Status: "paused", FinalAcceptance: &state.FinalAcceptanceState{Status: "in-progress", Remediation: &state.RemediationState{PendingDirectFix: true}}}
+	assert.True(t, milestoneControlReceipt(afterFARemOK, beforeFA, finalRem).Applied)
+	assert.False(t, milestoneControlReceipt(beforeFA, beforeFA, finalRem).Applied)
+	afterFARetryOK := &state.State{Revision: 3, Status: "paused", FinalAcceptance: &state.FinalAcceptanceState{Status: "in-progress"}}
+	assert.True(t, milestoneControlReceipt(afterFARetryOK, beforeFA, finalRetry).Applied)
+	assert.False(t, milestoneControlReceipt(beforeFA, beforeFA, finalRetry).Applied)
+	afterFAAcceptOK := &state.State{Revision: 3, Status: "completed", FinalAcceptance: &state.FinalAcceptanceState{Status: "passed", HumanSignoff: &state.PacketSignoff{Reason: "ok"}}}
+	assert.True(t, milestoneControlReceipt(afterFAAcceptOK, beforeFA, finalAccept).Applied)
+	assert.False(t, milestoneControlReceipt(afterFARetryOK, beforeFA, finalAccept).Applied)
 }
 
 func TestMilestoneControlAndCLIAndRunIntegration(t *testing.T) {

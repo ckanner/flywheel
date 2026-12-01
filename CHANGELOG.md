@@ -5,6 +5,19 @@ results are recorded separately in the [release runbook](docs/en/releasing.md)
 and [validation index](docs/validation/README.md). Historical entries retain
 their original language.
 
+## Unreleased (v0.46 First-Principles Hardening: Stage-3 Invariants, Tiered Timeout Recovery, Bounded L4 Retries & Truthful UI Projection)
+
+- **Stage-2 vs Stage-3 ownership & unbypassable Tier 3 invariants (`internal/machine/jev_acceptance_decisions.go`, `run.go`, `milestone_triage.go`, `remediation.go`, `internal/cli/console_milestone.go`, `internal/prompts/`)**:
+  - Extract pure deterministic `deterministicFinalAcceptanceTier()` / `finalAcceptanceSatisfied()` guards: `milestone-accept` on the final milestone now pauses (`status: paused`) instead of skipping Stage 3 when Tier 3 is required, and `finishTask()` mechanically refuses `status: completed` while required Tier 3 acceptance has not passed (`OBS-63`).
+  - Clarify Stage 2 (`L4-MXX-*` only) vs Stage 3 (`SJ-*` and full cross-milestone regression) boundaries in `design-plan`, `plan`, `plan-review`, and `milestone-judge` prompts so `judge/M-XX` never deadlocks demanding Stage 3 receipts before closing `M-XX` (`OBS-62`).
+  - Extend `milestone-triage` (`remediate` / `retry` / `accept`), `state.schema.json`, `fa.Gate["identity"]`, `console_milestone.go`, and DSH Stage 3 UI to support symmetric human triage on `FINAL`.
+- **Unified tiered timeout recovery & bounded `live-verify` retries (`internal/machine/sessions.go`, `steps_execute.go`, `live_acceptance.go`, `templates/state.schema.json`, `docs/design.md`, `docs/*/session-recovery.md`)**:
+  - Add `abandon.authority: "engine-timeout-policy"` for confirmed-cleanup watchdog timeouts (`TimedOut && Dispatch=="dispatched" && Outcome=="unknown" && CleanupConfirmed`) within strict side-effect boundaries (unchanged read-only guard or `!needs-live-credentials` `execute`), accounting once, retiring the timed-out thread without forging `outcome`, and feeding back into standard bounded retry/fallback loops while keeping unsafe/unconfirmed cases strictly `blocked` (`OBS-59`).
+  - Add bounded exponential-backoff transient retries (`SERVER`/`TRANSPORT`/`RATE_LIMIT`/`TIMEOUT`/`EMPTY_RESPONSE`, up to `min(retry.max-transport-retries, 2)`) to `runLiveAcceptance` with per-attempt isolated screenshot subdirectories (`<scope>-r<round>-a<attempt>`), sharing the retry cap with `OBS-22` LCU infra recovery and preserving real upstream provider errors instead of overwriting them with JSON parse errors (`OBS-60`, `OBS-61a`).
+- **Truthful remediation & Tier 3 UI projection (`internal/machine/remediation.go`, `plugins/dsh/src/client/stageGate.ts`, `ChatStreamView.tsx`)**:
+  - Record `remediation.patched-candidate` and `status: "pending-reverify"` after a remediation packet merges, clear stale `fa.Judge` on fresh gate runs, and surface merged Round-1 findings under a dedicated "Awaiting re-verification" group with **Re-verify Only** as the primary CTA when Round-2 `live-verify` errors before Judge runs (`OBS-61b`).
+  - Stop fabricating `tier3Status = 'passed'` from `state.status === 'completed'` in `stageGate.ts` when no `final-acceptance` record exists (`tier3Status = 'skipped'`).
+
 ## 0.45.0 — 2026-11-28 (Fractal Milestone & System Final Acceptance Loops, L4 Live/LCU 0.5.1 Bridge, 8-Point JEV Semantic Routing & Best-Practice Defaults)
 
 - **L4 Live Runtime & GUI Acceptance with Sampling-vs-Adjudication Separation (`internal/machine/live_acceptance.go`, `internal/prompts/live_acceptance.go`, `templates/spec.schema.json`)**:

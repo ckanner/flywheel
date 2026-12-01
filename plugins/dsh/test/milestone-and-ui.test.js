@@ -1127,3 +1127,120 @@ test('OBS-58 fallback: genuinely orphaned blocked session still renders in botto
   assert.ok(bottomBlocked.querySelector('[data-testid="bottom-abandon-reason-call-orphan-99"]'));
   assert.ok(bottomBlocked.querySelector('[data-testid="bottom-abandon-submit-call-orphan-99"]'));
 });
+
+test('OBS-61b & Stage 3 FINAL triage: awaiting-reverify after merged fix packet prioritizes Re-verify Only and FINAL triage co-locates in Stage 3', async t => {
+  const taskDir = '/repo/docs/obs61-final-triage';
+  const actCalls = [];
+  const ui = await mountWorkbench(t, {
+    query: async ({ action }) => {
+      if (action === 'runs') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          runs: [{ slug: 'obs61-final-triage', taskDir, cwd: '/repo', status: 'escalated', running: false }],
+        });
+      }
+      if (action === 'status') {
+        return envelope({
+          protocol: 1,
+          ok: true,
+          cwd: '/repo',
+          taskDir,
+          running: false,
+          state: {
+            slug: 'obs61-final-triage',
+            status: 'escalated',
+            revision: 42,
+            'current-milestone': 'M-02',
+            planning: {
+              phase: 'ready',
+              brief: { goal: 'Verify OBS-61b and Stage 3 FINAL triage', constraints: ['Tier 3 live-acceptance'] },
+            },
+            packets: {
+              'M02-T01': { id: 'M02-T01', title: 'Core', status: 'completed', milestone: 'M-02' },
+              'M02-FIX-02': { id: 'M02-FIX-02', title: 'Fix clipping', status: 'completed', milestone: 'M-02' },
+            },
+            milestones: {
+              'M-02': {
+                status: 'in-progress',
+                gate: {
+                  pass: true,
+                  identity: 'cand-new',
+                  'live-acceptance': {
+                    pass: false,
+                    'error-code': 'SERVER',
+                    error: 'The ChatGPT user is temporarily unavailable',
+                  },
+                },
+                remediation: {
+                  rounds: 1,
+                  status: 'pending-reverify',
+                  'last-packet-id': 'M02-FIX-02',
+                  'open-findings': [
+                    { id: 'M-02-L4J-01', severity: 'major', category: 'visual-clipping', evidence: 'badge clipped in 375x667' },
+                  ],
+                },
+              },
+            },
+            'final-acceptance': {
+              tier: 'tier-system-final',
+              status: 'escalated',
+              gate: { pass: true, identity: 'cand-new' },
+              judge: { verdict: 'verification-gap', score: 0.9, reasons: ['SJ-01 environment hiccup'] },
+            },
+            inbox: [
+              { at: '2026-11-30T18:00:00Z', milestone: 'M-02', reason: 'milestone M-02 L4 live acceptance error (SERVER): The ChatGPT user is temporarily unavailable' },
+              { at: '2026-11-30T18:10:00Z', reason: 'system final acceptance judge verdict: verification-gap' },
+            ],
+          },
+        });
+      }
+      return envelope({ protocol: 1, ok: true, cwd: '/repo', taskDir, traces: [] });
+    },
+    act: async input => {
+      actCalls.push(input);
+      return envelope({
+        protocol: 1,
+        ok: true,
+        cwd: '/repo',
+        taskDir,
+        state: { status: 'completed', revision: 43 },
+        'milestone-control': { applied: true, milestoneId: input.milestone?.milestoneId, action: input.milestone?.action },
+      });
+    },
+  });
+
+  // 1. OBS-61b: M-02 shows real SERVER error and awaiting-reverify group (NOT active code defect), with Re-verify Only as primary CTA
+  const m2Card = ui.container.querySelector('[data-testid="milestone-triage-card-M-02"]');
+  assert.ok(m2Card, 'expected M-02 triage card');
+  const l4Err = m2Card.querySelector('[data-testid="milestone-live-verify-error-M-02"]');
+  assert.ok(l4Err);
+  assert.match(l4Err.textContent, /SERVER: The ChatGPT user is temporarily unavailable/);
+  const reverifyBlock = m2Card.querySelector('[data-testid="milestone-awaiting-reverify-M-02"]');
+  assert.ok(reverifyBlock, 'expected merged Round-1 findings in awaiting-reverify section');
+  assert.match(reverifyBlock.textContent, /M02-FIX-02/);
+  assert.equal(m2Card.querySelector('[data-testid="milestone-actionable-findings-M-02"]'), null);
+  assert.equal(m2Card.querySelector('[data-testid="milestone-triage-remediate-M-02"]'), null, 'must not show Fix Defects primary button when M02-FIX-02 already merged');
+  assert.ok(m2Card.querySelector('[data-testid="milestone-triage-retry-M-02"]'), 'expected Re-verify Only primary CTA');
+
+  // 2. Stage 3 FINAL symmetric triage card renders INSIDE flywheel-stage-tier3 (not duplicated at bottom)
+  const tier3Block = ui.container.querySelector('[data-testid="flywheel-stage-tier3"]');
+  const finalCard = ui.container.querySelector('[data-testid="milestone-triage-card-FINAL"]');
+  assert.ok(tier3Block && finalCard, 'expected FINAL triage card inside Stage 3');
+  assert.ok(tier3Block.contains(finalCard));
+  assert.equal(ui.container.querySelector('[data-testid="main-escalation-summary"]'), null, 'FINAL triage must not duplicate into bottom fallback');
+
+  const finalAcceptBtn = finalCard.querySelector('[data-testid="milestone-triage-accept-FINAL"]');
+  assert.ok(finalAcceptBtn);
+  assert.match(finalAcceptBtn.textContent, /直接通过系统终验/);
+  await act(async () => {
+    finalAcceptBtn.click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  assert.ok(
+    actCalls.some(c => c.action === 'milestone' && c.milestone?.['milestone-id'] === 'FINAL' && c.milestone?.action === 'accept'),
+    'expected Stage 3 Accept button to dispatch milestone-accept for FINAL',
+  );
+});

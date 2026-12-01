@@ -298,6 +298,10 @@ func (c *Context) createRemediationPacket(scope string, findings []prompts.Remed
 		if hg := strings.TrimSpace(c.State.Milestones[scope].HumanGuidance); hg != "" {
 			bodyLines = append(bodyLines, "", "## Human triage guidance (authoritative)", hg)
 		}
+	} else if c.State.FinalAcceptance != nil {
+		if hg := strings.TrimSpace(c.State.FinalAcceptance.HumanGuidance); hg != "" {
+			bodyLines = append(bodyLines, "", "## Human triage guidance (authoritative)", hg)
+		}
 	}
 
 	l1Items := make([]map[string]any, 0, len(l1Cmds))
@@ -442,25 +446,58 @@ func resetRemediationForRetry(rem *state.RemediationState) {
 	rem.History = nil
 	rem.LastTriage = ""
 	rem.LastTriageReason = ""
+	rem.PatchedCandidate = ""
 	rem.PendingDirectFix = false
 	rem.PendingDirectCandidate = ""
 }
 
 // extractActionableMilestoneFindings distills concrete open code/behavior/gate
 // defects for a milestone from both Remediation.OpenFindings and the latest
-// Judge/Gate record, suppressing findings already marked resolved or classified
-// as pure verification-gaps.
+// Judge/Gate record, suppressing findings already marked resolved, classified
+// as pure verification-gaps, or already patched by a completed remediation
+// packet awaiting re-verification.
 func (c *Context) extractActionableMilestoneFindings(scope string, ms state.MilestoneState) []prompts.RemediationFinding {
+	var judgeObj, liveObj any
+	if gmap, ok := ms.Gate.(map[string]any); ok {
+		judgeObj = gmap["judge"]
+		liveObj = gmap["live-acceptance"]
+	}
+	return c.extractActionableAcceptanceFindings(scope, ms.Gate, judgeObj, liveObj, ms.Remediation)
+}
+
+func (c *Context) remediationAwaitingReverify(rem *state.RemediationState, judgeObj, liveObj any) bool {
+	if rem == nil || strings.TrimSpace(rem.LastPacketID) == "" {
+		return false
+	}
+	ps := c.State.Packets[rem.LastPacketID]
+	if ps == nil || ps.Status != "completed" {
+		return false
+	}
+	if judgeObj != nil {
+		return false
+	}
+	if rem.Status == "pending-reverify" {
+		return true
+	}
+	if lmap, ok := liveObj.(map[string]any); ok {
+		if errText, _ := lmap["error"].(string); strings.TrimSpace(errText) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Context) extractActionableAcceptanceFindings(scope string, gateObj, judgeObj, liveObj any, rem *state.RemediationState) []prompts.RemediationFinding {
 	suppressed := map[string]bool{}
 	var judgeFindings []prompts.RemediationFinding
 	var gateLevels map[string]any
-	if gmap, ok := ms.Gate.(map[string]any); ok {
+	if gmap, ok := gateObj.(map[string]any); ok {
 		gateLevels, _ = gmap["levels"].(map[string]any)
-		if jmap, ok := gmap["judge"].(map[string]any); ok {
-			if rawFindings, ok := jmap["findings"]; ok && rawFindings != nil {
-				b, _ := json.Marshal(rawFindings)
-				_ = json.Unmarshal(b, &judgeFindings)
-			}
+	}
+	if jmap, ok := judgeObj.(map[string]any); ok {
+		if rawFindings, ok := jmap["findings"]; ok && rawFindings != nil {
+			b, _ := json.Marshal(rawFindings)
+			_ = json.Unmarshal(b, &judgeFindings)
 		}
 	}
 	for _, f := range judgeFindings {
@@ -470,7 +507,9 @@ func (c *Context) extractActionableMilestoneFindings(scope string, ms state.Mile
 		}
 	}
 	var raw []prompts.RemediationFinding
-	raw = append(raw, priorRemediationFindings(ms.Remediation)...)
+	if !c.remediationAwaitingReverify(rem, judgeObj, liveObj) {
+		raw = append(raw, priorRemediationFindings(rem)...)
+	}
 	raw = append(raw, judgeFindings...)
 	var out []prompts.RemediationFinding
 	for _, f := range raw {
@@ -750,6 +789,11 @@ func (c *Context) runRemediationCycle(scope string, milestone *contract.Mileston
 		if outcome == "stop" || outcome == "pause" || c.State.Packets[fixPkt.PacketID].Status != "completed" {
 			return false, true, "", nil
 		}
+		if cand, cerr := c.candidateFingerprint(c.Cwd); cerr == nil && cand != "" {
+			rem.PatchedCandidate = cand
+		}
+		rem.Status = "pending-reverify"
+		c.save()
 		return true, false, "", nil
 	}
 }
@@ -875,7 +919,11 @@ func (c *Context) runAcceptanceRemediationLoop(s acceptanceLoopSpec) (bool, judg
 			if s.onEscalate != nil {
 				s.onEscalate()
 			}
-			return false, judgeOutcome{}, c.escalateAcceptance(msID, fmt.Sprintf("%s L4 live acceptance error (%s)", s.scopeLabel, l4.ErrorCode))
+			msg := fmt.Sprintf("%s L4 live acceptance error (%s)", s.scopeLabel, l4.ErrorCode)
+			if l4.ErrorMessage != "" && l4.ErrorMessage != string(l4.ErrorCode) {
+				msg += ": " + l4.ErrorMessage
+			}
+			return false, judgeOutcome{}, c.escalateAcceptance(msID, msg)
 		}
 
 		judge, err := s.runJudge(gate, &l4, prior)
@@ -932,6 +980,7 @@ func (c *Context) runAcceptanceRemediationLoop(s acceptanceLoopSpec) (bool, judg
 		if rem.Rounds > 0 {
 			rem.Status = "resolved"
 			rem.OpenFindings = nil
+			rem.PatchedCandidate = ""
 			s.saveRem(rem)
 		}
 		return true, judge, nil
@@ -1030,7 +1079,8 @@ func (c *Context) systemL3GateStep() gateOutcome {
 	levels := map[string]any{}
 	if len(commands) == 0 {
 		levels["L3"] = map[string]any{"pass": true, "results": []any{}, "skipped": true}
-		return gateOutcome{Pass: true, Levels: levels}
+		identity, _ := c.candidateFingerprint(c.Cwd)
+		return gateOutcome{Pass: true, Levels: levels, Identity: identity}
 	}
 	beforeIdentity, beforeErr := c.candidateFingerprint(c.Cwd)
 	if beforeErr != nil {
@@ -1054,7 +1104,7 @@ func (c *Context) systemL3GateStep() gateOutcome {
 		}
 		levels["identity-error"] = errMsg
 	}
-	return gateOutcome{Pass: pass, Levels: levels}
+	return gateOutcome{Pass: pass, Levels: levels, Identity: afterIdentity}
 }
 
 // systemFinalJudgeStep runs the read-only System Final Judge against the full
@@ -1076,8 +1126,13 @@ func (c *Context) systemFinalJudgeStep(gateLevels map[string]any, l4 *liveAccept
 			imgs = l4.VerifiedImages
 		}
 	}
+	humanGuidance := ""
+	if c.State.FinalAcceptance != nil {
+		humanGuidance = c.State.FinalAcceptance.HumanGuidance
+	}
 	prompt := prompts.BuildJudgePrompt(c.Spec, contract.Milestone{ID: "FINAL", Title: "System Final Acceptance"}, c.PacketList, c.State, gateLevels, prompts.JudgeOptions{
 		TaskDir:        c.TaskDir,
+		HumanGuidance:  humanGuidance,
 		LiveAcceptance: l4Rec,
 		PriorFindings:  priorFindings,
 		SystemFinal:    true,
@@ -1150,7 +1205,8 @@ func (c *Context) runFinalAcceptance() (bool, error) {
 		},
 		runGate: func() (gateOutcome, error) {
 			gate := c.systemL3GateStep()
-			fa.Gate = map[string]any{"pass": gate.Pass, "levels": gate.Levels, "at": c.nowISO()}
+			fa.Gate = map[string]any{"pass": gate.Pass, "levels": gate.Levels, "identity": gate.Identity, "at": c.nowISO()}
+			fa.Judge = nil
 			c.save()
 			return gate, nil
 		},

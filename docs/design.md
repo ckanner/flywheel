@@ -482,7 +482,7 @@ context/cache 文件摘要相同。安全启动拒绝或失败／取消调用即
 
 每个现行 packet 的契约 fingerprint 包含权威 Spec 全文、packet 全文和验证配置，并随状态保存。重启或 Plan 修订后重新比较；不匹配的单元和所属里程碑重新打开，失效证据归档，完成任务也可回到 pending。旧 completed 没有 fingerprint 时保守地重新打开。Spec 或共享验证策略改变可能影响多个单元；后续正常实现代码变化则不会单独改变这个契约 fingerprint。
 
-调度器每次从当前 Spec 重新选择未 closed 的里程碑，不能依赖最初的循环下标跳过后来重新打开的较早里程碑。每次 run 对同一个里程碑最多访问 3 次（首次加 2 次重新打开）；反复修订再次触发时写 inbox 并 escalated，避免跨里程碑修订无限自转。新 packet 也参与当前任务。最终写 completed 前必须同时确认所有现行 Spec 里程碑 closed、所有现行 packet completed；已退出当前契约集合的历史状态保留审计用途，不替代也不阻塞现行集合的完整性检查。
+调度器每次从当前 Spec 重新选择未 closed 的里程碑，不能依赖最初的循环下标跳过后来重新打开的较早里程碑。每次 run 对同一个里程碑最多访问 3 次（首次加 2 次重新打开）；反复修订再次触发时写 inbox 并 escalated，避免跨里程碑修订无限自转。新 packet 也参与当前任务。最终写 completed 前必须同时确认所有现行 Spec 里程碑 closed、所有现行 packet completed、且适用的 **Stage 3 Tier 3 系统终验（`final-acceptance.status == "passed"`）** 已通过；任何路径（包括人工 `milestone-accept` 关闭最后一个里程碑）在 Tier 3 未通过前均不得将任务置为 `completed`（关闭最后里程碑后回到 `paused` 进入 Stage 3）。Stage 2（单里程碑 `M-XX`）与 Stage 3（`FINAL`）职责互斥：每个里程碑仅验证自有 `L4-MXX-*` 旅程，跨里程碑全量 L4 回归与 Tier 3 `SJ-*` 系统旅程归属且仅归属 Stage 3；`milestone-triage` 控制协议同时对称支持 `M-XX` 与 `FINAL` 的 `remediate`/`retry`/`accept` 处置，且 `FINAL` 同样绑定通过的 L3 候选指纹 `identity` 与人工证明。已退出当前契约集合的历史状态保留审计用途，不替代也不阻塞现行集合的完整性检查。
 
 Git 完成顺序：验证身份仍有效 → 在 worktree 只提交实现路径 → 检查实际持久化 Git tree 与当前已验证内容一致 → fast-forward 合并 → 主任务账本提交 → 再确认主 checkout 的持久化 tree、候选内容与证据一致 → 安全清理 → 写 completed。检查覆盖只改 index 的 commit hook，以及主账本提交期间对实现的修改；不能仅凭工作区哈希没变或 git commit exit 0 放行。提交失败不能继续走“没有新提交所以无需合并”的分支。用户已 stage 的其他路径不得被顺带提交。
 
@@ -610,13 +610,18 @@ Codex 的保留预算包含答案、native 归属与 usage 证据。Kimi native 
 
 错误原因与清理动作分开记录：Go 先触发 idle/wall 超时，再要求插件取消，顶层仍为 TIMEOUT 且保留具体超时字段，不变成用户取消；插件原始 cancelled 回执照存。真实父 context 取消保持 Cancelled。DSH 的可信 session ID、派发与清理事实不被外层超时擦除，业务 outcome 仍 unknown、不能自动重放或给出 resumeCandidate。
 
-全局 `watchdog` 仍保留 `idle-timeout-ms`、`wall-timeout-ms` 和 `kill-grace-ms`；`watchdog.roles.<role>` 只覆盖指定角色的 idle/wall。在适用输出 idle 的传输上，规划角色默认 900 秒，执行／评审默认 300 秒；它们是静默策略上限，不是模型已挂起的证明。print 使用相同角色的 wall 覆盖，idle 值不作用于 print。通用 watchdog 与 DSH warm path 都在锁内核对最新活动期限，过期排队回调不能终止已刷新期限的调用。收尾宽限不按角色缩短。
+全局 `watchdog` 仍保留 `idle-timeout-ms`、`wall-timeout-ms` 和 `kill-grace-ms`；`watchdog.roles.<role>` 只覆盖指定角色的 idle/wall。在适用输出 idle 的传输上，规划角色默认 1200 秒（旧路径兼容 900 秒）、执行与 L4 实机验收（`execute`/`live-verify`）默认 780 秒（留出高于 `agy` 内置 `10m0s` SSE 重试窗的安全余量）、评审默认 300 秒；它们是静默策略上限，不是模型已挂起的证明。print 使用相同角色的 wall 覆盖，idle 值不作用于 print。通用 watchdog 与 DSH warm path 都在锁内核对最新活动期限，过期排队回调不能终止已刷新期限的调用。收尾宽限不按角色缩短。
 
-Kimi print 的失败调用没有持久化 dispatch/outcome 回执；被 SIGTERM 后 driver 只能记录 unknown。unknown 不能被换 fresh、换后端、删除账本或重新派发来“修复”，也不能由 status、绑定变更或工作台刷新自动变成已知。为规划角色增加受限的人工退役路径：
+对于可重试的瞬时故障，引擎严格区分**内层传输/环境重试**与**外层业务收敛闭环**：
+
+- **看门狗超时分级自动退役（`engine-timeout-policy`）**：当受管调用因真实看门狗 `TIMEOUT`（`result.TimedOut == true` 且非用户取消、非输出截断）中止，且同时满足已核验派发（`dispatch == "dispatched"`、`outcome == "unknown"`）、已确认进程组清理（`cleanupConfirmed == true` 且 `CleanupError == ""`）、终态候选快照完好，以及角色副作用安全边界——只读角色（`design-plan`、`design-review`、`plan`、`plan-review`、`review`、`judge`、`judge-panel`）满足 `guardBefore == guardAfter`；`execute` 角色满足对应任务包 `!needs-live-credentials`（非旧版 `legacy-plan`）——引擎不伪造 `outcome: "failed"`，也不 `resume` 挂死线程，而是先诚实记账（`accounted: true`，保留原始 `outcome: "unknown"` 与 `usage-status`），再写入 `status: "abandoned"` 与 `abandon.authority: "engine-timeout-policy"` 退役旧线程并清空增量检查点，交回各阶段既有有界退避重试与降级循环在下一代次（`generation+1`）冷启动续做（`execute` 保留工作区已有改动并在 `last-feedback` 中提示先检查 `git status`/`git diff`）。任一高危条件（`cleanupConfirmed == false`、`CleanupError != ""`、`dispatch == "unknown"`、`needs-live-credentials == true`、非超时崩溃、只读角色 `guard` 变化）仍严格 `blocked` 升级人工处理。
+- **`live-verify` 有界瞬时重试与错误保真**：`live-verify` 遇到可重试上游/传输故障（`SERVER`、`TRANSPORT`、`RATE_LIMIT`、`TIMEOUT`、`EMPTY_RESPONSE`）时，复用 `retry.max-transport-retries`（封顶 2 次额外重试）与 `ComputeBackoff` 退避重跑；遇到已落盘 JSON 的 LCU 瞬时基础设施故障时共享该额外重试预算（最多 1 次全新 LCU 会话重试），每次重试使用独立截图子目录（`<scope>-r<round>-a<attempt>`）防止旧图污染或覆盖保底证据。进程/Provider 失败时优先保留真实上游错误码与诊断文本，不得被 JSON 解析报错覆盖；`AUTH`、`QUOTA`、`INVALID_REQUEST`、`CONTEXT_WINDOW_EXCEEDED`、候选篡改与清理错误仍严格 fail-fast。内层重试成功不消耗外层收敛计数。
+
+Kimi print 等无持久化派发证明的失败调用（`dispatch == "unknown"`）以及未满足上述超时自动退役边界的 `blocked` 调用，不能被换 fresh、换后端、删除账本或重新派发来“修复”，也不能由 status、绑定变更或工作台刷新自动变成已知。仍须经受限的人工退役路径：
 
 - 受管会话角色（`design-plan`、`design-review`、`plan`、`plan-review`、`execute`、`review`、`judge`、`judge-panel`）的 `blocked` 调用可经人工退役；记录必须已计量、清理已确认，且 dispatch 或 outcome 至少一个仍为 unknown。未识别角色仍拒绝。
 - 必须提供受限原因，并由验证过的 DSH 用户命令或控制终端证明这是人的决定；证明绑定 taskDir、key、revision、reason 和准确 invocation，不能跨任务或重复使用。模型工具不暴露该动作；宿主 env 证明会重新核对，不继承父进程伪造值。获得完整 shell 的模型进程已能直接改写账本，不属于本宿主证明边界，不宣称 OS 级防伪。
-- 状态变为 `abandoned`，保留原 unknown 事实、原因、时间、来源和旧 thread 证据；旧 thread 不再可恢复，增量上下文检查点一并清空。不应用任何阶段结果，不再次派发模型。旧 Kimi resident Plan 的精确关联缓存在同一状态保存中同步退役，其他未知缓存保持阻断；线程和 unknown 事实另写入持久审计，后续代次不能覆盖证据。
+- 状态变为 `abandoned`（`abandon.authority: "human"`，与引擎超时自动退役的 `"engine-timeout-policy"` 显式区分），保留原 unknown 事实、原因、时间、来源和旧 thread 证据；旧 thread 不再可恢复，增量上下文检查点一并清空。不应用任何阶段结果，不再次派发模型。旧 Kimi resident Plan 的精确关联缓存在同一状态保存中同步退役，其他未知缓存保持阻断；线程和 unknown 事实另写入持久审计，后续代次不能覆盖证据。
 - 关联的规划 request 标为 `cancelled`（执行／审查角色不影响既有规划 request）；任务回到 `paused`，下一次运行产生新 generation。`planningHasPendingReceipt` 把 `abandoned` 视作已终结的边界。
 - 不能把退役实现成“成功”或“未派发”；它只结束未知副作用，不伪造结果。
 

@@ -574,20 +574,30 @@ export function ChatStreamView({
   }, [packets, snap.state, isZh]);
 
   const escalatedMilestones = useMemo(() => {
-    const rawMilestones = (snap.state as { milestones?: Record<string, Record<string, unknown>> } | null)?.milestones;
-    if (!rawMilestones || typeof rawMilestones !== 'object') return [];
-    const inboxList = Array.isArray((snap.state as { inbox?: unknown } | null)?.inbox)
-      ? ((snap.state as { inbox?: Array<{ milestone?: string; 'packet-id'?: string | null; reason?: string; action?: string }> }).inbox ?? [])
+    const stateRec = snap.state as Record<string, unknown> | null;
+    const rawMilestones = (stateRec?.milestones as Record<string, Record<string, unknown>> | undefined) ?? null;
+    const rawFinalAcc =
+      stateRec?.['final-acceptance'] && typeof stateRec['final-acceptance'] === 'object' && !Array.isArray(stateRec['final-acceptance'])
+        ? (stateRec['final-acceptance'] as Record<string, unknown>)
+        : null;
+    if ((!rawMilestones || typeof rawMilestones !== 'object') && !rawFinalAcc) return [];
+    const inboxList = Array.isArray(stateRec?.inbox)
+      ? ((stateRec!.inbox as Array<{ milestone?: string; 'packet-id'?: string | null; reason?: string; action?: string }>) ?? [])
       : [];
+    const packetStatusById = new Map(packets.map(p => [p.id, (p.status ?? '').toLowerCase()]));
     const items: Array<{
       id: string;
+      isFinal: boolean;
       gatePassed: boolean;
       identityError: string;
+      liveVerifyError: string;
       judgeVerdict: string;
       judgeScore: number | null;
       judgeReasons: string[];
       judgeError: string;
       actionableFindings: Array<Record<string, unknown>>;
+      awaitingReverifyFindings: Array<Record<string, unknown>>;
+      patchedPacketId: string;
       verificationGapFindings: Array<Record<string, unknown>>;
       resolvedFindings: Array<Record<string, unknown>>;
       hasActionableDefects: boolean;
@@ -595,11 +605,22 @@ export function ChatStreamView({
       inboxReason: string;
       existingGuidance: string;
     }> = [];
-    for (const id of Object.keys(rawMilestones).sort()) {
-      const ms = rawMilestones[id];
-      if (!ms || typeof ms !== 'object' || ms.status === 'closed') continue;
-      const gate = ms.gate && typeof ms.gate === 'object' ? (ms.gate as Record<string, unknown>) : null;
-      const judge = gate?.judge && typeof gate.judge === 'object' ? (gate.judge as Record<string, unknown>) : null;
+
+    const collectAcceptanceTriageItem = (
+      id: string,
+      opts: {
+        isFinal: boolean;
+        closed: boolean;
+        gate: Record<string, unknown> | null;
+        judge: Record<string, unknown> | null;
+        liveAcc: Record<string, unknown> | null;
+        remObj: Record<string, unknown> | null;
+        existingGuidance: string;
+        forceEscalated?: boolean;
+      },
+    ) => {
+      if (opts.closed) return;
+      const { isFinal, gate, judge, liveAcc, remObj } = opts;
       const judgeVerdict = typeof judge?.verdict === 'string' ? judge.verdict : '';
       const judgeScore = typeof judge?.score === 'number' && Number.isFinite(judge.score) ? judge.score : null;
       const judgeReasons = Array.isArray(judge?.reasons)
@@ -609,7 +630,13 @@ export function ChatStreamView({
       const rawJudgeFindings = Array.isArray(judge?.findings)
         ? (judge!.findings as Array<Record<string, unknown>>).filter(f => f && typeof f === 'object')
         : [];
-      const remObj = ms.remediation && typeof ms.remediation === 'object' ? (ms.remediation as Record<string, unknown>) : null;
+      const rawLiveErr = typeof liveAcc?.error === 'string' ? liveAcc.error.trim() : '';
+      const rawLiveErrCode = typeof liveAcc?.['error-code'] === 'string' ? liveAcc['error-code'].trim() : '';
+      const liveVerifyError = rawLiveErr
+        ? (rawLiveErrCode && !rawLiveErr.toUpperCase().includes(rawLiveErrCode.toUpperCase())
+            ? `${rawLiveErrCode}: ${rawLiveErr}`
+            : rawLiveErr)
+        : '';
       const hasPendingRemediationPacket =
         String(remObj?.status ?? '').toLowerCase() === 'remediating' &&
         packets.some(
@@ -618,7 +645,15 @@ export function ChatStreamView({
             extractMilestoneIdFromPacket(p.id) === id &&
             !['completed', 'done', 'passed'].includes((p.status ?? '').toLowerCase()),
         );
-      if (hasPendingRemediationPacket) continue;
+      if (hasPendingRemediationPacket) return;
+
+      const lastPacketId = typeof remObj?.['last-packet-id'] === 'string' ? remObj['last-packet-id'].trim() : '';
+      const lastPacketStatus = lastPacketId ? (packetStatusById.get(lastPacketId) ?? '') : '';
+      const lastPacketCompleted = ['completed', 'done', 'passed'].includes(lastPacketStatus);
+      const remStatus = String(remObj?.status ?? '').toLowerCase();
+      const awaitingReverifyAfterFix =
+        lastPacketCompleted && !judge && (remStatus === 'pending-reverify' || liveVerifyError !== '');
+
       const rawRemFindings = Array.isArray(remObj?.['open-findings'])
         ? (remObj!['open-findings'] as Array<Record<string, unknown>>).filter(f => f && typeof f === 'object')
         : [];
@@ -636,9 +671,20 @@ export function ChatStreamView({
         }
       }
       const seenActionable = new Map<string, Record<string, unknown>>();
+      const seenAwaitingReverify = new Map<string, Record<string, unknown>>();
       const seenGaps = new Map<string, Record<string, unknown>>();
       let anonIdx = 0;
-      for (const f of [...rawRemFindings, ...rawJudgeFindings]) {
+      const remSourceList = awaitingReverifyAfterFix ? [] : rawRemFindings;
+      if (awaitingReverifyAfterFix) {
+        for (const f of rawRemFindings) {
+          const fid = typeof f.id === 'string' ? f.id.trim() : '';
+          const st = String(f.status ?? '').toLowerCase();
+          const sev = String(f.severity ?? '').toLowerCase();
+          if (st === 'resolved' || sev === 'minor' || isVerificationGapFindingRecord(f)) continue;
+          seenAwaitingReverify.set(fid || `reverify-${++anonIdx}`, f);
+        }
+      }
+      for (const f of [...remSourceList, ...rawJudgeFindings]) {
         const fid = typeof f.id === 'string' ? f.id.trim() : '';
         const st = String(f.status ?? '').toLowerCase();
         const sev = String(f.severity ?? '').toLowerCase();
@@ -651,11 +697,18 @@ export function ChatStreamView({
         }
       }
       const actionableFindings = [...seenActionable.values()];
+      const awaitingReverifyFindings = [...seenAwaitingReverify.values()];
       const verificationGapFindings = [...seenGaps.values()];
-      const latestInbox = [...inboxList].reverse().find(e => e?.milestone === id && !e?.['packet-id'] && !e?.action) ?? null;
+      const latestInbox =
+        [...inboxList]
+          .reverse()
+          .find(e => (isFinal ? !e?.milestone && !e?.['packet-id'] && !e?.action : e?.milestone === id && !e?.['packet-id'] && !e?.action)) ??
+        null;
       const gateFailed = gate !== null && gate.pass === false;
       const judgeFailed = Boolean(judgeVerdict && judgeVerdict !== 'pass') || Boolean(judgeError);
-      if (!gateFailed && !judgeFailed && !latestInbox) continue;
+      const liveFailed = Boolean(liveVerifyError);
+      if (!gateFailed && !judgeFailed && !liveFailed && !opts.forceEscalated && !latestInbox) return;
+
       const failedCommands: Array<{ level: string; cmd: string; exitCode: number | null; outputTail: string }> = [];
       const levels = gate?.levels && typeof gate.levels === 'object' ? (gate.levels as Record<string, unknown>) : null;
       if (levels) {
@@ -684,19 +737,70 @@ export function ChatStreamView({
         (judgeVerdict === 'return' && verificationGapFindings.length === 0);
       items.push({
         id,
+        isFinal,
         gatePassed: gate?.pass === true,
         identityError: typeof gate?.['identity-error'] === 'string' ? String(gate['identity-error']) : '',
+        liveVerifyError,
         judgeVerdict,
         judgeScore,
         judgeReasons,
         judgeError,
         actionableFindings,
+        awaitingReverifyFindings,
+        patchedPacketId: awaitingReverifyAfterFix ? lastPacketId : '',
         verificationGapFindings,
         resolvedFindings,
         hasActionableDefects,
         failedCommands,
         inboxReason: typeof latestInbox?.reason === 'string' ? latestInbox.reason : '',
-        existingGuidance: typeof ms['human-guidance'] === 'string' ? String(ms['human-guidance']) : '',
+        existingGuidance: opts.existingGuidance,
+      });
+    };
+
+    if (rawMilestones && typeof rawMilestones === 'object') {
+      for (const id of Object.keys(rawMilestones).sort()) {
+        const ms = rawMilestones[id];
+        if (!ms || typeof ms !== 'object') continue;
+        const gate = ms.gate && typeof ms.gate === 'object' ? (ms.gate as Record<string, unknown>) : null;
+        const judge = gate?.judge && typeof gate.judge === 'object' ? (gate.judge as Record<string, unknown>) : null;
+        const liveAcc =
+          gate?.['live-acceptance'] && typeof gate['live-acceptance'] === 'object'
+            ? (gate['live-acceptance'] as Record<string, unknown>)
+            : null;
+        const remObj = ms.remediation && typeof ms.remediation === 'object' ? (ms.remediation as Record<string, unknown>) : null;
+        collectAcceptanceTriageItem(id, {
+          isFinal: false,
+          closed: ms.status === 'closed',
+          gate,
+          judge,
+          liveAcc,
+          remObj,
+          existingGuidance: typeof ms['human-guidance'] === 'string' ? String(ms['human-guidance']) : '',
+        });
+      }
+    }
+
+    if (rawFinalAcc) {
+      const faStatus = String(rawFinalAcc.status ?? '').toLowerCase();
+      const gate = rawFinalAcc.gate && typeof rawFinalAcc.gate === 'object' ? (rawFinalAcc.gate as Record<string, unknown>) : null;
+      const judge = rawFinalAcc.judge && typeof rawFinalAcc.judge === 'object' ? (rawFinalAcc.judge as Record<string, unknown>) : null;
+      const liveAcc =
+        rawFinalAcc['live-acceptance'] && typeof rawFinalAcc['live-acceptance'] === 'object'
+          ? (rawFinalAcc['live-acceptance'] as Record<string, unknown>)
+          : null;
+      const remObj =
+        rawFinalAcc.remediation && typeof rawFinalAcc.remediation === 'object'
+          ? (rawFinalAcc.remediation as Record<string, unknown>)
+          : null;
+      collectAcceptanceTriageItem('FINAL', {
+        isFinal: true,
+        closed: faStatus === 'passed',
+        gate,
+        judge,
+        liveAcc,
+        remObj,
+        existingGuidance: typeof rawFinalAcc['human-guidance'] === 'string' ? String(rawFinalAcc['human-guidance']) : '',
+        forceEscalated: faStatus === 'escalated',
       });
     }
     return items;
@@ -871,6 +975,377 @@ export function ChatStreamView({
       unattachedExecutionBlockedSessions: unattached,
     };
   }, [blockedSessions, packets, milestoneTimeline.milestones, pipelineRoadmap.willRunTier3, investigation]);
+
+  const escalatedMilestoneById = useMemo(
+    () => new Map(escalatedMilestones.map(item => [item.id, item])),
+    [escalatedMilestones],
+  );
+
+  const renderMilestoneTriageCard = (msItem: (typeof escalatedMilestones)[number]) => {
+    const guidanceVal = milestoneGuidance[msItem.id] ?? msItem.existingGuidance;
+    const errText = milestoneErrors[msItem.id] ?? '';
+    const latestJudgeTrace = [...snap.traces]
+      .reverse()
+      .find(tr => tr.role === 'judge' && tr.scope === msItem.id) ?? null;
+
+    const runMilestoneTriage = async (action: 'remediate' | 'retry' | 'accept') => {
+      const defaultReasons: Record<'remediate' | 'retry' | 'accept', string> = {
+        remediate: isZh
+          ? '人工授权跳过冗余复验，直接针对已定位代码缺陷生成补漏包修复后再终验'
+          : 'Human authorized direct remediation packet for located defects before re-verification',
+        retry: isZh
+          ? (msItem.isFinal
+              ? '人工确认后仅重新执行系统终验 L3、L4 与 Judge'
+              : '人工确认后仅重新执行里程碑 L2/L3、L4 与 Judge 终验')
+          : (msItem.isFinal
+              ? 'Human requested system final L3, L4, and Judge re-verification'
+              : 'Human requested milestone gate, L4, and Judge re-verification'),
+        accept: isZh
+          ? (msItem.isFinal
+              ? '系统终验确定性 L3 门禁已通过当前 HEAD，人工签核完成任务'
+              : '里程碑确定性 L2/L3 门禁已通过当前 HEAD，人工签核关闭里程碑')
+          : (msItem.isFinal
+              ? 'System final deterministic L3 gate passed on current HEAD; human signed off to accept'
+              : 'Milestone deterministic L2/L3 gate passed on current HEAD; human signed off to accept'),
+      };
+      const reasonText =
+        action === 'accept'
+          ? (guidanceVal.trim() || defaultReasons.accept)
+          : defaultReasons[action];
+      setMilestoneErrors(prev => {
+        const next = { ...prev };
+        delete next[msItem.id];
+        return next;
+      });
+      const res = await store.triageMilestone(action, msItem.id, reasonText, guidanceVal);
+      const ctrl = res?.['milestone-control'] ?? res?.milestoneControl;
+      if (res?.ok && (ctrl ? ctrl.applied !== false : true)) {
+        if (action === 'remediate' || action === 'retry' || res?.state?.status !== 'completed') {
+          await store.startRun();
+        }
+      } else {
+        const msg =
+          ctrl?.message ||
+          (typeof res?.error === 'string' ? res.error : '') ||
+          (isZh ? '处置请求未生效，请刷新状态后重试。' : 'Acceptance triage action was not applied.');
+        setMilestoneErrors(prev => ({ ...prev, [msItem.id]: msg }));
+      }
+    };
+
+    return (
+      <TriageCard
+        key={`milestone-${msItem.id}`}
+        testId={`milestone-triage-card-${msItem.id}`}
+        tone="warn"
+        headerLeft={
+          <>
+            <span className={styles.packetId}>{msItem.id}</span>
+            <strong style={{ fontSize: 13 }}>
+              {msItem.isFinal
+                ? (isZh ? '系统终验待处置' : 'System Final Acceptance Triage')
+                : (isZh ? '里程碑终验待处置' : 'Milestone Verification Triage')}
+            </strong>
+            <span className={`${styles.pill} ${msItem.gatePassed ? styles.pillSuccess : styles.pillDanger}`}>
+              {msItem.gatePassed
+                ? (isZh ? '门禁已通过' : 'Gate Passed')
+                : (isZh ? '门禁未通过' : 'Gate Failed')}
+            </span>
+            {msItem.judgeVerdict && (
+              <span className={`${styles.pill} ${styles.pillWarn}`}>
+                {`Judge: ${msItem.judgeVerdict}${msItem.judgeScore !== null ? ` · ${msItem.judgeScore.toFixed(2)}` : ''}`}
+              </span>
+            )}
+            {msItem.resolvedFindings.length > 0 && (
+              <span className={`${styles.pill} ${styles.pillSuccess}`}>
+                {isZh ? `已闭合 ${msItem.resolvedFindings.length} 项` : `${msItem.resolvedFindings.length} resolved`}
+              </span>
+            )}
+          </>
+        }
+        headerRight={
+          latestJudgeTrace ? (
+            <button
+              type="button"
+              className={styles.linkBtn}
+              onClick={() =>
+                store.drillIntoNode(msItem.id, {
+                  traceId: latestJudgeTrace.id,
+                  sessionKey: latestJudgeTrace.key,
+                })
+              }
+            >
+              {isZh ? '查看裁决记录 →' : 'Inspect Judge trace →'}
+            </button>
+          ) : null
+        }
+        body={
+          <>
+            {msItem.inboxReason && msItem.judgeReasons.length === 0 && msItem.actionableFindings.length === 0 && (
+              <div style={{ fontSize: 12.5, color: 'var(--fw-text)', lineHeight: 1.55 }}>
+                {msItem.inboxReason}
+              </div>
+            )}
+
+            {msItem.identityError && (
+              <div style={{ fontSize: 12, color: 'var(--fw-danger)', lineHeight: 1.5 }}>
+                {msItem.identityError}
+              </div>
+            )}
+
+            {msItem.liveVerifyError && (
+              <div
+                data-testid={`milestone-live-verify-error-${msItem.id}`}
+                style={{ fontSize: 12, color: 'var(--fw-danger)', lineHeight: 1.5 }}
+              >
+                {isZh ? `L4 实机验收错误：${msItem.liveVerifyError}` : `L4 live verification error: ${msItem.liveVerifyError}`}
+              </div>
+            )}
+
+            {msItem.failedCommands.length > 0 && (
+              <div data-testid={`milestone-failed-cmds-${msItem.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {msItem.failedCommands.map((fc, idx) => (
+                  <div key={`${fc.level}-${idx}`} className={styles.findingItem}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span className={`${styles.pill} ${styles.pillDanger}`}>{fc.level}</span>
+                      <code style={{ fontSize: 11 }}>{fc.cmd}</code>
+                      {fc.exitCode !== null && (
+                        <span style={{ fontSize: 11, color: 'var(--fw-danger)' }}>exit {fc.exitCode}</span>
+                      )}
+                    </div>
+                    {fc.outputTail && (
+                      <pre
+                        style={{
+                          margin: '4px 0 0',
+                          fontSize: 11,
+                          fontFamily: 'var(--fw-mono)',
+                          whiteSpace: 'pre-wrap',
+                          wordBreak: 'break-word',
+                          color: 'var(--fw-text-muted)',
+                        }}
+                      >
+                        {fc.outputTail}
+                      </pre>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {msItem.actionableFindings.length > 0 && (
+              <div data-testid={`milestone-actionable-findings-${msItem.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+                <strong style={{ fontSize: 12, color: 'var(--fw-danger)' }}>
+                  {isZh
+                    ? `未闭合代码缺陷 (${msItem.actionableFindings.length} 项)`
+                    : `Open code defects (${msItem.actionableFindings.length})`}
+                </strong>
+                {msItem.actionableFindings.map((f, idx) => (
+                  <div key={String(f.id ?? idx)} className={styles.findingItem}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span className={`${styles.pill} ${f.severity === 'blocker' ? styles.pillDanger : styles.pillWarn}`}>
+                        {String(f.severity || 'major')}
+                      </span>
+                      {Boolean(f.id) && <code>{String(f.id)}</code>}
+                      {Boolean(f.target) && <code style={{ fontSize: 11 }}>{String(f.target)}</code>}
+                    </div>
+                    {Boolean(f.evidence) && (
+                      <div style={{ color: 'var(--fw-text)', marginTop: 2 }}>{String(f.evidence)}</div>
+                    )}
+                    {Boolean(f.fix) && (
+                      <div style={{ color: 'var(--fw-text-muted)', fontSize: 11.5, marginTop: 2 }}>
+                        {isZh ? '要求修复：' : 'Fix: '}
+                        {String(f.fix)}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {msItem.awaitingReverifyFindings.length > 0 && (
+              <details className={styles.recoveryDetails} data-testid={`milestone-awaiting-reverify-${msItem.id}`}>
+                <summary>
+                  {isZh
+                    ? `待复验缺陷（修复包 ${msItem.patchedPacketId} 已合入，共 ${msItem.awaitingReverifyFindings.length} 项）`
+                    : `Awaiting re-verification (${msItem.patchedPacketId} merged, ${msItem.awaitingReverifyFindings.length} item(s))`}
+                </summary>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, fontSize: 12 }}>
+                  {msItem.awaitingReverifyFindings.map((f, idx) => (
+                    <div key={String(f.id ?? idx)} className={styles.findingItem}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span className={`${styles.pill} ${styles.pillSuccess}`}>
+                          {isZh ? '已修复待复验' : 'Patched · Re-verify'}
+                        </span>
+                        {Boolean(f.id) && <code>{String(f.id)}</code>}
+                        {Boolean(f.target) && <code style={{ fontSize: 11 }}>{String(f.target)}</code>}
+                      </div>
+                      {Boolean(f.evidence) && (
+                        <div style={{ color: 'var(--fw-text-muted)', marginTop: 2 }}>{String(f.evidence)}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+
+            {msItem.verificationGapFindings.length > 0 && (
+              <details className={styles.recoveryDetails} data-testid={`milestone-verification-gaps-${msItem.id}`}>
+                <summary>
+                  {isZh
+                    ? `验证环境 / 沙箱缺口 (${msItem.verificationGapFindings.length} 项，非代码缺陷)`
+                    : `Verification / environment gaps (${msItem.verificationGapFindings.length})`}
+                </summary>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, fontSize: 12 }}>
+                  {msItem.verificationGapFindings.map((f, idx) => (
+                    <div key={String(f.id ?? idx)} className={styles.findingItem}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span className={`${styles.pill} ${styles.pillWarn}`}>verification-gap</span>
+                        {Boolean(f.id) && <code>{String(f.id)}</code>}
+                        {Boolean(f.target) && <code style={{ fontSize: 11 }}>{String(f.target)}</code>}
+                      </div>
+                      {Boolean(f.evidence) && (
+                        <div style={{ color: 'var(--fw-text-muted)', marginTop: 2 }}>{String(f.evidence)}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+
+            {msItem.judgeError && msItem.judgeReasons.length === 0 && (
+              <div style={{ fontSize: 12, color: 'var(--fw-danger)', lineHeight: 1.5 }}>
+                {isZh ? `Judge 错误：${msItem.judgeError}` : `Judge error: ${msItem.judgeError}`}
+              </div>
+            )}
+
+            {msItem.judgeReasons.length > 0 && (
+              msItem.actionableFindings.length > 0 ? (
+                <details className={styles.recoveryDetails} data-testid={`milestone-judge-reasons-${msItem.id}`}>
+                  <summary>{isZh ? `查看完整 Judge 裁决说明 (${msItem.judgeReasons.length} 条)` : `View full Judge reasons (${msItem.judgeReasons.length})`}</summary>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, fontSize: 12 }}>
+                    {msItem.judgeReasons.map((reason, idx) => (
+                      <div key={idx} className={styles.findingItem}>
+                        {reason}
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              ) : (
+                <div data-testid={`milestone-judge-reasons-${msItem.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+                  <strong style={{ fontSize: 12, color: 'var(--fw-danger)' }}>
+                    {isZh ? 'Judge 裁决理由' : 'Judge reasons'}
+                  </strong>
+                  {msItem.judgeReasons.map((reason, idx) => (
+                    <div key={idx} className={styles.findingItem}>
+                      {reason}
+                    </div>
+                  ))}
+                </div>
+              )
+            )}
+          </>
+        }
+        noteInput={
+          <input
+            type="text"
+            className={styles.input}
+            style={{ width: '100%' }}
+            data-testid={`milestone-triage-guidance-${msItem.id}`}
+            value={guidanceVal}
+            onChange={e => setMilestoneGuidance(prev => ({ ...prev, [msItem.id]: e.target.value }))}
+            placeholder={
+              isZh
+                ? '可选：补充修复要求（点「按缺陷修复并复验」时直接喂给补漏包），或给 Judge 的范围指导 / 签核说明…'
+                : 'Optional: fix guidance for remediation packet, scope guidance for Judge, or sign-off note…'
+            }
+          />
+        }
+        actions={
+          <>
+            {msItem.hasActionableDefects ? (
+              <>
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                  data-testid={`milestone-triage-remediate-${msItem.id}`}
+                  title={
+                    isZh
+                      ? '跳过冗余复验，直接针对已定位代码缺陷生成补漏包修复后再重跑终验'
+                      : 'Skip redundant verification and directly spawn a remediation packet for located defects before re-verifying'
+                  }
+                  disabled={snap.busyAction !== null}
+                  onClick={() => void runMilestoneTriage('remediate')}
+                >
+                  {isZh ? '按缺陷修复并复验' : 'Fix Defects & Re-verify'}
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnSm}`}
+                  data-testid={`milestone-triage-retry-${msItem.id}`}
+                  title={
+                    isZh
+                      ? '不生成补漏包，直接按当前代码与补充指导重跑 L2/L3、L4 与 Judge'
+                      : 'Re-run L2/L3, L4, and Judge on current code without spawning a fix packet'
+                  }
+                  disabled={snap.busyAction !== null}
+                  onClick={() => void runMilestoneTriage('retry')}
+                >
+                  {isZh ? '仅重新验证' : 'Re-verify Only'}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
+                  data-testid={`milestone-triage-retry-${msItem.id}`}
+                  title={
+                    isZh
+                      ? '直接重跑 L2/L3、L4 与 Judge（适用于环境修复或补充范围指导后复验）'
+                      : 'Re-run L2/L3, L4, and Judge verification'
+                  }
+                  disabled={snap.busyAction !== null}
+                  onClick={() => void runMilestoneTriage('retry')}
+                >
+                  {isZh ? '仅重新验证' : 'Re-verify Only'}
+                </button>
+                {guidanceVal.trim() !== '' && (
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnSm}`}
+                    data-testid={`milestone-triage-remediate-${msItem.id}`}
+                    disabled={snap.busyAction !== null}
+                    onClick={() => void runMilestoneTriage('remediate')}
+                  >
+                    {isZh ? '按指导修复并复验' : 'Fix per Guidance & Re-verify'}
+                  </button>
+                )}
+              </>
+            )}
+            {msItem.gatePassed && (
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnSm}`}
+                data-testid={`milestone-triage-accept-${msItem.id}`}
+                disabled={snap.busyAction !== null}
+                onClick={() => void runMilestoneTriage('accept')}
+              >
+                {msItem.isFinal
+                  ? (isZh ? '直接通过系统终验' : 'Accept Final Acceptance')
+                  : (isZh ? '直接通过里程碑' : 'Accept Milestone')}
+              </button>
+            )}
+          </>
+        }
+        error={
+          errText ? (
+            <div data-testid={`milestone-triage-error-${msItem.id}`} style={{ fontSize: 12, color: 'var(--fw-danger)' }}>
+              {errText}
+            </div>
+          ) : null
+        }
+      />
+    );
+  };
 
   const renderBlockedSessionItem = (
     item: (typeof blockedSessions)[number],
@@ -2738,7 +3213,6 @@ export function ChatStreamView({
             };
 
             const inboxTriageByPacketId = new Map(inboxTriagePackets.map(item => [item.packet.id, item]));
-            const escalatedMilestoneById = new Map(escalatedMilestones.map(item => [item.id, item]));
 
             const renderPacketTriageCard = (item: (typeof inboxTriagePackets)[number]) => {
               const pid = item.packet.id;
@@ -2983,325 +3457,6 @@ export function ChatStreamView({
                         data-testid={`triage-error-${pid}`}
                         style={{ fontSize: 12, color: 'var(--fw-danger)', lineHeight: 1.5 }}
                       >
-                        {errText}
-                      </div>
-                    ) : null
-                  }
-                />
-              );
-            };
-
-            const renderMilestoneTriageCard = (msItem: (typeof escalatedMilestones)[number]) => {
-              const guidanceVal = milestoneGuidance[msItem.id] ?? msItem.existingGuidance;
-              const errText = milestoneErrors[msItem.id] ?? '';
-              const latestJudgeTrace = [...snap.traces]
-                .reverse()
-                .find(tr => tr.role === 'judge' && tr.scope === msItem.id) ?? null;
-
-              const runMilestoneTriage = async (action: 'remediate' | 'retry' | 'accept') => {
-                const defaultReasons: Record<'remediate' | 'retry' | 'accept', string> = {
-                  remediate: isZh
-                    ? '人工授权跳过冗余复验，直接针对已定位代码缺陷生成补漏包修复后再终验'
-                    : 'Human authorized direct remediation packet for located defects before re-verification',
-                  retry: isZh
-                    ? '人工确认后仅重新执行里程碑 L2/L3、L4 与 Judge 终验'
-                    : 'Human requested milestone gate, L4, and Judge re-verification',
-                  accept: isZh
-                    ? '里程碑确定性 L2/L3 门禁已通过当前 HEAD，人工签核关闭里程碑'
-                    : 'Milestone deterministic L2/L3 gate passed on current HEAD; human signed off to accept',
-                };
-                const reasonText =
-                  action === 'accept'
-                    ? (guidanceVal.trim() || defaultReasons.accept)
-                    : defaultReasons[action];
-                setMilestoneErrors(prev => {
-                  const next = { ...prev };
-                  delete next[msItem.id];
-                  return next;
-                });
-                const res = await store.triageMilestone(action, msItem.id, reasonText, guidanceVal);
-                const ctrl = res?.['milestone-control'] ?? res?.milestoneControl;
-                if (res?.ok && (ctrl ? ctrl.applied !== false : true)) {
-                  if (action === 'remediate' || action === 'retry' || res?.state?.status !== 'completed') {
-                    await store.startRun();
-                  }
-                } else {
-                  const msg =
-                    ctrl?.message ||
-                    (typeof res?.error === 'string' ? res.error : '') ||
-                    (isZh ? '里程碑处置请求未生效，请刷新状态后重试。' : 'Milestone triage action was not applied.');
-                  setMilestoneErrors(prev => ({ ...prev, [msItem.id]: msg }));
-                }
-              };
-
-              return (
-                <TriageCard
-                  key={`milestone-${msItem.id}`}
-                  testId={`milestone-triage-card-${msItem.id}`}
-                  tone="warn"
-                  headerLeft={
-                    <>
-                      <span className={styles.packetId}>{msItem.id}</span>
-                      <strong style={{ fontSize: 13 }}>
-                        {isZh ? '里程碑终验待处置' : 'Milestone Verification Triage'}
-                      </strong>
-                      <span className={`${styles.pill} ${msItem.gatePassed ? styles.pillSuccess : styles.pillDanger}`}>
-                        {msItem.gatePassed
-                          ? (isZh ? '门禁已通过' : 'Gate Passed')
-                          : (isZh ? '门禁未通过' : 'Gate Failed')}
-                      </span>
-                      {msItem.judgeVerdict && (
-                        <span className={`${styles.pill} ${styles.pillWarn}`}>
-                          {`Judge: ${msItem.judgeVerdict}${msItem.judgeScore !== null ? ` · ${msItem.judgeScore.toFixed(2)}` : ''}`}
-                        </span>
-                      )}
-                      {msItem.resolvedFindings.length > 0 && (
-                        <span className={`${styles.pill} ${styles.pillSuccess}`}>
-                          {isZh ? `已闭合 ${msItem.resolvedFindings.length} 项` : `${msItem.resolvedFindings.length} resolved`}
-                        </span>
-                      )}
-                    </>
-                  }
-                  headerRight={
-                    latestJudgeTrace ? (
-                      <button
-                        type="button"
-                        className={styles.linkBtn}
-                        onClick={() =>
-                          store.drillIntoNode(msItem.id, {
-                            traceId: latestJudgeTrace.id,
-                            sessionKey: latestJudgeTrace.key,
-                          })
-                        }
-                      >
-                        {isZh ? '查看裁决记录 →' : 'Inspect Judge trace →'}
-                      </button>
-                    ) : null
-                  }
-                  body={
-                    <>
-                      {msItem.inboxReason && msItem.judgeReasons.length === 0 && msItem.actionableFindings.length === 0 && (
-                        <div style={{ fontSize: 12.5, color: 'var(--fw-text)', lineHeight: 1.55 }}>
-                          {msItem.inboxReason}
-                        </div>
-                      )}
-
-                      {msItem.identityError && (
-                        <div style={{ fontSize: 12, color: 'var(--fw-danger)', lineHeight: 1.5 }}>
-                          {msItem.identityError}
-                        </div>
-                      )}
-
-                      {msItem.failedCommands.length > 0 && (
-                        <div data-testid={`milestone-failed-cmds-${msItem.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                          {msItem.failedCommands.map((fc, idx) => (
-                            <div key={`${fc.level}-${idx}`} className={styles.findingItem}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                <span className={`${styles.pill} ${styles.pillDanger}`}>{fc.level}</span>
-                                <code style={{ fontSize: 11 }}>{fc.cmd}</code>
-                                {fc.exitCode !== null && (
-                                  <span style={{ fontSize: 11, color: 'var(--fw-danger)' }}>exit {fc.exitCode}</span>
-                                )}
-                              </div>
-                              {fc.outputTail && (
-                                <pre
-                                  style={{
-                                    margin: '4px 0 0',
-                                    fontSize: 11,
-                                    fontFamily: 'var(--fw-mono)',
-                                    whiteSpace: 'pre-wrap',
-                                    wordBreak: 'break-word',
-                                    color: 'var(--fw-text-muted)',
-                                  }}
-                                >
-                                  {fc.outputTail}
-                                </pre>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {msItem.actionableFindings.length > 0 && (
-                        <div data-testid={`milestone-actionable-findings-${msItem.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-                          <strong style={{ fontSize: 12, color: 'var(--fw-danger)' }}>
-                            {isZh
-                              ? `未闭合代码缺陷 (${msItem.actionableFindings.length} 项)`
-                              : `Open code defects (${msItem.actionableFindings.length})`}
-                          </strong>
-                          {msItem.actionableFindings.map((f, idx) => (
-                            <div key={String(f.id ?? idx)} className={styles.findingItem}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                <span className={`${styles.pill} ${f.severity === 'blocker' ? styles.pillDanger : styles.pillWarn}`}>
-                                  {String(f.severity || 'major')}
-                                </span>
-                                {Boolean(f.id) && <code>{String(f.id)}</code>}
-                                {Boolean(f.target) && <code style={{ fontSize: 11 }}>{String(f.target)}</code>}
-                              </div>
-                              {Boolean(f.evidence) && (
-                                <div style={{ color: 'var(--fw-text)', marginTop: 2 }}>{String(f.evidence)}</div>
-                              )}
-                              {Boolean(f.fix) && (
-                                <div style={{ color: 'var(--fw-text-muted)', fontSize: 11.5, marginTop: 2 }}>
-                                  {isZh ? '要求修复：' : 'Fix: '}
-                                  {String(f.fix)}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      {msItem.verificationGapFindings.length > 0 && (
-                        <details className={styles.recoveryDetails} data-testid={`milestone-verification-gaps-${msItem.id}`}>
-                          <summary>
-                            {isZh
-                              ? `验证环境 / 沙箱缺口 (${msItem.verificationGapFindings.length} 项，非代码缺陷)`
-                              : `Verification / environment gaps (${msItem.verificationGapFindings.length})`}
-                          </summary>
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, fontSize: 12 }}>
-                            {msItem.verificationGapFindings.map((f, idx) => (
-                              <div key={String(f.id ?? idx)} className={styles.findingItem}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                  <span className={`${styles.pill} ${styles.pillWarn}`}>verification-gap</span>
-                                  {Boolean(f.id) && <code>{String(f.id)}</code>}
-                                  {Boolean(f.target) && <code style={{ fontSize: 11 }}>{String(f.target)}</code>}
-                                </div>
-                                {Boolean(f.evidence) && (
-                                  <div style={{ color: 'var(--fw-text-muted)', marginTop: 2 }}>{String(f.evidence)}</div>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        </details>
-                      )}
-
-                      {msItem.judgeError && msItem.judgeReasons.length === 0 && (
-                        <div style={{ fontSize: 12, color: 'var(--fw-danger)', lineHeight: 1.5 }}>
-                          {isZh ? `Judge 错误：${msItem.judgeError}` : `Judge error: ${msItem.judgeError}`}
-                        </div>
-                      )}
-
-                      {msItem.judgeReasons.length > 0 && (
-                        msItem.actionableFindings.length > 0 ? (
-                          <details className={styles.recoveryDetails} data-testid={`milestone-judge-reasons-${msItem.id}`}>
-                            <summary>{isZh ? `查看完整 Judge 裁决说明 (${msItem.judgeReasons.length} 条)` : `View full Judge reasons (${msItem.judgeReasons.length})`}</summary>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6, fontSize: 12 }}>
-                              {msItem.judgeReasons.map((reason, idx) => (
-                                <div key={idx} className={styles.findingItem}>
-                                  {reason}
-                                </div>
-                              ))}
-                            </div>
-                          </details>
-                        ) : (
-                          <div data-testid={`milestone-judge-reasons-${msItem.id}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-                            <strong style={{ fontSize: 12, color: 'var(--fw-danger)' }}>
-                              {isZh ? 'Judge 裁决理由' : 'Judge reasons'}
-                            </strong>
-                            {msItem.judgeReasons.map((reason, idx) => (
-                              <div key={idx} className={styles.findingItem}>
-                                {reason}
-                              </div>
-                            ))}
-                          </div>
-                        )
-                      )}
-                    </>
-                  }
-                  noteInput={
-                    <input
-                      type="text"
-                      className={styles.input}
-                      style={{ width: '100%' }}
-                      data-testid={`milestone-triage-guidance-${msItem.id}`}
-                      value={guidanceVal}
-                      onChange={e => setMilestoneGuidance(prev => ({ ...prev, [msItem.id]: e.target.value }))}
-                      placeholder={
-                        isZh
-                          ? '可选：补充修复要求（点「按缺陷修复并复验」时直接喂给补漏包），或给 Judge 的范围指导 / 签核说明…'
-                          : 'Optional: fix guidance for remediation packet, scope guidance for Judge, or sign-off note…'
-                      }
-                    />
-                  }
-                  actions={
-                    <>
-                      {msItem.hasActionableDefects ? (
-                        <>
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
-                            data-testid={`milestone-triage-remediate-${msItem.id}`}
-                            title={
-                              isZh
-                                ? '跳过冗余复验，直接针对已定位代码缺陷生成补漏包修复后再重跑终验'
-                                : 'Skip redundant verification and directly spawn a remediation packet for located defects before re-verifying'
-                            }
-                            disabled={snap.busyAction !== null}
-                            onClick={() => void runMilestoneTriage('remediate')}
-                          >
-                            {isZh ? '按缺陷修复并复验' : 'Fix Defects & Re-verify'}
-                          </button>
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnSm}`}
-                            data-testid={`milestone-triage-retry-${msItem.id}`}
-                            title={
-                              isZh
-                                ? '不生成补漏包，直接按当前代码与补充指导重跑 L2/L3、L4 与 Judge'
-                                : 'Re-run L2/L3, L4, and Judge on current code without spawning a fix packet'
-                            }
-                            disabled={snap.busyAction !== null}
-                            onClick={() => void runMilestoneTriage('retry')}
-                          >
-                            {isZh ? '仅重新验证' : 'Re-verify Only'}
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
-                            data-testid={`milestone-triage-retry-${msItem.id}`}
-                            title={
-                              isZh
-                                ? '直接重跑 L2/L3、L4 与 Judge（适用于环境修复或补充范围指导后复验）'
-                                : 'Re-run L2/L3, L4, and Judge verification'
-                            }
-                            disabled={snap.busyAction !== null}
-                            onClick={() => void runMilestoneTriage('retry')}
-                          >
-                            {isZh ? '仅重新验证' : 'Re-verify Only'}
-                          </button>
-                          {guidanceVal.trim() !== '' && (
-                            <button
-                              type="button"
-                              className={`${styles.btn} ${styles.btnSm}`}
-                              data-testid={`milestone-triage-remediate-${msItem.id}`}
-                              disabled={snap.busyAction !== null}
-                              onClick={() => void runMilestoneTriage('remediate')}
-                            >
-                              {isZh ? '按指导修复并复验' : 'Fix per Guidance & Re-verify'}
-                            </button>
-                          )}
-                        </>
-                      )}
-                      {msItem.gatePassed && (
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnSm}`}
-                          data-testid={`milestone-triage-accept-${msItem.id}`}
-                          disabled={snap.busyAction !== null}
-                          onClick={() => void runMilestoneTriage('accept')}
-                        >
-                          {isZh ? '直接通过里程碑' : 'Accept Milestone'}
-                        </button>
-                      )}
-                    </>
-                  }
-                  error={
-                    errText ? (
-                      <div data-testid={`milestone-triage-error-${msItem.id}`} style={{ fontSize: 12, color: 'var(--fw-danger)' }}>
                         {errText}
                       </div>
                     ) : null
@@ -4130,7 +4285,9 @@ export function ChatStreamView({
                         ? (isZh ? '未通过' : 'Failed')
                         : pipelineRoadmap.tier3Status === 'running'
                           ? (isZh ? '终验中…' : 'Verifying…')
-                          : (isZh ? '待开始' : 'Pending')}
+                          : pipelineRoadmap.tier3Status === 'skipped'
+                            ? (isZh ? '未执行' : 'Skipped')
+                            : (isZh ? '待开始' : 'Pending')}
                   </span>
                 </div>
               </div>
@@ -4279,8 +4436,15 @@ export function ChatStreamView({
                     <span>
                       {pipelineRoadmap.tier3Status === 'passed'
                         ? (isZh ? '所有里程碑及跨模块端到端系统终验（含真实浏览器 L4 实测与截图取证）均已通过。' : 'All milestones and end-to-end Tier 3 / L4 live browser checks passed.')
-                        : (isZh ? '全部里程碑闭环后，将自动启动真实浏览器（LCU 0.5.1）执行跨模块端到端系统旅程终验与多视口回归截图。' : 'After all milestones close, runs end-to-end system journeys & multi-viewport L4 live browser verification.')}
+                        : pipelineRoadmap.tier3Status === 'skipped'
+                          ? (isZh ? '本次任务未记录 Tier 3 系统终验执行回执。' : 'No Tier 3 system final acceptance receipt was recorded for this task.')
+                          : (isZh ? '全部里程碑闭环后，将自动启动真实浏览器（LCU 0.5.1）执行跨模块端到端系统旅程终验与多视口回归截图。' : 'After all milestones close, runs end-to-end system journeys & multi-viewport L4 live browser verification.')}
                     </span>
+                  </div>
+                )}
+                {!snap.running && escalatedMilestoneById.get('FINAL') && (
+                  <div style={{ marginTop: 8 }}>
+                    {renderMilestoneTriageCard(escalatedMilestoneById.get('FINAL')!)}
                   </div>
                 )}
                 {!snap.running && tier3VerifyBlockedSessions.length > 0 && (
@@ -4398,6 +4562,7 @@ export function ChatStreamView({
             if (snap.running) return null;
             const renderedPacketIds = new Set(packets.map(p => p.id));
             const renderedMilestoneIds = new Set(milestoneTimeline.milestones.map(m => m.id));
+            if (pipelineRoadmap.willRunTier3) renderedMilestoneIds.add('FINAL');
             const remainingInboxPackets = inboxTriagePackets.filter(item => !renderedPacketIds.has(item.packet.id));
             const remainingEscalatedMilestones = escalatedMilestones.filter(ms => !renderedMilestoneIds.has(ms.id));
             const anyInlineTriageRendered =

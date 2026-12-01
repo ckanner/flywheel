@@ -385,7 +385,7 @@ func validateSessions(raw json.RawMessage) error {
 			abandon := record.Last.Abandon
 			if !record.Last.Accounted || !record.Last.CleanupConfirmed || abandon == nil ||
 				strings.TrimSpace(abandon.At) == "" || strings.TrimSpace(abandon.Reason) == "" ||
-				len(abandon.Reason) > 1000 || abandon.Authority != "human" || strings.ContainsRune(abandon.Reason, 0) ||
+				len(abandon.Reason) > 1000 || (abandon.Authority != "human" && abandon.Authority != "engine-timeout-policy") || strings.ContainsRune(abandon.Reason, 0) ||
 				len(abandon.Source) > 1024 || strings.ContainsAny(abandon.Source, "\x00\r\n") {
 				return fmt.Errorf("session %s abandonment facts are invalid", key)
 			}

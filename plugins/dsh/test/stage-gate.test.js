@@ -238,3 +238,37 @@ test('OBS-15: normalizeRuns and resolveAuthoritativeTaskCwd preserve worktree cw
     '/Users/dev/tetris-v2-upgrade',
   );
 });
+
+test('OBS-63 UI truthfulness: completed task without final-acceptance reports tier3Status=skipped (never fabricated passed)', () => {
+  const planning = {
+    phase: 'ready',
+    brief: { goal: 'Upgrade', constraints: ['Tier 3 live-acceptance'] },
+  };
+  const skipped = resolvePipelineRoadmap({
+    state: { status: 'completed', planning },
+    planning,
+    resolvedPlanning: resolvePlanningView(planning),
+    running: false,
+    isZh: true,
+  });
+  assert.equal(skipped.willRunTier3, true);
+  assert.equal(skipped.tier3Status, 'skipped');
+
+  const passed = resolvePipelineRoadmap({
+    state: { status: 'completed', 'final-acceptance': { tier: 'tier-system-final', status: 'passed' }, planning },
+    planning,
+    resolvedPlanning: resolvePlanningView(planning),
+    running: false,
+    isZh: true,
+  });
+  assert.equal(passed.tier3Status, 'passed');
+
+  const failed = resolvePipelineRoadmap({
+    state: { status: 'escalated', 'final-acceptance': { tier: 'tier-system-final', status: 'escalated' }, planning },
+    planning,
+    resolvedPlanning: resolvePlanningView(planning),
+    running: false,
+    isZh: true,
+  });
+  assert.equal(failed.tier3Status, 'failed');
+});

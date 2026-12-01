@@ -84,24 +84,58 @@ func (c *Context) maybeScreenBriefGranularity(p *planning.State) {
 	c.save()
 }
 
+// deterministicFinalAcceptanceTier evaluates pure config/spec/state rules for
+// Tier 3 System Final Acceptance without making any LLM call.
+func (c *Context) deterministicFinalAcceptanceTier() (tier string, decided bool, reason string) {
+	switch c.Config.Acceptance.FinalTier {
+	case "off":
+		return "tier-standard", true, "config acceptance.final-tier=off"
+	case "always":
+		return "tier-system-final", true, "config acceptance.final-tier=always"
+	}
+	if c.State != nil && c.State.FinalAcceptance != nil && c.State.FinalAcceptance.Tier == "tier-system-final" {
+		return "tier-system-final", true, firstNonEmpty(c.State.FinalAcceptance.TierReason, "persisted tier-system-final state")
+	}
+	if len(c.Spec.SystemJourneys) > 0 {
+		return "tier-system-final", true, "spec declares system-journeys"
+	}
+	if c.Spec.LiveAcceptance != nil && c.Spec.LiveAcceptance.Mode == "required" {
+		return "tier-system-final", true, "spec declares required live-acceptance"
+	}
+	if len(c.Spec.Milestones) <= 1 && c.quick() {
+		return "tier-standard", true, "quick single-milestone workflow"
+	}
+	if !c.Config.JEV.Enabled {
+		if c.Spec.LiveAcceptance != nil && c.Spec.LiveAcceptance.Mode != "none" && c.Spec.LiveAcceptance.Server != nil {
+			return "tier-system-final", true, "spec declares runnable live-acceptance server"
+		}
+		return "tier-standard", true, "default tier-standard (no system-journeys or JEV escalation)"
+	}
+	return "", false, ""
+}
+
+// finalAcceptanceSatisfied reports whether Tier 3 System Final Acceptance is
+// either already passed or deterministically not required. When allowUndecided
+// is false (used by milestone-accept on the last milestone), an undecided JEV
+// task returns false so the main loop executes runFinalAcceptance() instead of
+// skipping Stage 3.
+func (c *Context) finalAcceptanceSatisfied(allowUndecided bool) bool {
+	if c.State != nil && c.State.FinalAcceptance != nil && c.State.FinalAcceptance.Status == "passed" {
+		return true
+	}
+	tier, decided, _ := c.deterministicFinalAcceptanceTier()
+	if !decided {
+		return allowUndecided
+	}
+	return tier != "tier-system-final"
+}
+
 // selectFinalAcceptanceTier is JEV decision point #6 (v0.45.0): decides whether
 // the task requires Tier 3 System Final Acceptance after the final milestone
 // closes, eliminating magic milestone-count thresholds.
 func (c *Context) selectFinalAcceptanceTier() (tier string, reason string) {
-	switch c.Config.Acceptance.FinalTier {
-	case "off":
-		return "tier-standard", "config acceptance.final-tier=off"
-	case "always":
-		return "tier-system-final", "config acceptance.final-tier=always"
-	}
-	if len(c.Spec.SystemJourneys) > 0 {
-		return "tier-system-final", "spec declares system-journeys"
-	}
-	if c.Spec.LiveAcceptance != nil && c.Spec.LiveAcceptance.Mode == "required" {
-		return "tier-system-final", "spec declares required live-acceptance"
-	}
-	if len(c.Spec.Milestones) <= 1 && c.quick() {
-		return "tier-standard", "quick single-milestone workflow"
+	if t, decided, r := c.deterministicFinalAcceptanceTier(); decided {
+		return t, r
 	}
 	msTitles := make([]string, 0, len(c.Spec.Milestones))
 	for _, m := range c.Spec.Milestones {

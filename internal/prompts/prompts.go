@@ -546,11 +546,11 @@ func BuildJudgePrompt(spec *contract.Spec, milestone contract.Milestone, packets
 		gateJSON = []byte("{}")
 	}
 	intro := "You are the judge for a milestone final verification of the Flywheel system. Fresh context, no prior involvement: re-verify what the execution/review loops produced."
-	scopeCheck := "- Milestone-level scope: focus on cross-package integration consistency, milestone-level requirement coverage, and coherence across L1/Review/L2/L3/L4 evidence."
+	scopeCheck := "- Milestone-level scope (Stage 2): focus on cross-package integration consistency, milestone-level requirement coverage, and coherence across L1/Review/L2/L3/L4 evidence for THIS milestone (" + milestone.ID + "). Stage 2 vs Stage 3 ownership boundary: `live-verify/" + milestone.ID + "` only dispatches journeys scoped to " + milestone.ID + "; cross-milestone full L4 re-runs and Tier 3 `SJ-*` system journeys run AFTER all milestones close during Stage 3 (`FINAL`) on the single final candidate. NEVER emit `verification-gap` or block closing " + milestone.ID + " for missing Stage 3 `SJ-*` receipts or earlier milestones' L4 receipts that belong to Stage 3 `FINAL` (even if spec prose mentions them under milestone exit text — note them in `advisory` for Stage 3 instead)."
 	scopeHeader := "Milestone: " + milestone.ID + " " + milestone.Title
 	if opt.SystemFinal {
 		intro = "You are the independent System Final Acceptance Judge for the Flywheel system. Fresh context, no prior involvement: verify the complete integrated system across all milestones against every original Spec requirement (R-01..R-N), cross-milestone interactions, and live runtime/GUI evidence."
-		scopeCheck = "- Full-system scope: verify cross-milestone integration, end-to-end user journeys, live runtime/GUI screenshots (if attached), and complete anti-omission coverage across EVERY Spec requirement."
+		scopeCheck = "- Full-system scope (Stage 3 FINAL): verify cross-milestone integration, ALL declared `system-journeys` (`SJ-*`) and cross-milestone L4 journeys on the single final candidate, live runtime/GUI screenshots (if attached), and complete anti-omission coverage across EVERY Spec requirement."
 		scopeHeader = "Scope: SYSTEM FINAL ACCEPTANCE (all milestones)"
 	}
 	// Layer 1: Global static instructions & output contract.

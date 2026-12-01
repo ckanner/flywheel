@@ -208,6 +208,85 @@ func (c *Context) sessionGuardViolated(role, scope string) bool {
 	return r != nil && r.Last.GuardBefore != "" && r.Last.GuardAfter != "" && r.Last.GuardBefore != r.Last.GuardAfter
 }
 
+func timeoutRecoverySource(result drivers.Result) string {
+	if result.IdleTimedOut {
+		return "watchdog:idle-timeout"
+	}
+	if result.WallTimedOut {
+		return "watchdog:wall-timeout"
+	}
+	return "watchdog:timeout"
+}
+
+// canAutoRecoverTimeout checks the strict mechanical boundary for automatic
+// timeout thread retirement (docs/design.md §6.1, OBS-59):
+//   - real watchdog timeout (not user cancellation, not truncation)
+//   - confirmed process-group cleanup with zero CleanupError
+//   - verified dispatch (Dispatch=="dispatched", Outcome=="unknown"; legacy
+//     unknown-dispatch calls still require explicit human reconciliation)
+//   - safe role side-effect boundary:
+//   - read-only roles: GuardBefore != "" && GuardBefore == GuardAfter
+//   - execute role: packet exists and !NeedsLiveCredentials
+func (c *Context) canAutoRecoverTimeout(role, scope string, r *state.SessionRecord, result drivers.Result) bool {
+	if c.err() != nil || !result.TimedOut || result.Truncated {
+		return false
+	}
+	s := result.Session
+	if s == nil || s.RequestID != r.Last.ID || !s.CleanupConfirmed || result.CleanupError != "" {
+		return false
+	}
+	if r.Last.CandidateAfter == "" || r.Last.Dispatch != "dispatched" || r.Last.Outcome != "unknown" {
+		return false
+	}
+	if r.Configuration != nil && r.Configuration.SessionMode == "legacy-plan" {
+		return false
+	}
+	if role == "execute" {
+		pkt := c.Packets[scope]
+		return pkt != nil && !pkt.NeedsLiveCredentials
+	}
+	if abandonableSessionRole(role) {
+		return r.Last.GuardBefore != "" && r.Last.GuardAfter == r.Last.GuardBefore
+	}
+	return false
+}
+
+func (c *Context) autoRetireTimedOutSession(key, role, scope string, args drivers.CallArgs, r *state.SessionRecord, result drivers.Result) error {
+	c.recordSpawnMetrics(spawnMetricsArgs{
+		role:      role,
+		packetID:  args.PacketID,
+		model:     args.Model,
+		channel:   args.Binding.Channel,
+		prompt:    args.Prompt,
+		result:    &result,
+		errorCode: errs.TIMEOUT,
+	})
+	oldThread := r.ThreadID
+	if oldThread == "" {
+		oldThread = r.Last.RequestedThread
+	}
+	source := timeoutRecoverySource(result)
+	reason := "automatic timeout recovery (" + source + "): confirmed cleanup within safe side-effect boundary; retired timed-out thread for fresh retry"
+	r.Last.Abandon = &state.SessionAbandon{
+		At:         c.nowISO(),
+		Reason:     reason,
+		Authority:  "engine-timeout-policy",
+		Invocation: r.Last.ID,
+		ThreadID:   oldThread,
+		Source:     source,
+	}
+	r.Last.Status = "abandoned"
+	r.Action = "abandon"
+	r.Reason = reason
+	r.ResumeCandidate = false
+	r.ThreadID = ""
+	r.Context = nil
+	c.Log(fmt.Sprintf("session %s: auto-retired timed-out invocation %s (%s); starting fresh on next retry", key, r.Last.ID, source))
+	c.appendRetro(fmt.Sprintf("- %s session %s: engine-timeout-policy retired timed-out invocation %s (%s)", c.nowISO(), key, r.Last.ID, source))
+	c.save()
+	return c.fatal
+}
+
 func (c *Context) sessionBlock(key, detail string) error {
 	err := fmt.Errorf("session %s requires reconciliation: %s; resume and fresh replay are blocked", key, detail)
 	c.State.Status = "escalated"
@@ -679,6 +758,12 @@ func (c *Context) invokeScoped(role, scope string, args drivers.CallArgs, call f
 	c.save()
 	if c.fatal != nil {
 		return drivers.Result{}, c.fatal
+	}
+	if snapshotErr == nil && guardErr == nil && r.Last.Status == "blocked" && c.canAutoRecoverTimeout(role, scope, r, result) {
+		if err := c.autoRetireTimedOutSession(key, role, scope, args, r, result); err != nil {
+			return drivers.Result{}, err
+		}
+		return result, nil
 	}
 	if snapshotErr != nil || guardErr != nil || r.Last.Status == "blocked" {
 		c.recordSpawnMetrics(spawnMetricsArgs{role: role, packetID: args.PacketID, model: args.Model, channel: args.Binding.Channel, prompt: args.Prompt, result: &result})

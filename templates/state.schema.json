@@ -295,7 +295,7 @@
                     "properties": {
                       "at": { "type": "string", "minLength": 1, "maxLength": 64 },
                       "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
-                      "authority": { "const": "human" },
+                      "authority": { "enum": ["human", "engine-timeout-policy"] },
                       "request-id": { "type": "string", "minLength": 1, "maxLength": 120 },
                       "invocation": { "type": "string", "pattern": "^call-[A-Za-z0-9]+$" },
                       "thread-id": { "type": "string", "minLength": 1, "maxLength": 1024 },
@@ -551,6 +551,19 @@
         "gate": { "type": ["object", "null"] },
         "live-acceptance": { "type": ["object", "null"] },
         "judge": { "type": ["object", "null"] },
+        "human-guidance": { "type": "string", "maxLength": 2000, "description": "Explicit human triage guidance injected into the next System Final Judge verification." },
+        "human-signoff": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at", "reason", "authority", "source", "candidate"],
+          "properties": {
+            "at": { "type": "string", "minLength": 1 },
+            "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
+            "authority": { "const": "human" },
+            "source": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "candidate": { "type": "string", "minLength": 1 }
+          }
+        },
         "remediation": { "$ref": "#/$defs/remediation-state" },
         "completed-at": { "type": ["string", "null"] }
       }
@@ -1028,10 +1041,11 @@
       "required": ["rounds", "status"],
       "properties": {
         "rounds": { "type": "integer", "minimum": 0 },
-        "status": { "enum": ["idle", "remediating", "resolved", "escalated"] },
+        "status": { "enum": ["idle", "remediating", "pending-reverify", "resolved", "escalated"] },
         "last-triage": { "type": "string" },
         "last-triage-reason": { "type": "string" },
         "last-packet-id": { "type": "string" },
+        "patched-candidate": { "type": "string" },
         "pending-direct-fix": { "type": "boolean" },
         "pending-direct-candidate": { "type": "string" },
         "open-findings": { "type": "array", "items": { "type": "object" } },

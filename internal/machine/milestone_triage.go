@@ -97,6 +97,13 @@ func (c *Context) triageMilestone(request MilestoneCommand) (TaskSummary, error)
 	if c.State.Handoff != nil {
 		return c.summary(), fmt.Errorf("the task is under human session control; return it before triaging a milestone")
 	}
+	if request.MilestoneID == "FINAL" {
+		source, err := request.UserAction.validate(request, c.TaskDir)
+		if err != nil {
+			return c.summary(), err
+		}
+		return c.triageFinalAcceptance(request, source, strings.TrimSpace(request.Guidance), c.nowISO())
+	}
 	_, found := c.milestoneByID(request.MilestoneID)
 	ms, exists := c.State.Milestones[request.MilestoneID]
 	if !found || !exists {
@@ -217,7 +224,7 @@ func (c *Context) triageMilestone(request MilestoneCommand) (TaskSummary, error)
 		ms.Status = "closed"
 		ms.ClosedAt = &at
 		c.State.Milestones[request.MilestoneID] = ms
-		if c.currentMilestone() == nil {
+		if c.currentMilestone() == nil && c.finalAcceptanceSatisfied(false) {
 			if err := c.finishTask(); err != nil {
 				c.State.Milestones[request.MilestoneID] = prev
 				c.State.Status = "escalated"
@@ -226,6 +233,9 @@ func (c *Context) triageMilestone(request MilestoneCommand) (TaskSummary, error)
 			}
 		} else {
 			c.State.Status = "paused"
+			if c.currentMilestone() == nil {
+				c.Log(fmt.Sprintf("%s: all milestones closed; entering Stage 3 Tier 3 system final acceptance on next run", request.MilestoneID))
+			}
 		}
 		c.touchProgress()
 		entry := map[string]any{
@@ -244,6 +254,144 @@ func (c *Context) triageMilestone(request MilestoneCommand) (TaskSummary, error)
 		c.appendRetro(fmt.Sprintf("- %s milestone %s: human-triage accepted with L2/L3 gate green (%s)", at, request.MilestoneID, request.Reason))
 		_ = c.syncProjectContext()
 		c.Log(fmt.Sprintf("%s: human signed off and closed milestone (%s)", request.MilestoneID, request.Reason))
+		return c.finishTriage("milestone-accept")
+	}
+}
+
+// triageFinalAcceptance applies a verified human triage action (remediate,
+// retry, or accept) symmetrically to Stage 3 Tier 3 System Final Acceptance.
+func (c *Context) triageFinalAcceptance(request MilestoneCommand, source, guidance, at string) (TaskSummary, error) {
+	fa := c.State.FinalAcceptance
+	if fa == nil {
+		return c.summary(), fmt.Errorf("system final acceptance has not started")
+	}
+	if fa.Status == "passed" {
+		return c.summary(), fmt.Errorf("system final acceptance has already passed")
+	}
+	switch request.Action {
+	case "remediate":
+		actionable := c.extractActionableAcceptanceFindings("FINAL", fa.Gate, fa.Judge, fa.LiveAcceptance, fa.Remediation)
+		if len(actionable) == 0 && guidance != "" {
+			actionable = []prompts.RemediationFinding{{
+				ID:       "FINAL-HUMAN-01",
+				Source:   "human-triage",
+				Severity: "major",
+				Category: "behavior-mismatch",
+				Target:   "FINAL",
+				Evidence: "Human-directed remediation guidance: " + guidance,
+				Fix:      guidance,
+				Status:   "open",
+			}}
+		}
+		if len(actionable) == 0 {
+			return c.summary(), fmt.Errorf("system final acceptance has no actionable open defects to remediate; provide guidance or use retry to re-verify")
+		}
+		candidate, _ := c.candidateFingerprint(c.Cwd)
+		if fa.Remediation == nil {
+			fa.Remediation = &state.RemediationState{Status: "idle"}
+		}
+		resetRemediationForRetry(fa.Remediation)
+		fa.Remediation.OpenFindings = remediationOpenFindingsAny(actionable)
+		fa.Remediation.PendingDirectFix = true
+		fa.Remediation.PendingDirectCandidate = candidate
+		fa.HumanGuidance = guidance
+		fa.HumanSignoff = nil
+		fa.Status = "in-progress"
+		c.State.Status = "paused"
+		entry := map[string]any{
+			"at":        at,
+			"action":    "milestone-remediate",
+			"milestone": "FINAL",
+			"reason":    request.Reason,
+			"source":    source,
+			"defects":   len(actionable),
+		}
+		if guidance != "" {
+			entry["guidance"] = guidance
+		}
+		c.State.Inbox = append(c.State.Inbox, entry)
+		c.appendInbox(entry)
+		c.appendRetro(fmt.Sprintf("- %s FINAL acceptance: human-triage direct remediate (%d defect(s); %s)", at, len(actionable), request.Reason))
+		c.Log(fmt.Sprintf("FINAL: human armed direct remediation for %d defect(s) before re-verification (%s)", len(actionable), request.Reason))
+		return c.finishTriage("milestone-remediate")
+
+	case "retry":
+		fa.HumanGuidance = guidance
+		fa.HumanSignoff = nil
+		fa.Status = "in-progress"
+		resetRemediationForRetry(fa.Remediation)
+		c.State.Status = "paused"
+		entry := map[string]any{
+			"at":        at,
+			"action":    "milestone-retry",
+			"milestone": "FINAL",
+			"reason":    request.Reason,
+			"source":    source,
+		}
+		if guidance != "" {
+			entry["guidance"] = guidance
+		}
+		c.State.Inbox = append(c.State.Inbox, entry)
+		c.appendInbox(entry)
+		c.appendRetro(fmt.Sprintf("- %s FINAL acceptance: human-triage retry (%s)", at, request.Reason))
+		c.Log(fmt.Sprintf("FINAL: human re-armed system final acceptance for re-verification (%s)", request.Reason))
+		return c.finishTriage("milestone-retry")
+
+	default: // accept
+		if c.currentMilestone() != nil {
+			return c.summary(), fmt.Errorf("system final acceptance cannot be accepted while milestone %s is still open", c.currentMilestone().ID)
+		}
+		for _, p := range c.PacketList {
+			if m, err := contract.MilestoneOfPacket(p.PacketID); err == nil && m == "FINAL" {
+				ps := c.State.Packets[p.PacketID]
+				if ps == nil || ps.Status != "completed" {
+					return c.summary(), fmt.Errorf("system final acceptance cannot be accepted while packet %s is not completed", p.PacketID)
+				}
+			}
+		}
+		gmap, ok := fa.Gate.(map[string]any)
+		gateIdentity := evidenceIdentity(fa.Gate)
+		if !ok || gmap["pass"] != true || gateIdentity == "" {
+			return c.summary(), fmt.Errorf("system final acceptance does not have a passing deterministic L3 gate; retry instead of accepting")
+		}
+		candidate, candErr := c.candidateFingerprint(c.Cwd)
+		if candErr != nil || candidate != gateIdentity {
+			return c.summary(), fmt.Errorf("system final acceptance gate evidence does not match the current repository candidate; re-verify before accepting")
+		}
+		prevStatus, prevCompletedAt, prevGuidance, prevSignoff := fa.Status, fa.CompletedAt, fa.HumanGuidance, fa.HumanSignoff
+		fa.HumanGuidance = guidance
+		fa.HumanSignoff = &state.PacketSignoff{
+			At:        at,
+			Reason:    request.Reason,
+			Authority: "human",
+			Source:    source,
+			Candidate: candidate,
+		}
+		fa.Status = "passed"
+		fa.CompletedAt = &at
+		if err := c.finishTask(); err != nil {
+			fa.Status, fa.CompletedAt, fa.HumanGuidance, fa.HumanSignoff = prevStatus, prevCompletedAt, prevGuidance, prevSignoff
+			c.State.Status = "escalated"
+			c.save()
+			return c.summary(), err
+		}
+		c.touchProgress()
+		entry := map[string]any{
+			"at":        at,
+			"action":    "milestone-accept",
+			"milestone": "FINAL",
+			"reason":    request.Reason,
+			"source":    source,
+			"candidate": candidate,
+		}
+		if guidance != "" {
+			entry["guidance"] = guidance
+		}
+		c.State.Inbox = append(c.State.Inbox, entry)
+		c.appendInbox(entry)
+		c.appendRetro(fmt.Sprintf("- %s FINAL acceptance: human-triage accepted with L3 gate green (%s)", at, request.Reason))
+		_ = c.syncProjectContext()
+		c.Log(fmt.Sprintf("FINAL: human signed off and closed system final acceptance (%s)", request.Reason))
 		return c.finishTriage("milestone-accept")
 	}
 }
