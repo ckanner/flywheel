@@ -57,7 +57,12 @@ export async function validateControl(input, defaultCwd) {
   }
   if (input.action === 'history' ? typeof input.sessionKey !== 'string' || !input.sessionKey : 'sessionKey' in input) throw new Error('history requires an exact session key');
   if (input.session && Buffer.byteLength(JSON.stringify(input.session)) > 131072) throw new Error('session command too large');
-  if (['delivery','deliver'].includes(input.action) ? !record(input.delivery) || (input.action === 'delivery' ? input.delivery.action !== 'inspect' : !['create','merge'].includes(input.delivery.action) || input.delivery.confirmed !== true) : 'delivery' in input) throw new Error('delivery writes require explicit confirmation');
+  const validDeliveryRead = input.delivery && ['inspect', 'file-diff', 'tree'].includes(input.delivery.action);
+  const validDeliveryWrite = input.delivery && (
+    (input.delivery.action === 'record-handoff') ||
+    (['create', 'merge', 'push', 'merge-local', 'cleanup-worktree'].includes(input.delivery.action) && input.delivery.confirmed === true)
+  );
+  if (['delivery', 'deliver'].includes(input.action) ? !record(input.delivery) || (input.action === 'delivery' ? !validDeliveryRead : !validDeliveryWrite) : 'delivery' in input) throw new Error('delivery writes require explicit confirmation');
   if (input.delivery && Buffer.byteLength(JSON.stringify(input.delivery)) > 131072) throw new Error('delivery request too large');
   if ('runId' in input && (input.action !== 'metrics' || typeof input.runId !== 'string' || !input.runId || input.runId.length > 128 || /[\0\r\n]/.test(input.runId))) throw new Error('runId requires metrics and an exact engine ID');
   const editing = ['config-edit', 'config-save'].includes(input.action);
@@ -304,7 +309,9 @@ export async function runControl(input, { binary = 'flywheel', defaultCwd, hostS
           (request.action === 'planning' && (!record(response.state?.planning) || response.state.planning.version !== 1 || !Number.isSafeInteger(response.state.revision) || response.state.revision < 1)) ||
           (request.action === 'node' && (!record(response.node) || response.node.id !== request.packet || !record(response.node.packet) || !validImageInputEditor(response.node.imageInputEditor) ||
             response.node.imageInputEditor != null && (response.node.imageInputEditor.packet !== request.packet || response.node.imageInputEditor.revision !== response.node.revision))) ||
-          (['delivery','deliver'].includes(request.action) && (!record(response.delivery) || !Array.isArray(response.delivery.pulls))) ||
+          (request.action === 'delivery' && request.delivery?.action === 'file-diff' && (!record(response.delivery) || !record(response.delivery.fileDiff))) ||
+          (request.action === 'delivery' && request.delivery?.action === 'tree' && (!record(response.delivery) || !record(response.delivery.tree))) ||
+          (((request.action === 'delivery' && request.delivery?.action === 'inspect') || request.action === 'deliver') && (!record(response.delivery) || !Array.isArray(response.delivery.pulls))) ||
           (request.action === 'history' && (!record(response.history) || response.history.key !== request.sessionKey)) ||
           (request.action === 'runs' && !Array.isArray(response.runs)) ||
           (request.action === 'metrics' && (!record(response.metrics) || !Array.isArray(response.metrics.groups))) ||

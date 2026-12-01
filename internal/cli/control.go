@@ -239,24 +239,42 @@ func controlCmd() *cobra.Command {
 					}
 					ctx, cancel := diagnosticContext(cmd)
 					defer cancel()
-					if action == "delivery" && request.Action != "inspect" || action == "deliver" && request.Action == "inspect" {
+					isReadOnlyDelivery := request.Action == "inspect" || request.Action == "file-diff" || request.Action == "tree"
+					if action == "delivery" && !isReadOnlyDelivery || action == "deliver" && isReadOnlyDelivery {
 						err = fmt.Errorf("delivery is read-only; use deliver for a confirmed write")
 						break
 					}
-					if request.Action == "inspect" {
-						reply.Delivery, err = inspectDeliveryFn(ctx, resolvedCwd, request.HeadBranch)
+					switch request.Action {
+					case "inspect":
+						reply.Delivery, err = machine.InspectDeliveryView(ctx, resolvedTask, resolvedCwd, request.HeadBranch, inspectDeliveryFn)
 						if err == nil {
 							reply.Delivery.Endpoint = deliveryEndpoint(resolvedTask, resolvedCwd)
 						}
-					} else {
+					case "file-diff":
+						var fd *machine.DeliveryFileDiff
+						fd, err = machine.InspectDeliveryFileDiff(ctx, resolvedTask, resolvedCwd, request)
+						if err == nil {
+							reply.Delivery = &machine.DeliverySnapshot{Pulls: []machine.PullRequest{}, FileDiff: fd}
+						}
+					case "tree":
+						var tr *machine.DeliveryTree
+						tr, err = machine.InspectDeliveryTree(ctx, resolvedTask, resolvedCwd, request)
+						if err == nil {
+							reply.Delivery = &machine.DeliverySnapshot{Pulls: []machine.PullRequest{}, Tree: tr}
+						}
+					default:
 						cfg, configErr := config.Load(resolvedTask, resolvedCwd)
 						if configErr != nil {
 							err = configErr
 							break
 						}
-						reply.Delivery, err = machine.Deliver(machine.RunOpts{TaskDir: resolvedTask, Cwd: resolvedCwd, Config: cfg, Context: ctx, Log: logf(cmd)}, request)
+						reply.Delivery, err = deliverFn(machine.RunOpts{TaskDir: resolvedTask, Cwd: resolvedCwd, Config: cfg, Context: ctx, Log: logf(cmd)}, request)
 						delivery := reply.Delivery
-						snapshot, snapshotErr := controlSnapshot(resolvedTask)
+						snapshotDir := resolvedTask
+						if delivery != nil && delivery.MigratedTaskDir != "" {
+							snapshotDir = delivery.MigratedTaskDir
+						}
+						snapshot, snapshotErr := controlSnapshot(snapshotDir)
 						reply = snapshot
 						reply.Delivery = delivery
 						err = errors.Join(err, snapshotErr)
@@ -538,6 +556,7 @@ func startControlledRunWait(taskDir, cwd, mode string, extra []string, waitForEx
 }
 
 var inspectDeliveryFn = machine.InspectDelivery
+var deliverFn = machine.Deliver
 
 func deliveryEndpoint(taskDir, cwd string) string {
 	cfg, err := config.LoadReadOnly(taskDir, cwd)

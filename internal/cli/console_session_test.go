@@ -338,7 +338,8 @@ func TestControlConsoleQueriesAndWriteAdmissionHaveOneJSONBoundary(t *testing.T)
 	}{
 		{"delivery", failingEditorReader{}}, {"delivery", strings.NewReader("{} {}")}, {"delivery", strings.NewReader(`{"unknown":true}`)},
 		{"delivery", strings.NewReader(`{"action":"create"}`)}, {"deliver", strings.NewReader(`{"action":"inspect"}`)},
-		{"delivery", strings.NewReader(`{"action":"inspect"}`)}, {"deliver", strings.NewReader(`{"action":"create"}`)},
+		{"delivery", strings.NewReader(`{"action":"file-diff"}`)}, {"delivery", strings.NewReader(`{"action":"tree","root":"invalid"}`)},
+		{"deliver", strings.NewReader(`{"action":"create"}`)},
 	} {
 		cmd := controlCmd()
 		cmd.SilenceUsage = true
@@ -387,6 +388,43 @@ func TestControlConsoleQueriesAndWriteAdmissionHaveOneJSONBoundary(t *testing.T)
 	require.NoError(t, inspectCmd2.Execute())
 	require.NoError(t, json.Unmarshal(out.Bytes(), &resp))
 	require.Equal(t, "pr-review", resp.Delivery.Endpoint)
+
+	// Read-only delivery tree and file-diff actions succeed cleanly.
+	out.Reset()
+	treeCmd := controlCmd()
+	treeCmd.SetArgs([]string{"delivery", "--task-dir", task, "--cwd", root})
+	treeCmd.SetIn(strings.NewReader(`{"action":"tree","root":"worktree"}`))
+	treeCmd.SetOut(&out)
+	treeCmd.SetErr(io.Discard)
+	require.NoError(t, treeCmd.Execute())
+	require.NoError(t, json.Unmarshal(out.Bytes(), &resp))
+	require.NotNil(t, resp.Delivery.Tree)
+
+	out.Reset()
+	diffCmd := controlCmd()
+	diffCmd.SetArgs([]string{"delivery", "--task-dir", task, "--cwd", root})
+	diffCmd.SetIn(strings.NewReader(`{"action":"file-diff","path":"README.md","base":"HEAD"}`))
+	diffCmd.SetOut(&out)
+	diffCmd.SetErr(io.Discard)
+	require.NoError(t, diffCmd.Execute())
+	require.NoError(t, json.Unmarshal(out.Bytes(), &resp))
+	require.NotNil(t, resp.Delivery.FileDiff)
+
+	// MigratedTaskDir redirects controlSnapshot to the migrated ledger directory.
+	origDeliver := deliverFn
+	t.Cleanup(func() { deliverFn = origDeliver })
+	deliverFn = func(machine.RunOpts, machine.DeliveryRequest) (*machine.DeliverySnapshot, error) {
+		return &machine.DeliverySnapshot{MigratedTaskDir: task}, nil
+	}
+	out.Reset()
+	cleanCmd := controlCmd()
+	cleanCmd.SetArgs([]string{"deliver", "--task-dir", task, "--cwd", root})
+	cleanCmd.SetIn(strings.NewReader(`{"action":"cleanup-worktree","confirmed":true,"revision":1,"expectedHead":"abc"}`))
+	cleanCmd.SetOut(&out)
+	cleanCmd.SetErr(io.Discard)
+	require.NoError(t, cleanCmd.Execute())
+	require.NoError(t, json.Unmarshal(out.Bytes(), &resp))
+	require.Equal(t, task, resp.Delivery.MigratedTaskDir)
 }
 
 func TestInteractiveReleaseLeavesTheTaskPaused(t *testing.T) {

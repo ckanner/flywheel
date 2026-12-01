@@ -267,18 +267,34 @@ type Handoff struct {
 	Reason             string `json:"reason"`
 }
 
+type DeliveryHandoffSession struct {
+	SessionID       string `json:"session-id"`
+	Intent          string `json:"intent"`
+	Title           string `json:"title"`
+	AgentPreset     string `json:"agent-preset,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoning-effort,omitempty"`
+	PermissionMode  string `json:"permission-mode,omitempty"`
+	AgentTeam       bool   `json:"agent-team,omitempty"`
+	CreatedAt       string `json:"created-at"`
+}
+
 type Delivery struct {
-	Base     string `json:"base"`
-	Action   string `json:"action"`
-	Repo     string `json:"repo"`
-	Head     string `json:"head"`
-	Branch   string `json:"branch"`
-	Status   string `json:"status"`
-	At       string `json:"at"`
-	URL      string `json:"url,omitempty"`
-	Number   int    `json:"number,omitempty"`
-	MergeSHA string `json:"merge-sha,omitempty"`
-	Error    string `json:"error,omitempty"`
+	Base            string                   `json:"base,omitempty"`
+	Action          string                   `json:"action"`
+	Strategy        string                   `json:"strategy,omitempty"`
+	WorktreeCleaned bool                     `json:"worktree-cleaned,omitempty"`
+	Repo            string                   `json:"repo"`
+	Head            string                   `json:"head"`
+	Branch          string                   `json:"branch"`
+	Status          string                   `json:"status"`
+	At              string                   `json:"at"`
+	URL             string                   `json:"url,omitempty"`
+	Number          int                      `json:"number,omitempty"`
+	MergeSHA        string                   `json:"merge-sha,omitempty"`
+	Error           string                   `json:"error,omitempty"`
+	HandoffSessions []DeliveryHandoffSession `json:"handoff-sessions,omitempty"`
 }
 
 type RunIdentity struct {

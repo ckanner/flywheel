@@ -6,7 +6,10 @@ import type {
   ConfigEditorSnapshot,
   ConfigSnapshot,
   ControlResponse,
+  DeliveryFileDiff,
+  DeliveryRuntimeMeta,
   DeliverySnapshot,
+  DeliveryTree,
   DesignCandidateRevision,
   DesignViewMode,
   DoctorReport,
@@ -16,12 +19,15 @@ import type {
   ModelCatalogReport,
   NodeDetailSnapshot,
   PlanningState,
+  PreviewServerState,
   RepoImageEntry,
+  RightSidebarTab,
   RunSummary,
   SessionHistoryTurn,
   TaskState,
   TraceDetail,
   TraceSummary,
+  UIPrototypeRevisionEntry,
   UXReviewReport,
   WorkbenchDrawer,
   WorkbenchView,
@@ -37,8 +43,12 @@ export interface PreviewArtifactState {
   title: string;
   relPath: string;
   absPath: string;
-  kind: 'html' | 'markdown' | 'json' | 'code' | 'text';
+  kind: 'html' | 'markdown' | 'json' | 'code' | 'text' | 'image' | 'browser';
   content: string;
+  dataUrl?: string;
+  mimeType?: string;
+  browserUrl?: string;
+  isUIPrototype?: boolean;
   loading: boolean;
   fullscreen: boolean;
   error: string | null;
@@ -63,6 +73,26 @@ export interface FlywheelSnapshot {
   inspectorTab: InspectorTab;
   createModalOpen: boolean;
 
+  // Unified right sidebar (DSH-style 3-tab Preview / Git Diff / Files)
+  rightSidebarOpen: boolean;
+  rightSidebarExpanded: boolean;
+  rightSidebarTab: RightSidebarTab;
+  rightSidebarDefaultWide: boolean;
+  selectedDiffFile: string | null;
+  diffFileCache: Record<string, DeliveryFileDiff>;
+  diffFileLoading: boolean;
+  diffFileError: string | null;
+  treeRoot: 'worktree' | 'ledger';
+  treeShowHidden: boolean;
+  treeCache: Record<string, DeliveryTree>;
+  treeLoadingDir: string | null;
+  treeError: string | null;
+  deliveryRuntimeMeta: DeliveryRuntimeMeta | null;
+  deliveryMergeConflicts: string[] | null;
+  deliveryHandoffFallbackPrompt: string | null;
+  previewServer: PreviewServerState | null;
+  previewServerBusy: boolean;
+
   // Selected task data
   taskLoading: boolean;
   running: boolean;
@@ -71,6 +101,7 @@ export interface FlywheelSnapshot {
   designCandidates: DesignCandidateRevision[];
   uiPrototypeHtml: string;
   uiPrototypeFile: string;
+  uiPrototypeRevisions: UIPrototypeRevisionEntry[];
   previewArtifact: PreviewArtifactState | null;
   nodeDetail: NodeDetailSnapshot | null;
   uxReviews: Record<string, UXReviewReport | null>;
@@ -97,7 +128,46 @@ export interface FlywheelSnapshot {
   lastUpdatedAt: number | null;
 }
 
+function readStoredBool(key: string, fallback: boolean): boolean {
+  try {
+    const raw = typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage.getItem(key) : null;
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // Ignore storage access errors in restricted environments.
+  }
+  return fallback;
+}
+
+function writeStoredBool(key: string, value: boolean): void {
+  try {
+    if (typeof globalThis.localStorage !== 'undefined') {
+      globalThis.localStorage.setItem(key, value ? 'true' : 'false');
+    }
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+function initialRightSidebarOpen(defaultWide: boolean): boolean {
+  const stored = (() => {
+    try {
+      return typeof globalThis.localStorage !== 'undefined'
+        ? globalThis.localStorage.getItem('flywheel.rightSidebar.open')
+        : null;
+    } catch {
+      return null;
+    }
+  })();
+  if (stored === 'true') return true;
+  if (stored === 'false') return false;
+  if (!defaultWide) return false;
+  const width = typeof globalThis.window !== 'undefined' ? globalThis.window.innerWidth : 0;
+  return width >= 1180;
+}
+
 function initialSnapshot(): FlywheelSnapshot {
+  const defaultWide = readStoredBool('flywheel.rightSidebar.defaultWide', true);
   return {
     runs: [],
     runsLoading: false,
@@ -117,6 +187,25 @@ function initialSnapshot(): FlywheelSnapshot {
     inspectorTab: 'overview',
     createModalOpen: false,
 
+    rightSidebarOpen: initialRightSidebarOpen(defaultWide),
+    rightSidebarExpanded: false,
+    rightSidebarTab: 'git',
+    rightSidebarDefaultWide: defaultWide,
+    selectedDiffFile: null,
+    diffFileCache: {},
+    diffFileLoading: false,
+    diffFileError: null,
+    treeRoot: 'worktree',
+    treeShowHidden: false,
+    treeCache: {},
+    treeLoadingDir: null,
+    treeError: null,
+    deliveryRuntimeMeta: null,
+    deliveryMergeConflicts: null,
+    deliveryHandoffFallbackPrompt: null,
+    previewServer: null,
+    previewServerBusy: false,
+
     taskLoading: false,
     running: false,
     state: null,
@@ -124,6 +213,7 @@ function initialSnapshot(): FlywheelSnapshot {
     designCandidates: [],
     uiPrototypeHtml: '',
     uiPrototypeFile: '',
+    uiPrototypeRevisions: [],
     previewArtifact: null,
     nodeDetail: null,
     uxReviews: {},
@@ -669,7 +759,13 @@ export class FlywheelStore {
       designCandidates: [],
       uiPrototypeHtml: '',
       uiPrototypeFile: '',
+      uiPrototypeRevisions: [],
       delivery: null,
+      selectedDiffFile: null,
+      diffFileCache: {},
+      treeCache: {},
+      deliveryMergeConflicts: null,
+      deliveryHandoffFallbackPrompt: null,
       traces: [],
       selectedTraceId: null,
       traceDetail: null,
@@ -717,8 +813,23 @@ export class FlywheelStore {
       if (protoFile && protoFile !== this.snapshot.uiPrototypeFile) {
         void this.loadUIPrototype(protoFile);
       }
-      if (nextTab === 'delivery') {
+      const isCompleted = (state?.status ?? '').toLowerCase() === 'completed' || (state?.status ?? '').toLowerCase() === 'done';
+      if (autoSelectTab && this.snapshot.rightSidebarOpen) {
+        const smartSidebarTab: RightSidebarTab =
+          nextTab === 'design' && !isCompleted ? 'preview' : 'git';
+        if (smartSidebarTab !== this.snapshot.rightSidebarTab) {
+          this.setState({ rightSidebarTab: smartSidebarTab });
+        }
+      }
+      if (
+        nextTab === 'delivery' ||
+        (isCompleted && !this.snapshot.delivery) ||
+        (this.snapshot.rightSidebarOpen && this.snapshot.rightSidebarTab === 'git' && !this.snapshot.delivery)
+      ) {
         void this.loadDelivery();
+      }
+      if (this.snapshot.rightSidebarOpen && this.snapshot.rightSidebarTab === 'files') {
+        void this.loadDeliveryTree(this.snapshot.treeRoot, '');
       }
       if (nextTab === 'traces') {
         void this.loadTraces(silent);
@@ -734,22 +845,31 @@ export class FlywheelStore {
     }
   }
 
-  async loadUIPrototype(htmlFile?: string): Promise<void> {
+  async loadUIPrototype(htmlFile?: string): Promise<string> {
     const taskDir = this.snapshot.selectedTaskDir;
-    if (!taskDir) return;
+    if (!taskDir) return '';
     try {
       const res = await this.remote.query({
         action: 'ui-prototype',
         taskDir,
         ...(htmlFile ? { htmlFile } : {}),
       });
-      if (this.snapshot.selectedTaskDir !== taskDir) return;
+      if (this.snapshot.selectedTaskDir !== taskDir) return '';
+      const html = typeof res.html === 'string' ? res.html : '';
+      const file = typeof res.htmlFile === 'string' ? res.htmlFile : (htmlFile ?? '');
+      const rawRes = res as unknown as { availableRevisions?: UIPrototypeRevisionEntry[] };
+      const revisions = Array.isArray(rawRes.availableRevisions)
+        ? rawRes.availableRevisions
+        : this.snapshot.uiPrototypeRevisions;
       this.setState({
-        uiPrototypeHtml: typeof res.html === 'string' ? res.html : '',
-        uiPrototypeFile: typeof res.htmlFile === 'string' ? res.htmlFile : (htmlFile ?? ''),
+        uiPrototypeHtml: html,
+        uiPrototypeFile: file,
+        uiPrototypeRevisions: revisions,
       });
+      return html;
     } catch {
       // Optional artifact.
+      return '';
     }
   }
 
@@ -806,16 +926,21 @@ export class FlywheelStore {
   async loadDelivery(): Promise<void> {
     const taskDir = this.snapshot.selectedTaskDir;
     if (!taskDir) return;
+    const cwd = this.activeTaskCwd() || this.snapshot.selectedCwd;
     try {
       const res = await this.remote.query({
         action: 'delivery',
         taskDir,
-        ...(this.snapshot.selectedCwd ? { cwd: this.snapshot.selectedCwd } : {}),
+        ...(cwd ? { cwd } : {}),
         delivery: { action: 'inspect' },
       });
       if (this.snapshot.selectedTaskDir !== taskDir) return;
       if (res.delivery) {
         this.setState({ delivery: res.delivery });
+        const kind = res.delivery.handoff?.runbook?.kind;
+        if (kind === 'web-app' || kind === 'service' || res.delivery.handoff?.runbook?.previewUrl) {
+          void this.loadPreviewServerStatus();
+        }
       }
     } catch (error) {
       this.setState({ error: this.toStoreError(error, 'delivery') });
@@ -1476,11 +1601,17 @@ export class FlywheelStore {
     });
   }
 
-  async createPullRequest(draft: boolean): Promise<ControlResponse | undefined> {
+  async createPullRequest(
+    draft: boolean,
+    opts?: { base?: string; title?: string; body?: string },
+  ): Promise<ControlResponse | undefined> {
     const taskDir = this.snapshot.selectedTaskDir;
     const delivery = this.snapshot.delivery;
     const revision = this.snapshot.state?.revision ?? 1;
     if (!taskDir) return undefined;
+    const base = opts?.base || delivery?.handoff?.baseBranch || delivery?.defaultBase || delivery?.baseBranch || 'main';
+    const title = opts?.title || this.snapshot.state?.title || `feat: ${this.snapshot.state?.slug || 'delivery'}`;
+    const body = opts?.body ?? '';
     return this.performAct('deliver-create', {
       action: 'deliver',
       cwd: this.activeTaskCwd(),
@@ -1490,10 +1621,402 @@ export class FlywheelStore {
         confirmed: true,
         draft,
         revision,
+        base,
+        title,
+        body,
         ...(delivery?.head ? { expectedHead: delivery.head } : {}),
         ...(delivery?.repo ? { expectedRepo: delivery.repo } : {}),
       },
     });
+  }
+
+  async mergeLocalDelivery(
+    strategy: 'squash' | 'merge' | 'ff-only',
+    opts?: { base?: string; title?: string },
+  ): Promise<ControlResponse | undefined> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    const delivery = this.snapshot.delivery;
+    const revision = this.snapshot.state?.revision ?? 1;
+    if (!taskDir) return undefined;
+    this.setState({ deliveryMergeConflicts: null });
+    const res = await this.performAct('deliver-merge-local', {
+      action: 'deliver',
+      cwd: this.activeTaskCwd(),
+      taskDir,
+      delivery: {
+        action: 'merge-local',
+        confirmed: true,
+        strategy,
+        revision,
+        ...(opts?.base ? { base: opts.base } : delivery?.handoff?.baseBranch ? { base: delivery.handoff.baseBranch } : {}),
+        ...(opts?.title ? { title: opts.title } : {}),
+        ...(delivery?.head ? { expectedHead: delivery.head } : {}),
+      },
+    });
+    if (res?.delivery?.conflicts && res.delivery.conflicts.length > 0) {
+      this.setState({ deliveryMergeConflicts: res.delivery.conflicts });
+    } else if (res?.delivery) {
+      this.setState({ delivery: res.delivery, deliveryMergeConflicts: null });
+    }
+    return res;
+  }
+
+  async pushDeliveryBranch(opts?: { base?: string }): Promise<ControlResponse | undefined> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    const delivery = this.snapshot.delivery;
+    const revision = this.snapshot.state?.revision ?? 1;
+    if (!taskDir) return undefined;
+    const res = await this.performAct('deliver-push', {
+      action: 'deliver',
+      cwd: this.activeTaskCwd(),
+      taskDir,
+      delivery: {
+        action: 'push',
+        confirmed: true,
+        revision,
+        ...(opts?.base ? { base: opts.base } : delivery?.handoff?.baseBranch ? { base: delivery.handoff.baseBranch } : {}),
+        ...(delivery?.head ? { expectedHead: delivery.head } : {}),
+      },
+    });
+    if (res?.delivery) {
+      this.setState({ delivery: res.delivery });
+    }
+    return res;
+  }
+
+  async cleanupDeliveryWorktree(opts?: { base?: string }): Promise<ControlResponse | undefined> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    const delivery = this.snapshot.delivery;
+    const revision = this.snapshot.state?.revision ?? 1;
+    if (!taskDir) return undefined;
+    const res = await this.performAct('deliver-cleanup-worktree', {
+      action: 'deliver',
+      cwd: this.activeTaskCwd(),
+      taskDir,
+      delivery: {
+        action: 'cleanup-worktree',
+        confirmed: true,
+        revision,
+        ...(opts?.base ? { base: opts.base } : delivery?.handoff?.baseBranch ? { base: delivery.handoff.baseBranch } : {}),
+        ...(delivery?.head ? { expectedHead: delivery.head } : {}),
+      },
+    });
+    const migrated = res?.delivery?.migratedTaskDir;
+    if (migrated) {
+      const nextCwd = res?.delivery?.handoff?.workspaceCwd || this.snapshot.selectedCwd;
+      this.setState({
+        selectedTaskDir: migrated,
+        selectedCwd: nextCwd,
+        delivery: res.delivery ?? this.snapshot.delivery,
+        treeCache: {},
+        diffFileCache: {},
+      });
+      void this.refreshRuns(true);
+    } else if (res?.delivery) {
+      this.setState({ delivery: res.delivery });
+    }
+    return res;
+  }
+
+  async loadDeliveryRuntimeMeta(): Promise<DeliveryRuntimeMeta | null> {
+    try {
+      const res = await this.remote.query({ action: 'delivery-runtime-meta' });
+      const meta: DeliveryRuntimeMeta = {
+        hasSessionController: Boolean((res as { hasSessionController?: boolean }).hasSessionController),
+        hasAgentTeams: Boolean((res as { hasAgentTeams?: boolean }).hasAgentTeams),
+        hasSandboxPolicy: Boolean((res as { hasSandboxPolicy?: boolean }).hasSandboxPolicy),
+        modelCatalog: ((res as { modelCatalog?: DeliveryRuntimeMeta['modelCatalog'] }).modelCatalog) ?? null,
+        presetRoster: ((res as { presetRoster?: DeliveryRuntimeMeta['presetRoster'] }).presetRoster) ?? null,
+      };
+      this.setState({ deliveryRuntimeMeta: meta });
+      return meta;
+    } catch {
+      return this.snapshot.deliveryRuntimeMeta;
+    }
+  }
+
+  async launchDeliveryHandoff(opts: {
+    intent: 'preview' | 'merge-local' | 'push-pr' | 'custom';
+    title: string;
+    prompt: string;
+    agentPreset?: string;
+    provider?: string;
+    model?: string;
+    reasoningEffort?: string;
+    permissionMode?: string;
+    agentTeam?: boolean;
+  }): Promise<{ launched: boolean; sessionId?: string; fallbackPrompt?: string; reason?: string } | undefined> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    const cwd = this.activeTaskCwd();
+    const workspaceCwd = this.snapshot.delivery?.handoff?.workspaceCwd ||
+      ((this.snapshot.state as { project?: { 'workspace-cwd'?: string } } | null)?.project?.['workspace-cwd']) ||
+      cwd;
+    const revision = this.snapshot.state?.revision ?? 1;
+    if (!taskDir || !cwd) return undefined;
+    this.setState({ deliveryHandoffFallbackPrompt: null });
+    const res = await this.performAct(
+      'launch-delivery-handoff',
+      {
+        action: 'launch-delivery-handoff',
+        taskDir,
+        cwd,
+        workspaceCwd,
+        revision,
+        ...(this.snapshot.delivery?.branch ? { headBranch: this.snapshot.delivery.branch } : {}),
+        intent: opts.intent,
+        title: opts.title,
+        prompt: opts.prompt,
+        ...(opts.agentPreset ? { agentPreset: opts.agentPreset } : {}),
+        ...(opts.provider ? { provider: opts.provider } : {}),
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
+        ...(opts.permissionMode ? { permissionMode: opts.permissionMode } : {}),
+        ...(typeof opts.agentTeam === 'boolean' ? { agentTeam: opts.agentTeam } : {}),
+      },
+      false,
+    );
+    if (!res) return undefined;
+    const r = res as unknown as {
+      launched?: boolean;
+      sessionId?: string;
+      fallbackPrompt?: string;
+      reason?: string;
+      state?: TaskState;
+      delivery?: DeliverySnapshot;
+    };
+    if (r.state || r.delivery) {
+      this.setState({
+        ...(r.state ? { state: r.state } : {}),
+        ...(r.delivery ? { delivery: r.delivery } : {}),
+      });
+    }
+    if (!r.launched && r.fallbackPrompt) {
+      this.setState({ deliveryHandoffFallbackPrompt: r.fallbackPrompt });
+    }
+    return {
+      launched: Boolean(r.launched),
+      sessionId: r.sessionId,
+      fallbackPrompt: r.fallbackPrompt,
+      reason: r.reason,
+    };
+  }
+
+  clearDeliveryHandoffFallback(): void {
+    this.setState({ deliveryHandoffFallbackPrompt: null });
+  }
+
+  toggleRightSidebar(open?: boolean): void {
+    const next = typeof open === 'boolean' ? open : !this.snapshot.rightSidebarOpen;
+    writeStoredBool('flywheel.rightSidebar.open', next);
+    this.setState({
+      rightSidebarOpen: next,
+      ...(!next ? { rightSidebarExpanded: false } : {}),
+    });
+    if (next && this.snapshot.selectedTaskDir) {
+      if (this.snapshot.rightSidebarTab === 'git' && !this.snapshot.delivery) {
+        void this.loadDelivery();
+      } else if (this.snapshot.rightSidebarTab === 'files') {
+        void this.loadDeliveryTree(this.snapshot.treeRoot, '');
+      }
+    }
+  }
+
+  toggleRightSidebarExpanded(expanded?: boolean): void {
+    const next = typeof expanded === 'boolean' ? expanded : !this.snapshot.rightSidebarExpanded;
+    const prev = this.snapshot.previewArtifact;
+    this.setState({
+      rightSidebarExpanded: next,
+      ...(prev ? { previewArtifact: { ...prev, fullscreen: next } } : {}),
+    });
+  }
+
+  setRightSidebarDefaultWide(enabled: boolean): void {
+    writeStoredBool('flywheel.rightSidebar.defaultWide', enabled);
+    this.setState({ rightSidebarDefaultWide: enabled });
+  }
+
+  openRightSidebarTab(tab: RightSidebarTab): void {
+    writeStoredBool('flywheel.rightSidebar.open', true);
+    this.setState({ rightSidebarOpen: true, rightSidebarTab: tab, activeDrawer: null });
+    if (tab === 'git' && this.snapshot.selectedTaskDir) {
+      void this.loadDelivery();
+    } else if (tab === 'files' && this.snapshot.selectedTaskDir) {
+      void this.loadDeliveryTree(this.snapshot.treeRoot, '');
+    } else if (tab === 'preview' && this.snapshot.selectedTaskDir) {
+      void this.loadPreviewServerStatus();
+    }
+  }
+
+  async loadPreviewServerStatus(): Promise<PreviewServerState | null> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    if (!taskDir) return null;
+    const url = this.snapshot.delivery?.handoff?.runbook?.previewUrl || this.snapshot.previewArtifact?.browserUrl || '';
+    try {
+      const res = await this.remote.query({
+        action: 'preview-server-status',
+        taskDir,
+        ...(url ? { url } : {}),
+      });
+      const ps = (res as unknown as { previewServer?: PreviewServerState }).previewServer ?? null;
+      this.setState({ previewServer: ps });
+      return ps;
+    } catch {
+      return null;
+    }
+  }
+
+  async startPreviewServer(commandKind?: string, openInBrowser = true): Promise<PreviewServerState | null> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    const cwd = this.snapshot.delivery?.handoff?.cwd || this.activeTaskCwd();
+    if (!taskDir || !cwd) return null;
+    this.setState({ previewServerBusy: true, error: null });
+    try {
+      const res = await this.remote.act({
+        action: 'preview-server',
+        op: 'start',
+        taskDir,
+        cwd,
+        ...(commandKind ? { commandKind } : {}),
+      });
+      const ps = (res as unknown as { previewServer?: PreviewServerState }).previewServer ?? null;
+      this.setState({ previewServer: ps, previewServerBusy: false });
+      if (openInBrowser && ps?.url) {
+        this.openBrowserPreview(ps.url, ps.url);
+      }
+      return ps;
+    } catch (error) {
+      this.setState({ previewServerBusy: false, error: this.toStoreError(error, 'preview-server') });
+      return null;
+    }
+  }
+
+  async stopPreviewServer(): Promise<PreviewServerState | null> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    if (!taskDir) return null;
+    this.setState({ previewServerBusy: true });
+    try {
+      const res = await this.remote.act({
+        action: 'preview-server',
+        op: 'stop',
+        taskDir,
+      });
+      const ps = (res as unknown as { previewServer?: PreviewServerState }).previewServer ?? null;
+      this.setState({ previewServer: ps, previewServerBusy: false });
+      return ps;
+    } catch (error) {
+      this.setState({ previewServerBusy: false, error: this.toStoreError(error, 'preview-server') });
+      return null;
+    }
+  }
+
+  async loadDeliveryFileDiff(path: string, opts?: { base?: string; commit?: string }): Promise<DeliveryFileDiff | null> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    const cwd = this.activeTaskCwd();
+    if (!taskDir || !path) return null;
+    const cacheKey = `${opts?.commit || opts?.base || 'default'}:${path}`;
+    this.setState({ selectedDiffFile: path, diffFileLoading: true, diffFileError: null });
+    try {
+      const res = await this.remote.query({
+        action: 'delivery',
+        taskDir,
+        ...(cwd ? { cwd } : {}),
+        delivery: {
+          action: 'file-diff',
+          path,
+          ...(opts?.base ? { base: opts.base } : {}),
+          ...(opts?.commit ? { commit: opts.commit } : {}),
+        },
+      });
+      const fd = res.delivery?.fileDiff ?? null;
+      this.setState({
+        diffFileLoading: false,
+        diffFileError: fd ? null : '未获取到文件 Diff 内容',
+        ...(fd ? { diffFileCache: { ...this.snapshot.diffFileCache, [cacheKey]: fd } } : {}),
+      });
+      return fd;
+    } catch (error) {
+      const se = this.toStoreError(error, 'delivery');
+      this.setState({ diffFileLoading: false, diffFileError: se.message, error: se });
+      return null;
+    }
+  }
+
+  async loadDeliveryTree(
+    root: 'worktree' | 'ledger' = this.snapshot.treeRoot,
+    dir = '',
+    showHidden: boolean = this.snapshot.treeShowHidden,
+  ): Promise<DeliveryTree | null> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    const cwd = this.activeTaskCwd();
+    if (!taskDir) return null;
+    const cacheKey = `${root}:${showHidden ? 1 : 0}:${dir}`;
+    this.setState({ treeRoot: root, treeShowHidden: showHidden, treeLoadingDir: dir, treeError: null });
+    try {
+      const res = await this.remote.query({
+        action: 'delivery',
+        taskDir,
+        ...(cwd ? { cwd } : {}),
+        delivery: {
+          action: 'tree',
+          root,
+          dir,
+          showHidden,
+        },
+      });
+      const tree = res.delivery?.tree ?? null;
+      this.setState({
+        treeLoadingDir: null,
+        treeError: tree ? null : '未获取到目录内容',
+        ...(tree ? { treeCache: { ...this.snapshot.treeCache, [cacheKey]: tree } } : {}),
+      });
+      return tree;
+    } catch (error) {
+      const se = this.toStoreError(error, 'delivery');
+      this.setState({ treeLoadingDir: null, treeError: se.message, error: se });
+      return null;
+    }
+  }
+
+  openBrowserPreview(url: string, title?: string): void {
+    const trimmed = url.trim();
+    writeStoredBool('flywheel.rightSidebar.open', true);
+    this.setState({
+      activeDrawer: null,
+      rightSidebarOpen: true,
+      rightSidebarTab: 'preview',
+      previewArtifact: {
+        title: title || trimmed || 'Local Preview',
+        relPath: '',
+        absPath: '',
+        kind: 'browser',
+        content: '',
+        browserUrl: trimmed,
+        loading: false,
+        fullscreen: false,
+        error: null,
+      },
+    });
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (!url.trim()) return;
+    await this.performAct('open-url', { action: 'open-url', url: url.trim() }, false);
+  }
+
+  async revealPath(relPath?: string): Promise<void> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    const cwd = this.activeTaskCwd();
+    if (!taskDir && !cwd) return;
+    await this.performAct(
+      'reveal-path',
+      {
+        action: 'reveal-path',
+        ...(taskDir ? { taskDir } : {}),
+        ...(cwd ? { cwd } : {}),
+        ...(relPath ? { relPath } : {}),
+      },
+      false,
+    );
   }
 
   async mergePullRequest(prNumber: number): Promise<ControlResponse | undefined> {
@@ -1642,17 +2165,27 @@ export class FlywheelStore {
     return res;
   }
 
-  openInlineHtmlPreview(title: string, relPath: string, html: string, fullscreen = false): void {
+  openInlineHtmlPreview(
+    title: string,
+    relPath: string,
+    html: string,
+    fullscreen = false,
+    isUIPrototype = false,
+  ): void {
     const taskDir = this.snapshot.selectedTaskDir || '';
     const absPath = taskDir && relPath ? `${taskDir.replace(/\/+$/, '')}/${relPath.replace(/^\/+/, '')}` : '';
+    writeStoredBool('flywheel.rightSidebar.open', true);
     this.setState({
       activeDrawer: null,
+      rightSidebarOpen: true,
+      rightSidebarTab: 'preview',
       previewArtifact: {
         title: title || relPath || 'HTML Preview',
         relPath,
         absPath,
         kind: 'html',
         content: html,
+        isUIPrototype: isUIPrototype || relPath.startsWith('ui-prototypes/'),
         loading: false,
         fullscreen,
         error: null,
@@ -1662,17 +2195,30 @@ export class FlywheelStore {
 
   async openArtifactPreview(relPath: string, opts?: { title?: string; fullscreen?: boolean }): Promise<void> {
     const taskDir = this.snapshot.selectedTaskDir;
-    const cwd = this.snapshot.selectedCwd;
+    const cwd = this.activeTaskCwd() || this.snapshot.selectedCwd;
     if (!relPath || (!taskDir && !cwd)) return;
     const title = opts?.title || basenameOf(relPath) || relPath;
+    const lower = relPath.toLowerCase();
+    const guessedKind: PreviewArtifactState['kind'] =
+      lower.endsWith('.html') || lower.endsWith('.htm')
+        ? 'html'
+        : lower.endsWith('.md') || lower.endsWith('.markdown')
+          ? 'markdown'
+          : /\.(png|jpe?g|webp|gif|svg)$/.test(lower)
+            ? 'image'
+            : 'text';
+    writeStoredBool('flywheel.rightSidebar.open', true);
     this.setState({
       activeDrawer: null,
+      rightSidebarOpen: true,
+      rightSidebarTab: 'preview',
       previewArtifact: {
         title,
         relPath,
         absPath: '',
-        kind: relPath.endsWith('.html') ? 'html' : relPath.endsWith('.md') ? 'markdown' : 'text',
+        kind: guessedKind,
         content: '',
+        isUIPrototype: relPath.startsWith('ui-prototypes/'),
         loading: true,
         fullscreen: Boolean(opts?.fullscreen),
         error: null,
@@ -1686,16 +2232,20 @@ export class FlywheelStore {
         relPath,
       });
       const content = typeof res.content === 'string' ? res.content : '';
-      const kind = (['html', 'markdown', 'json', 'code', 'text'].includes(String(res.kind))
-        ? String(res.kind)
+      const rawRes = res as unknown as { kind?: string; dataUrl?: string; mimeType?: string; relPath?: string; absPath?: string };
+      const kind = (['html', 'markdown', 'json', 'code', 'text', 'image'].includes(String(rawRes.kind))
+        ? String(rawRes.kind)
         : 'text') as PreviewArtifactState['kind'];
       this.setState({
         previewArtifact: {
           title,
-          relPath: typeof res.relPath === 'string' ? res.relPath : relPath,
-          absPath: typeof res.absPath === 'string' ? res.absPath : '',
+          relPath: typeof rawRes.relPath === 'string' ? rawRes.relPath : relPath,
+          absPath: typeof rawRes.absPath === 'string' ? rawRes.absPath : '',
           kind,
           content,
+          ...(typeof rawRes.dataUrl === 'string' ? { dataUrl: rawRes.dataUrl } : {}),
+          ...(typeof rawRes.mimeType === 'string' ? { mimeType: rawRes.mimeType } : {}),
+          isUIPrototype: relPath.startsWith('ui-prototypes/'),
           loading: false,
           fullscreen: Boolean(this.snapshot.previewArtifact?.fullscreen ?? opts?.fullscreen),
           error: null,
@@ -1718,9 +2268,7 @@ export class FlywheelStore {
   }
 
   togglePreviewFullscreen(): void {
-    const cur = this.snapshot.previewArtifact;
-    if (!cur) return;
-    this.setState({ previewArtifact: { ...cur, fullscreen: !cur.fullscreen } });
+    this.toggleRightSidebarExpanded();
   }
 
   closeArtifactPreview(): void {

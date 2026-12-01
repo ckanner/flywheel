@@ -93,9 +93,23 @@ type AcceptanceConfig struct {
 	ServerReadyTimeoutMs int64    `json:"server-ready-timeout-ms,omitempty"`
 }
 
-// DeliveryConfig selects the remote delivery target after local completion.
+// DeliveryHandoffConfig configures the interactive DSH delivery handoff session
+// launched on explicit human trigger in Stage 4.
+type DeliveryHandoffConfig struct {
+	Provider        string `json:"provider,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ReasoningEffort string `json:"reasoning-effort,omitempty"`
+	AgentPreset     string `json:"agent-preset,omitempty"`
+	PermissionMode  string `json:"permission-mode,omitempty"` // default | workspace-write | danger-full-access | read-only
+	AgentTeam       *bool  `json:"agent-team,omitempty"`
+}
+
+// DeliveryConfig selects the delivery target, local merge defaults, and DSH handoff session defaults.
 type DeliveryConfig struct {
-	Endpoint string `json:"endpoint,omitempty"`
+	Endpoint               string                `json:"endpoint,omitempty"`
+	LocalMergeStrategy     string                `json:"local-merge-strategy,omitempty"` // squash | merge | ff-only
+	MigrateLedgerOnCleanup *bool                 `json:"migrate-ledger-on-cleanup,omitempty"`
+	Handoff                DeliveryHandoffConfig `json:"handoff,omitzero"`
 }
 
 // WatchdogConfig 双计时看门狗参数（§6）。Roles 只覆盖指定角色的
@@ -239,7 +253,19 @@ func Default() Config {
 			Viewports:            []string{"1280x800", "840x848", "375x667"},
 			ServerReadyTimeoutMs: 15_000,
 		},
-		Delivery: DeliveryConfig{Endpoint: "local"},
+		Delivery: DeliveryConfig{
+			Endpoint:               "local",
+			LocalMergeStrategy:     "squash",
+			MigrateLedgerOnCleanup: boolPtr(true),
+			Handoff: DeliveryHandoffConfig{
+				Provider:        "chatgpt",
+				Model:           "gpt-6.2-sol",
+				ReasoningEffort: "high",
+				AgentPreset:     "heavy",
+				PermissionMode:  "default",
+				AgentTeam:       boolPtr(false),
+			},
+		},
 		Watchdog: WatchdogConfig{
 			IdleTimeoutMs: 300_000,
 			WallTimeoutMs: 7_200_000,
@@ -331,7 +357,29 @@ func (c *Config) Normalize() {
 		c.Acceptance.ServerReadyTimeoutMs = d.Acceptance.ServerReadyTimeoutMs
 	}
 	if c.Delivery.Endpoint == "" {
-		c.Delivery.Endpoint = "local"
+		c.Delivery.Endpoint = d.Delivery.Endpoint
+	}
+	if c.Delivery.LocalMergeStrategy == "" {
+		c.Delivery.LocalMergeStrategy = d.Delivery.LocalMergeStrategy
+	}
+	if c.Delivery.MigrateLedgerOnCleanup == nil {
+		c.Delivery.MigrateLedgerOnCleanup = d.Delivery.MigrateLedgerOnCleanup
+	}
+	if c.Delivery.Handoff.Provider == "" && c.Delivery.Handoff.Model == "" {
+		c.Delivery.Handoff.Provider = d.Delivery.Handoff.Provider
+		c.Delivery.Handoff.Model = d.Delivery.Handoff.Model
+	}
+	if c.Delivery.Handoff.ReasoningEffort == "" {
+		c.Delivery.Handoff.ReasoningEffort = d.Delivery.Handoff.ReasoningEffort
+	}
+	if c.Delivery.Handoff.AgentPreset == "" {
+		c.Delivery.Handoff.AgentPreset = d.Delivery.Handoff.AgentPreset
+	}
+	if c.Delivery.Handoff.PermissionMode == "" {
+		c.Delivery.Handoff.PermissionMode = d.Delivery.Handoff.PermissionMode
+	}
+	if c.Delivery.Handoff.AgentTeam == nil {
+		c.Delivery.Handoff.AgentTeam = d.Delivery.Handoff.AgentTeam
 	}
 	if c.Watchdog.IdleTimeoutMs == 0 {
 		c.Watchdog.IdleTimeoutMs = d.Watchdog.IdleTimeoutMs
@@ -464,6 +512,30 @@ func (c *Config) validateAcceptance() error {
 	return nil
 }
 
+func (c *Config) validateDelivery() error {
+	switch c.Delivery.Endpoint {
+	case "", "local", "draft-pr", "pr-review", "auto-merge":
+	default:
+		return errors.New("delivery.endpoint must be local|draft-pr|pr-review|auto-merge")
+	}
+	switch c.Delivery.LocalMergeStrategy {
+	case "", "squash", "merge", "ff-only":
+	default:
+		return errors.New("delivery.local-merge-strategy must be squash|merge|ff-only")
+	}
+	switch c.Delivery.Handoff.PermissionMode {
+	case "", "default", "workspace-write", "danger-full-access", "read-only":
+	default:
+		return errors.New("delivery.handoff.permission-mode must be default|workspace-write|danger-full-access|read-only")
+	}
+	switch c.Delivery.Handoff.ReasoningEffort {
+	case "", "auto", "low", "medium", "high", "xhigh", "max":
+	default:
+		return errors.New("delivery.handoff.reasoning-effort must be auto|low|medium|high|xhigh|max")
+	}
+	return nil
+}
+
 // Validate 执行 §5 版本纪律与法定枚举校验（与 Node loadConfig 校验集一致）。
 func (c *Config) Validate() error {
 	if err := c.validateSubscriptionCLI(); err != nil {
@@ -540,10 +612,8 @@ func (c *Config) Validate() error {
 	if err := c.validateAcceptance(); err != nil {
 		return err
 	}
-	switch c.Delivery.Endpoint {
-	case "", "local", "draft-pr", "pr-review", "auto-merge":
-	default:
-		return errors.New("delivery.endpoint must be local|draft-pr|pr-review|auto-merge")
+	if err := c.validateDelivery(); err != nil {
+		return err
 	}
 	if c.Retry.Jitter != nil && *c.Retry.Jitter < 0 {
 		return errors.New("retry.jitter must be >= 0")

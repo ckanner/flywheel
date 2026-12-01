@@ -3,7 +3,9 @@ import { styles } from 'virtual:flywheel-styles';
 import { MainStreamTelemetryDock } from '../components/ComposerTelemetryDock.tsx';
 import { HtmlPreviewFrame } from '../components/HtmlPreviewFrame.tsx';
 import { TriageCard } from '../components/TriageCard.tsx';
+import type { ClientRuntime } from '../context.ts';
 import { formatModelBadge, normalizePackets, resolveCandidateLabels, resolvePlanningView } from '../planning.ts';
+import { DeliveryHandoffCard } from './DeliveryHandoffCard.tsx';
 import { resolvePipelineRoadmap, resolveStageGate } from '../stageGate.ts';
 import {
   buildMilestoneTimeline,
@@ -337,10 +339,16 @@ export function ChatStreamView({
   snap,
   store,
   t,
+  runtime,
+  initialHandoffModalIntent,
+  onClearInitialModalIntent,
 }: {
   snap: FlywheelSnapshot;
   store: FlywheelStore;
   t: Translate;
+  runtime?: ClientRuntime;
+  initialHandoffModalIntent?: 'preview' | 'merge-local' | 'push-pr' | 'custom' | null;
+  onClearInitialModalIntent?: () => void;
 }) {
   const isNewTaskMode = snap.workbenchView === 'new-task' || !snap.selectedTaskDir;
   const isZh = t('tab.traces') === '运行记录';
@@ -2755,12 +2763,30 @@ export function ChatStreamView({
                                 : (isZh ? '生成原型中…' : 'Generating…')}
                   </span>
                   {Array.isArray(planning?.['ui-prototype']?.feedback) && planning['ui-prototype']!.feedback!.length > 0 && (
-                    <span
+                    <button
+                      type="button"
                       className={`${styles.pill} ${styles.pillWarn}`}
+                      data-testid="uiproto-feedback-pill"
+                      style={{ cursor: 'pointer', border: 'none' }}
                       title={planning['ui-prototype']!.feedback!.join(' / ')}
+                      onClick={() => {
+                        if (snap.uiPrototypeHtml) {
+                          store.openInlineHtmlPreview(
+                            isZh
+                              ? `UI/UX 交互原型 (Rev #${planning?.['ui-prototype']?.revision ?? 1})`
+                              : `UI/UX Prototype (Rev #${planning?.['ui-prototype']?.revision ?? 1})`,
+                            planning?.['ui-prototype']?.['html-file'] || snap.uiPrototypeFile || 'ui-prototypes/ui-prototype-000001.html',
+                            snap.uiPrototypeHtml,
+                            false,
+                            true,
+                          );
+                        } else {
+                          store.openRightSidebarTab('preview');
+                        }
+                      }}
                     >
                       💬 {isZh ? `含 ${planning['ui-prototype']!.feedback!.length} 条人工修订意见` : `${planning['ui-prototype']!.feedback!.length} feedback item(s)`}
-                    </span>
+                    </button>
                   )}
                 </div>
                 {snap.uiPrototypeHtml && (
@@ -2777,6 +2803,7 @@ export function ChatStreamView({
                           planning?.['ui-prototype']?.['html-file'] || snap.uiPrototypeFile || 'ui-prototypes/ui-prototype-000001.html',
                           snap.uiPrototypeHtml,
                           false,
+                          true,
                         )
                       }
                     >
@@ -2793,6 +2820,7 @@ export function ChatStreamView({
                             : `UI/UX Prototype (Rev #${planning?.['ui-prototype']?.revision ?? 1})`,
                           planning?.['ui-prototype']?.['html-file'] || snap.uiPrototypeFile || 'ui-prototypes/ui-prototype-000001.html',
                           snap.uiPrototypeHtml,
+                          true,
                           true,
                         )
                       }
@@ -2869,6 +2897,53 @@ export function ChatStreamView({
                     </div>
                   )}
 
+                  {Array.isArray(planning['ui-prototype'].feedback) && planning['ui-prototype'].feedback!.length > 0 && (
+                    <div
+                      data-testid="uiproto-feedback-panel"
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 8,
+                        background: 'var(--fw-warn-bg, rgba(245, 158, 11, 0.08))',
+                        border: '1px solid var(--fw-warn-border, rgba(245, 158, 11, 0.35))',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                        <strong>
+                          💬{' '}
+                          {isZh
+                            ? `人工修订意见（${planning['ui-prototype'].feedback!.length} 条 · 已合入 Rev #${planning['ui-prototype'].revision}）`
+                            : `Human Revision Feedback (${planning['ui-prototype'].feedback!.length} · Applied to Rev #${planning['ui-prototype'].revision})`}
+                        </strong>
+                        {snap.uiPrototypeRevisions.length > 1 && (
+                          <div className={styles.segmented}>
+                            {snap.uiPrototypeRevisions.map(rev => {
+                              const active = (snap.uiPrototypeFile || planning['ui-prototype']?.['html-file']) === rev.htmlFile;
+                              return (
+                                <button
+                                  key={rev.htmlFile}
+                                  type="button"
+                                  className={`${styles.segmentedBtn} ${active ? styles.segmentedBtnActive : ''}`}
+                                  onClick={() => void store.loadUIPrototype(rev.htmlFile)}
+                                >
+                                  Rev #{rev.revision}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                      <ol style={{ margin: 0, paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 4, lineHeight: 1.55 }}>
+                        {planning['ui-prototype'].feedback!.map((item, idx) => (
+                          <li key={idx}>{item}</li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+
                   {planning['ui-prototype']['design-tokens'] &&
                     Object.keys(planning['ui-prototype']['design-tokens']!).length > 0 && (
                       <div className={styles.protoTokensRow}>
@@ -2897,6 +2972,7 @@ export function ChatStreamView({
                               rel,
                               snap.uiPrototypeHtml,
                               false,
+                              true,
                             );
                           } else {
                             void store.openArtifactPreview(rel);
@@ -4502,7 +4578,13 @@ export function ChatStreamView({
                   <button
                     type="button"
                     className={`${styles.btn} ${styles.btnPrimary} ${styles.btnSm}`}
-                    onClick={() => store.openDrawer('delivery')}
+                    onClick={() => {
+                      store.openRightSidebarTab('git');
+                      const el = document.querySelector('[data-testid="flywheel-stage-delivery"]');
+                      if (el && typeof el.scrollIntoView === 'function') {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }
+                    }}
                   >
                     {stageGate.primaryCtaLabel} →
                   </button>
@@ -4537,23 +4619,35 @@ export function ChatStreamView({
                   <button
                     type="button"
                     className={styles.linkBtn}
-                    onClick={() => store.openDrawer('delivery')}
+                    onClick={() => store.openRightSidebarTab('git')}
                   >
-                    {t('chat.openDeliveryDrawer')}
+                    {isZh ? '右侧审阅分支 Diff ◫' : 'Review Diff in Sidebar ◫'}
                   </button>
                 )}
               </div>
-              {!deliveryReady && (
-                <div className={styles.orchIndent}>
+              <div className={styles.orchIndent}>
+                {deliveryReady ? (
+                  <DeliveryHandoffCard
+                    snap={snap}
+                    store={store}
+                    t={t}
+                    runtime={runtime}
+                    initialHandoffModalIntent={initialHandoffModalIntent}
+                    onClearInitialModalIntent={onClearInitialModalIntent}
+                    onFocusFollowUpInput={() => {
+                      mainTextareaRef.current?.focus();
+                    }}
+                  />
+                ) : (
                   <div className={styles.stagePlannedCard}>
                     <span>
                       {isZh
-                        ? '全部里程碑与终验通过后，将生成分支交付摘要、变更审查清单与 PR 创建入口。'
-                        : 'After all milestones and verification gates pass, branch delivery summary and PR actions will appear here.'}
+                        ? '全部里程碑与终验通过后，将生成分支交付说明书、启动试玩命令、代码变更审阅与一键交付入口。'
+                        : 'After all milestones and verification gates pass, delivery handoff guide, launch commands, diff review, and delivery actions will appear here.'}
                     </span>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </section>
           )}
 

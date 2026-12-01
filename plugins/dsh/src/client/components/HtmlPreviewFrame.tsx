@@ -21,7 +21,7 @@ export function HtmlPreviewFrame({
   const [blobUrl, setBlobUrl] = useState<string>('');
 
   useEffect(() => {
-    if (!html) {
+    if (!html || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function' || typeof Blob === 'undefined') {
       setBlobUrl('');
       return;
     }
@@ -32,7 +32,20 @@ export function HtmlPreviewFrame({
     };
   }, [html]);
 
-  if (!blobUrl) return null;
+  if (!html) return null;
+
+  if (!blobUrl) {
+    return (
+      <iframe
+        title={title}
+        srcDoc={html}
+        sandbox="allow-scripts allow-forms allow-modals allow-popups"
+        className={className}
+        style={style}
+        data-testid={testId}
+      />
+    );
+  }
 
   return (
     <iframe

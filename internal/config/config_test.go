@@ -290,3 +290,52 @@ func TestMaterializeGlobalWriteFail(t *testing.T) {
 	_, _, err := MaterializeGlobal()
 	assert.Error(t, err)
 }
+
+func TestDeliveryConfigDefaultsAndValidation(t *testing.T) {
+	c := Default()
+	assert.Equal(t, "local", c.Delivery.Endpoint)
+	assert.Equal(t, "squash", c.Delivery.LocalMergeStrategy)
+	assert.NotNil(t, c.Delivery.MigrateLedgerOnCleanup)
+	assert.True(t, *c.Delivery.MigrateLedgerOnCleanup)
+	assert.Equal(t, "chatgpt", c.Delivery.Handoff.Provider)
+	assert.Equal(t, "gpt-6.2-sol", c.Delivery.Handoff.Model)
+	assert.Equal(t, "high", c.Delivery.Handoff.ReasoningEffort)
+	assert.Equal(t, "heavy", c.Delivery.Handoff.AgentPreset)
+	assert.Equal(t, "default", c.Delivery.Handoff.PermissionMode)
+	assert.NotNil(t, c.Delivery.Handoff.AgentTeam)
+	assert.False(t, *c.Delivery.Handoff.AgentTeam)
+	assert.NoError(t, c.Validate())
+
+	badStrategy := Default()
+	badStrategy.Delivery.LocalMergeStrategy = "rebase"
+	assert.ErrorContains(t, badStrategy.Validate(), "local-merge-strategy")
+
+	badPerm := Default()
+	badPerm.Delivery.Handoff.PermissionMode = "yolo"
+	assert.ErrorContains(t, badPerm.Validate(), "permission-mode")
+
+	badEffort := Default()
+	badEffort.Delivery.Handoff.ReasoningEffort = "turbo"
+	assert.ErrorContains(t, badEffort.Validate(), "reasoning-effort")
+
+	// Explicit "auto" overrides must survive Normalize() untouched.
+	autoCfg := Config{
+		Version: new(1),
+		Delivery: DeliveryConfig{
+			Endpoint:           "draft-pr",
+			LocalMergeStrategy: "merge",
+			Handoff: DeliveryHandoffConfig{
+				Model:           "auto",
+				ReasoningEffort: "auto",
+				AgentPreset:     "auto",
+				PermissionMode:  "workspace-write",
+			},
+		},
+	}
+	autoCfg.Normalize()
+	assert.Equal(t, "merge", autoCfg.Delivery.LocalMergeStrategy)
+	assert.Equal(t, "auto", autoCfg.Delivery.Handoff.Model)
+	assert.Equal(t, "auto", autoCfg.Delivery.Handoff.AgentPreset)
+	assert.Equal(t, "workspace-write", autoCfg.Delivery.Handoff.PermissionMode)
+	assert.NoError(t, autoCfg.Validate())
+}

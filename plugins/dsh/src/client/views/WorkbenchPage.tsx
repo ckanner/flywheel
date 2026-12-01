@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { styles } from 'virtual:flywheel-styles';
 import { StyleScope } from '../components/StyleScope.tsx';
-import type { ClientRuntime } from '../context.ts';
+import type { ClientRuntime, UIWorkspaceService } from '../context.ts';
 import { buildTraceRoundLabels, formatModelBadge, normalizePackets, resolvePlanningView, resolveTaskDisplayStatus, type DisplayStatusTone } from '../planning.ts';
 import { resolveStageGate } from '../stageGate.ts';
 import {
@@ -28,10 +28,10 @@ import { CreateTaskModal } from './CreateTaskModal.tsx';
 import { DeliveryTrack } from './DeliveryTrack.tsx';
 import { DesignStudio } from './DesignStudio.tsx';
 import { ExecutionBoard } from './ExecutionBoard.tsx';
-import { PreviewPane } from './PreviewPane.tsx';
 import { SessionPopoverButton } from './SessionPopover.tsx';
 import { SettingsPage } from './SettingsPage.tsx';
 import { SubSessionView } from './SubSessionView.tsx';
+import { WorkbenchRightSidebar } from './WorkbenchRightSidebar.tsx';
 
 function tonePillClass(tone: DisplayStatusTone): string {
   if (tone === 'running') return styles.pillRunning;
@@ -81,6 +81,15 @@ export function FlywheelRailIcon() {
       <circle cx="12" cy="12" r="9" />
       <circle cx="12" cy="12" r="3" />
       <path d="M12 3v6M19.8 16.5l-5.2-3M4.2 16.5l5.2-3" />
+    </svg>
+  );
+}
+
+function RightSidebarToggleIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <line x1="15" y1="4" x2="15" y2="20" />
     </svg>
   );
 }
@@ -146,6 +155,7 @@ export function WorkbenchPage({
   const snap = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [taskSwitcherOpen, setTaskSwitcherOpen] = useState(false);
   const [agentSwitcherOpen, setAgentSwitcherOpen] = useState(false);
+  const [pendingHandoffIntent, setPendingHandoffIntent] = useState<'preview' | 'merge-local' | 'push-pr' | 'custom' | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const headerLeftRef = useRef<HTMLDivElement | null>(null);
 
@@ -951,6 +961,40 @@ export function WorkbenchPage({
                                 </div>
                               );
                             })}
+                            {Array.isArray(snap.state?.delivery?.['handoff-sessions']) &&
+                              snap.state!.delivery!['handoff-sessions']!.length > 0 && (
+                                <div data-testid="switcher-delivery-handoff-group">
+                                  <div className={styles.switcherGroupHeader}>
+                                    {isZh ? '阶段 4 · 交付会话' : 'Stage 4 · Delivery Sessions'}
+                                  </div>
+                                  {snap.state!.delivery!['handoff-sessions']!.map(hs => (
+                                    <button
+                                      key={hs['session-id']}
+                                      type="button"
+                                      className={styles.taskSwitcherItem}
+                                      onClick={() => {
+                                        setAgentSwitcherOpen(false);
+                                        const ws = runtime?.getService<UIWorkspaceService>('uiWorkspace');
+                                        ws?.openSession?.(hs['session-id']);
+                                      }}
+                                    >
+                                      <div className={styles.taskSwitcherItemTop}>
+                                        <span className={styles.taskSwitcherItemName}>
+                                          <span className={`${styles.statusDot} ${styles.statusDotSuccess}`} />
+                                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{hs.title}</span>
+                                        </span>
+                                        <span className={styles.pill} style={{ flexShrink: 0 }}>
+                                          {hs['agent-preset'] || 'heavy'}
+                                        </span>
+                                      </div>
+                                      <div className={styles.taskSwitcherItemMeta}>
+                                        <span>{hs.model || 'DSH'}</span>
+                                        <span>{hs['created-at']?.slice(5, 16).replace('T', ' ')}</span>
+                                      </div>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
                           </>
                         );
                       })()}
@@ -1007,11 +1051,37 @@ export function WorkbenchPage({
                       type="button"
                       className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
                       data-testid="drawer-trigger-delivery"
-                      onClick={() => store.openDrawer('delivery')}
+                      onClick={() => {
+                        const st = (snap.state?.status ?? '').toLowerCase();
+                        if (st === 'completed' || st === 'done') {
+                          store.openRightSidebarTab('git');
+                          const el = document.querySelector('[data-testid="flywheel-stage-delivery"]');
+                          if (el && typeof el.scrollIntoView === 'function') {
+                            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }
+                        } else {
+                          store.openDrawer('delivery');
+                        }
+                      }}
                     >
                       {t('chat.drawer.delivery')}
                     </button>
                   </>
+                )}
+
+                {snap.selectedTaskDir && snap.workbenchView !== 'new-task' && (
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
+                    data-testid="workbench-toggle-right-sidebar"
+                    aria-pressed={snap.rightSidebarOpen}
+                    aria-label={isZh ? '展开或收起右侧工作栏' : 'Toggle right sidebar'}
+                    title={isZh ? '展开或收起右侧工作栏（预览 / Git 变更 / 文件）' : 'Toggle right sidebar (Preview / Git Diff / Files)'}
+                    style={snap.rightSidebarOpen ? { background: 'var(--fw-bg-subtle)', color: 'var(--fw-accent)' } : undefined}
+                    onClick={() => store.toggleRightSidebar()}
+                  >
+                    <RightSidebarToggleIcon />
+                  </button>
                 )}
 
                 <button
@@ -1219,7 +1289,10 @@ export function WorkbenchPage({
               flex: 1,
               minWidth: 0,
               minHeight: 0,
-              display: snap.previewArtifact?.fullscreen ? 'none' : 'flex',
+              display:
+                snap.rightSidebarOpen && (snap.rightSidebarExpanded || snap.previewArtifact?.fullscreen)
+                  ? 'none'
+                  : 'flex',
               flexDirection: 'column',
               position: 'relative',
               overflow: 'hidden',
@@ -1228,10 +1301,24 @@ export function WorkbenchPage({
             {isSubView ? (
               <SubSessionView snap={snap} store={store} t={t} runtime={runtime} />
             ) : (
-              <ChatStreamView snap={snap} store={store} t={t} />
+              <ChatStreamView
+                snap={snap}
+                store={store}
+                t={t}
+                runtime={runtime}
+                initialHandoffModalIntent={pendingHandoffIntent}
+                onClearInitialModalIntent={() => setPendingHandoffIntent(null)}
+              />
             )}
           </div>
-          {snap.previewArtifact && <PreviewPane snap={snap} store={store} isZh={t('tab.traces') === '运行记录'} />}
+          {snap.rightSidebarOpen && (
+            <WorkbenchRightSidebar
+              snap={snap}
+              store={store}
+              isZh={t('tab.traces') === '运行记录'}
+              onRequestAgentPreview={() => setPendingHandoffIntent('preview')}
+            />
+          )}
 
           {/* On-Demand Slide-Over Drawers (Design / DAG / Delivery / Settings) */}
           {snap.activeDrawer && (
@@ -1267,7 +1354,7 @@ export function WorkbenchPage({
                 <div className={styles.sideDrawerBody}>
                   {snap.activeDrawer === 'design' && <DesignStudio snap={snap} store={store} t={t} />}
                   {snap.activeDrawer === 'dag' && <ExecutionBoard snap={snap} store={store} t={t} runtime={runtime} />}
-                  {snap.activeDrawer === 'delivery' && <DeliveryTrack snap={snap} store={store} t={t} />}
+                  {snap.activeDrawer === 'delivery' && <DeliveryTrack snap={snap} store={store} t={t} runtime={runtime} />}
                   {snap.activeDrawer === 'settings' && <SettingsPage store={store} t={t} inline />}
                 </div>
               </aside>

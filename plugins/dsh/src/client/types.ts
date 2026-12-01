@@ -438,6 +438,26 @@ export interface InvestigationState {
   contract?: Record<string, unknown>;
 }
 
+export interface DeliveryHandoffSessionRecord {
+  'session-id': string;
+  intent: 'preview' | 'merge-local' | 'push-pr' | 'custom' | string;
+  title: string;
+  'agent-preset'?: string;
+  provider?: string;
+  model?: string;
+  'reasoning-effort'?: string;
+  'permission-mode'?: string;
+  'agent-team'?: boolean;
+  'created-at': string;
+}
+
+export interface UIPrototypeRevisionEntry {
+  revision: number;
+  htmlFile: string;
+}
+
+export type RightSidebarTab = 'preview' | 'git' | 'files';
+
 export interface TaskState {
   slug?: string;
   title?: string;
@@ -455,7 +475,17 @@ export interface TaskState {
   delivery?: {
     endpoint?: string;
     branch?: string;
+    base?: string;
     baseBranch?: string;
+    action?: string;
+    strategy?: string;
+    'worktree-cleaned'?: boolean;
+    'merge-sha'?: string;
+    status?: string;
+    url?: string;
+    number?: number;
+    error?: string;
+    'handoff-sessions'?: DeliveryHandoffSessionRecord[];
   };
   activePacket?: string;
   lastError?: string;
@@ -486,9 +516,148 @@ export interface DeliveryLocalCommit {
   at?: string;
 }
 
+export interface DeliveryDiffFile {
+  path: string;
+  status: 'A' | 'M' | 'D' | 'R' | string;
+  insertions: number;
+  deletions: number;
+  binary?: boolean;
+}
+
+export interface DeliveryRunbookCommand {
+  kind: 'dev' | 'preview' | 'service' | 'verify' | 'build' | 'test' | string;
+  label: string;
+  command: string;
+  displayCommand?: string;
+  rawCommand?: string;
+  workdir: string;
+  serverCapable?: boolean;
+}
+
+export type DeliveryRunbookKind = 'web-app' | 'service' | 'cli-or-lib' | 'docs-or-config';
+
+export interface DeliveryRunbook {
+  kind?: DeliveryRunbookKind;
+  scale?: 'compact' | 'full';
+  source: string;
+  previewUrl?: string;
+  commands: DeliveryRunbookCommand[];
+}
+
+export interface PreviewServerState {
+  running: boolean;
+  starting: boolean;
+  reachable: boolean;
+  taskDir?: string;
+  cwd?: string;
+  url: string;
+  command: string;
+  pid: number | null;
+  logs: string[];
+  exitCode: number | null;
+  error: string | null;
+}
+
+export interface DeliveryVerificationSummary {
+  requirementsTotal: number;
+  milestonesPassed: number;
+  milestonesTotal: number;
+  tier3Status: 'passed' | 'skipped' | 'not-applicable' | 'pending' | string;
+  screenshots?: string[];
+}
+
+export interface DeliveryLocalMergePreflight {
+  eligible: boolean;
+  alreadyMerged: boolean;
+  targetBranchClean: boolean;
+  targetCheckedOutBranch?: string;
+  ignoredMainLedgerCount?: number;
+  conflictDetected: boolean;
+  conflictFiles?: string[];
+  blockedReason?: string;
+}
+
+export interface DeliveryWorktreeCleanupPreflight {
+  eligible: boolean;
+  willMigrateLedger: boolean;
+  ledgerTargetDir?: string;
+  blockedReason?: string;
+}
+
+export interface DeliveryHandoff {
+  cwd: string;
+  workspaceCwd: string;
+  isWorktree: boolean;
+  baseBranch: string;
+  localBranch: string;
+  aheadCount: number;
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  runbook: DeliveryRunbook;
+  verification: DeliveryVerificationSummary;
+  localMerge: DeliveryLocalMergePreflight;
+  worktreeCleanup: DeliveryWorktreeCleanupPreflight;
+}
+
+export interface DeliveryFileDiff {
+  path: string;
+  base?: string;
+  commit?: string;
+  diff: string;
+  truncated?: boolean;
+  binary?: boolean;
+}
+
+export interface DeliveryTreeEntry {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file';
+  size?: number;
+  status?: string;
+}
+
+export interface DeliveryTree {
+  root: 'worktree' | 'ledger';
+  baseDir: string;
+  dir: string;
+  entries: DeliveryTreeEntry[];
+  truncated?: boolean;
+  showHidden?: boolean;
+}
+
+export interface DeliveryRuntimeModelGroup {
+  id: string;
+  name: string;
+  models: Array<{
+    id: string;
+    name: string;
+    reasoning?: {
+      efforts?: Array<{ id: string; name?: string }>;
+      defaultEffort?: string;
+    };
+  }>;
+}
+
+export interface DeliveryRuntimeMeta {
+  hasSessionController: boolean;
+  hasAgentTeams: boolean;
+  hasSandboxPolicy: boolean;
+  modelCatalog?: {
+    default?: { provider: string; model: string; reasoningEffort?: string };
+    groups?: DeliveryRuntimeModelGroup[];
+  } | null;
+  presetRoster?: {
+    default?: string;
+    selectedDefault?: string;
+    presets?: Array<{ id: string; name?: string; description?: string }>;
+    items?: Array<{ id: string; name?: string; description?: string }>;
+  } | null;
+}
+
 export interface DeliverySnapshot {
-  mode?: 'local' | 'github' | string;
-  remoteStatus?: 'ready' | 'no-origin' | 'non-github' | 'gh-unavailable' | string;
+  mode?: 'local' | 'remote' | 'github' | string;
+  remoteStatus?: 'ok' | 'ready' | 'no-origin' | 'non-github' | 'gh-unavailable' | string;
   remoteMessage?: string;
   endpoint?: 'local' | 'draft-pr' | 'pr-review' | 'auto-merge' | string;
   repo?: string;
@@ -500,11 +669,18 @@ export interface DeliverySnapshot {
   head?: string;
   dirty?: boolean;
   workingTreeClean?: boolean;
+  ledgerChangesCount?: number;
   recentCommits?: DeliveryLocalCommit[];
   changedFiles?: string[];
+  diffFiles?: DeliveryDiffFile[];
   ahead?: number;
   behind?: number;
   pulls?: DeliveryPullRequest[];
+  handoff?: DeliveryHandoff;
+  fileDiff?: DeliveryFileDiff;
+  tree?: DeliveryTree;
+  conflicts?: string[];
+  migratedTaskDir?: string;
   canCreate?: boolean;
   canMerge?: boolean;
   reason?: string;

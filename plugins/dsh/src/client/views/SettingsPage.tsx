@@ -787,6 +787,7 @@ export function SettingsPage({
     if (initialLoadedRef.current) return;
     initialLoadedRef.current = true;
     void store.loadConfig(snap.configScope);
+    void store.loadDeliveryRuntimeMeta();
   }, [store, snap.configScope]);
 
   useEffect(() => {
@@ -812,7 +813,20 @@ export function SettingsPage({
   const viewportsList = Array.isArray(acceptanceDraft.viewports)
     ? (acceptanceDraft.viewports as unknown[]).map(String)
     : ['1280x800', '840x848', '375x667'];
-  const deliveryEndpoint = String(getNested(draft, ['delivery', 'endpoint']) ?? 'local');
+  const deliveryDraft = asRecord(draft.delivery);
+  const deliveryEndpoint = String(deliveryDraft.endpoint ?? 'local');
+  const deliveryMergeStrategy = String(deliveryDraft['local-merge-strategy'] ?? 'squash');
+  const deliveryMigrateLedger =
+    deliveryDraft['migrate-ledger-on-cleanup'] === undefined
+      ? true
+      : Boolean(deliveryDraft['migrate-ledger-on-cleanup']);
+  const deliveryHandoffDraft = asRecord(deliveryDraft.handoff);
+  const deliveryHandoffProvider = String(deliveryHandoffDraft.provider ?? 'chatgpt');
+  const deliveryHandoffModel = String(deliveryHandoffDraft.model ?? 'gpt-6.2-sol');
+  const deliveryHandoffEffort = String(deliveryHandoffDraft['reasoning-effort'] ?? 'high');
+  const deliveryHandoffPreset = String(deliveryHandoffDraft['agent-preset'] ?? 'heavy');
+  const deliveryHandoffPerm = String(deliveryHandoffDraft['permission-mode'] ?? 'default');
+  const deliveryHandoffTeam = Boolean(deliveryHandoffDraft['agent-team'] ?? false);
   const maxAttempts = Number(getNested(draft, ['guardrails', 'max-packet-attempts']) ?? 5);
   const maxReviewRounds = Number(getNested(draft, ['guardrails', 'max-review-rounds']) ?? 3);
   const maxTaskCalls = Number(getNested(draft, ['guardrails', 'max-task-calls']) ?? 500);
@@ -1087,11 +1101,21 @@ export function SettingsPage({
           {SUBSCRIPTIONS.map(sub => {
             const st = checkStatusFor(sub.id);
             const catalogCount = Object.values(snap.modelCatalogs).find(c => c.harness === sub.id)?.models.length;
+            const isUsedInConfig = Object.values(profilesMap).some(p => asRecord(p).harness === sub.id) ||
+              Object.values(asRecord(draft.loops)).some(b => asRecord(b).harness === sub.id) ||
+              Object.values(asRecord(draft.routes)).some(b => asRecord(b).harness === sub.id);
+            const isOptionalUnused = sub.id === 'kimi' && !isUsedInConfig && st.cls !== styles.pillSuccess;
             return (
-              <div key={sub.id} className={styles.healthCard}>
+              <div
+                key={sub.id}
+                className={styles.healthCard}
+                style={isOptionalUnused ? { opacity: 0.65 } : undefined}
+              >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <strong style={{ fontSize: 12.5 }}>{sub.name}</strong>
-                  <span className={`${styles.pill} ${st.cls}`}>{st.label}</span>
+                  <span className={`${styles.pill} ${isOptionalUnused ? '' : st.cls}`}>
+                    {isOptionalUnused ? (isZh ? '未启用 · 可选' : 'Optional') : st.label}
+                  </span>
                 </div>
                 <span style={{ fontSize: 11.5, color: 'var(--fw-text-muted)' }}>
                   {sub.desc}
@@ -2210,6 +2234,241 @@ export function SettingsPage({
             </div>
           </div>
         )}
+      </section>
+
+      {/* Delivery & DSH Handoff Settings (v0.47) */}
+      <section className={styles.card} data-testid="settings-delivery">
+        <div className={styles.cardHeader}>
+          <div>
+            <h3 className={styles.cardTitle}>
+              {isZh ? '交付与 DSH 交接配置' : 'Delivery & DSH Handoff'}
+            </h3>
+            <div style={{ fontSize: 11.5, color: 'var(--fw-text-subtle)' }}>
+              {isZh
+                ? '配置本地合并默认策略、Worktree 台账迁移保护、以及阶段 4 一键交给 DSH Agent 的模型/Preset/权限与团队默认值。'
+                : 'Configure local merge defaults, Worktree ledger migration, and Stage 4 DSH Agent handoff defaults.'}
+            </div>
+          </div>
+        </div>
+
+        <div className={styles.settingRow} style={{ paddingTop: 0 }}>
+          <div>
+            <span className={styles.settingRowTitle}>{isZh ? '交付模式（Endpoint）' : 'Delivery Endpoint'}</span>
+            <span className={styles.settingRowDesc}>
+              {isZh ? '控制任务本地验收完成后的目标交付形态。' : 'Target delivery endpoint after local completion.'}
+            </span>
+          </div>
+          <div className={styles.segmented}>
+            {(
+              [
+                ['local', isZh ? '仅本地分支' : 'Local'],
+                ['draft-pr', isZh ? '草稿 PR' : 'Draft PR'],
+                ['pr-review', isZh ? '正式 PR' : 'PR Review'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                className={`${styles.segmentedBtn} ${deliveryEndpoint === val ? styles.segmentedBtnActive : ''}`}
+                onClick={() => setDraft(d => setNested(d, ['delivery', 'endpoint'], val))}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className={styles.settingRow}>
+          <div>
+            <span className={styles.settingRowTitle}>{isZh ? '默认本地合并策略' : 'Default Local Merge Strategy'}</span>
+            <span className={styles.settingRowDesc}>
+              {isZh ? '合并任务分支到本地 main 时的默认策略（触发时仍可单次切换）。' : 'Default strategy when merging into local main.'}
+            </span>
+          </div>
+          <div className={styles.segmented} data-testid="settings-delivery-merge-strategy">
+            {(
+              [
+                ['squash', isZh ? 'Squash 压缩（推荐）' : 'Squash'],
+                ['merge', isZh ? 'Merge 保留历史' : 'Merge'],
+                ['ff-only', isZh ? 'Fast-Forward' : 'FF-Only'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                className={`${styles.segmentedBtn} ${deliveryMergeStrategy === val ? styles.segmentedBtnActive : ''}`}
+                onClick={() => setDraft(d => setNested(d, ['delivery', 'local-merge-strategy'], val))}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className={styles.settingRow}>
+          <div>
+            <span className={styles.settingRowTitle}>
+              {isZh ? '清理 Worktree 前自动迁移台账' : 'Migrate Ledger Before Worktree Cleanup'}
+            </span>
+            <span className={styles.settingRowDesc}>
+              {isZh
+                ? '删除临时 Worktree 前，自动把 docs/<slug>/（含日志、截图与 state.json）迁回主仓并更新运行索引。'
+                : 'Atomically copies docs/<slug>/ back to main repo and updates run index before removing a worktree.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={deliveryMigrateLedger}
+            data-testid="settings-delivery-migrate-toggle"
+            className={`${styles.switchBtn} ${deliveryMigrateLedger ? styles.switchBtnOn : ''}`}
+            onClick={() => setDraft(d => setNested(d, ['delivery', 'migrate-ledger-on-cleanup'], !deliveryMigrateLedger))}
+          >
+            <span className={styles.switchThumb} />
+          </button>
+        </div>
+
+        <div className={styles.settingRow} style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+          <div>
+            <span className={styles.settingRowTitle}>
+              {isZh ? 'DSH 交付会话默认参数' : 'DSH Delivery Handoff Session Defaults'}
+            </span>
+            <span className={styles.settingRowDesc}>
+              {isZh
+                ? '点击「交给 DSH Agent 自动交付」时，自动带入以下模型、Agent Preset、权限与团队设置（触发弹窗仍支持单次微调）。'
+                : 'Defaults applied when launching a Stage 4 DSH Agent delivery session (overridable per launch).'}
+            </span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
+            <div className={styles.field}>
+              <label className={styles.fieldLabel}>{isZh ? '交付模型' : 'Model'}</label>
+              <select
+                className={styles.select}
+                data-testid="settings-delivery-handoff-model"
+                value={deliveryHandoffModel === 'auto' ? 'auto' : `${deliveryHandoffProvider}/${deliveryHandoffModel}`}
+                onChange={e => {
+                  const val = e.target.value;
+                  if (val === 'auto') {
+                    setDraft(d => setNested(setNested(d, ['delivery', 'handoff', 'provider'], 'auto'), ['delivery', 'handoff', 'model'], 'auto'));
+                  } else {
+                    const [p, m] = val.split('/');
+                    setDraft(d => setNested(setNested(d, ['delivery', 'handoff', 'provider'], p), ['delivery', 'handoff', 'model'], m));
+                  }
+                }}
+              >
+                <option value="chatgpt/gpt-6.2-sol">GPT-6.2 Sol (ChatGPT · 推荐主力)</option>
+                <option value="chatgpt/gpt-6.2-astra">GPT-6.2 Astra (ChatGPT · 复杂冲突)</option>
+                <option value="auto">{isZh ? '跟随 DSH 默认模型' : 'Follow DSH Default'}</option>
+                {(snap.deliveryRuntimeMeta?.modelCatalog?.groups ?? []).map(g =>
+                  g.models.map(m => {
+                    const v = `${g.id}/${m.id}`;
+                    if (v === 'chatgpt/gpt-6.2-sol' || v === 'chatgpt/gpt-6.2-astra') return null;
+                    return (
+                      <option key={v} value={v}>
+                        {m.name || m.id} ({g.name || g.id})
+                      </option>
+                    );
+                  }),
+                )}
+              </select>
+            </div>
+
+            <div className={styles.field}>
+              <label className={styles.fieldLabel}>{isZh ? '思考等级' : 'Reasoning Effort'}</label>
+              <select
+                className={styles.select}
+                data-testid="settings-delivery-handoff-effort"
+                value={deliveryHandoffEffort}
+                onChange={e => setDraft(d => setNested(d, ['delivery', 'handoff', 'reasoning-effort'], e.target.value))}
+              >
+                <option value="high">high（推荐）</option>
+                <option value="medium">medium（快速试玩）</option>
+                <option value="low">low</option>
+                <option value="xhigh">xhigh</option>
+                <option value="auto">{isZh ? '跟随默认' : 'auto'}</option>
+              </select>
+            </div>
+
+            <div className={styles.field}>
+              <label className={styles.fieldLabel}>Agent Preset</label>
+              <select
+                className={styles.select}
+                data-testid="settings-delivery-handoff-preset"
+                value={deliveryHandoffPreset}
+                onChange={e => setDraft(d => setNested(d, ['delivery', 'handoff', 'agent-preset'], e.target.value))}
+              >
+                <option value="heavy">heavy（重活 · PTC + LCU + Codex）</option>
+                <option value="daily">daily（日常）</option>
+                <option value="auto">{isZh ? '跟随 DSH 默认预设' : 'Follow DSH Default'}</option>
+                {(snap.deliveryRuntimeMeta?.presetRoster?.presets ?? snap.deliveryRuntimeMeta?.presetRoster?.items ?? [])
+                  .filter(p => p.id && !['heavy', 'daily'].includes(p.id))
+                  .map(p => (
+                    <option key={p.id} value={p.id}>
+                      {p.name ? `${p.name} (${p.id})` : p.id}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div className={styles.field}>
+              <label className={styles.fieldLabel}>{isZh ? '会话权限模式' : 'Permission Mode'}</label>
+              <select
+                className={styles.select}
+                data-testid="settings-delivery-handoff-permission"
+                value={deliveryHandoffPerm}
+                onChange={e => setDraft(d => setNested(d, ['delivery', 'handoff', 'permission-mode'], e.target.value))}
+              >
+                <option value="default">{isZh ? '跟随 DSH 默认（当前免审批直跑）' : 'Follow DSH Default'}</option>
+                <option value="workspace-write">{isZh ? '工作区 + Worktree 可写 (ask)' : 'Workspace + Worktree Write'}</option>
+                <option value="danger-full-access">{isZh ? '完全访问 (无沙箱)' : 'Full Access'}</option>
+                <option value="read-only">{isZh ? '只读审阅' : 'Read Only'}</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div className={styles.settingRow}>
+          <div>
+            <span className={styles.settingRowTitle}>{isZh ? '交付会话启用智能体团队（Agent Team）' : 'Enable Agent Team in Delivery Session'}</span>
+            <span className={styles.settingRowDesc}>
+              {isZh
+                ? '默认关闭（交付多为串行 Git/终端操作，heavy 预设已自带子代理与 LCU，关闭可避免索引竞争与多余开销）。'
+                : 'Off by default to prevent Git index contention; heavy preset already provides subagents and LCU.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={deliveryHandoffTeam}
+            data-testid="settings-delivery-handoff-team-toggle"
+            className={`${styles.switchBtn} ${deliveryHandoffTeam ? styles.switchBtnOn : ''}`}
+            onClick={() => setDraft(d => setNested(d, ['delivery', 'handoff', 'agent-team'], !deliveryHandoffTeam))}
+          >
+            <span className={styles.switchThumb} />
+          </button>
+        </div>
+
+        <div className={styles.settingRow}>
+          <div>
+            <span className={styles.settingRowTitle}>{isZh ? '宽屏默认展开右侧工作栏' : 'Auto-Open Right Sidebar on Wide Screens'}</span>
+            <span className={styles.settingRowDesc}>
+              {isZh
+                ? '窗口宽度 >= 1180px 时自动展开「预览 / Git 变更 / 文件」右侧分栏（本地界面偏好，即时生效）。'
+                : 'Automatically expand the Preview / Git Diff / Files right sidebar when viewport >= 1180px.'}
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={snap.rightSidebarDefaultWide}
+            data-testid="settings-right-sidebar-wide-toggle"
+            className={`${styles.switchBtn} ${snap.rightSidebarDefaultWide ? styles.switchBtnOn : ''}`}
+            onClick={() => store.setRightSidebarDefaultWide(!snap.rightSidebarDefaultWide)}
+          >
+            <span className={styles.switchThumb} />
+          </button>
+        </div>
       </section>
 
       {/* Tier 3: Collapsible Advanced & Raw JSON */}

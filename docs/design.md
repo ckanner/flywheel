@@ -1203,7 +1203,7 @@ flowchart LR
   ENG --> W4
 ```
 
-1. **`main` + `sidebar.panellist`**：全页工程工作台，采用无冗余侧边栏的单栏布局，包含 50px 顶栏任务切换浮层、按阶段分组的节点切换器（需求与架构 / UI 交互原型 / 实施拆包规划 / Wave 执行与审查）与生命周期动态主按钮（Primary CTA）、统一 `<模型显示名> <思考等级显示名>` 空格显示语法（悬停保留原始模型 ID，`agy models` 同步保留第二列展示名）、主流程与子节点输入框下方 DSH 风格 3-Pill 遥测条（模型与轮次 / Token 与缓存命中率及分 Provider 向上浮层 / 14px SVG 上下文环形进度）、主输入框 `@` 向上模糊搜索浮层与原子蓝标胶囊（支持 `↑↓`/`Enter`/`Tab`/`Esc` 及单次 `Backspace` 整块删除）、**双模型设计评审室**、**波次泳道（默认）+ 交互式 DAG 画布**、**实时运行记录（Live Traces）与 Provider 原生 Session 跳转/Warp Resume**、**30 秒三意图建单**、**根因调查板**、**交付追踪页**以及**内置设置覆盖层**。
+1. **`main` + `sidebar.panellist`**：全页工程工作台，采用主流程 + DSH 同款可折叠三标签统一右侧工作栏（**`预览`** 浏览器式交互 HTML / 本地回环 `localhost` / 截图 / Markdown / 源码预览，含阶段 1.5 UI 视觉原型修订意见与多版本切换；**`Git 变更`** 面向 `base..HEAD` 的分支级目录分组文件树与按需 Unified Diff，严格排除 `docs/<slug>/` 台账噪音；**`文件`** 面向任务 Worktree 与 `docs/<slug>/` 台账的延迟加载多级目录树，带 Git 状态徽标与 Finder 定位），包含 50px 顶栏任务切换浮层、按阶段分组的节点切换器（含阶段 4 交付会话节点）与生命周期动态主按钮（Primary CTA）、顶栏右侧边栏开关与「交付」直达 Stage 4 + Diff 联动、统一 `<模型显示名> <思考等级显示名>` 空格显示语法、DSH 风格 3-Pill 遥测条、主输入框 `@` 向上模糊搜索浮层、**双模型设计评审室**、**波次泳道（默认）+ 交互式 DAG 画布**、**实时运行记录（Live Traces）与 Provider 原生 Session 跳转/Warp Resume**、**30 秒三意图建单**、**根因调查板**、**Stage 4 内联交付说明书与双轨人工交付**以及**内置设置覆盖层（含「交付与 DSH 交接」配置卡片）**。
 2. **`sidebar.right.pane.tab`**：右侧边栏紧凑实时进度卡片，展示任务进度条与活跃节点，可一键跳转主工作台或停止运行。
 3. **`conversation.chat.commandview`**：对话内 `/flywheel` 指令的只读摘要卡片，一键跳转主工作台。
 
@@ -1221,9 +1221,13 @@ flowchart LR
 
 `control step` 以状态 revision 绑定单阶段请求，在任务 lease 内重核后复用已有单环逻辑。支持 Plan、Execute、Review、Verify、Integrate 和 Final；单节点操作不等同继续整个流程。受管 Execute 可显式给出人工继续原因，先保存审计条目，再追加一次 Execute／L1 尝试；累计失败和预算不重置，未知调用仍须先核对。异步操作保存 running／passed／failed／cancelled 回执，失败不能只留在后台日志。受管 Session 的 claim／send／reconcile／return／release 规则见 §5.4。
 
-普通 run 的本地完成不自动授权远端写入。控制台 PR／Merge 入口需要 GitHub CLI 正常登录、本地任务完成且当前候选证据有效，以及明确的仓库、源 HEAD 和目标分支授权。项目记录与当前远端改变时拒绝交付，fetch／push URL 必须指向同一仓库。
+普通 run 的本地完成不自动授权本地主分支改写或远端写入。`control delivery` 只读接口支持 `inspect`（统一返回 GitHub、非 GitHub 远端与纯本地/Worktree 快照，并由 Go 确定性聚合 `handoff`：工作副本定位、由 `spec.md` 与 `package.json`/`go.mod` 提取的启动自测 Runbook、`base..HEAD` 业务文件变更摘要、台账过滤工作区状态、`git merge-tree --write-tree` 冲突预检与清理前检）、`file-diff`（单文件有界 256 KB Unified Diff）与 `tree`（Worktree/台账真实目录树，强制 `realpath` 边界校验）。
 
-推送使用已批准的 commit 和明确任务分支，不强推，不隐式推送 tags 或 submodules；可选择独立远端分支而不切换本地 checkout。推送后重新查询已有 PR，包括预先创建的 Draft PR，避免重复创建。合并再次核对 PR、源 HEAD、base 和检查状态，并使用 `--match-head-commit`，不使用 admin 绕过，不擅自开启 auto-merge。merge queue 的“请求已接收”与“已合并”分别记录。
+`control deliver` 写入动作统一要求 `confirmed: true`、精确 `revision` 与 `expectedHead` 校验及 `deliveredCandidate()`（含 Tier 3 守卫）：
+- **本地合并（`merge-local`）**：默认 `squash`（可选 `merge` / `ff-only`，由 `delivery.local-merge-strategy` 配置）；合入前预检主仓干净与无冲突，检出冲突时零改动并返回冲突文件列表，支持一键转交 DSH Agent 会话解冲突。
+- **清理 Worktree（`cleanup-worktree`）**：严格门控于“独立 Worktree + 已确认合并证明（ancestry 或已确认 `merge-local`/PR `merge` 回执）+ 业务代码零未提交”；当 `taskDir` 位于待删 Worktree 内且 `delivery.migrate-ledger-on-cleanup`（默认 `true`）启用时，先原子迁移完整任务台账（含 `.traces/`、截图、视觉原型与 `state.json`）至 `<workspaceCwd>/docs/<slug>/` 并更新运行索引，落盘核验后再移除 Worktree 与任务分支。
+- **通用远端推送（`push`）**与 **GitHub PR（`create` / `merge`）**：`push` 支持任意合法 HTTPS/SSH `origin` 而不强依赖 `gh` CLI；`create` 支持显式 `draft` 字段并预填需求/验收摘要；`merge` 保持 `--match-head-commit` 与 checks 校验。
+- **DSH 交付会话转交（`launch-delivery-handoff` + `record-handoff`）**：人工点击触发后，宿主在原主仓 Workspace（保持 DSH 左侧工作区列表干净）创建会话，按 `delivery.handoff` 默认配置（`chatgpt/gpt-6.2-sol · high`、`agent-preset: heavy`、`permission-mode: default`、`agent-team: false`，可在设置页或弹窗微调；显式 `workspace-write` 模式下自动调用 `sandboxPolicy.registerWritableRoot` 放行兄弟 Worktree）立即发出结构化交接指令开跑，并通过 Go `record-handoff` CAS 持久化为 Stage 4 一等公民交付会话节点（`state.delivery.handoff-sessions[]`），不污染 Stage 2/3 DAG。
 
 已确认操作重跑时先核对原结果；命令失败或回执丢失保留 unknown，不猜测远端成功。PR／Merge 回执与本地完成分开，发布需绑定真实 merge commit 和产物重新验收，不因点击 Merge 自动发布 npm 或部署。线协议见 [PROTOCOL.md](https://github.com/ckanner/flywheel/blob/main/plugins/dsh/PROTOCOL.md)，用户操作见[流程控制台](zh-CN/flow-console.md)。
 

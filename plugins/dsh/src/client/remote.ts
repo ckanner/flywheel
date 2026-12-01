@@ -10,11 +10,13 @@ const QUERY_ACTIONS = new Set([
   'models', 'images', 'runs', 'status', 'config', 'config-edit',
   'metrics', 'history', 'node', 'delivery', 'doctor', 'planning',
   'design-candidates', 'ux-review', 'ui-prototype', 'read-artifact', 'traces', 'trace-detail',
+  'delivery-runtime-meta', 'preview-server-status',
 ]);
 
 const ACT_ACTIONS = new Set([
   'planning', 'investigate', 'launch', 'start', 'stop', 'step',
   'config-save', 'session', 'packet', 'milestone', 'deliver', 'open-terminal', 'open-artifact', 'save-attachment',
+  'open-url', 'reveal-path', 'launch-delivery-handoff', 'preview-server',
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

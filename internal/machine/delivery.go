@@ -40,29 +40,150 @@ type PullRequest struct {
 		OID string `json:"oid"`
 	} `json:"mergeCommit"`
 }
-type DeliverySnapshot struct {
-	pushURL     string
-	Mode        string        `json:"mode,omitempty"`
-	LocalBranch string        `json:"localBranch"`
-	Repo        string        `json:"repo"`
-	URL         string        `json:"url"`
-	Branch      string        `json:"branch"`
-	Head        string        `json:"head"`
-	DefaultBase string        `json:"defaultBase"`
-	Endpoint    string        `json:"endpoint,omitempty"`
-	Pulls       []PullRequest `json:"pulls"`
+type DeliveryCommit struct {
+	SHA     string `json:"sha"`
+	Subject string `json:"subject"`
+	At      string `json:"at,omitempty"`
 }
+
+type DeliveryDiffFile struct {
+	Path       string `json:"path"`
+	Status     string `json:"status"` // A | M | D | R
+	Insertions int    `json:"insertions"`
+	Deletions  int    `json:"deletions"`
+	Binary     bool   `json:"binary,omitempty"`
+}
+
+type DeliveryRunbookCommand struct {
+	Kind           string `json:"kind"` // preview | dev | service | verify | build | test
+	Label          string `json:"label"`
+	Command        string `json:"command"`
+	DisplayCommand string `json:"displayCommand"`
+	RawCommand     string `json:"rawCommand"`
+	Workdir        string `json:"workdir"`
+	ServerCapable  bool   `json:"serverCapable,omitempty"`
+}
+
+type DeliveryRunbook struct {
+	Kind       string                   `json:"kind"`  // web-app | service | cli-or-lib | docs-or-config
+	Scale      string                   `json:"scale"` // compact | full
+	Source     string                   `json:"source"`
+	PreviewURL string                   `json:"previewUrl,omitempty"`
+	Commands   []DeliveryRunbookCommand `json:"commands"`
+}
+
+type DeliveryVerificationSummary struct {
+	RequirementsTotal int      `json:"requirementsTotal"`
+	MilestonesPassed  int      `json:"milestonesPassed"`
+	MilestonesTotal   int      `json:"milestonesTotal"`
+	Tier3Status       string   `json:"tier3Status"` // passed | skipped | not-applicable | pending
+	Screenshots       []string `json:"screenshots,omitempty"`
+}
+
+type DeliveryLocalMergePreflight struct {
+	Eligible               bool     `json:"eligible"`
+	AlreadyMerged          bool     `json:"alreadyMerged"`
+	TargetBranchClean      bool     `json:"targetBranchClean"`
+	TargetCheckedOutBranch string   `json:"targetCheckedOutBranch,omitempty"`
+	IgnoredMainLedgerCount int      `json:"ignoredMainLedgerCount,omitempty"`
+	ConflictDetected       bool     `json:"conflictDetected"`
+	ConflictFiles          []string `json:"conflictFiles,omitempty"`
+	BlockedReason          string   `json:"blockedReason,omitempty"`
+}
+
+type DeliveryWorktreeCleanupPreflight struct {
+	Eligible          bool   `json:"eligible"`
+	WillMigrateLedger bool   `json:"willMigrateLedger"`
+	LedgerTargetDir   string `json:"ledgerTargetDir,omitempty"`
+	BlockedReason     string `json:"blockedReason,omitempty"`
+}
+
+type DeliveryHandoff struct {
+	Cwd             string                           `json:"cwd"`
+	WorkspaceCwd    string                           `json:"workspaceCwd"`
+	IsWorktree      bool                             `json:"isWorktree"`
+	BaseBranch      string                           `json:"baseBranch"`
+	LocalBranch     string                           `json:"localBranch"`
+	AheadCount      int                              `json:"aheadCount"`
+	FilesChanged    int                              `json:"filesChanged"`
+	Insertions      int                              `json:"insertions"`
+	Deletions       int                              `json:"deletions"`
+	Runbook         DeliveryRunbook                  `json:"runbook"`
+	Verification    DeliveryVerificationSummary      `json:"verification"`
+	LocalMerge      DeliveryLocalMergePreflight      `json:"localMerge"`
+	WorktreeCleanup DeliveryWorktreeCleanupPreflight `json:"worktreeCleanup"`
+}
+
+type DeliveryFileDiff struct {
+	Path      string `json:"path"`
+	Base      string `json:"base,omitempty"`
+	Commit    string `json:"commit,omitempty"`
+	Diff      string `json:"diff"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Binary    bool   `json:"binary,omitempty"`
+}
+
+type DeliveryTreeEntry struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Kind   string `json:"kind"` // dir | file
+	Size   int64  `json:"size,omitempty"`
+	Status string `json:"status,omitempty"` // A | M | D | R from base..HEAD
+}
+
+type DeliveryTree struct {
+	Root       string              `json:"root"` // worktree | ledger
+	BaseDir    string              `json:"baseDir"`
+	Dir        string              `json:"dir"`
+	Entries    []DeliveryTreeEntry `json:"entries"`
+	Truncated  bool                `json:"truncated,omitempty"`
+	ShowHidden bool                `json:"showHidden,omitempty"`
+}
+
+type DeliverySnapshot struct {
+	pushURL            string
+	Mode               string             `json:"mode,omitempty"`
+	RemoteStatus       string             `json:"remoteStatus,omitempty"`
+	RemoteMessage      string             `json:"remoteMessage,omitempty"`
+	LocalBranch        string             `json:"localBranch"`
+	Repo               string             `json:"repo"`
+	URL                string             `json:"url"`
+	Branch             string             `json:"branch"`
+	Head               string             `json:"head"`
+	DefaultBase        string             `json:"defaultBase"`
+	Endpoint           string             `json:"endpoint,omitempty"`
+	WorkingTreeClean   *bool              `json:"workingTreeClean,omitempty"`
+	ChangedFiles       []string           `json:"changedFiles,omitempty"`
+	LedgerChangesCount int                `json:"ledgerChangesCount,omitempty"`
+	RecentCommits      []DeliveryCommit   `json:"recentCommits,omitempty"`
+	DiffFiles          []DeliveryDiffFile `json:"diffFiles,omitempty"`
+	Pulls              []PullRequest      `json:"pulls"`
+	Handoff            *DeliveryHandoff   `json:"handoff,omitempty"`
+	FileDiff           *DeliveryFileDiff  `json:"fileDiff,omitempty"`
+	Tree               *DeliveryTree      `json:"tree,omitempty"`
+	Conflicts          []string           `json:"conflicts,omitempty"`
+	MigratedTaskDir    string             `json:"migratedTaskDir,omitempty"`
+}
+
 type DeliveryRequest struct {
-	HeadBranch   string `json:"headBranch,omitempty"`
-	Action       string `json:"action"`
-	Revision     int64  `json:"revision,omitempty"`
-	ExpectedHead string `json:"expectedHead,omitempty"`
-	ExpectedRepo string `json:"expectedRepo,omitempty"`
-	Confirmed    bool   `json:"confirmed,omitempty"`
-	Base         string `json:"base,omitempty"`
-	Title        string `json:"title,omitempty"`
-	Body         string `json:"body,omitempty"`
-	Number       int    `json:"number,omitempty"`
+	HeadBranch     string                        `json:"headBranch,omitempty"`
+	Action         string                        `json:"action"`
+	Revision       int64                         `json:"revision,omitempty"`
+	ExpectedHead   string                        `json:"expectedHead,omitempty"`
+	ExpectedRepo   string                        `json:"expectedRepo,omitempty"`
+	Confirmed      bool                          `json:"confirmed,omitempty"`
+	Base           string                        `json:"base,omitempty"`
+	Title          string                        `json:"title,omitempty"`
+	Body           string                        `json:"body,omitempty"`
+	Number         int                           `json:"number,omitempty"`
+	Draft          *bool                         `json:"draft,omitempty"`
+	Strategy       string                        `json:"strategy,omitempty"`
+	Path           string                        `json:"path,omitempty"`
+	Commit         string                        `json:"commit,omitempty"`
+	Root           string                        `json:"root,omitempty"`
+	Dir            string                        `json:"dir,omitempty"`
+	ShowHidden     bool                          `json:"showHidden,omitempty"`
+	HandoffSession *state.DeliveryHandoffSession `json:"handoffSession,omitempty"`
 }
 
 var deliveryWriteBody = (*os.File).WriteString
@@ -190,11 +311,26 @@ func (c *Context) deliveredCandidate() error {
 	if evidenceIdentity(c.State.Milestones[last.ID].Gate) != candidate {
 		return fmt.Errorf("final verified candidate changed; repeat acceptance before delivery")
 	}
+	if !c.finalAcceptanceSatisfied(true) {
+		return fmt.Errorf("final Tier 3 acceptance has not passed for this task")
+	}
 	return nil
 }
 
 func Deliver(opts RunOpts, request DeliveryRequest) (snapshot *DeliverySnapshot, err error) {
-	if !request.Confirmed || request.Revision < 1 || request.ExpectedHead == "" || request.ExpectedRepo == "" || (request.Action != "create" && request.Action != "merge") {
+	if request.Action == "record-handoff" {
+		return deliverRecordHandoff(opts, request)
+	}
+	switch request.Action {
+	case "create", "merge":
+		if !request.Confirmed || request.Revision < 1 || request.ExpectedHead == "" || request.ExpectedRepo == "" {
+			return nil, fmt.Errorf("remote writes require explicit confirmation, revision, repository and HEAD")
+		}
+	case "push", "merge-local", "cleanup-worktree":
+		if !request.Confirmed || request.Revision < 1 || request.ExpectedHead == "" {
+			return nil, fmt.Errorf("delivery write %q requires explicit confirmation, revision and HEAD", request.Action)
+		}
+	default:
 		return nil, fmt.Errorf("remote writes require explicit confirmation, revision, repository and HEAD")
 	}
 	release, err := AcquireRunLease(opts.TaskDir)
@@ -241,6 +377,15 @@ func Deliver(opts RunOpts, request DeliveryRequest) (snapshot *DeliverySnapshot,
 	defer unregisterSigterm(signals)
 	stop := watchStopRequests(ctx, c.TaskDir, c.controlToken, cancel)
 	defer stop()
+	if request.Action == "merge-local" {
+		return deliverMergeLocal(ctx, c, request)
+	}
+	if request.Action == "cleanup-worktree" {
+		return deliverCleanupWorktree(ctx, c, request)
+	}
+	if request.Action == "push" {
+		return deliverPush(ctx, c, request)
+	}
 	endpoint := firstNonEmpty(c.Config.Delivery.Endpoint, "local")
 	snapshot, err = InspectDelivery(ctx, c.Cwd, request.HeadBranch)
 	if err != nil {
@@ -273,6 +418,7 @@ func Deliver(opts RunOpts, request DeliveryRequest) (snapshot *DeliverySnapshot,
 	c.State.Project.Repo, c.State.Project.URL = snapshot.Repo, snapshot.URL
 	operation := &state.Delivery{Base: request.Base, Action: request.Action, Repo: snapshot.Repo, Head: snapshot.Head, Branch: snapshot.Branch, Status: "pending", At: c.nowISO()}
 	if old := c.State.Delivery; old != nil {
+		operation.HandoffSessions = append([]state.DeliveryHandoffSession(nil), old.HandoffSessions...)
 		c.State.Inbox = append(c.State.Inbox, map[string]any{"at": c.nowISO(), "action": "delivery-history", "receipt": old})
 	}
 	c.State.Delivery = operation
@@ -322,7 +468,11 @@ func Deliver(opts RunOpts, request DeliveryRequest) (snapshot *DeliverySnapshot,
 				return snapshot, err
 			}
 			prArgs := []string{"pr", "create", "--repo", snapshot.Repo, "--head", snapshot.Branch, "--base", request.Base, "--title", request.Title, "--body-file", file.Name()}
-			if snapshot.Endpoint == "draft-pr" {
+			useDraft := snapshot.Endpoint == "draft-pr"
+			if request.Draft != nil {
+				useDraft = *request.Draft
+			}
+			if useDraft {
 				prArgs = append(prArgs, "--draft")
 			}
 			if _, err = deliveryRun(ctx, c.Cwd, "gh", prArgs...); err != nil {
