@@ -77,6 +77,7 @@ type DeliveryVerificationSummary struct {
 	MilestonesPassed  int      `json:"milestonesPassed"`
 	MilestonesTotal   int      `json:"milestonesTotal"`
 	Tier3Status       string   `json:"tier3Status"` // passed | skipped | not-applicable | pending
+	Tier3Blocked      bool     `json:"tier3Blocked,omitempty"`
 	Screenshots       []string `json:"screenshots,omitempty"`
 }
 
@@ -166,24 +167,25 @@ type DeliverySnapshot struct {
 }
 
 type DeliveryRequest struct {
-	HeadBranch     string                        `json:"headBranch,omitempty"`
-	Action         string                        `json:"action"`
-	Revision       int64                         `json:"revision,omitempty"`
-	ExpectedHead   string                        `json:"expectedHead,omitempty"`
-	ExpectedRepo   string                        `json:"expectedRepo,omitempty"`
-	Confirmed      bool                          `json:"confirmed,omitempty"`
-	Base           string                        `json:"base,omitempty"`
-	Title          string                        `json:"title,omitempty"`
-	Body           string                        `json:"body,omitempty"`
-	Number         int                           `json:"number,omitempty"`
-	Draft          *bool                         `json:"draft,omitempty"`
-	Strategy       string                        `json:"strategy,omitempty"`
-	Path           string                        `json:"path,omitempty"`
-	Commit         string                        `json:"commit,omitempty"`
-	Root           string                        `json:"root,omitempty"`
-	Dir            string                        `json:"dir,omitempty"`
-	ShowHidden     bool                          `json:"showHidden,omitempty"`
-	HandoffSession *state.DeliveryHandoffSession `json:"handoffSession,omitempty"`
+	HeadBranch         string                        `json:"headBranch,omitempty"`
+	Action             string                        `json:"action"`
+	Revision           int64                         `json:"revision,omitempty"`
+	ExpectedHead       string                        `json:"expectedHead,omitempty"`
+	ExpectedRepo       string                        `json:"expectedRepo,omitempty"`
+	Confirmed          bool                          `json:"confirmed,omitempty"`
+	Base               string                        `json:"base,omitempty"`
+	Title              string                        `json:"title,omitempty"`
+	Body               string                        `json:"body,omitempty"`
+	Number             int                           `json:"number,omitempty"`
+	Draft              *bool                         `json:"draft,omitempty"`
+	Strategy           string                        `json:"strategy,omitempty"`
+	AcceptSkippedTier3 bool                          `json:"acceptSkippedTier3,omitempty"`
+	Path               string                        `json:"path,omitempty"`
+	Commit             string                        `json:"commit,omitempty"`
+	Root               string                        `json:"root,omitempty"`
+	Dir                string                        `json:"dir,omitempty"`
+	ShowHidden         bool                          `json:"showHidden,omitempty"`
+	HandoffSession     *state.DeliveryHandoffSession `json:"handoffSession,omitempty"`
 }
 
 var deliveryWriteBody = (*os.File).WriteString
@@ -291,6 +293,10 @@ func InspectDelivery(ctx context.Context, cwd string, headBranches ...string) (*
 }
 
 func (c *Context) deliveredCandidate() error {
+	return c.deliveredCandidateFor(false)
+}
+
+func (c *Context) deliveredCandidateFor(acceptSkippedTier3 bool) error {
 	if c.State.Status != "completed" || !c.contractsComplete() {
 		return fmt.Errorf("complete the local task and its acceptance before remote delivery")
 	}
@@ -312,7 +318,14 @@ func (c *Context) deliveredCandidate() error {
 		return fmt.Errorf("final verified candidate changed; repeat acceptance before delivery")
 	}
 	if !c.finalAcceptanceSatisfied(true) {
-		return fmt.Errorf("final Tier 3 acceptance has not passed for this task")
+		if !acceptSkippedTier3 {
+			return fmt.Errorf("final Tier 3 acceptance has not passed for this task")
+		}
+		c.State.Inbox = append(c.State.Inbox, map[string]any{
+			"at":     c.nowISO(),
+			"action": "delivery-tier3-override",
+			"head":   candidate,
+		})
 	}
 	return nil
 }
@@ -366,7 +379,7 @@ func Deliver(opts RunOpts, request DeliveryRequest) (snapshot *DeliverySnapshot,
 	if c.State.Handoff != nil {
 		return nil, fmt.Errorf("return the human-controlled session first")
 	}
-	if err := c.deliveredCandidate(); err != nil {
+	if err := c.deliveredCandidateFor(request.AcceptSkippedTier3); err != nil {
 		return nil, err
 	}
 	if err := c.writePid(); err != nil {

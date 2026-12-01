@@ -142,7 +142,7 @@ func enrichDeliverySnapshot(ctx context.Context, snap *DeliverySnapshot, taskDir
 	diffFiles, totalIns, totalDel := readDeliveryDiffSummary(ctx, cwd, baseBranch, taskRel)
 	snap.DiffFiles = diffFiles
 
-	verification := buildDeliveryVerification(st, spec, taskDir)
+	verification := buildDeliveryVerification(st, spec, cfg, taskDir)
 	runbook := buildDeliveryRunbook(cwd, st, spec, diffFiles, verification.Screenshots)
 	incoming := diffFilePathSet(diffFiles)
 	localMerge := computeLocalMergePreflight(ctx, workspaceCwd, cwd, taskDir, baseBranch, snap.LocalBranch, snap.Head, isWorktree, st, incoming)
@@ -583,7 +583,7 @@ func detectNodePackageManager(cwd string) string {
 	return "npm"
 }
 
-func buildDeliveryVerification(st *state.State, spec *contract.Spec, taskDir string) DeliveryVerificationSummary {
+func buildDeliveryVerification(st *state.State, spec *contract.Spec, cfg *config.Config, taskDir string) DeliveryVerificationSummary {
 	summary := DeliveryVerificationSummary{Tier3Status: "not-applicable"}
 	if spec != nil {
 		summary.RequirementsTotal = len(spec.Requirements)
@@ -607,6 +607,10 @@ func buildDeliveryVerification(st *state.State, spec *contract.Spec, taskDir str
 		} else if spec != nil && len(spec.SystemJourneys) > 0 {
 			summary.Tier3Status = "skipped"
 		}
+	}
+	if st != nil && spec != nil && cfg != nil {
+		tmp := &Context{State: st, Spec: spec, Config: cfg}
+		summary.Tier3Blocked = !tmp.finalAcceptanceSatisfied(true)
 	}
 	if taskDir != "" {
 		summary.Screenshots = collectDeliveryScreenshots(taskDir, 6)

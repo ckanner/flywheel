@@ -563,6 +563,7 @@ export interface DeliveryVerificationSummary {
   milestonesPassed: number;
   milestonesTotal: number;
   tier3Status: 'passed' | 'skipped' | 'not-applicable' | 'pending' | string;
+  tier3Blocked?: boolean;
   screenshots?: string[];
 }
 

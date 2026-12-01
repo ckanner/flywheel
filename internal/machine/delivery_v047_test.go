@@ -406,6 +406,10 @@ func TestV047DeliveredCandidateTier3AndDraftOverride(t *testing.T) {
 	c.Spec.SystemJourneys = []contract.LiveJourney{{ID: "SJ1"}}
 	c.State.FinalAcceptance = nil
 	require.ErrorContains(t, c.deliveredCandidate(), "Tier 3")
+	// Explicit audited human override admits delivery and appends a delivery-tier3-override inbox record.
+	require.NoError(t, c.deliveredCandidateFor(true))
+	require.NotEmpty(t, c.State.Inbox)
+	require.Equal(t, "delivery-tier3-override", c.State.Inbox[len(c.State.Inbox)-1].(map[string]any)["action"])
 }
 
 func TestV047DeliveryHandoffHelpersCoverage(t *testing.T) {
@@ -509,19 +513,21 @@ func TestV047DeliveryHandoffHelpersCoverage(t *testing.T) {
 	require.False(t, isOtherFlywheelLedgerPath(otherLedgerDir, "docs/"))
 	require.False(t, isOtherFlywheelLedgerPath(otherLedgerDir, "docs/regular-doc/guide.md"))
 
-	// buildDeliveryVerification all status variants.
+	// buildDeliveryVerification all status variants + Tier3Blocked parity with finalAcceptanceSatisfied.
+	defCfg := config.Default()
 	vPassed := buildDeliveryVerification(&state.State{
 		Milestones:      map[string]state.MilestoneState{"M01": {Status: "closed"}, "M02": {Status: "completed"}},
 		FinalAcceptance: &state.FinalAcceptanceState{Status: "completed"},
-	}, &contract.Spec{Requirements: []contract.Requirement{{ID: "R1"}}}, "")
+	}, &contract.Spec{Requirements: []contract.Requirement{{ID: "R1"}}}, &defCfg, "")
 	require.Equal(t, "passed", vPassed.Tier3Status)
 	require.Equal(t, 2, vPassed.MilestonesPassed)
-	vPending := buildDeliveryVerification(&state.State{FinalAcceptance: &state.FinalAcceptanceState{Status: "pending"}}, nil, "")
+	vPending := buildDeliveryVerification(&state.State{FinalAcceptance: &state.FinalAcceptanceState{Status: "pending"}}, nil, nil, "")
 	require.Equal(t, "pending", vPending.Tier3Status)
-	vFailed := buildDeliveryVerification(&state.State{FinalAcceptance: &state.FinalAcceptanceState{Status: "failed"}}, nil, "")
+	vFailed := buildDeliveryVerification(&state.State{FinalAcceptance: &state.FinalAcceptanceState{Status: "failed"}}, nil, nil, "")
 	require.Equal(t, "skipped", vFailed.Tier3Status)
-	vNoFA := buildDeliveryVerification(&state.State{}, &contract.Spec{SystemJourneys: []contract.LiveJourney{{ID: "SJ1"}}}, "")
+	vNoFA := buildDeliveryVerification(&state.State{}, &contract.Spec{SystemJourneys: []contract.LiveJourney{{ID: "SJ1"}}}, &defCfg, "")
 	require.Equal(t, "skipped", vNoFA.Tier3Status)
+	require.True(t, vNoFA.Tier3Blocked)
 
 	// computeLocalMergePreflight branches.
 	require.NotEmpty(t, computeLocalMergePreflight(ctx, "", "", "", "", "", "", false, nil, nil).BlockedReason)

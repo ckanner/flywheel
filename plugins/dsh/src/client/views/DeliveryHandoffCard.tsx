@@ -145,6 +145,7 @@ export function DeliveryHandoffCard({
     | { kind: 'merge-pr'; number: number }
     | null
   >(null);
+  const [acceptSkippedTier3, setAcceptSkippedTier3] = useState(false);
 
   const [handoffModalOpen, setHandoffModalOpen] = useState(false);
   const [handoffIntent, setHandoffIntent] = useState<HandoffIntent>('preview');
@@ -192,6 +193,7 @@ export function DeliveryHandoffCard({
   const localBranch = handoff?.localBranch || delivery?.localBranch || delivery?.branch || '—';
   const previewServer = snap.previewServer;
   const previewUrl = previewServer?.url || runbook?.previewUrl || '';
+  const tier3Blocked = Boolean(handoff?.verification?.tier3Blocked);
   const isWebApp = runbookKind === 'web-app';
   const isService = runbookKind === 'service';
   const isCompact =
@@ -282,6 +284,29 @@ export function DeliveryHandoffCard({
 
   const renderDeterministicActions = () => (
     <>
+      {/* Upfront Tier 3 Gate Notice (Single Source of Truth with Go deliveredCandidate) */}
+      {tier3Blocked && (
+        <div className={styles.blockedBanner} data-testid="delivery-tier3-banner">
+          <div style={{ fontSize: 12, lineHeight: 1.55 }}>
+            <strong>{isZh ? '该任务尚未通过 Tier 3 系统最终验收' : 'Tier 3 system final acceptance has not passed'}</strong>
+            {' · '}
+            {isZh
+              ? 'spec.md 声明了跨里程碑系统终验（例如历史任务在 v0.46 前跳过终验）。你可以先补跑 Tier 3 终验，或在确认交付弹窗中勾选人工实机验收确认后继续。'
+              : 'Run Tier 3 final acceptance first, or explicitly confirm your manual verification inside the delivery modal.'}
+          </div>
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.btnSm}`}
+            data-testid="delivery-run-tier3-btn"
+            disabled={snap.busyAction !== null}
+            onClick={() => void store.stepFinal()}
+          >
+            <IconPlay size={12} />
+            <span>{isZh ? '补跑 Tier 3 最终验收' : 'Run Tier 3 Acceptance'}</span>
+          </button>
+        </div>
+      )}
+
       {/* Conflict alert with 1-click Agent escalation */}
       {(snap.deliveryMergeConflicts?.length || handoff?.localMerge?.conflictDetected) && (
         <div className={styles.blockedBanner} data-testid="delivery-conflict-banner">
@@ -980,31 +1005,69 @@ export function DeliveryHandoffCard({
               {confirmAction.kind === 'merge-pr' &&
                 t('delivery.confirmMerge', { num: confirmAction.number, sha: (delivery?.head ?? 'HEAD').slice(0, 10) })}
             </div>
+            {tier3Blocked && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  background: 'var(--fw-warn-bg, rgba(245, 158, 11, 0.1))',
+                  border: '1px solid var(--fw-border)',
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="delivery-accept-skipped-tier3"
+                  checked={acceptSkippedTier3}
+                  onChange={e => setAcceptSkippedTier3(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span>
+                  {isZh
+                    ? '我已完成人工实机验收，确认跳过未执行的 Tier 3 系统终验并继续交付（将写入人工审计记录）。'
+                    : 'I have manually verified this build and confirm skipping Tier 3 final acceptance (audited in state).'}
+                </span>
+              </label>
+            )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button type="button" className={styles.btn} onClick={() => setConfirmAction(null)}>
+              <button
+                type="button"
+                className={styles.btn}
+                onClick={() => {
+                  setConfirmAction(null);
+                  setAcceptSkippedTier3(false);
+                }}
+              >
                 {t('design.cancel')}
               </button>
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnPrimary}`}
                 data-testid="delivery-confirm-submit"
-                disabled={snap.busyAction !== null}
+                disabled={snap.busyAction !== null || (tier3Blocked && !acceptSkippedTier3)}
                 onClick={async () => {
                   const act = confirmAction;
+                  const skipTier3 = tier3Blocked && acceptSkippedTier3;
                   setConfirmAction(null);
+                  setAcceptSkippedTier3(false);
                   if (act.kind === 'merge-local') {
-                    await store.mergeLocalDelivery(act.strategy);
+                    await store.mergeLocalDelivery(act.strategy, { acceptSkippedTier3: skipTier3 });
                   } else if (act.kind === 'cleanup-worktree') {
-                    await store.cleanupDeliveryWorktree();
+                    await store.cleanupDeliveryWorktree({ acceptSkippedTier3: skipTier3 });
                   } else if (act.kind === 'push') {
-                    await store.pushDeliveryBranch();
+                    await store.pushDeliveryBranch({ acceptSkippedTier3: skipTier3 });
                   } else if (act.kind === 'create-pr') {
                     const summaryBody = handoff
                       ? `## Summary\n- Branch: \`${localBranch}\` → \`${baseBranch}\`\n- Changes: ${handoff.aheadCount} commits, ${handoff.filesChanged} files (+${handoff.insertions} / -${handoff.deletions})\n- Requirements: ${handoff.verification.requirementsTotal} · Milestones: ${handoff.verification.milestonesPassed}/${handoff.verification.milestonesTotal} · Tier 3: ${handoff.verification.tier3Status}`
                       : '';
-                    await store.createPullRequest(act.draft, { body: summaryBody });
+                    await store.createPullRequest(act.draft, { body: summaryBody, acceptSkippedTier3: skipTier3 });
                   } else {
-                    await store.mergePullRequest(act.number);
+                    await store.mergePullRequest(act.number, { acceptSkippedTier3: skipTier3 });
                   }
                 }}
               >

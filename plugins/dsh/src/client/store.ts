@@ -1385,6 +1385,19 @@ export class FlywheelStore {
     });
   }
 
+  async stepFinal(): Promise<ControlResponse | undefined> {
+    const taskDir = this.snapshot.selectedTaskDir;
+    const revision = this.snapshot.state?.revision ?? 1;
+    if (!taskDir) return undefined;
+    return this.performAct('step-final', {
+      action: 'step',
+      cwd: this.activeTaskCwd(),
+      taskDir,
+      only: 'final',
+      revision,
+    });
+  }
+
   async loadSessionHistory(sessionKey: string): Promise<SessionHistoryTurn[]> {
     const taskDir = this.snapshot.selectedTaskDir;
     if (!taskDir || !sessionKey) return [];
@@ -1603,7 +1616,7 @@ export class FlywheelStore {
 
   async createPullRequest(
     draft: boolean,
-    opts?: { base?: string; title?: string; body?: string },
+    opts?: { base?: string; title?: string; body?: string; acceptSkippedTier3?: boolean },
   ): Promise<ControlResponse | undefined> {
     const taskDir = this.snapshot.selectedTaskDir;
     const delivery = this.snapshot.delivery;
@@ -1624,6 +1637,7 @@ export class FlywheelStore {
         base,
         title,
         body,
+        ...(opts?.acceptSkippedTier3 ? { acceptSkippedTier3: true } : {}),
         ...(delivery?.head ? { expectedHead: delivery.head } : {}),
         ...(delivery?.repo ? { expectedRepo: delivery.repo } : {}),
       },
@@ -1632,7 +1646,7 @@ export class FlywheelStore {
 
   async mergeLocalDelivery(
     strategy: 'squash' | 'merge' | 'ff-only',
-    opts?: { base?: string; title?: string },
+    opts?: { base?: string; title?: string; acceptSkippedTier3?: boolean },
   ): Promise<ControlResponse | undefined> {
     const taskDir = this.snapshot.selectedTaskDir;
     const delivery = this.snapshot.delivery;
@@ -1648,6 +1662,7 @@ export class FlywheelStore {
         confirmed: true,
         strategy,
         revision,
+        ...(opts?.acceptSkippedTier3 ? { acceptSkippedTier3: true } : {}),
         ...(opts?.base ? { base: opts.base } : delivery?.handoff?.baseBranch ? { base: delivery.handoff.baseBranch } : {}),
         ...(opts?.title ? { title: opts.title } : {}),
         ...(delivery?.head ? { expectedHead: delivery.head } : {}),
@@ -1661,7 +1676,7 @@ export class FlywheelStore {
     return res;
   }
 
-  async pushDeliveryBranch(opts?: { base?: string }): Promise<ControlResponse | undefined> {
+  async pushDeliveryBranch(opts?: { base?: string; acceptSkippedTier3?: boolean }): Promise<ControlResponse | undefined> {
     const taskDir = this.snapshot.selectedTaskDir;
     const delivery = this.snapshot.delivery;
     const revision = this.snapshot.state?.revision ?? 1;
@@ -1674,6 +1689,7 @@ export class FlywheelStore {
         action: 'push',
         confirmed: true,
         revision,
+        ...(opts?.acceptSkippedTier3 ? { acceptSkippedTier3: true } : {}),
         ...(opts?.base ? { base: opts.base } : delivery?.handoff?.baseBranch ? { base: delivery.handoff.baseBranch } : {}),
         ...(delivery?.head ? { expectedHead: delivery.head } : {}),
       },
@@ -1684,7 +1700,7 @@ export class FlywheelStore {
     return res;
   }
 
-  async cleanupDeliveryWorktree(opts?: { base?: string }): Promise<ControlResponse | undefined> {
+  async cleanupDeliveryWorktree(opts?: { base?: string; acceptSkippedTier3?: boolean }): Promise<ControlResponse | undefined> {
     const taskDir = this.snapshot.selectedTaskDir;
     const delivery = this.snapshot.delivery;
     const revision = this.snapshot.state?.revision ?? 1;
@@ -1697,6 +1713,7 @@ export class FlywheelStore {
         action: 'cleanup-worktree',
         confirmed: true,
         revision,
+        ...(opts?.acceptSkippedTier3 ? { acceptSkippedTier3: true } : {}),
         ...(opts?.base ? { base: opts.base } : delivery?.handoff?.baseBranch ? { base: delivery.handoff.baseBranch } : {}),
         ...(delivery?.head ? { expectedHead: delivery.head } : {}),
       },
@@ -2019,7 +2036,7 @@ export class FlywheelStore {
     );
   }
 
-  async mergePullRequest(prNumber: number): Promise<ControlResponse | undefined> {
+  async mergePullRequest(prNumber: number, opts?: { acceptSkippedTier3?: boolean }): Promise<ControlResponse | undefined> {
     const taskDir = this.snapshot.selectedTaskDir;
     const delivery = this.snapshot.delivery;
     const revision = this.snapshot.state?.revision ?? 1;
@@ -2033,6 +2050,7 @@ export class FlywheelStore {
         confirmed: true,
         number: prNumber,
         revision,
+        ...(opts?.acceptSkippedTier3 ? { acceptSkippedTier3: true } : {}),
         ...(delivery?.head ? { expectedHead: delivery.head } : {}),
         ...(delivery?.repo ? { expectedRepo: delivery.repo } : {}),
       },
