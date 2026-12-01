@@ -1276,9 +1276,17 @@ export function WorkbenchPage({
           </div>
         )}
 
-        {snap.runsError && snap.activeDrawer !== 'settings' && (
-          <div className={styles.bannerError} role="alert" style={{ margin: '10px 20px 0' }}>
+        {snap.runsError && snap.runsError !== snap.error?.message && snap.activeDrawer !== 'settings' && (
+          <div className={styles.bannerError} role="alert" data-testid="flywheel-runs-error-banner" style={{ margin: '10px 20px 0' }}>
             <span>{snap.runsError}</span>
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
+              aria-label={isZh ? '关闭错误提示' : 'Dismiss error'}
+              onClick={() => store.clearRunsError()}
+            >
+              ×
+            </button>
           </div>
         )}
 

@@ -248,6 +248,38 @@ func TestV047LocalMergeConflictCleanupAndRecordHandoff(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, migratedState.Delivery.WorktreeCleaned)
 	require.Len(t, migratedState.Delivery.HandoffSessions, 1)
+
+	// 4. Post-merge archive view: base...HEAD is empty on main, so InspectDeliveryView,
+	//    InspectDeliveryFileDiff, and InspectDeliveryTree automatically inspect merge-sha.
+	require.True(t, cleanSnap.Handoff.WorktreeCleaned)
+	require.Equal(t, "merged-commit", cleanSnap.Handoff.DiffMode)
+	require.Equal(t, migratedState.Delivery.MergeSHA, cleanSnap.Handoff.DiffCommit)
+	require.NotEmpty(t, cleanSnap.DiffFiles)
+	require.Len(t, cleanSnap.RecentCommits, 1)
+
+	mergedDiffPath := cleanSnap.DiffFiles[0].Path
+	mergedFileDiff, err := InspectDeliveryFileDiff(context.Background(), expectedMigrated, mainFx.root, DeliveryRequest{
+		Action: "file-diff",
+		Path:   mergedDiffPath,
+	})
+	require.NoError(t, err)
+	require.Equal(t, migratedState.Delivery.MergeSHA, mergedFileDiff.Commit)
+	require.NotEmpty(t, mergedFileDiff.Diff)
+
+	mergedTree, err := InspectDeliveryTree(context.Background(), expectedMigrated, mainFx.root, DeliveryRequest{
+		Action: "tree",
+		Root:   "worktree",
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, mergedTree.Entries)
+
+	// Error/invalid SHA edge cases for merge-sha helpers.
+	require.Empty(t, resolveMergedCommitSHA(context.Background(), mainFx.root, &state.State{
+		Delivery: &state.Delivery{MergeSHA: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"},
+	}))
+	require.Empty(t, readSingleDeliveryCommit(context.Background(), mainFx.root, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"))
+	badFiles, _, _ := readDeliveryCommitDiffSummary(context.Background(), mainFx.root, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "")
+	require.Empty(t, badFiles)
 }
 
 func TestV047MergeConflictsAndPushAndRunbookVariants(t *testing.T) {

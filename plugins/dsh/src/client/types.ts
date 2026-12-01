@@ -589,8 +589,11 @@ export interface DeliveryHandoff {
   cwd: string;
   workspaceCwd: string;
   isWorktree: boolean;
+  worktreeCleaned?: boolean;
   baseBranch: string;
   localBranch: string;
+  diffMode?: 'branch' | 'merged-commit' | string;
+  diffCommit?: string;
   aheadCount: number;
   filesChanged: number;
   insertions: number;

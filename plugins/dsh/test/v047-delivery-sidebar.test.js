@@ -593,3 +593,122 @@ process.stdout.write(JSON.stringify({ protocol: 1, ok: true, taskDir, cwd, deliv
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('v0.45.1 post-merge archive UX and dismissible runsError/treeError banners', async t => {
+  const seenFileDiffCommits = [];
+  let failTreeOnce = true;
+  const mainRepo = '/tmp/repo-main-archived';
+  const taskDir = `${mainRepo}/docs/demo-archived`;
+  const mergedSha = 'da8a85aa82f059ca642bfe5635be1fb1e551c088';
+  const archivedDelivery = {
+    mode: 'local',
+    remoteStatus: 'no-origin',
+    localBranch: 'main',
+    branch: 'main',
+    defaultBase: 'main',
+    head: mergedSha,
+    workingTreeClean: true,
+    changedFiles: [],
+    diffFiles: [{ path: 'src/app.ts', status: 'M', insertions: 12, deletions: 3 }],
+    recentCommits: [{ sha: 'da8a85aa', subject: 'feat(demo-archived): merge', at: '2026-12-01T13:32:54Z' }],
+    handoff: {
+      cwd: mainRepo,
+      workspaceCwd: mainRepo,
+      isWorktree: false,
+      worktreeCleaned: true,
+      baseBranch: 'main',
+      localBranch: 'main',
+      diffMode: 'merged-commit',
+      diffCommit: mergedSha,
+      aheadCount: 1,
+      filesChanged: 1,
+      insertions: 12,
+      deletions: 3,
+      runbook: { kind: 'web-app', scale: 'full', source: 'package.json', previewUrl: 'http://127.0.0.1:5173', commands: [] },
+      verification: { requirementsTotal: 3, milestonesPassed: 1, milestonesTotal: 1, tier3Status: 'passed', screenshots: [] },
+      localMerge: { eligible: false, alreadyMerged: true, targetBranchClean: true, conflictDetected: false },
+      worktreeCleanup: { eligible: false, willMigrateLedger: false },
+    },
+  };
+  const stateObj = {
+    version: 1,
+    slug: 'demo-archived',
+    status: 'completed',
+    revision: 1685,
+    project: { cwd: mainRepo, 'workspace-cwd': mainRepo },
+    delivery: { action: 'cleanup-worktree', 'worktree-cleaned': true, 'merge-sha': mergedSha, base: 'main', status: 'confirmed' },
+    milestones: { 'M-01': { status: 'closed' } },
+    packets: { 'M01-T01': { status: 'completed', milestone: 'M-01' } },
+  };
+  const ui = await mountWorkbench(t, {
+    query: async input => {
+      if (input.action === 'runs') {
+        return envelope({ protocol: 1, ok: true, runs: [{ id: 'r1', slug: 'demo-archived', taskDir, cwd: mainRepo, status: 'completed' }] });
+      }
+      if (input.action === 'status' || input.action === 'planning') {
+        return envelope({ protocol: 1, ok: true, running: false, taskDir, cwd: mainRepo, state: stateObj, traces: [] });
+      }
+      if (input.action === 'delivery') {
+        if (input.delivery?.action === 'file-diff') {
+          seenFileDiffCommits.push(input.delivery.commit || '');
+          return envelope({
+            protocol: 1,
+            ok: true,
+            delivery: { pulls: [], fileDiff: { path: input.delivery.path, commit: input.delivery.commit, diff: '@@ -1 +1 @@\n-old\n+new\n' } },
+          });
+        }
+        if (input.delivery?.action === 'tree') {
+          if (failTreeOnce) {
+            failTreeOnce = false;
+            throw new Error('ENOENT: no such file or directory');
+          }
+          return envelope({
+            protocol: 1,
+            ok: true,
+            delivery: { pulls: [], tree: { root: input.delivery.root, baseDir: mainRepo, dir: '', entries: [{ name: 'src', path: 'src', kind: 'dir', size: 0 }] } },
+          });
+        }
+        return envelope({ protocol: 1, ok: true, delivery: archivedDelivery });
+      }
+      return envelope({ protocol: 1, ok: true });
+    },
+    act: async () => envelope({ protocol: 1, ok: true, state: stateObj, delivery: archivedDelivery }),
+  });
+
+  // 1. Verify archived delivery card renders post-merge summary & main-repo labels.
+  const archivedSummary = ui.container.querySelector('[data-testid="delivery-archived-summary"]');
+  assert.ok(archivedSummary, 'post-merge archived summary should render');
+  assert.match(archivedSummary.textContent || '', /da8a85aa/);
+
+  // 2. Open merged diff tab: verify merged-commit label and merge-sha file-diff lookup.
+  await act(async () => {
+    ui.container.querySelector('[data-testid="delivery-open-git-diff"]').click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const gitTab = ui.container.querySelector('[data-testid="right-sidebar-tab-git"]');
+  assert.match(gitTab?.textContent || '', /本次变更|Delivered/);
+  await act(async () => {
+    ui.container.querySelector('[data-testid="git-diff-file-src/app.ts"]').click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  assert.equal(seenFileDiffCommits[0], mergedSha);
+
+  // 3. Open files tab: verify main-repo label and dismissible treeError banner (not duplicated into top banner).
+  await act(async () => {
+    ui.container.querySelector('[data-testid="right-sidebar-tab-files"]').click();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  const rootBtn = ui.container.querySelector('[data-testid="files-root-worktree"]');
+  assert.match(rootBtn?.textContent || '', /主仓文件|Repo Files/);
+  const treeBanner = ui.container.querySelector('[data-testid="files-tree-error-banner"]');
+  assert.ok(treeBanner, 'treeError banner should render with helpful hint and dismiss button');
+  assert.equal(ui.container.querySelector('[data-testid="flywheel-error-banner"]'), null, 'treeError must not duplicate into global error banner');
+  await act(async () => {
+    treeBanner.querySelector('button[aria-label]').click();
+    await Promise.resolve();
+  });
+  assert.equal(ui.container.querySelector('[data-testid="files-tree-error-banner"]'), null);
+});

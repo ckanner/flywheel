@@ -137,9 +137,24 @@ func enrichDeliverySnapshot(ctx context.Context, snap *DeliverySnapshot, taskDir
 	snap.LedgerChangesCount = ledgerDirty
 
 	commits, aheadCount := readDeliveryCommits(ctx, cwd, baseBranch)
-	snap.RecentCommits = commits
-
 	diffFiles, totalIns, totalDel := readDeliveryDiffSummary(ctx, cwd, baseBranch, taskRel)
+	diffMode := "branch"
+	diffCommit := ""
+	if len(diffFiles) == 0 {
+		if mergeSHA := resolveMergedCommitSHA(ctx, cwd, st); mergeSHA != "" {
+			mergedFiles, mIns, mDel := readDeliveryCommitDiffSummary(ctx, cwd, mergeSHA, taskRel)
+			if len(mergedFiles) > 0 {
+				diffMode = "merged-commit"
+				diffCommit = mergeSHA
+				diffFiles, totalIns, totalDel = mergedFiles, mIns, mDel
+				if len(commits) == 0 {
+					commits = readSingleDeliveryCommit(ctx, cwd, mergeSHA)
+					aheadCount = len(commits)
+				}
+			}
+		}
+	}
+	snap.RecentCommits = commits
 	snap.DiffFiles = diffFiles
 
 	verification := buildDeliveryVerification(st, spec, cfg, taskDir)
@@ -151,13 +166,17 @@ func enrichDeliverySnapshot(ctx context.Context, snap *DeliverySnapshot, taskDir
 		migrate = *cfg.Delivery.MigrateLedgerOnCleanup
 	}
 	cleanup := computeWorktreeCleanupPreflight(taskDir, workspaceCwd, cwd, isWorktree, clean, localMerge.AlreadyMerged, migrate)
+	worktreeCleaned := st != nil && st.Delivery != nil && st.Delivery.WorktreeCleaned
 
 	snap.Handoff = &DeliveryHandoff{
 		Cwd:             cwd,
 		WorkspaceCwd:    workspaceCwd,
 		IsWorktree:      isWorktree,
+		WorktreeCleaned: worktreeCleaned,
 		BaseBranch:      baseBranch,
 		LocalBranch:     snap.LocalBranch,
+		DiffMode:        diffMode,
+		DiffCommit:      diffCommit,
 		AheadCount:      aheadCount,
 		FilesChanged:    len(diffFiles),
 		Insertions:      totalIns,
@@ -302,6 +321,41 @@ func readFilteredStatusEx(
 	return business, ledgerCount, otherLedgerCount
 }
 
+func resolveMergedCommitSHA(ctx context.Context, cwd string, st *state.State) string {
+	if st == nil || st.Delivery == nil || strings.TrimSpace(st.Delivery.MergeSHA) == "" {
+		return ""
+	}
+	sha := strings.TrimSpace(st.Delivery.MergeSHA)
+	if _, err := deliveryGit(ctx, cwd, "rev-parse", "--verify", "--quiet", sha+"^{commit}"); err != nil {
+		return ""
+	}
+	return sha
+}
+
+func readSingleDeliveryCommit(ctx context.Context, cwd, commit string) []DeliveryCommit {
+	out, err := deliveryGit(ctx, cwd, "log", "-n", "1", "--pretty=format:%h\t%s\t%cI", commit)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return []DeliveryCommit{}
+	}
+	return parseDeliveryCommitLines(out)
+}
+
+func parseDeliveryCommitLines(out string) []DeliveryCommit {
+	commits := []DeliveryCommit{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		parts := strings.Split(line, "\t")
+		if len(parts) < 2 {
+			continue
+		}
+		c := DeliveryCommit{SHA: parts[0], Subject: parts[1]}
+		if len(parts) >= 3 {
+			c.At = parts[2]
+		}
+		commits = append(commits, c)
+	}
+	return commits
+}
+
 func readDeliveryCommits(ctx context.Context, cwd, baseBranch string) ([]DeliveryCommit, int) {
 	rangeSpec := baseBranch + "..HEAD"
 	countRaw, countErr := deliveryGit(ctx, cwd, "rev-list", "--count", rangeSpec)
@@ -315,19 +369,7 @@ func readDeliveryCommits(ctx context.Context, cwd, baseBranch string) ([]Deliver
 	if err != nil || strings.TrimSpace(out) == "" {
 		return []DeliveryCommit{}, aheadCount
 	}
-	commits := []DeliveryCommit{}
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		parts := strings.Split(line, "\t")
-		if len(parts) < 2 {
-			continue
-		}
-		c := DeliveryCommit{SHA: parts[0], Subject: parts[1]}
-		if len(parts) >= 3 {
-			c.At = parts[2]
-		}
-		commits = append(commits, c)
-	}
-	return commits, aheadCount
+	return parseDeliveryCommitLines(out), aheadCount
 }
 
 func readDeliveryDiffSummary(ctx context.Context, cwd, baseBranch, taskRel string) ([]DeliveryDiffFile, int, int) {
@@ -336,6 +378,20 @@ func readDeliveryDiffSummary(ctx context.Context, cwd, baseBranch, taskRel strin
 	if err != nil || strings.TrimSpace(statusOut) == "" {
 		return []DeliveryDiffFile{}, 0, 0
 	}
+	numOut, _ := deliveryGit(ctx, cwd, "diff", "--numstat", rangeSpec)
+	return parseDeliveryDiffOutputs(statusOut, numOut, taskRel)
+}
+
+func readDeliveryCommitDiffSummary(ctx context.Context, cwd, commit, taskRel string) ([]DeliveryDiffFile, int, int) {
+	statusOut, err := deliveryGit(ctx, cwd, "diff-tree", "--no-commit-id", "--name-status", "-r", "-m", "--first-parent", "--root", commit)
+	if err != nil || strings.TrimSpace(statusOut) == "" {
+		return []DeliveryDiffFile{}, 0, 0
+	}
+	numOut, _ := deliveryGit(ctx, cwd, "diff-tree", "--no-commit-id", "--numstat", "-r", "-m", "--first-parent", "--root", commit)
+	return parseDeliveryDiffOutputs(statusOut, numOut, taskRel)
+}
+
+func parseDeliveryDiffOutputs(statusOut, numOut, taskRel string) ([]DeliveryDiffFile, int, int) {
 	statusByPath := map[string]string{}
 	order := []string{}
 	for _, line := range strings.Split(strings.TrimSpace(statusOut), "\n") {
@@ -354,7 +410,7 @@ func readDeliveryDiffSummary(ctx context.Context, cwd, baseBranch, taskRel strin
 	insByPath := map[string]int{}
 	delByPath := map[string]int{}
 	binByPath := map[string]bool{}
-	if numOut, numErr := deliveryGit(ctx, cwd, "diff", "--numstat", rangeSpec); numErr == nil {
+	if strings.TrimSpace(numOut) != "" {
 		for _, line := range strings.Split(strings.TrimSpace(numOut), "\n") {
 			fields := strings.Split(line, "\t")
 			if len(fields) < 3 {
@@ -768,6 +824,10 @@ func InspectDeliveryFileDiff(ctx context.Context, taskDir, cwd string, req Deliv
 		return nil, fmt.Errorf("file-diff path escapes repository root")
 	}
 	var args []string
+	var st *state.State
+	if taskDir != "" {
+		st, _ = state.Load(taskDir)
+	}
 	base := strings.TrimSpace(req.Base)
 	commit := strings.TrimSpace(req.Commit)
 	if commit != "" {
@@ -777,10 +837,6 @@ func InspectDeliveryFileDiff(ctx context.Context, taskDir, cwd string, req Deliv
 		args = []string{"show", "--format=", "--unified=3", commit, "--", cleanRel}
 	} else {
 		if base == "" {
-			var st *state.State
-			if taskDir != "" {
-				st, _ = state.Load(taskDir)
-			}
 			ws := resolveDeliveryWorkspaceCwd(ctx, cwd, st)
 			base = resolveDeliveryBaseBranch(ctx, cwd, ws, "", "", st)
 		}
@@ -792,6 +848,14 @@ func InspectDeliveryFileDiff(ctx context.Context, taskDir, cwd string, req Deliv
 	out, err := deliveryGit(ctx, cwd, args...)
 	if err != nil {
 		return nil, err
+	}
+	if commit == "" && strings.TrimSpace(out) == "" {
+		if mergeSHA := resolveMergedCommitSHA(ctx, cwd, st); mergeSHA != "" {
+			if mergedOut, mErr := deliveryGit(ctx, cwd, "show", "--format=", "--unified=3", mergeSHA, "--", cleanRel); mErr == nil && strings.TrimSpace(mergedOut) != "" {
+				out = mergedOut
+				commit = mergeSHA
+			}
+		}
 	}
 	binary := strings.Contains(out, "Binary files ") || strings.Contains(out, "GIT binary patch")
 	truncated := false
@@ -869,7 +933,13 @@ func InspectDeliveryTree(ctx context.Context, taskDir, cwd string, req DeliveryR
 		}
 		ws := resolveDeliveryWorkspaceCwd(ctx, cwd, st)
 		base := resolveDeliveryBaseBranch(ctx, cwd, ws, "", "", st)
-		diffFiles, _, _ := readDeliveryDiffSummary(ctx, cwd, base, taskRelativePrefix(cwd, taskDir))
+		taskRel := taskRelativePrefix(cwd, taskDir)
+		diffFiles, _, _ := readDeliveryDiffSummary(ctx, cwd, base, taskRel)
+		if len(diffFiles) == 0 {
+			if mergeSHA := resolveMergedCommitSHA(ctx, cwd, st); mergeSHA != "" {
+				diffFiles, _, _ = readDeliveryCommitDiffSummary(ctx, cwd, mergeSHA, taskRel)
+			}
+		}
 		for _, f := range diffFiles {
 			statusMap[f.Path] = f.Status
 		}

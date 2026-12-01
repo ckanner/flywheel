@@ -167,8 +167,12 @@ export function WorkbenchRightSidebar({
     return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [diffFiles]);
 
+  const isMergedArchive = handoff?.diffMode === 'merged-commit' && Boolean(handoff?.diffCommit);
+  const diffCachePrefix = isMergedArchive
+    ? handoff!.diffCommit!
+    : handoff?.baseBranch || delivery?.defaultBase || 'default';
   const selectedDiffKey = snap.selectedDiffFile
-    ? `${handoff?.baseBranch || delivery?.defaultBase || 'default'}:${snap.selectedDiffFile}`
+    ? `${diffCachePrefix}:${snap.selectedDiffFile}`
     : '';
   const selectedDiff = selectedDiffKey ? snap.diffFileCache[selectedDiffKey] : null;
   const commits = delivery?.recentCommits ?? [];
@@ -320,7 +324,9 @@ export function WorkbenchRightSidebar({
     { id: 'preview', label: isZh ? '预览' : 'Preview' },
     {
       id: 'git',
-      label: isZh ? 'Git 变更' : 'Git Diff',
+      label: isMergedArchive
+        ? isZh ? '本次变更' : 'Delivered'
+        : isZh ? '分支变更' : 'Changes',
       badge: diffFiles.length > 0 ? diffFiles.length : undefined,
     },
     { id: 'files', label: isZh ? '文件' : 'Files' },
@@ -574,7 +580,15 @@ export function WorkbenchRightSidebar({
 
           {browserError && (
             <div className={styles.bannerError} style={{ margin: '8px 10px 0', fontSize: 11.5 }}>
-              {browserError}
+              <span>{browserError}</span>
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
+                aria-label={isZh ? '关闭提示' : 'Dismiss'}
+                onClick={() => setBrowserError(null)}
+              >
+                ×
+              </button>
             </div>
           )}
 
@@ -753,7 +767,15 @@ export function WorkbenchRightSidebar({
                   </div>
                   {previewServer?.error && (
                     <div className={styles.bannerError} style={{ maxWidth: 380, textAlign: 'left', fontSize: 11.5 }}>
-                      {previewServer.error}
+                      <span>{previewServer.error}</span>
+                      <button
+                        type="button"
+                        className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
+                        aria-label={isZh ? '关闭提示' : 'Dismiss'}
+                        onClick={() => store.clearPreviewServerError()}
+                      >
+                        ×
+                      </button>
                     </div>
                   )}
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -851,12 +873,25 @@ export function WorkbenchRightSidebar({
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 12 }}>
-                <code style={{ fontWeight: 600 }}>{delivery?.localBranch || delivery?.branch || '—'}</code>
-                <span style={{ color: 'var(--fw-text-subtle)' }}>←</span>
-                <code>{handoff?.baseBranch || delivery?.defaultBase || 'main'}</code>
+                {isMergedArchive ? (
+                  <>
+                    <span className={`${styles.pill} ${styles.pillSuccess}`}>
+                      {isZh ? `已合并至 ${handoff?.baseBranch || 'main'}` : `Merged to ${handoff?.baseBranch || 'main'}`}
+                    </span>
+                    <code style={{ fontWeight: 600 }}>{handoff!.diffCommit!.slice(0, 8)}</code>
+                  </>
+                ) : (
+                  <>
+                    <code style={{ fontWeight: 600 }}>{delivery?.localBranch || delivery?.branch || '—'}</code>
+                    <span style={{ color: 'var(--fw-text-subtle)' }}>←</span>
+                    <code>{handoff?.baseBranch || delivery?.defaultBase || 'main'}</code>
+                  </>
+                )}
                 {handoff && (
                   <span className={styles.pill}>
-                    {handoff.aheadCount} commits · {handoff.filesChanged} {isZh ? '文件' : 'files'} · +{handoff.insertions}/-{handoff.deletions}
+                    {isMergedArchive
+                      ? `${handoff.filesChanged} ${isZh ? '文件' : 'files'} · +${handoff.insertions}/-${handoff.deletions}`
+                      : `${handoff.aheadCount} commits · ${handoff.filesChanged} ${isZh ? '文件' : 'files'} · +${handoff.insertions}/-${handoff.deletions}`}
                   </span>
                 )}
               </div>
@@ -877,7 +912,9 @@ export function WorkbenchRightSidebar({
                   className={`${styles.segmentedBtn} ${gitView === 'diff' ? styles.segmentedBtnActive : ''}`}
                   onClick={() => setGitView('diff')}
                 >
-                  {isZh ? `分支变更 (${diffFiles.length})` : `Branch Diff (${diffFiles.length})`}
+                  {isMergedArchive
+                    ? isZh ? `本次变更 (${diffFiles.length})` : `Delivered (${diffFiles.length})`
+                    : isZh ? `分支变更 (${diffFiles.length})` : `Branch Diff (${diffFiles.length})`}
                 </button>
                 <button
                   type="button"
@@ -944,9 +981,12 @@ export function WorkbenchRightSidebar({
                                 key={file.path}
                                 data-testid={`git-diff-file-${file.path}`}
                                 onClick={() =>
-                                  void store.loadDeliveryFileDiff(file.path, {
-                                    base: handoff?.baseBranch || delivery?.defaultBase || 'main',
-                                  })
+                                  void store.loadDeliveryFileDiff(
+                                    file.path,
+                                    isMergedArchive
+                                      ? { commit: handoff!.diffCommit! }
+                                      : { base: handoff?.baseBranch || delivery?.defaultBase || 'main' },
+                                  )
                                 }
                                 style={{
                                   display: 'flex',
@@ -1009,12 +1049,14 @@ export function WorkbenchRightSidebar({
                               className={`${styles.btn} ${styles.btnSm}`}
                               onClick={() =>
                                 copyText(
-                                  `git -C '${(handoff?.cwd || snap.selectedCwd).replace(/'/g, `'\\''`)}' diff ${handoff?.baseBranch || 'main'}...HEAD -- '${snap.selectedDiffFile}'`,
+                                  isMergedArchive
+                                    ? `git -C '${(handoff?.cwd || snap.selectedCwd).replace(/'/g, `'\\''`)}' show ${handoff!.diffCommit!} -- '${snap.selectedDiffFile}'`
+                                    : `git -C '${(handoff?.cwd || snap.selectedCwd).replace(/'/g, `'\\''`)}' diff ${handoff?.baseBranch || 'main'}...HEAD -- '${snap.selectedDiffFile}'`,
                                 )
                               }
                             >
                               <IconCopy size={12} />
-                              <span>{isZh ? '复制 git diff' : 'Copy diff'}</span>
+                              <span>{isMergedArchive ? (isZh ? '复制 git show' : 'Copy show') : (isZh ? '复制 git diff' : 'Copy diff')}</span>
                             </button>
                           </div>
                         </div>
@@ -1024,8 +1066,32 @@ export function WorkbenchRightSidebar({
                               {isZh ? '正在加载文件 Diff…' : 'Loading file diff…'}
                             </div>
                           ) : snap.diffFileError ? (
-                            <div className={styles.bannerError} style={{ margin: 12, fontSize: 12 }}>
-                              {snap.diffFileError}
+                            <div className={styles.bannerError} style={{ margin: 12, fontSize: 12 }} data-testid="git-diff-error-banner">
+                              <span>{snap.diffFileError}</span>
+                              <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                                <button
+                                  type="button"
+                                  className={`${styles.btn} ${styles.btnSm}`}
+                                  onClick={() =>
+                                    void store.loadDeliveryFileDiff(
+                                      snap.selectedDiffFile!,
+                                      isMergedArchive
+                                        ? { commit: handoff!.diffCommit! }
+                                        : { base: handoff?.baseBranch || delivery?.defaultBase || 'main' },
+                                    )
+                                  }
+                                >
+                                  {isZh ? '重试' : 'Retry'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
+                                  aria-label={isZh ? '关闭提示' : 'Dismiss'}
+                                  onClick={() => store.clearDiffFileError()}
+                                >
+                                  ×
+                                </button>
+                              </div>
                             </div>
                           ) : selectedDiff ? (
                             <>
@@ -1101,7 +1167,9 @@ export function WorkbenchRightSidebar({
                   className={`${styles.segmentedBtn} ${snap.treeRoot === 'worktree' ? styles.segmentedBtnActive : ''}`}
                   onClick={() => void store.loadDeliveryTree('worktree', '', snap.treeShowHidden)}
                 >
-                  {isZh ? '项目工作副本' : 'Worktree'}
+                  {handoff?.isWorktree
+                    ? isZh ? 'Worktree 文件' : 'Worktree'
+                    : isZh ? '主仓文件' : 'Repo Files'}
                 </button>
                 <button
                   type="button"
@@ -1166,8 +1234,36 @@ export function WorkbenchRightSidebar({
 
           <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '6px 4px' }}>
             {snap.treeError ? (
-              <div className={styles.bannerError} style={{ margin: 10, fontSize: 12 }}>
-                {snap.treeError}
+              <div className={styles.bannerError} style={{ margin: 10, fontSize: 12, alignItems: 'flex-start' }} data-testid="files-tree-error-banner">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span>
+                    {/ENOENT|no such file/i.test(snap.treeError)
+                      ? isZh
+                        ? '原工作目录已清理或迁移，请点击刷新以读取主仓最新路径。'
+                        : 'Directory was moved or cleaned up. Refresh to load the migrated repository path.'
+                      : snap.treeError}
+                  </span>
+                  <span style={{ fontSize: 11, opacity: 0.78, wordBreak: 'break-all' }}>{snap.treeError}</span>
+                </div>
+                <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnSm}`}
+                    onClick={() => {
+                      void store.refreshRuns(true).then(() => store.loadDeliveryTree(snap.treeRoot, '', snap.treeShowHidden));
+                    }}
+                  >
+                    {isZh ? '刷新' : 'Retry'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
+                    aria-label={isZh ? '关闭提示' : 'Dismiss'}
+                    onClick={() => store.clearTreeError()}
+                  >
+                    ×
+                  </button>
+                </div>
               </div>
             ) : snap.treeLoadingDir === '' && !rootTree ? (
               <div style={{ padding: 16, fontSize: 12, color: 'var(--fw-text-subtle)' }}>

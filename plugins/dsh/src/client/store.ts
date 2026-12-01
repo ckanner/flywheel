@@ -668,6 +668,25 @@ export class FlywheelStore {
     this.setState({ error: null });
   }
 
+  clearRunsError(): void {
+    this.setState({ runsError: null });
+  }
+
+  clearTreeError(): void {
+    this.setState({ treeError: null });
+  }
+
+  clearDiffFileError(): void {
+    this.setState({ diffFileError: null });
+  }
+
+  clearPreviewServerError(): void {
+    if (!this.snapshot.previewServer) return;
+    this.setState({
+      previewServer: { ...this.snapshot.previewServer, error: '' },
+    });
+  }
+
   clearNotice(): void {
     this.setState({ notice: null });
   }
@@ -752,6 +771,9 @@ export class FlywheelStore {
       selectedCwd: resolvedCwd,
       workbenchView: 'main',
       activeNodeId: null,
+      runsError: null,
+      treeError: null,
+      diffFileError: null,
       activeSessionKey: null,
       activeDrawer: null,
       selectedPacketId: null,
@@ -1727,8 +1749,13 @@ export class FlywheelStore {
         selectedTaskDir: migrated,
         selectedCwd: nextCwd,
         delivery: res?.delivery ?? this.snapshot.delivery,
+        error: null,
+        runsError: null,
+        treeError: null,
+        diffFileError: null,
         treeCache: {},
         diffFileCache: {},
+        selectedDiffFile: null,
       });
       await this.refreshRuns(true);
       await this.selectTask(migrated, nextCwd);
@@ -1937,7 +1964,11 @@ export class FlywheelStore {
     const taskDir = this.snapshot.selectedTaskDir;
     const cwd = this.activeTaskCwd();
     if (!taskDir || !path) return null;
-    const cacheKey = `${opts?.commit || opts?.base || 'default'}:${path}`;
+    const handoff = this.snapshot.delivery?.handoff;
+    const effectiveCommit =
+      opts?.commit ||
+      (handoff?.diffMode === 'merged-commit' && handoff.diffCommit ? handoff.diffCommit : undefined);
+    const cacheKey = `${effectiveCommit || opts?.base || 'default'}:${path}`;
     this.setState({ selectedDiffFile: path, diffFileLoading: true, diffFileError: null });
     try {
       const res = await this.remote.query({
@@ -1947,8 +1978,7 @@ export class FlywheelStore {
         delivery: {
           action: 'file-diff',
           path,
-          ...(opts?.base ? { base: opts.base } : {}),
-          ...(opts?.commit ? { commit: opts.commit } : {}),
+          ...(effectiveCommit ? { commit: effectiveCommit } : opts?.base ? { base: opts.base } : {}),
         },
       });
       const fd = res.delivery?.fileDiff ?? null;
@@ -1960,7 +1990,7 @@ export class FlywheelStore {
       return fd;
     } catch (error) {
       const se = this.toStoreError(error, 'delivery');
-      this.setState({ diffFileLoading: false, diffFileError: se.message, error: se });
+      this.setState({ diffFileLoading: false, diffFileError: se.message });
       return null;
     }
   }
@@ -1996,7 +2026,7 @@ export class FlywheelStore {
       return tree;
     } catch (error) {
       const se = this.toStoreError(error, 'delivery');
-      this.setState({ treeLoadingDir: null, treeError: se.message, error: se });
+      this.setState({ treeLoadingDir: null, treeError: se.message });
       return null;
     }
   }

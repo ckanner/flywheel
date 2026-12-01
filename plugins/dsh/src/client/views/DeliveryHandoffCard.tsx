@@ -272,9 +272,14 @@ export function DeliveryHandoffCard({
 
   const runtimeModelGroups = snap.deliveryRuntimeMeta?.modelCatalog?.groups ?? [];
 
-  const deliveryBadge = stateDelivery?.['worktree-cleaned']
-    ? { label: isZh ? '已合并并清理 Worktree' : 'Merged & Cleaned', cls: styles.pillSuccess }
-    : handoff?.localMerge?.alreadyMerged
+  const isMergedArchive = handoff?.diffMode === 'merged-commit' && Boolean(handoff?.diffCommit);
+  const isWorktreeCleaned = Boolean(handoff?.worktreeCleaned || stateDelivery?.['worktree-cleaned']);
+  const mergedSha = handoff?.diffCommit || stateDelivery?.['merge-sha'] || '';
+  const alreadyMerged = Boolean(handoff?.localMerge?.alreadyMerged || isMergedArchive || mergedSha);
+
+  const deliveryBadge = isWorktreeCleaned
+    ? { label: isZh ? '已合并归档 · Worktree 已清理' : 'Merged & Archived', cls: styles.pillSuccess }
+    : alreadyMerged
       ? { label: isZh ? `已合并到 ${baseBranch}` : `Merged to ${baseBranch}`, cls: styles.pillSuccess }
       : pulls.some(p => p.state === 'MERGED')
         ? { label: isZh ? 'PR 已合并' : 'PR Merged', cls: styles.pillSuccess }
@@ -326,6 +331,25 @@ export function DeliveryHandoffCard({
             <IconSparkles size={13} />
             <span>{isZh ? '转交 DSH Agent 解冲突并合并' : 'Resolve Conflicts in DSH Agent'}</span>
           </button>
+        </div>
+      )}
+
+      {alreadyMerged && !handoff?.isWorktree && !hasOrigin && (
+        <div
+          data-testid="delivery-archived-summary"
+          style={{
+            fontSize: 12,
+            color: 'var(--fw-text-muted)',
+            background: 'var(--fw-bg-subtle)',
+            border: '1px solid var(--fw-border)',
+            borderRadius: 8,
+            padding: '8px 12px',
+            lineHeight: 1.55,
+          }}
+        >
+          {isZh
+            ? `代码已合并到本地 ${baseBranch}${mergedSha ? ` (${mergedSha.slice(0, 8)})` : ''}${isWorktreeCleaned ? '，临时 Worktree 已清理，完整任务台账已归档至主仓' : ''}。如需继续迭代，可直接在底部留言或交给 DSH Agent 处理。`
+            : `Changes are merged into ${baseBranch}${mergedSha ? ` (${mergedSha.slice(0, 8)})` : ''}${isWorktreeCleaned ? ', worktree cleaned, and ledger archived in the main repository' : ''}.`}
         </div>
       )}
 
@@ -509,7 +533,11 @@ export function DeliveryHandoffCard({
               onClick={() => store.openRightSidebarTab('git')}
             >
               <IconGitCompare size={13} />
-              <span>{isZh ? `审阅 Diff (${handoff?.filesChanged ?? 0})` : `Diff (${handoff?.filesChanged ?? 0})`}</span>
+              <span>
+                {isMergedArchive
+                  ? isZh ? `查看本次变更 (${handoff?.filesChanged ?? 0})` : `Delivered (${handoff?.filesChanged ?? 0})`
+                  : isZh ? `审阅变更 (${handoff?.filesChanged ?? 0})` : `Diff (${handoff?.filesChanged ?? 0})`}
+              </span>
             </button>
             <button
               type="button"
@@ -518,7 +546,7 @@ export function DeliveryHandoffCard({
               onClick={() => store.openRightSidebarTab('files')}
             >
               <IconFolder size={13} />
-              <span>{isZh ? '浏览文件' : 'Files'}</span>
+              <span>{handoff?.isWorktree ? (isZh ? '浏览 Worktree' : 'Worktree') : (isZh ? '浏览主仓文件' : 'Repo Files')}</span>
             </button>
             {onFocusFollowUpInput && (
               <button
@@ -588,11 +616,17 @@ export function DeliveryHandoffCard({
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', wordBreak: 'break-all' }}>
                 <strong>{isZh ? '代码位置' : 'Directory'}:</strong>
                 <code>{cwd || '—'}</code>
-                {handoff?.isWorktree && (
+                {handoff?.isWorktree ? (
                   <span className={styles.pill}>
-                    {isZh ? `隔离 Worktree · 主仓 ${baseBranch} 未改动` : `Worktree · ${baseBranch} untouched`}
+                    {alreadyMerged
+                      ? isZh ? `隔离 Worktree · 已合并到 ${baseBranch}` : `Worktree · Merged`
+                      : isZh ? `隔离 Worktree · 主仓 ${baseBranch} 未改动` : `Worktree · ${baseBranch} untouched`}
                   </span>
-                )}
+                ) : isWorktreeCleaned ? (
+                  <span className={`${styles.pill} ${styles.pillSuccess}`}>
+                    {isZh ? `主仓归档 · 台账已迁回` : `Main Repo · Archived`}
+                  </span>
+                ) : null}
               </div>
               {handoff?.isWorktree && workspaceCwd && (
                 <div style={{ fontSize: 11.5, color: 'var(--fw-text-subtle)', wordBreak: 'break-all' }}>
@@ -601,17 +635,27 @@ export function DeliveryHandoffCard({
                 </div>
               )}
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-                <span>
-                  {isZh ? '分支' : 'Branch'}: <code>{localBranch}</code> ← <code>{baseBranch}</code>
-                </span>
+                {isMergedArchive ? (
+                  <span>
+                    {isZh ? '已合并提交' : 'Merged commit'}: <code>{mergedSha.slice(0, 10)}</code> → <code>{baseBranch}</code>
+                  </span>
+                ) : (
+                  <span>
+                    {isZh ? '分支' : 'Branch'}: <code>{localBranch}</code> ← <code>{baseBranch}</code>
+                  </span>
+                )}
                 <span>
                   HEAD: <code>{delivery?.head ? delivery.head.slice(0, 10) : '—'}</code>
                 </span>
                 {handoff && (
                   <span>
-                    {isZh
-                      ? `${handoff.aheadCount} 个提交 · ${handoff.filesChanged} 个业务文件 · +${handoff.insertions} / -${handoff.deletions}`
-                      : `${handoff.aheadCount} commits · ${handoff.filesChanged} files · +${handoff.insertions}/-${handoff.deletions}`}
+                    {isMergedArchive
+                      ? isZh
+                        ? `${handoff.filesChanged} 个业务文件 · +${handoff.insertions} / -${handoff.deletions}`
+                        : `${handoff.filesChanged} files · +${handoff.insertions}/-${handoff.deletions}`
+                      : isZh
+                        ? `${handoff.aheadCount} 个提交 · ${handoff.filesChanged} 个业务文件 · +${handoff.insertions} / -${handoff.deletions}`
+                        : `${handoff.aheadCount} commits · ${handoff.filesChanged} files · +${handoff.insertions}/-${handoff.deletions}`}
                   </span>
                 )}
               </div>
@@ -716,7 +760,15 @@ export function DeliveryHandoffCard({
 
               {previewServer?.error && (
                 <div className={styles.bannerError} style={{ fontSize: 11.5 }}>
-                  {previewServer.error}
+                  <span>{previewServer.error}</span>
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnGhost} ${styles.btnSm}`}
+                    aria-label={isZh ? '关闭提示' : 'Dismiss'}
+                    onClick={() => store.clearPreviewServerError()}
+                  >
+                    ×
+                  </button>
                 </div>
               )}
 
@@ -796,7 +848,11 @@ export function DeliveryHandoffCard({
             <div className={styles.cardHeader}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className={styles.pill}>{showRunbookSection ? '2' : '1'}</span>
-                <strong style={{ fontSize: 13 }}>{isZh ? '审阅代码变更（Code Review）' : 'Review Code Changes'}</strong>
+                <strong style={{ fontSize: 13 }}>
+                  {isMergedArchive
+                    ? isZh ? '本次已合并交付变更' : 'Delivered Changes (Merged)'
+                    : isZh ? '审阅代码变更（Code Review）' : 'Review Code Changes'}
+                </strong>
               </div>
             </div>
             <div className={styles.deliveryActionRow}>
@@ -808,9 +864,13 @@ export function DeliveryHandoffCard({
               >
                 <IconGitCompare size={13} />
                 <span>
-                  {isZh
-                    ? `审阅分支 Diff${handoff ? ` (${handoff.filesChanged} 文件 · +${handoff.insertions}/-${handoff.deletions})` : ''}`
-                    : `Review Branch Diff${handoff ? ` (${handoff.filesChanged} files)` : ''}`}
+                  {isMergedArchive
+                    ? isZh
+                      ? `查看本次变更${handoff ? ` (${handoff.filesChanged} 文件 · +${handoff.insertions}/-${handoff.deletions})` : ''}`
+                      : `View Delivered Changes${handoff ? ` (${handoff.filesChanged} files)` : ''}`
+                    : isZh
+                      ? `审阅分支变更${handoff ? ` (${handoff.filesChanged} 文件 · +${handoff.insertions}/-${handoff.deletions})` : ''}`
+                      : `Review Branch Diff${handoff ? ` (${handoff.filesChanged} files)` : ''}`}
                 </span>
               </button>
               <button
@@ -820,7 +880,11 @@ export function DeliveryHandoffCard({
                 onClick={() => store.openRightSidebarTab('files')}
               >
                 <IconFolder size={13} />
-                <span>{isZh ? '浏览工作副本文件' : 'Browse Files'}</span>
+                <span>
+                  {handoff?.isWorktree
+                    ? isZh ? '浏览 Worktree 文件' : 'Browse Worktree Files'
+                    : isZh ? '浏览主仓文件' : 'Browse Repo Files'}
+                </span>
               </button>
               {onFocusFollowUpInput && (
                 <button
@@ -841,7 +905,11 @@ export function DeliveryHandoffCard({
             <div className={styles.cardHeader}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className={styles.pill}>{showRunbookSection ? '3' : '2'}</span>
-                <strong style={{ fontSize: 13 }}>{isZh ? '确认无误后触发交付' : 'Trigger Delivery'}</strong>
+                <strong style={{ fontSize: 13 }}>
+                  {alreadyMerged && !handoff?.isWorktree && !hasOrigin
+                    ? isZh ? '交付已归档' : 'Delivery Archived'
+                    : isZh ? '确认无误后触发交付' : 'Trigger Delivery'}
+                </strong>
               </div>
               <button
                 type="button"

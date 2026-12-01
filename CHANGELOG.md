@@ -5,8 +5,11 @@ results are recorded separately in the [release runbook](docs/en/releasing.md)
 and [validation index](docs/validation/README.md). Historical entries retain
 their original language.
 
-## 0.45.0 — 2026-12-01 (Delivery Handoff Architecture, Unified 3-Tab Right Sidebar, Tier 3 & LCU 0.5.2 Hardening, Stage 1.5 Feedback Visibility & Delivery Settings)
+## 0.45.1 — 2026-12-01 (Delivery Handoff Architecture, Post-Merge Archive Diff & File Tree, Dismissible Error Banners, Tier 3 & LCU 0.5.2 Hardening, Stage 1.5 Feedback Visibility & Delivery Settings)
 
+- **Post-merge archived diff & repo-file browsing + dismissible error banners (`internal/machine/delivery.go`, `delivery_handoff.go`, `plugins/dsh/src/client/types.ts`, `store.ts`, `WorkbenchPage.tsx`, `WorkbenchRightSidebar.tsx`, `DeliveryHandoffCard.tsx`)**:
+  - When a task is merged into its base branch and `base...HEAD` becomes empty, automatically inspect the recorded `state.delivery.merge-sha` commit (`diffMode: "merged-commit"`, `diffCommit`) across `InspectDeliveryView`, `InspectDeliveryFileDiff`, and `InspectDeliveryTree` (still filtering out `docs/<slug>/` ledger files), so users can continue inspecting all delivered business files, unified diffs, and status badges in the main repo even after worktree and branch cleanup.
+  - Adapt Stage 4 & Right Sidebar labels across the delivery lifecycle (`分支变更` / `Worktree 文件` before merge → `本次变更` / `主仓文件` + `已合并归档` after merge & cleanup), add `×` dismiss buttons (and local retry buttons) to `runsError`, `treeError`, `diffFileError`, `browserError`, and `previewServer.error`, eliminate duplicate global/sidebar error stacking, and auto-clear stale path errors on task migration or switch.
 - **Post-cleanup migration cwd handoff, Stage 3 `--only final` routing & LCU 0.5.2 compatibility (`internal/machine/console.go`, `remediation.go`, `internal/cli/control.go`, `internal/prompts/`, `plugins/dsh/src/client/store.ts`, `native-doctor.js`, `scripts/release-preflight.js`)**:
   - Route `--only final` directly into Stage 3 `runFinalAcceptanceStep()` when milestones are closed and Tier 3 acceptance has not yet passed, and render a dedicated running light-ring card in Stage 3 while L3/L4 starts.
   - Return migrated `cwd` (`workspaceCwd`) from `control deliver` (`cleanup-worktree`) and switch `selectedTaskDir` + `selectedCwd` atomically in `store.ts` before refreshing, eliminating spurious `ENOENT` errors after worktree removal (`OBS-67`).

@@ -103,8 +103,11 @@ type DeliveryHandoff struct {
 	Cwd             string                           `json:"cwd"`
 	WorkspaceCwd    string                           `json:"workspaceCwd"`
 	IsWorktree      bool                             `json:"isWorktree"`
+	WorktreeCleaned bool                             `json:"worktreeCleaned,omitempty"`
 	BaseBranch      string                           `json:"baseBranch"`
 	LocalBranch     string                           `json:"localBranch"`
+	DiffMode        string                           `json:"diffMode,omitempty"` // branch | merged-commit
+	DiffCommit      string                           `json:"diffCommit,omitempty"`
 	AheadCount      int                              `json:"aheadCount"`
 	FilesChanged    int                              `json:"filesChanged"`
 	Insertions      int                              `json:"insertions"`

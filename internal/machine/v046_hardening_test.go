@@ -50,7 +50,7 @@ func TestV046Plane1Stage3InvariantsAndFinalTriage(t *testing.T) {
 		PacketList:  pkts,
 		State:       st,
 		Drivers:     happyDrivers().set(),
-		EnvLookup:   os.LookupEnv,
+		EnvLookup:   func(string) (string, bool) { return "test-token", true },
 		Now:         time.Now,
 		Log:         func(string) {},
 	}
@@ -326,7 +326,7 @@ func TestV046Plane2TieredTimeoutAutoRecovery(t *testing.T) {
 		PacketList:  pkts,
 		State:       st,
 		Drivers:     happyDrivers().set(),
-		EnvLookup:   os.LookupEnv,
+		EnvLookup:   func(string) (string, bool) { return "test-token", true },
 		Now:         time.Now,
 		Log:         func(string) {},
 	}
