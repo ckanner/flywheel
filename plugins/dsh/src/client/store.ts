@@ -1034,8 +1034,10 @@ export class FlywheelStore {
       });
       if (refreshAfter) {
         await this.refreshRuns(true);
-        if (res.taskDir && res.taskDir !== this.snapshot.selectedTaskDir) {
-          await this.selectTask(res.taskDir, res.cwd || this.snapshot.selectedCwd);
+        const nextTaskDir = res.taskDir || res.delivery?.migratedTaskDir;
+        if (nextTaskDir && nextTaskDir !== this.snapshot.selectedTaskDir) {
+          const nextCwd = res.cwd || res.delivery?.handoff?.workspaceCwd || this.snapshot.selectedCwd;
+          await this.selectTask(nextTaskDir, nextCwd);
         } else if (this.snapshot.selectedTaskDir) {
           await this.refreshSelectedTask(true, false);
           if (this.snapshot.activeTab === 'delivery') {
@@ -1717,20 +1719,25 @@ export class FlywheelStore {
         ...(opts?.base ? { base: opts.base } : delivery?.handoff?.baseBranch ? { base: delivery.handoff.baseBranch } : {}),
         ...(delivery?.head ? { expectedHead: delivery.head } : {}),
       },
-    });
-    const migrated = res?.delivery?.migratedTaskDir;
+    }, false);
+    const migrated = res?.delivery?.migratedTaskDir || (res?.taskDir && res.taskDir !== taskDir ? res.taskDir : undefined);
     if (migrated) {
-      const nextCwd = res?.delivery?.handoff?.workspaceCwd || this.snapshot.selectedCwd;
+      const nextCwd = res?.cwd || res?.delivery?.handoff?.workspaceCwd || this.snapshot.selectedCwd;
       this.setState({
         selectedTaskDir: migrated,
         selectedCwd: nextCwd,
-        delivery: res.delivery ?? this.snapshot.delivery,
+        delivery: res?.delivery ?? this.snapshot.delivery,
         treeCache: {},
         diffFileCache: {},
       });
-      void this.refreshRuns(true);
-    } else if (res?.delivery) {
-      this.setState({ delivery: res.delivery });
+      await this.refreshRuns(true);
+      await this.selectTask(migrated, nextCwd);
+    } else if (res) {
+      if (res.delivery) {
+        this.setState({ delivery: res.delivery });
+      }
+      await this.refreshRuns(true);
+      await this.refreshSelectedTask(true, false);
     }
     return res;
   }

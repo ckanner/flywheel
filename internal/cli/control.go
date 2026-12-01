@@ -271,11 +271,20 @@ func controlCmd() *cobra.Command {
 						reply.Delivery, err = deliverFn(machine.RunOpts{TaskDir: resolvedTask, Cwd: resolvedCwd, Config: cfg, Context: ctx, Log: logf(cmd)}, request)
 						delivery := reply.Delivery
 						snapshotDir := resolvedTask
+						migratedCwd := ""
 						if delivery != nil && delivery.MigratedTaskDir != "" {
 							snapshotDir = delivery.MigratedTaskDir
+							if delivery.Handoff != nil && delivery.Handoff.WorkspaceCwd != "" {
+								migratedCwd = delivery.Handoff.WorkspaceCwd
+							} else {
+								migratedCwd = filepath.Dir(filepath.Dir(snapshotDir))
+							}
 						}
 						snapshot, snapshotErr := controlSnapshot(snapshotDir)
 						reply = snapshot
+						if migratedCwd != "" {
+							reply.Cwd = migratedCwd
+						}
 						reply.Delivery = delivery
 						err = errors.Join(err, snapshotErr)
 					}
@@ -341,7 +350,7 @@ func controlCmd() *cobra.Command {
 					err = fmt.Errorf("control action must be planning, launch, start, step, status, stop, investigate, node, runs, metrics, history, session, packet, delivery, deliver, config, config-edit, config-save, or doctor")
 				}
 			}
-			if resolvedCwd != "" {
+			if reply.Cwd == "" && resolvedCwd != "" {
 				reply.Cwd = resolvedCwd
 			}
 			if compact && reply.State != nil {

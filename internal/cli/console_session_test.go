@@ -410,7 +410,8 @@ func TestControlConsoleQueriesAndWriteAdmissionHaveOneJSONBoundary(t *testing.T)
 	require.NoError(t, json.Unmarshal(out.Bytes(), &resp))
 	require.NotNil(t, resp.Delivery.FileDiff)
 
-	// MigratedTaskDir redirects controlSnapshot to the migrated ledger directory.
+	// MigratedTaskDir redirects controlSnapshot to the migrated ledger directory
+	// and returns the migrated workspace cwd so clients stop polling the removed worktree.
 	origDeliver := deliverFn
 	t.Cleanup(func() { deliverFn = origDeliver })
 	deliverFn = func(machine.RunOpts, machine.DeliveryRequest) (*machine.DeliverySnapshot, error) {
@@ -425,6 +426,23 @@ func TestControlConsoleQueriesAndWriteAdmissionHaveOneJSONBoundary(t *testing.T)
 	require.NoError(t, cleanCmd.Execute())
 	require.NoError(t, json.Unmarshal(out.Bytes(), &resp))
 	require.Equal(t, task, resp.Delivery.MigratedTaskDir)
+	require.Equal(t, root, resp.Cwd)
+
+	deliverFn = func(machine.RunOpts, machine.DeliveryRequest) (*machine.DeliverySnapshot, error) {
+		return &machine.DeliverySnapshot{
+			MigratedTaskDir: task,
+			Handoff:         &machine.DeliveryHandoff{WorkspaceCwd: "/custom/main-repo"},
+		}, nil
+	}
+	out.Reset()
+	cleanCmd2 := controlCmd()
+	cleanCmd2.SetArgs([]string{"deliver", "--task-dir", task, "--cwd", root})
+	cleanCmd2.SetIn(strings.NewReader(`{"action":"cleanup-worktree","confirmed":true,"revision":1,"expectedHead":"abc"}`))
+	cleanCmd2.SetOut(&out)
+	cleanCmd2.SetErr(io.Discard)
+	require.NoError(t, cleanCmd2.Execute())
+	require.NoError(t, json.Unmarshal(out.Bytes(), &resp))
+	require.Equal(t, "/custom/main-repo", resp.Cwd)
 }
 
 func TestInteractiveReleaseLeavesTheTaskPaused(t *testing.T) {

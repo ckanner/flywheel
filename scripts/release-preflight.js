@@ -32,7 +32,7 @@ function validatePackages(manifests, requestedVersion) {
     throw new Error('The reviewed Codex Pro source candidate must be pinned and bundled');
   }
   if (meta.dependencies?.['dsh-preset-generator'] !== '0.4.0') throw new Error('The shared PTC composition source must be pinned and bundled');
-  if (!['0.5.0', '0.5.0 || 0.5.1'].includes(meta.peerDependencies?.['dsh-plugin-lcu']) || meta.peerDependenciesMeta?.['dsh-plugin-lcu']?.optional !== true) throw new Error('Managed LCU must remain an explicit optional peer');
+  if (!['0.5.0', '0.5.0 || 0.5.1', '0.5.0 || 0.5.1 || 0.5.2'].includes(meta.peerDependencies?.['dsh-plugin-lcu']) || meta.peerDependenciesMeta?.['dsh-plugin-lcu']?.optional !== true) throw new Error('Managed LCU must remain an explicit optional peer');
   if (meta.peerDependencies?.['dsh-subagent-claude-code-pro'] !== '0.7.1' || meta.peerDependenciesMeta?.['dsh-subagent-claude-code-pro']?.optional !== true || meta.dependencies?.['dsh-subagent-claude-code-pro'] !== undefined) {
     throw new Error('Claude Code Pro must remain an optional peer pinned to subscription-capable 0.7.1');
   }

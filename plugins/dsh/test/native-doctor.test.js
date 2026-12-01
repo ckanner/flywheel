@@ -19,13 +19,18 @@ const load = (overrides = {}) => async name => {
 };
 
 test('native doctor imports composition and managed LCU without admitting a runtime', async () => {
-  const result = await nativeDoctor({ load: load() });
-  assert.equal(result.available, true);
-  assert.equal(result.lcu.available, true);
-  assert.deepEqual(result.composition.presets, ['daily', 'heavy']);
-  assert.equal(result.composition.namedPresetMounted, false);
-  assert.equal(result.inferenceTested, false);
-  assert.equal(result.admissionTested, false);
+  for (const version of ['0.5.0', '0.5.1', '0.5.2']) {
+    const result = await nativeDoctor({
+      load: load({ 'dsh-plugin-lcu/package.json': { default: { name: 'dsh-plugin-lcu', version } } }),
+    });
+    assert.equal(result.available, true);
+    assert.equal(result.lcu.available, true);
+    assert.equal(result.lcu.version, version);
+    assert.deepEqual(result.composition.presets, ['daily', 'heavy']);
+    assert.equal(result.composition.namedPresetMounted, false);
+    assert.equal(result.inferenceTested, false);
+    assert.equal(result.admissionTested, false);
+  }
 });
 
 test('native doctor cannot substitute a missing, unpinned or inconsistent composition API', async () => {

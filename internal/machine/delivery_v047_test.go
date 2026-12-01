@@ -11,6 +11,7 @@ import (
 
 	"github.com/ckanner/flywheel/internal/config"
 	"github.com/ckanner/flywheel/internal/contract"
+	"github.com/ckanner/flywheel/internal/prompts"
 	"github.com/ckanner/flywheel/internal/state"
 	"github.com/ckanner/flywheel/internal/watchdog"
 	"github.com/stretchr/testify/require"
@@ -1128,4 +1129,54 @@ func TestV047RunFinalStageRunsTier3SystemFinalAcceptance(t *testing.T) {
 	ok, err = c2.runFinalAcceptanceStep()
 	require.False(t, ok)
 	require.NotEqual(t, "running", c2.State.Status)
+}
+
+func TestV047RerunVerificationReusesPassedGateOnUnchangedCandidate(t *testing.T) {
+	fx := newGitFixture(t)
+	opts := runOpts(fx, happyDrivers().set())
+	c, err := CreateContext(Opts{TaskDir: fx.taskDir, Cwd: fx.root, Config: opts.Config, Drivers: opts.Drivers})
+	require.NoError(t, err)
+	c.Config.Acceptance.LiveMode = "off"
+
+	rem := &state.RemediationState{Status: "idle"}
+	gateCalls := 0
+	judgeCalls := 0
+	passed, _, err := c.runAcceptanceRemediationLoop(acceptanceLoopSpec{
+		scope:       "FINAL",
+		scopeLabel:  "system final acceptance",
+		judgeSource: "system-judge",
+		gateLabel:   "system L3 gate",
+		ensureRem:   func() *state.RemediationState { return rem },
+		saveRem:     func(r *state.RemediationState) { rem = r },
+		runGate: func() (gateOutcome, error) {
+			gateCalls++
+			return gateOutcome{Pass: true}, nil
+		},
+		runJudge: func(gateOutcome, *liveAcceptanceOutcome, []prompts.RemediationFinding) (judgeOutcome, error) {
+			judgeCalls++
+			if judgeCalls == 1 {
+				return judgeOutcome{
+					Pass: false,
+					Verdict: &prompts.Verdict{
+						Verdict: "verification-gap",
+						Findings: []prompts.RemediationFinding{{
+							ID:       "L4-GAP-01",
+							Category: "verification-gap",
+							Severity: "blocker",
+							Status:   "open",
+							Evidence: "transient browser gap",
+						}},
+					},
+				}, nil
+			}
+			return judgeOutcome{
+				Pass:    true,
+				Verdict: &prompts.Verdict{Verdict: "pass"},
+			}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, passed)
+	require.Equal(t, 1, gateCalls, "rerun-verification on unchanged candidate must reuse the already-passed deterministic gate")
+	require.Equal(t, 2, judgeCalls)
 }

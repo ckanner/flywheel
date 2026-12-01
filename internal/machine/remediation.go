@@ -837,6 +837,8 @@ func (c *Context) runAcceptanceRemediationLoop(s acceptanceLoopSpec) (bool, judg
 	if s.milestone != nil {
 		msID = s.milestone.ID
 	}
+	var lastPassedGate *gateOutcome
+	var lastPassedCandidate string
 	for {
 		if s.beforeGate != nil {
 			ok, err := s.beforeGate()
@@ -879,9 +881,28 @@ func (c *Context) runAcceptanceRemediationLoop(s acceptanceLoopSpec) (bool, judg
 		}
 		remRound := rem.Rounds + 1
 
-		gate, err := s.runGate()
-		if err != nil {
-			return false, judgeOutcome{}, err
+		var gate gateOutcome
+		var err error
+		reusedGate := false
+		if lastPassedGate != nil && rem.LastTriage == "rerun-verification" && lastPassedCandidate != "" {
+			if cur, candErr := c.candidateFingerprint(c.Cwd); candErr == nil && cur == lastPassedCandidate {
+				gate = *lastPassedGate
+				reusedGate = true
+				c.Log(fmt.Sprintf("%s: reusing passed %s for unchanged candidate during rerun-verification", s.scope, s.gateLabel))
+			}
+		}
+		if !reusedGate {
+			gate, err = s.runGate()
+			if err != nil {
+				return false, judgeOutcome{}, err
+			}
+			if gate.Pass {
+				g := gate
+				lastPassedGate = &g
+				if cur, candErr := c.candidateFingerprint(c.Cwd); candErr == nil {
+					lastPassedCandidate = cur
+				}
+			}
 		}
 		if !gate.Pass {
 			gateFindings := c.extractGateFindings(s.scope, gate.Levels)
