@@ -546,6 +546,19 @@ func TestV047DeliveryHandoffHelpersCoverage(t *testing.T) {
 	require.False(t, isOtherFlywheelLedgerPath(otherLedgerDir, "docs/"))
 	require.False(t, isOtherFlywheelLedgerPath(otherLedgerDir, "docs/regular-doc/guide.md"))
 
+	// readFilteredStatus also excludes sibling Flywheel task ledgers so archived main-repo views
+	// do not misreport other tasks' ledger artifacts as uncommitted business changes.
+	deliveryGit = func(_ context.Context, _ string, args ...string) (string, error) {
+		if strings.HasPrefix(strings.Join(args, " "), "status --porcelain") {
+			return "?? docs/current/state.json\n?? docs/old-task/retro.md\n M docs/regular-doc/guide.md\n", nil
+		}
+		return "", errors.New("unexpected")
+	}
+	filteredDirty, filteredLedgers := readFilteredStatus(ctx, otherLedgerDir, "docs/current")
+	require.Equal(t, []string{"M docs/regular-doc/guide.md"}, filteredDirty)
+	require.Equal(t, 2, filteredLedgers)
+	deliveryGit = origGit
+
 	// buildDeliveryVerification all status variants + Tier3Blocked parity with finalAcceptanceSatisfied.
 	defCfg := config.Default()
 	vPassed := buildDeliveryVerification(&state.State{

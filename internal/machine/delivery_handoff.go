@@ -282,8 +282,8 @@ func isOtherFlywheelLedgerPath(repoRoot, relPath string) bool {
 }
 
 func readFilteredStatus(ctx context.Context, cwd, taskRel string) ([]string, int) {
-	business, ledger, _ := readFilteredStatusEx(ctx, cwd, taskRel, false, nil)
-	return business, ledger
+	business, ledger, otherLedger := readFilteredStatusEx(ctx, cwd, taskRel, true, nil)
+	return business, ledger + otherLedger
 }
 
 func readFilteredStatusEx(

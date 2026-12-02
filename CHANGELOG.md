@@ -5,6 +5,16 @@ results are recorded separately in the [release runbook](docs/en/releasing.md)
 and [validation index](docs/validation/README.md). Historical entries retain
 their original language.
 
+## 0.45.2 — 2026-12-01 (Go Doctor LCU 0.5.2 Compatibility, Sibling Ledger Status Filtering & Archived Delivery Copy)
+
+- **Go `doctor` LCU `0.5.2` compatibility (`internal/diagnostic/native.go`, `internal/diagnostic/native_test.go`, `plugins/dsh/src/client/views/SettingsPage.tsx`, `ChatStreamView.tsx`, `locale.ts`)**:
+  - Accept `dsh-plugin-lcu` `0.5.2` (alongside `0.5.0` and `0.5.1`) in Go `dshNative()` so `flywheel doctor --json` passes `native.lcu` and `native.manifest` when `dsh-plugin-lcu@0.5.2` is installed.
+  - Update Settings / Stage 3 UI labels from `(0.5.1)` to `(0.5.2)`.
+- **Sibling Flywheel task ledger filtering in delivery status (`internal/machine/delivery_handoff.go`, `internal/machine/delivery_v047_test.go`)**:
+  - Exclude sibling historical Flywheel task ledgers (`docs/<other-slug>/` containing `state.json`, `brief.md`, or `.ignore`) in `readFilteredStatus()` alongside the current task's ledger, preventing archived main-repo delivery views from misreporting other tasks' untracked ledger artifacts as uncommitted business changes.
+- **Post-merge archived delivery copy alignment (`plugins/dsh/src/client/views/ChatStreamView.tsx`, `DeliveryHandoffCard.tsx`, `plugins/dsh/test/v047-delivery-sidebar.test.js`)**:
+  - Update the Stage 4 header link to `右侧审阅本次变更` when `diffMode === "merged-commit"`, and update Step 3's handoff button to `交给 DSH Agent 后续处理` (defaulting the modal intent to `custom`) once delivery is archived.
+
 ## 0.45.1 — 2026-12-01 (Delivery Handoff Architecture, Post-Merge Archive Diff & File Tree, Dismissible Error Banners, Tier 3 & LCU 0.5.2 Hardening, Stage 1.5 Feedback Visibility & Delivery Settings)
 
 - **Post-merge archived diff & repo-file browsing + dismissible error banners (`internal/machine/delivery.go`, `delivery_handoff.go`, `plugins/dsh/src/client/types.ts`, `store.ts`, `WorkbenchPage.tsx`, `WorkbenchRightSidebar.tsx`, `DeliveryHandoffCard.tsx`)**:

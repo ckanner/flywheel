@@ -916,10 +916,24 @@ export function DeliveryHandoffCard({
                 className={`${styles.btn} ${styles.btnSm}`}
                 data-testid="delivery-open-agent-handoff"
                 disabled={snap.busyAction !== null}
-                onClick={() => openHandoffModal(handoff?.localMerge?.conflictDetected ? 'merge-local' : hasOrigin ? 'push-pr' : 'merge-local')}
+                onClick={() =>
+                  openHandoffModal(
+                    alreadyMerged && !handoff?.isWorktree && !hasOrigin
+                      ? 'custom'
+                      : handoff?.localMerge?.conflictDetected
+                        ? 'merge-local'
+                        : hasOrigin
+                          ? 'push-pr'
+                          : 'merge-local',
+                  )
+                }
               >
                 <IconSparkles size={13} />
-                <span>{isZh ? '交给 DSH Agent 自动交付' : 'Hand off to DSH Agent'}</span>
+                <span>
+                  {alreadyMerged && !handoff?.isWorktree && !hasOrigin
+                    ? isZh ? '交给 DSH Agent 后续处理' : 'Follow Up with DSH Agent'
+                    : isZh ? '交给 DSH Agent 自动交付' : 'Hand off to DSH Agent'}
+                </span>
               </button>
             </div>
 

@@ -675,10 +675,14 @@ test('v0.45.1 post-merge archive UX and dismissible runsError/treeError banners'
     act: async () => envelope({ protocol: 1, ok: true, state: stateObj, delivery: archivedDelivery }),
   });
 
-  // 1. Verify archived delivery card renders post-merge summary & main-repo labels.
+  // 1. Verify archived delivery card renders post-merge summary, follow-up handoff copy & archived diff link.
   const archivedSummary = ui.container.querySelector('[data-testid="delivery-archived-summary"]');
   assert.ok(archivedSummary, 'post-merge archived summary should render');
   assert.match(archivedSummary.textContent || '', /da8a85aa/);
+  const deliveryStage = ui.container.querySelector('[data-testid="flywheel-stage-delivery"]');
+  assert.match(deliveryStage?.textContent || '', /右侧审阅本次变更|Review Changes in Sidebar/);
+  const archivedHandoffBtn = ui.container.querySelector('[data-testid="delivery-open-agent-handoff"]');
+  assert.match(archivedHandoffBtn?.textContent || '', /交给 DSH Agent 后续处理|Follow Up with DSH Agent/);
 
   // 2. Open merged diff tab: verify merged-commit label and merge-sha file-diff lookup.
   await act(async () => {

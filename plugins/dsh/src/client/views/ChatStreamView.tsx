@@ -4535,7 +4535,7 @@ export function ChatStreamView({
                         ? (isZh ? '所有里程碑及跨模块端到端系统终验（含真实浏览器 L4 实测与截图取证）均已通过。' : 'All milestones and end-to-end Tier 3 / L4 live browser checks passed.')
                         : pipelineRoadmap.tier3Status === 'skipped'
                           ? (isZh ? '本次任务未记录 Tier 3 系统终验执行回执。' : 'No Tier 3 system final acceptance receipt was recorded for this task.')
-                          : (isZh ? '全部里程碑闭环后，将自动启动真实浏览器（LCU 0.5.1）执行跨模块端到端系统旅程终验与多视口回归截图。' : 'After all milestones close, runs end-to-end system journeys & multi-viewport L4 live browser verification.')}
+                          : (isZh ? '全部里程碑闭环后，将自动启动真实浏览器（LCU 0.5.2）执行跨模块端到端系统旅程终验与多视口回归截图。' : 'After all milestones close, runs end-to-end system journeys & multi-viewport L4 live browser verification.')}
                     </span>
                   </div>
                 )}
@@ -4642,7 +4642,9 @@ export function ChatStreamView({
                     className={styles.linkBtn}
                     onClick={() => store.openRightSidebarTab('git')}
                   >
-                    {isZh ? '右侧审阅分支 Diff ◫' : 'Review Diff in Sidebar ◫'}
+                    {snap.delivery?.handoff?.diffMode === 'merged-commit'
+                      ? isZh ? '右侧审阅本次变更 ◫' : 'Review Changes in Sidebar ◫'
+                      : isZh ? '右侧审阅分支 Diff ◫' : 'Review Diff in Sidebar ◫'}
                   </button>
                 )}
               </div>

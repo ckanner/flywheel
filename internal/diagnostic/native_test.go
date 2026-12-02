@@ -128,6 +128,31 @@ func TestDSHNativeDoctorRejectsUnverifiedManifestFacts(t *testing.T) {
 
 func TestDSHNativeDoctorRequiresLCUOnlyForAnEnabledProfile(t *testing.T) {
 	root, runtime := diagnosticFixture(t, `{}`)
+	for _, tc := range []struct {
+		version string
+		wantOK  bool
+	}{
+		{"0.5.0", true},
+		{"0.5.1", true},
+		{"0.5.2", true},
+		{"0.4.0", false},
+	} {
+		runtime.command = func(call commandCall) watchdog.Result {
+			if call.args[len(call.args)-1] == "--native-doctor" {
+				return watchdog.Result{ExitCode: new(0), Stdout: strings.Replace(dshNativeDoctorResponse, `"version":"0.5.0"`, `"version":"`+tc.version+`"`, 1)}
+			}
+			return defaultCommand(t, root, call)
+		}
+		r := Report{OK: true, Cwd: root}
+		cfg := &config.Config{NativeProfiles: map[string]config.NativeProfile{"p": {Harness: "dsh", Options: json.RawMessage(`{"version":1,"preset":"heavy","lcu":{"enabled":true}}`)}}}
+		r.nativeProfile(context.Background(), cfg, Binding{ID: "r", Harness: "dsh", NativeProfile: "p"}, map[string]bool{})
+		assert.Equal(t, tc.wantOK, r.OK, "lcu version %s", tc.version)
+		wantStatus := "fail"
+		if tc.wantOK {
+			wantStatus = "pass"
+		}
+		assert.Equal(t, wantStatus, checkByID(t, r, "r.native.lcu").Status, "lcu version %s", tc.version)
+	}
 	runtime.command = func(call commandCall) watchdog.Result {
 		if call.args[len(call.args)-1] == "--native-doctor" {
 			return watchdog.Result{ExitCode: new(0), Stdout: strings.Replace(dshNativeDoctorResponse, `"version":"0.5.0"`, `"version":"0.4.0"`, 1)}

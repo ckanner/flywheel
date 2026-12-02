@@ -1126,7 +1126,7 @@ export function SettingsPage({
           })}
           <div className={styles.healthCard} data-testid="health-card-lcu">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-              <strong style={{ fontSize: 12.5 }}>{isZh ? 'LCU 实机验收 (0.5.1)' : 'LCU Live Verifier (0.5.1)'}</strong>
+              <strong style={{ fontSize: 12.5 }}>{isZh ? 'LCU 实机验收 (0.5.2)' : 'LCU Live Verifier (0.5.2)'}</strong>
               <span className={`${styles.pill} ${Boolean(asRecord(draft.loops)['live-verify']) && liveMode !== 'off' ? styles.pillSuccess : ''}`}>
                 {liveMode === 'off' ? (isZh ? '已关闭' : 'Off') : Boolean(asRecord(draft.loops)['live-verify']) ? 'Ready' : '—'}
               </span>
