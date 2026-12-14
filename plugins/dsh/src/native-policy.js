@@ -3,14 +3,22 @@ import { readFile, mkdir, open, lstat, realpath } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
-import { createSdkPtcComposition, validateSdkPtcAdmission, inspectPtcBundle } from 'dsh-preset-generator/composition';
+import { compositionDigest, createSdkPtcComposition, validateSdkPtcAdmission, inspectPtcBundle } from 'dsh-preset-generator/composition';
 import { nativeDigest, validateNative } from './native.js';
 import { verifyGuiLease } from './native-resources.js';
 
-export function nativeOverlay(request, runtimeProfile = 'sdk') {
+export function nativeOverlay(request, runtimeProfile = 'sdk', toolRoots = []) {
   validateNative(request.native);
   const options = request.native;
-  const composition = createSdkPtcComposition({ runtimeProfile, preset: options.preset });
+  const registry = toolRoots.some(row => row.id === 'tool-registry-ptc');
+  const composition = createSdkPtcComposition({ runtimeProfile, preset: options.preset, baseRows: registry ? toolRoots : [] });
+  // The pinned 0.4.0 generator only understands executor rows. Bind the actual
+  // registry overlay into its v1 identity; never patch tool-fs on registry hosts.
+  if (registry && !composition.overlay.some(row => row.id === 'tool-registry-ptc')) {
+    composition.overlay = [{ id: 'tool-registry-native', disabled: true }, { id: 'tool-registry-ptc', disabled: false }];
+    const { digest, ...identity } = composition;
+    composition.digest = compositionDigest(identity);
+  }
   const enabled = options.agents?.enabled === true;
   const maxConcurrent = options.agents?.maxConcurrent ?? 8;
   const maxDepth = options.agents?.maxDepth ?? 2;
@@ -98,7 +106,9 @@ if (typeof inspect === 'function') {
       inspectedImageProjection: image && modern ? (inspected ? 'passed' : 'failed') : 'not-run' } };
 }
 
-async function runtimeBundleEvidence() {
+async function runtimeBundleEvidence(composition) {
+  // The vendored static inspector describes only the legacy executor package.
+  if (composition.overlay.some(row => row.id === 'tool-registry-ptc')) return null;
   // Resolve from the running SDK entry, not the Flywheel dependency tree.
   // A host with an opaque loader still has behavioral admission; its receipt
   // explicitly omits static bundle evidence rather than inventing a version.
@@ -162,6 +172,28 @@ async function writePrivateJson(path, value) {
 const AGENT_TOOLS = ['subagent', 'subagent_fork', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent'];
 const TEAM_TOOLS = ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'];
 
+// Registry getAll() exposes run_code, not the bindings available inside it.
+// Observe this Agent's namespace without invoking any binding.
+export async function registryBindings(tools, agent, signal) {
+  const entries = tools.getAll(agent);
+  if (entries.length !== 1 || entries[0].name !== 'run_code') throw new Error('Native Agent lost its admitted PTC registry');
+  const marker = 'flywheel-bindings:';
+  // Avoid names such as Object and JSON that a previous REPL step could shadow.
+  const code = `(() => { let n = 0; for (const k in tools) {
+    if (typeof tools[k] === 'function') { inspect('${marker}' + k); n++ }
+  } inspect('flywheel-count:' + n) })()`;
+  const batch = await tools.execute({ agent, signal, calls: [{ type: 'tool-call', id: 'flywheel-bindings', name: 'run_code',
+    arguments: JSON.stringify({ code, description: 'Check admitted PTC tool bindings before model dispatch' }) }] });
+  const result = batch.results?.[0]?.result;
+  const lines = result?.content?.filter(block => block.type === 'text').flatMap(block => block.text.split('\n')) ?? [];
+  const names = lines.filter(line => line.startsWith(marker)).map(line => line.slice(marker.length));
+  if (result?.isError !== false || !names.length || !lines.includes(`flywheel-count:${names.length}`) ||
+      names.some(name => !name) || new Set(names).size !== names.length) {
+    throw new Error('Cannot observe DSH PTC bindings');
+  }
+  return names.sort();
+}
+
 export async function createNativePolicy(ctx, config) {
   if (!config.native) return null;
   validateNative(config.native);
@@ -216,11 +248,15 @@ export async function createNativePolicy(ctx, config) {
   }
   const checkTools = async (agent, signal = AbortSignal.timeout(10000)) => {
     const tools = ctx.get('tools');
-    const registered = tools.schemas(agent).map(tool => tool.name).sort();
-    const toolSet = await tools.resolve({ agent, modelSelection: agent.model.current(), signal });
-    let capabilities;
-    try { capabilities = tools.schemas(agent, toolSet).map(tool => tool.name).sort(); }
-    finally { toolSet.dispose(); }
+    let capabilities, registered;
+    if (typeof tools.schemas === 'function') {
+      registered = tools.schemas(agent).map(tool => tool.name).sort();
+      const toolSet = await tools.resolve({ agent, modelSelection: agent.model.current(), signal });
+      try { capabilities = tools.schemas(agent, toolSet).map(tool => tool.name).sort(); }
+      finally { toolSet.dispose(); }
+    } else {
+      capabilities = registered = await registryBindings(tools, agent, signal);
+    }
     const required = [
       ...(config.native.agents?.enabled ? AGENT_TOOLS : []), ...(config.native.team?.enabled ? TEAM_TOOLS : []),
       ...(config.native.workflows?.enabled ? ['workflow'] : []),
@@ -322,7 +358,7 @@ export async function createNativePolicy(ctx, config) {
           const admission = validateSdkPtcAdmission(composition, probe, { requireImages: Boolean(lcu) });
           if (!admission.eligible) throw new Error(`PTC runtime admission failed: ${admission.failures.join(', ')}`);
           const capabilities = await checkTools(agent);
-          observed = { ...probe, capabilities, admission, staticEvidence: await runtimeBundleEvidence(), namedPresetMounted: false };
+          observed = { ...probe, capabilities, admission, staticEvidence: await runtimeBundleEvidence(composition), namedPresetMounted: false };
           const binding = { options: config.native, observed, provider: config.provider, model: config.model,
             reasoningEffort: config.reasoningEffort, permissionMode: config.permissionMode, cwd: config.cwd, workspaceCwd: config.workspaceCwd ?? config.cwd };
           observed.runtimeBindingDigest = nativeDigest(binding);

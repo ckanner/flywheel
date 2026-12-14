@@ -19,7 +19,7 @@ const load = (overrides = {}) => async name => {
 };
 
 test('native doctor imports composition and managed LCU without admitting a runtime', async () => {
-  for (const version of ['0.5.0', '0.5.1', '0.5.2']) {
+  for (const version of ['0.5.0', '0.5.1', '0.5.2', '0.5.3-rc.1']) {
     const result = await nativeDoctor({
       load: load({ 'dsh-plugin-lcu/package.json': { default: { name: 'dsh-plugin-lcu', version } } }),
     });
@@ -52,7 +52,7 @@ test('optional LCU availability is separate from composition availability', asyn
   for (const overrides of [
     { 'dsh-plugin-lcu/managed': new Error('not installed') },
     { 'dsh-plugin-lcu/managed': { ManagedLcuError: Error } },
-    { 'dsh-plugin-lcu/package.json': { default: { name: 'dsh-plugin-lcu', version: '0.4.0' } } },
+    { 'dsh-plugin-lcu/package.json': { default: { name: 'dsh-plugin-lcu', version: '0.5.3-rc.2' } } },
   ]) {
     const result = await nativeDoctor({ load: load(overrides) });
     assert.equal(result.available, true);

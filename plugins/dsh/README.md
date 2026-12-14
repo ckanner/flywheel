@@ -16,14 +16,19 @@ the desktop plugin and configures the launcher.
 
 Requirements are **Node.js 22.18.0 or later**, npm, and a compatible DSH desktop
 with its desktop-supplied `dsh` command. This package declares DSH
-**`>=0.2.1-rc.5 <0.4.0-0 || ^0.2.2-0 || ^0.2.3-0 || ^0.3.0-0`** and the corresponding Cordis 4.0/4.1 interfaces.
+**`>=0.2.1-rc.5 <0.4.0-0 || ^0.2.2-0 || ^0.2.3-0 || ^0.3.0-0`** and the corresponding Cordis 4.0/4.1/4.2 interfaces.
 DSH includes prereleases when checking this range: later 0.2 rc/patch releases do
 not need an exact-version exemption or a new Flywheel release. The next minor, 0.4 including its prereleases, remains outside this contract.
 The selected host may have a higher Node requirement; use its supported runtime.
 
 The range is an API compatibility policy, not evidence that every future host
 has been tested. Locked integration fixtures cover the legacy 0.2.1-rc.5 host
-and the current 0.2.2-rc.3 host/SDK. Required services, session identity,
+and the 0.2.2-rc.3 host/SDK. For native runs, the selected CLI’s `--dump-config`
+must identify one complete native/PTC root pair (legacy executors or newer
+registries). Registry admission checks the bindings inside `run_code`, not just
+the outer tool name. Missing or conflicting roots fail before model dispatch.
+For managed LCU on registry hosts, use the exact `dsh-plugin-lcu@0.5.3-rc.1` peer; older supported peers use the executor API.
+Required services, session identity,
 permission receipts and process cleanup remain checked at runtime. A missing
 service or invalid receipt still fails visibly before unconfirmed work is accepted.
 DSH peers stay optional and are supplied by the host; their npm ranges also

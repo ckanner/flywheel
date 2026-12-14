@@ -135,6 +135,8 @@ func TestDSHNativeDoctorRequiresLCUOnlyForAnEnabledProfile(t *testing.T) {
 		{"0.5.0", true},
 		{"0.5.1", true},
 		{"0.5.2", true},
+		{"0.5.3-rc.1", true},
+		{"0.5.3-rc.2", false},
 		{"0.4.0", false},
 	} {
 		runtime.command = func(call commandCall) watchdog.Result {

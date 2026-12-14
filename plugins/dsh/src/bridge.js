@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, realpath, rm, writeFile, readFile, open } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -12,8 +13,31 @@ import { NativeTree } from './native.js';
 import { acquireGuiLease, settleGuiLease } from './native-resources.js';
 import { acceptDshActivity, DSH_ACTIVITY_METHOD } from './dsh-activity.js';
 
-export function makeOverlay(request, policyPath = fileURLToPath(new URL('./policy.js', import.meta.url)), admission = {}, historyRoot) {
-  const native = request.native ? nativeOverlay(request, admission.runtimeProfile ?? 'sdk') : null;
+// The SDK profile belongs to the selected CLI, not the worker's node_modules.
+// Retain only root IDs; config dumps can contain private provider settings.
+async function sdkToolRoots(bin, profile, cwd, env, signal) {
+  let stdout;
+  try {
+    ({ stdout } = await promisify(execFile)(bin, ['--profile', profile, '--dump-config'],
+      { cwd, env, signal, timeout: 10000, maxBuffer: 4 * 1024 * 1024 }));
+  } catch {
+    signal.throwIfAborted();
+    throw new BridgeError('INVALID_REQUEST', 'Cannot inspect DSH SDK profile tool roots');
+  }
+  return parseSdkToolRoots(stdout);
+}
+
+export function parseSdkToolRoots(stdout) {
+  const ids = [...stdout.matchAll(/^- id: (tool-(?:registry|executor)-(?:ptc|native))\s*$/gm)].map(match => match[1]);
+  for (const family of ['registry', 'executor']) {
+    const pair = [`tool-${family}-native`, `tool-${family}-ptc`];
+    if (ids.length === 2 && pair.every(id => ids.includes(id))) return pair.map(id => ({ id }));
+  }
+  throw new BridgeError('INVALID_REQUEST', 'Missing or ambiguous DSH SDK profile tool roots');
+}
+
+export function makeOverlay(request, policyPath = fileURLToPath(new URL('./policy.js', import.meta.url)), admission = {}, historyRoot, toolRoots) {
+  const native = request.native ? nativeOverlay(request, admission.runtimeProfile ?? 'sdk', toolRoots) : null;
   // Each patch replaces an entire config row. Pin the checked rc.5/rc.1 enforcement
   // implementations, not the user's mutable permission dropdown defaults.
   const disable = ['permission', 'tool-plugin-manager', 'tool-working-directory',
@@ -268,12 +292,15 @@ export async function runWorker(input, { emit, env = process.env, signal, doctor
     const admission = { receiptPath: join(temp, 'policy.json'), requestId: prepared ? prepared.warmId : request.requestId,
       ...(prepared ? { deferredAdmissionPath: join(temp, 'admission.json') } : { sessionId }), nonce: randomUUID() };
     policyIdentity = { requestId: admission.requestId, nonce: admission.nonce };
+    const sdkEnv = { ...env, DSH_PERMISSION_MODE: request.permissionMode,
+      DSH_MAX_TOKENS_AS_SUCCESS: 'false', DSH_TELEMETRY_DISABLED: '1', FLYWHEEL_DSH_NATIVE_WORKER: '1' };
+    const toolRoots = request.native ? await sdkToolRoots(bin, profile, request.cwd, sdkEnv, controller.signal) : undefined;
     if (!prepared && request.native?.lcu?.enabled) {
       guiLease = await acquireGuiLease(request.managed, { env, signal: controller.signal });
       request = { ...request, managed: { ...request.managed, lease: guiLease } };
     }
     if (request.native) admission.runtimeProfile = profile;
-    await writeFile(patch, JSON.stringify(makeOverlay(request, undefined, admission, doctor ? join(temp, 'probe-history') : undefined)), { mode: 0o600 });
+    await writeFile(patch, JSON.stringify(makeOverlay(request, undefined, admission, doctor ? join(temp, 'probe-history') : undefined, toolRoots)), { mode: 0o600 });
     controller.signal.throwIfAborted();
     if (!prepared) fold = new SessionFold(sessionId, { strict: request.protocol === 2 });
     const observeNative = event => {
@@ -287,8 +314,7 @@ export async function runWorker(input, { emit, env = process.env, signal, doctor
     if (!prepared && request.native) nativeTree = new NativeTree(sessionId, request.native, observeNative);
     runtime = new Runtime(bin, ['--profile', profile, '--patch', patch], {
       cwd: request.cwd,
-      env: { ...env, DSH_PERMISSION_MODE: request.permissionMode,
-        DSH_MAX_TOKENS_AS_SUCCESS: 'false', DSH_TELEMETRY_DISABLED: '1', FLYWHEEL_DSH_NATIVE_WORKER: '1' },
+      env: sdkEnv,
       stderr,
     }, (method, params) => {
       if (method === DSH_ACTIVITY_METHOD) {

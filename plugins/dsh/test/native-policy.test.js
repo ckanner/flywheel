@@ -10,7 +10,8 @@ import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit';
 import { PtcExecutor } from '@deepseek-ai/dsh-tool-executor-ptc';
 import { createSdkPtcComposition, validateSdkPtcAdmission } from 'dsh-preset-generator/composition';
-import { createNativeJournal, createNativePolicy, nativeOverlay, probePtc } from '../src/native-policy.js';
+import { parseSdkToolRoots } from '../src/bridge.js';
+import { createNativeJournal, createNativePolicy, nativeOverlay, probePtc, registryBindings } from '../src/native-policy.js';
 import { validatePng } from './fixtures/png-fixture.js';
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -56,6 +57,41 @@ async function fixture(t, { images = true, corruptHandle = false, inspectWithout
   t.after(async () => { await ctx.fiber.dispose(); await rm(directory, { recursive: true, force: true }); });
   return { ctx, root, config, composition, programs, directory, driver };
 }
+
+test('SDK dumps select one complete root family and the digest covers the selected overlay', async t => {
+  const f = await fixture(t);
+  const dump = '- id: tool-registry-ptc\n  disabled: true\n- id: tool-registry-native\n  config:\n    - id: tool-executor-native';
+  const roots = parseSdkToolRoots(dump);
+  const { composition } = nativeOverlay(f.config, 'sdk', roots);
+  assert.deepEqual(composition.overlay, [
+    { id: 'tool-registry-native', disabled: true }, { id: 'tool-registry-ptc', disabled: false },
+  ]);
+  const legacy = parseSdkToolRoots(dump.replaceAll('registry', 'executor'));
+  assert.deepEqual(nativeOverlay(f.config, 'sdk', legacy).composition, f.composition);
+  assert.notEqual(composition.digest, f.composition.digest);
+  assert.equal(validateSdkPtcAdmission(composition, await probePtc(f.ctx, f.root, composition)).eligible, true);
+  for (const invalid of ['', '- id: tool-registry-native', dump.replace('registry', 'executor'), dump + '\n- id: tool-executor-ptc']) {
+    assert.throws(() => parseSdkToolRoots(invalid), /Missing or ambiguous/);
+  }
+});
+
+test('registry probe checks nested bindings without calling them and rejects mixed roots and incomplete output', async () => {
+  const agent = {};
+  const entries = [{ name: 'run_code' }];
+  const tools = { getAll: () => entries, async execute(input) {
+    assert.equal(input.agent, agent);
+    assert.equal(input.calls[0].name, 'run_code');
+    const lines = [];
+    await new AsyncFunction('tools', 'inspect', JSON.parse(input.calls[0].arguments).code)(
+      { web_fetch: assert.fail, subagent: assert.fail }, line => lines.push(line));
+    return { results: [{ result: { isError: false, content: [{ type: 'text', text: lines.join('\n') }] } }] };
+  } };
+  assert.deepEqual(await registryBindings(tools, agent), ['subagent', 'web_fetch']);
+  tools.execute = async () => ({ results: [{ result: { isError: false, content: [{ type: 'text', text: 'flywheel-bindings:read' }] } }] });
+  await assert.rejects(registryBindings(tools, agent), /Cannot observe/);
+  entries.push({ name: 'bash' });
+  await assert.rejects(registryBindings(tools, agent), /lost its admitted/);
+});
 
 test('actual rc.3 PTC executes the generated probe with canonical handles, console output and three deferred images', async t => {
   const f = await fixture(t);
