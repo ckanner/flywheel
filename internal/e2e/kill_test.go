@@ -2,7 +2,9 @@ package e2e
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,22 +51,31 @@ type ref struct {
 	all  []point
 }
 
-func reference(t *testing.T, door, host string) []point {
+func reference(t *testing.T, door, host string, long bool) []point {
 	t.Helper()
-	v, _ := refs.LoadOrStore(door+host, new(ref))
+	v, _ := refs.LoadOrStore(fmt.Sprint(door, host, long), new(ref))
 	r := v.(*ref)
 	r.once.Do(func() {
 		l := newLab(t, door, host)
 		l.write(l.home+"/writes.log", "")
-		l.oneReturn()
-		l.open()
-		l.merge(expect{})
+		l.way(long)
+		l.persist(long)
+		l.settled()
+		l.verify(expect{})
 		r.all = points(l.home)
 	})
 	if len(r.all) == 0 {
 		t.Fatal("没断过的那一遍没走完，数不出落点")
 	}
 	return r.all
+}
+
+func (l *lab) way(long bool) {
+	if long {
+		l.longWay()
+	} else {
+		l.oneReturn()
+	}
 }
 
 // arm 上好一次强杀：这种角色的进程走到第 n 个落点。name 非空，只数叫这个名字的。
@@ -84,7 +95,8 @@ func (l *lab) wasKilled() {
 }
 
 // persist 像一个有耐心的你：动作没成就再按一次，飞轮没了就找回来。直到交付、合并。
-func (l *lab) persist() {
+// long 是长的那条路：答题、裁定、改约定、返工、点头都要你来。
+func (l *lab) persist(long bool) {
 	l.Helper()
 	spec := l.dir + "/spec.json"
 	l.writeSpec(spec)
@@ -106,14 +118,51 @@ func (l *lab) persist() {
 			l.ctl("open", spec)
 		}
 	}
-	l.until("自己接上，走到交付", func(s status) bool { nudge(); return s.wait() == "deliver" })
-	l.until("合并", func(s status) bool {
-		nudge()
-		if s.wait() == "deliver" {
-			l.ctl("merge", strconv.Itoa(s.Gate.Wait.ID))
+	told := map[string]bool{}
+	once := func(key string, args ...string) { // 按几次都行，账上只记一件
+		l.ctl(args...)
+		if !told[key] {
+			told[key] = true
+			l.user(args...)
 		}
-		return l.state().Gate.Done
-	})
+	}
+	for end := time.Now().Add(90 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+		if time.Now().After(end) {
+			l.fail("没能自己接上、走到合并")
+		}
+		nudge()
+		s := l.state()
+		if s.Gate.Done {
+			break
+		}
+		id := ""
+		if s.Gate.Wait != nil {
+			id = strconv.Itoa(s.Gate.Wait.ID)
+		}
+		switch s.wait() {
+		case "question":
+			once("answer "+id, "answer", id, "1")
+		case "dispute":
+			once("decide "+id, "decide", id, "review")
+		case "stuck":
+			l.fail("卡住了：%s", s.Gate.Wait.Arg)
+		case "deliver":
+			changed := slices.ContainsFunc(slices.Collect(maps.Keys(s.Texts)), func(k string) bool { return strings.HasPrefix(k, "contract ") })
+			switch {
+			case long && !changed:
+				once("contract", "contract", strconv.Itoa(s.Gate.Contract+1), "多一条")
+			case long && len(s.Gate.Rework) == 0:
+				once("rework", "rework", id, "再大一点")
+			default:
+				for rid, k := range s.Gate.Rework {
+					if k == nil || *k != *s.Gate.Wait.Key {
+						l.ctl("ack", id, rid)
+					}
+				}
+				l.ctl("merge", id)
+			}
+		}
+	}
 	l.user("merge")
 	for range 3 {
 		if code, _ := l.ctl("stop"); code == 0 {
@@ -122,15 +171,28 @@ func (l *lab) persist() {
 	}
 }
 
+// longWay 把会往盘上写东西的事都走一遍。
+func (l *lab) longWay() {
+	l.book("turn", rule{"when": "contract", "code": "丙"}, rule{"when": "rework", "code": "丁"}, rule{"when": "start 1", "times": 1, "do": "question"},
+		rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "dispute", "issue": "意见1"}, rule{"when": "意见1", "code": "乙"})
+	l.book("check", rule{"when": "丙|", "times": 1, "child": true})
+	l.book("review", rule{"when": "甲|", "open": []string{"意见1"}})
+	l.book("appeal", rule{"kept": true})
+}
+
 // 每两次写文件之间杀一次。
-func TestKillEverywhere(t *testing.T) {
+func TestKillEverywhere(t *testing.T) { killAll(t, false, 9, "乙") }
+
+// 长的那条路也杀一遍：答题、申诉、裁定、改约定、返工、点头，每一步的写盘都在里面。
+func TestKillLongWay(t *testing.T) { killAll(t, true, 31, "丁") }
+
+func killAll(t *testing.T, long bool, step int, final string) {
 	t.Parallel()
-	step := 9
 	if os.Getenv("FW_KILL_ALL") != "" {
 		step = 1
 	}
 	for _, door := range []string{"claude", "codex"} {
-		all := reference(t, door, host())
+		all := reference(t, door, host(), long)
 		t.Run(door, func(t *testing.T) {
 			var mu sync.Mutex
 			planned, done := 0, 0
@@ -154,9 +216,9 @@ func TestKillEverywhere(t *testing.T) {
 						most := 0
 						for range 3 { // 时机差一点，落点个数会差几个；没走到第 n 个就换一块场地再来
 							l := newLab(t, door, host())
-							l.oneReturn()
+							l.way(long)
 							l.arm(role, "", n)
-							l.persist()
+							l.persist(long)
 							if !l.killed() {
 								most = max(most, len(longest(points(l.home), role)))
 								continue
@@ -166,8 +228,8 @@ func TestKillEverywhere(t *testing.T) {
 							}
 							l.settled()
 							l.verify(expect{hookDies: role == "hook"})
-							if got := read(l.tree + "/code.txt"); got != "乙" {
-								l.fail("最后的代码是 %q，没断过的是 乙", got)
+							if got := read(l.tree + "/code.txt"); got != final {
+								l.fail("最后的代码是 %q，没断过的是 %q", got, final)
 							}
 							mu.Lock()
 							done++

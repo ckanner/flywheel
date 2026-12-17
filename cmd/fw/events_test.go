@@ -98,7 +98,7 @@ func TestJudgeIgnoresMailboxAndConsumesHook(t *testing.T) {
 	task.Save(hook.Path("dev", 1), proc.Self())
 	m := task.Message{Op: "session", Launch: 1, PID: os.Getpid(), Session: "abc"}
 	task.Save(task.Dir+"in/hook.json", m)
-	j.input(task.Files("in"), task.Snapshot{Code: "v1"})
+	j.input(task.Files("in"))
 	if j.Thread != "abc" || len(task.Files("in")) != 0 || len(task.Files("out")) != 0 {
 		t.Fatal("钩子没处理完或留下了答复")
 	}
@@ -116,5 +116,44 @@ func TestPanel(t *testing.T) {
 		if !j.Needs || j.Line == "" || strings.Contains(j.Line, why) || len([]rune(j.Line)) > 20 {
 			t.Errorf("%s 得到 %q", why, j.Line)
 		}
+	}
+}
+
+func TestLateKnockWhileWriting(t *testing.T) {
+	j := newJudge(t)
+	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+	path := task.Config.Tree + "/code"
+	task.Put(path, []byte("before"), 0600)
+	start := j.snapshot()
+	d := facts{Code: start.Code, Table: start.Table}
+	j.record("restart", facts{})
+	j.record("step", d)
+	letter := j.Gate.Letter.ID
+	old := hook.Note(j.Gate.Letter)
+	d.Lost = true
+	j.record("step", d)
+	if old == hook.Note(j.Gate.Letter) {
+		t.Fatal("没有重敲")
+	}
+	d.Lost = false
+	d.Message = &task.Message{Op: "start", Launch: 1, PID: os.Getpid(), Turn: "late", Prompt: old}
+	j.record("hook.start", d)
+	task.Put(path, []byte("half"), 0600)
+	task.Put(task.Config.Tree+"/.fw/cases.json", []byte("{"), 0600)
+	j = replay(true)
+	j.h = &host.Host{Mode: "none"}
+	task.Save(hook.Path("dev", 1), proc.Self())
+	j.tick()
+	if j.failed != 0 || j.view != start || j.Gate.Letter.State != "knocked" {
+		t.Fatalf("忙时读了半截代码或作废信件 %+v", j.Gate.Letter)
+	}
+	task.Put(path, []byte("after"), 0600)
+	task.Put(task.Config.Tree+"/.fw/cases.json", []byte("{}"), 0600)
+	task.Save(task.Config.Tree+"/.fw/done/"+task.Num(letter)+".json", map[string]any{"letter": letter, "how": "changed"})
+	task.Save(task.Dir+"in/stop.json", task.Message{Op: "stop", Launch: 1, PID: os.Getpid(), Turn: "late"})
+	j.input(task.Files("in"))
+	after := j.snapshot()
+	if after.Code == start.Code || j.record("step", j.observe(after)) != "check" || j.Gate.Letter.ID != letter || j.Gate.Letter.State != "done" {
+		t.Fatal("停下后没有一起收代码、表和回执")
 	}
 }

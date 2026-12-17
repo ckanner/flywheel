@@ -2,4 +2,6 @@
 
 package task
 
+const HookEnv = ""
+
 func Point(string) {}

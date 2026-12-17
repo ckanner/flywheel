@@ -9,6 +9,9 @@ import (
 	"syscall"
 )
 
+// 避免竞态检测器退出前的一秒等待计入同步钩子的耗时。
+const HookEnv = "GORACE=atexit_sleep_ms=0 "
+
 var mu sync.Mutex
 var counts = map[string]int64{}
 

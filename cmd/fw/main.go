@@ -139,6 +139,7 @@ func await(path string) {
 			}
 			return
 		}
+		hook.Wake()
 	}
 	fmt.Fprintln(os.Stderr, "还没收到裁判的答复")
 	os.Exit(5)

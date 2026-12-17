@@ -19,6 +19,8 @@ type runner struct {
 	h     *host.Host
 	job   *proc.JobRun
 	cache task.Cache
+	// 一轮内只用开头的版本。开始事件也记这份，重启时从事件还原。
+	view task.Snapshot
 	// blocking 是还挡着客户端的钩子。Sent 记本次敲门后的空闲起点，
 	// 钩子退出或上一轮结束时重置，避免把客户端忙碌的时间算成丢信。
 	blocking proc.Record
@@ -42,11 +44,23 @@ func judge(parent int) {
 	j.adopt()
 	j.publish()
 	j.record("restart", facts{})
+	var next int64
 	for os.Getppid() == parent {
-		if _, e := os.Stat(task.Dir); os.IsNotExist(e) || j.tick() {
+		j.input(task.Files("in"))
+		if j.retire || j.Stopped {
+			if j.Stopped {
+				j.sweep(true)
+			}
 			return
 		}
-		time.Sleep(time.Duration(task.Config.MS.Poll) * time.Millisecond)
+		if task.Now() >= next {
+			if _, e := os.Stat(task.Dir); os.IsNotExist(e) {
+				return
+			}
+			j.tick()
+			next = task.Now() + int64(task.Config.MS.Poll)
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 }
 
@@ -68,15 +82,13 @@ func (j *runner) publish() {
 	task.Save(task.Dir+"state.json", j.State)
 	j.draw()
 }
-func (j *runner) input(paths []string, t task.Snapshot) {
+func (j *runner) input(paths []string) {
 	for _, p := range paths {
 		var m task.Message
 		if !task.Read(p, &m) {
 			continue
 		}
-		if t.Code == "" && !j.Stopped && !j.Gate.Done && (m.Launch != 0 || !slices.Contains([]string{"stop", "pause", "retire", "resume"}, m.Op)) {
-			continue
-		}
+		t := j.view
 		name := filepath.Base(p)
 		if m.Launch != 0 {
 			role, launch := "dev", j.Gate.Launch
@@ -84,6 +96,13 @@ func (j *runner) input(paths []string, t task.Snapshot) {
 				role, launch = "plan", 1
 			}
 			if m.Launch == launch && m.PID == j.seat(role, launch).PID {
+				// 排队的信可能紧跟着另一次改动，趁客户端还没读信先验版本。
+				if m.Op == "start" && !j.Turns[m.Turn] && hook.Pending(j.State) {
+					t = j.snapshot()
+					if t.Code == "" {
+						continue
+					}
+				}
 				if m.Op == "stop" {
 					j.transcript(t)
 				}
@@ -98,6 +117,12 @@ func (j *runner) input(paths []string, t task.Snapshot) {
 			why := ""
 			d := facts{ID: name, Message: &m}
 			if slices.Contains([]string{"merge", "ack", "rework"}, m.Op) {
+				if j.Turn == "" && !j.Stopped && !j.Gate.Done {
+					t = j.snapshot()
+					if t.Code == "" {
+						continue
+					}
+				}
 				d.Code, d.Table = t.Code, t.Table
 			}
 			if j.Used["ctl/"+name] {
@@ -105,8 +130,10 @@ func (j *runner) input(paths []string, t task.Snapshot) {
 			} else if j.record("ctl."+m.Op, d) == "reject" {
 				why = "未收下，请核对当前状态、编号和版本"
 			}
-			if j.Stopped {
+			if j.Gate.Paused || j.Gate.Quota {
 				j.cancel()
+			}
+			if j.Stopped {
 				j.sweep(true)
 			}
 			task.Save(task.Dir+"out/"+name, why)
@@ -132,7 +159,7 @@ func (j *runner) snapshot() (t task.Snapshot) {
 	j.failed = 0
 	return
 }
-func (j *runner) tick() bool {
+func (j *runner) tick() {
 	s, g := j.State, j.Gate
 	v := j.h.Visible()
 	for role, id := range j.h.Blocks {
@@ -144,32 +171,30 @@ func (j *runner) tick() bool {
 			j.record(kind, facts{ID: role})
 		}
 	}
-	// 只处理扫描前已投递的动作，避免新来的合并请求用到旧指纹。
-	paths := task.Files("in")
-	var t task.Snapshot
-	if !s.Stopped && !g.Done {
-		t = j.snapshot()
-	}
-	j.input(paths, t)
-	if j.retire || s.Stopped {
-		j.cancel()
-		if s.Stopped {
-			j.sweep(true)
-		}
-		return true
-	}
 	if g.Done {
-		return false
+		return
 	}
-	if t.Code == "" {
-		if g.Paused {
-			j.cancel()
-		}
-		return false
-	}
-	j.transcript(t)
+	j.transcript(j.view)
 	if s.Turn != "" && (s.End != 0 && task.Now()-s.End >= int64(task.Config.MS.Grace) || !j.seat("dev", g.Launch).Alive()) {
-		j.record("timeout", j.observe(t))
+		j.record("timeout", j.observe(j.view))
+	}
+	t := j.view
+	d := facts{Code: t.Code, Table: t.Table}
+	if s.Turn == "" {
+		// 先取回执，再扫代码。扫描中若有一轮开始，整批观察都留到停下再取。
+		d = j.observe(t)
+		t = j.snapshot()
+		if t.Code == "" {
+			if g.Paused {
+				j.cancel()
+			}
+			return
+		}
+		j.transcript(j.view)
+		if s.Turn != "" {
+			return
+		}
+		d.Code, d.Table = t.Code, t.Table
 	}
 	if s.Stage != "" && !j.active(t) {
 		j.cancel()
@@ -193,13 +218,13 @@ func (j *runner) tick() bool {
 		}
 	}
 	for {
-		d := j.observe(t)
 		if g.Wait != nil || g.Paused || g.Quota || s.Session != "idle" {
 			d.Question, d.Dispute = nil, nil
 		}
 		d.Lost = j.blocking.PID == 0 && !s.Opening && hook.Pending(s) && g.Letter.Knock == s.Knock && task.Now()-s.Sent >= int64(task.Config.MS.Lost)
 		switch j.record("step", d) {
 		case "return", "upgrade", "segment", "unpage", "drop", "reject":
+			d.Question, d.Dispute = nil, nil
 			continue
 		}
 		break
@@ -213,7 +238,6 @@ func (j *runner) tick() bool {
 			j.start(t)
 		}
 	}
-	return false
 }
 func (j *runner) seat(role string, n int) proc.Record {
 	var r proc.Record

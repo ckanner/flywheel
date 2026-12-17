@@ -1,10 +1,10 @@
 package task
 
 import (
-	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,102 +13,80 @@ import (
 	"syscall"
 )
 
-type file struct {
-	name, ref string
-	mode      os.FileMode
-}
-type Snapshot struct {
-	Code, Table string
-	files       []file
-}
+type Snapshot struct{ Code, Table string }
 
-// 只留上一轮的文件身份和摘要。ctime 也参与比较，改回 mtime 不能冒充原文件。
 type Cache struct {
-	files map[syscall.Stat_t]string
-	cases syscall.Stat_t
-	table string
+	index string
+	paths map[string]bool
 }
 
-func stamp(st os.FileInfo) syscall.Stat_t {
-	k := *st.Sys().(*syscall.Stat_t)
-	k.Atimespec = syscall.Timespec{}
-	return k
-}
-func (cache *Cache) Tree() Snapshot {
-	next := map[syscall.Stat_t]string{}
-	c := exec.Command("git", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "ls-files", "-z", "-t", "--deleted", "--cached", "--others", "--exclude-standard")
+// 只用用户的索引列出跟踪的路径。更新、写树、铺副本都用自己的索引。
+func git(index, input string, args ...string) string {
+	flags := []string{"--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.filemode=true", "-c", "core.trustctime=true", "-c", "core.splitIndex=false"}
+	c := exec.Command("git", append(flags, args...)...)
 	c.Dir = Config.Tree
 	c.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+	if index != "" {
+		c.Env = append(c.Env, "GIT_INDEX_FILE="+index)
+	}
+	c.Stdin = strings.NewReader(input)
 	Point("git")
 	b, e := c.Output()
+	if err, ok := e.(*exec.ExitError); ok {
+		panic(string(err.Stderr))
+	}
 	Must(e)
-	// 已删除的跟踪文件也有缓存条目。只有 Git 已标明删除的才允许缺席。
-	deleted := map[string]bool{}
-	for _, entry := range strings.Split(string(b), "\x00") {
-		if entry != "" {
-			name := entry[2:]
-			deleted[name] = deleted[name] || entry[0] == 'R'
+	return string(b)
+}
+
+func (cache *Cache) Tree() Snapshot {
+	if cache.index == "" {
+		Mk(Dir + "indexes")
+		old, e := fs.Glob(os.DirFS(Dir), "indexes/fw-*")
+		Must(e)
+		for _, file := range old {
+			Remove(Dir + file)
+		}
+		cache.index = Dir + "indexes/fw-" + Token()
+	}
+	// 未跟踪的嵌套仓库以 / 结尾。已跟踪的路径即使被忽略也要看，
+	// 但索引里的文件可能已经在工作树中变成了目录。
+	list := git("", "", "ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard", "--", ".", ":(exclude,icase).fw")
+	paths := map[string]bool{}
+	var names strings.Builder
+	for entry := range strings.SplitSeq(list, "\x00") {
+		if entry == "" || strings.HasSuffix(entry, "/") {
+			continue
+		}
+		p := entry[2:]
+		if entry[0] != '?' {
+			st, err := os.Lstat(filepath.Join(Config.Tree, p))
+			if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) || err == nil && st.IsDir() {
+				continue
+			}
+			Must(err)
+		}
+		paths[p] = true
+		names.WriteString(p + "\x00")
+	}
+	// 上次新添的文件可能已被删除或改为忽略。
+	var gone strings.Builder
+	for p := range cache.paths {
+		if !paths[p] {
+			gone.WriteString(p + "\x00")
 		}
 	}
-	var t Snapshot
-	h := sha256.New()
-	for _, p := range slices.Sorted(maps.Keys(deleted)) {
-		if strings.EqualFold(strings.SplitN(p, "/", 2)[0], ".fw") {
-			continue
-		}
-		path := filepath.Join(c.Dir, p)
-		st, e := os.Lstat(path)
-		if os.IsNotExist(e) && deleted[p] {
-			continue
-		}
-		Must(e)
-		if st.IsDir() {
-			continue
-		}
-		mode := st.Mode() & (os.ModeSymlink | 0111)
-		key := stamp(st)
-		ref := cache.files[key]
-		if mode&os.ModeSymlink != 0 {
-			if ref == "" {
-				ref, e = os.Readlink(path)
-				Must(e)
-			}
-			if filepath.IsAbs(ref) || !filepath.IsLocal(filepath.Join(filepath.Dir(p), ref)) {
-				panic("链接超出副本范围 " + p)
-			}
-		} else if ref == "" {
-			if !st.Mode().IsRegular() {
-				panic("不支持的文件 " + p)
-			}
-			data, e := os.ReadFile(path)
-			Must(e)
-			after, e := os.Lstat(path)
-			Must(e)
-			if stamp(after) != key {
-				panic("读取时文件变了 " + p)
-			}
-			ref = fmt.Sprintf("%x", sha256.Sum256(data))
-			if _, e := os.Stat(Dir + "objects/" + ref); os.IsNotExist(e) {
-				Put(Dir+"objects/"+ref, data, 0600)
-			}
-		}
-		next[key] = ref
-		fmt.Fprintf(h, "%q %d %q\n", p, mode, ref)
-		t.files = append(t.files, file{p, ref, mode})
+	if gone.Len() > 0 {
+		git(cache.index, gone.String(), "update-index", "--force-remove", "-z", "--stdin")
 	}
-	cache.files = next
-	t.Code = fmt.Sprintf("%x", h.Sum(nil))
-	path := c.Dir + "/.fw/cases.json"
-	if st, e := os.Stat(path); !os.IsNotExist(e) {
+	git(cache.index, names.String(), "update-index", "--add", "--replace", "-z", "--stdin")
+	cache.paths = paths
+	t := Snapshot{Code: strings.TrimSpace(git(cache.index, "", "write-tree"))}
+	if b, e := os.ReadFile(Config.Tree + "/.fw/cases.json"); !os.IsNotExist(e) {
 		Must(e)
-		if k := stamp(st); cache.cases != k {
-			b, e := os.ReadFile(path)
-			Must(e)
-			cases := map[string]string{}
-			Must(json.Unmarshal(b, &cases))
-			cache.cases, cache.table = k, string(JSON(cases))
-		}
-		t.Table = cache.table
+		cases := map[string]string{}
+		Must(json.Unmarshal(b, &cases))
+		t.Table = string(JSON(cases))
 	}
 	return t
 }
@@ -119,19 +97,25 @@ func Receipt(n int) bool {
 	}
 	return Read(Config.Tree+"/.fw/done/"+Num(n)+".json", &r) && r.Letter == n && (r.How == "changed" || r.How == "explained")
 }
-func (t Snapshot) Freeze(dir string) {
-	Mk(dir)
-	for _, f := range t.files {
-		path := filepath.Join(dir, f.name)
-		if f.mode&os.ModeSymlink != 0 {
-			Mk(filepath.Dir(path))
-			Point("symlink")
-			Must(os.Symlink(f.ref, path))
-		} else {
-			data, e := os.ReadFile(Dir + "objects/" + f.ref)
-			Must(e)
-			Put(path, data, 0600|f.mode)
-		}
-	}
+
+// 每次检查都有新目录。用树号重建索引，工作树和下一次扫描都不会影响它。
+func (t Snapshot) Freeze(dir string) error {
+	index := filepath.Join(dir, ".fw", "index")
+	Mk(filepath.Dir(index))
+	git(index, "", "read-tree", t.Code)
+	git(index, "", "checkout-index", "--all", "--prefix="+dir+"/")
+	Remove(index)
 	Put(dir+"/.fw/cases.json", []byte(t.Table), 0600)
+	// 外部链接会让检查在副本中读到仍在改动的原件。
+	tree := os.DirFS(dir)
+	return fs.WalkDir(tree, ".", func(p string, f fs.DirEntry, err error) error {
+		if err != nil || f.Type()&os.ModeSymlink == 0 {
+			return err
+		}
+		target, err := fs.ReadLink(tree, p)
+		if filepath.IsAbs(target) || !filepath.IsLocal(filepath.Join(filepath.Dir(p), target)) {
+			return fmt.Errorf("链接超出副本范围 %s", p)
+		}
+		return err
+	})
 }

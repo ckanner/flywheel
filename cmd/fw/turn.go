@@ -55,12 +55,13 @@ func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 		return
 	}
 	j.stopped(false, at, d, w)
+	j.view = task.Snapshot{Code: d.Code, Table: d.Table}
 	j.Turns[m.Turn], j.Turn, j.Session = true, m.Turn, "busy"
+	if m.PID != 0 {
+		w.Session = "grace"
+		j.Gate.Step(w)
+	}
 	if l := j.Gate.Letter; l != nil && m.Prompt == hook.Note(l) && l.Launch == j.Gate.Launch {
-		if m.PID != 0 { // 开始钩子还挡着客户端，先核对手上那封信。
-			w.Session = "grace"
-			j.Gate.Step(w)
-		}
 		j.Gate.TurnStarted(m.Turn, l.ID, l.Knock)
 	}
 }

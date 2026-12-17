@@ -17,7 +17,7 @@ func key(role string, n int) string  { return role + "-" + task.Num(n) }
 func Path(role string, n int) string { return task.Dir + "seats/" + key(role, n) + ".json" }
 func settings(door string) any {
 	hooks := map[string]any{}
-	base := "exec '" + strings.ReplaceAll(task.Self, "'", "'\\''") + "' hook " + door + " "
+	base := task.HookEnv + "exec '" + strings.ReplaceAll(task.Self, "'", "'\\''") + "' hook " + door + " "
 	for ev, kind := range map[string]string{"SessionStart": "session", "UserPromptSubmit": "start", "Stop": "stop", "StopFailure": "stop"} {
 		list := []any{map[string]any{"type": "command", "command": base + kind}}
 		if door == "claude" && kind != "stop" {

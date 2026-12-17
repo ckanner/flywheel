@@ -62,10 +62,8 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 		if len(a) != 2 {
 			return false
 		}
-		if _, ok := g.Rework[a[1]]; !ok {
-			return false
-		}
-		return g.Ack(id, a[1], w)
+		_, known := g.Rework[a[1]]
+		return known && g.Ack(id, a[1], w)
 	case "rework":
 		rid := task.Num(s.Seq + 1)
 		if len(a) != 2 || !g.AskRework(id, rid, w) {
@@ -94,23 +92,15 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 		if len(a) < 2 || len(a) > 3 || g.Wait == nil {
 			return false
 		}
-		switch a[1] {
-		case "dev", "review":
-			if g.Wait.Kind != "dispute" {
-				return false
-			}
-		case "keep", "fresh":
-			if g.Wait.Kind != "stuck" {
-				return false
-			}
-		default:
+		kind := map[string]string{"dev": "dispute", "review": "dispute", "keep": "stuck", "fresh": "stuck"}[a[1]]
+		if kind == "" || g.Wait.Kind != kind {
 			return false
 		}
 		word := task.Num(s.Seq + 1)
 		if !g.Unstick(id, a[1], word, w) {
 			return false
 		}
-		if a[1] == "keep" || a[1] == "fresh" {
+		if kind == "stuck" {
 			s.Texts["word "+word] = strings.Join(a[2:], " ")
 		}
 	case "contract":

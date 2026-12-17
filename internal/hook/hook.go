@@ -61,12 +61,16 @@ func Flush(s *task.State) {
 		}
 	}
 }
-func Post(m task.Message) string {
-	name := task.Token() + ".json"
-	task.Save(task.Dir+"in/"+name, m)
+
+// 投递时还拿着锁的裁判可能正在退出，等回话期间也要复查。
+func Wake() {
 	if !proc.Running() {
 		host.Load(false).Wake(false)
 	}
+}
+func Post(m task.Message) string {
+	name := task.Token() + ".json"
+	task.Save(task.Dir+"in/"+name, m)
 	if m.Launch != 0 {
 		return task.Dir + "in/" + name
 	}
@@ -116,12 +120,11 @@ func Hook(kind string) {
 	r := proc.Self()
 	m.HookPID, m.HookBorn = r.PID, r.Born
 	path := Post(m)
-	if kind == "start" || kind == "session" {
-		for end := task.Now() + int64(task.Config.MS.Hook); task.Now() < end; time.Sleep(10 * time.Millisecond) {
-			if _, e := os.Stat(path); os.IsNotExist(e) {
-				return
-			}
+	for end := task.Now() + int64(task.Config.MS.Hook); task.Now() < end; time.Sleep(15 * time.Millisecond) {
+		if _, e := os.Stat(path); os.IsNotExist(e) {
+			return
 		}
+		Wake()
 	}
 }
 func Knock(s *task.State, r proc.Record) bool {

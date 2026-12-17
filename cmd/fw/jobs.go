@@ -51,7 +51,10 @@ func (j *runner) start(t task.Snapshot) {
 	}
 	dir := task.Dir + "rounds/" + task.Num(n) + "/" + s.Stage + "-" + task.Token()
 	tree, out := dir+"/tree", dir+"/out"
-	t.Freeze(tree)
+	if err := t.Freeze(tree); err != nil {
+		j.record("unreadable", facts{ID: err.Error()})
+		return
+	}
 	task.Mk(out)
 	env := append(os.Environ(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_SEGMENT="+task.Num(g.Segment), "FW_CONTRACT="+task.Num(g.Contract), "FW_TREE="+t.Code, "FW_CASES="+tree+"/.fw/cases.json", "FW_OUT="+out)
 	if s.Stage == "verify" || s.Stage == "appeal" {

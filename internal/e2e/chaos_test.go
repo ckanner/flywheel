@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -78,6 +79,7 @@ func Test02KilledAfterKnock(t *testing.T) {
 func Test02FirstKnockArrivesAfterSecond(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		l.oneReturn()
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙", "linger": "写到一半"})
 		l.book("knock", rule{"when": "-", "times": 1, "hold": "路上"})
 		l.open()
 		l.untilLog("敲门在路上", 1, holding("路上"))
@@ -87,6 +89,9 @@ func Test02FirstKnockArrivesAfterSecond(t *testing.T) {
 		}
 		l.until("又敲了一次", func(s status) bool { return s.Gate.Letter.ID == first.ID && s.Gate.Letter.Knock != first.Knock })
 		l.release("路上")
+		l.untilLog("代码改了，回执还没交", 1, holding("写到一半"))
+		time.Sleep(300 * time.Millisecond) // 够裁判看好几眼
+		l.release("写到一半")
 		l.merge(expect{})
 		if n := l.count(did("")); n != 2 {
 			l.fail("一共该办两封信，办了 %d 封", n)
@@ -143,6 +148,30 @@ func Test04OldKnockArrivesLate(t *testing.T) {
 	})
 }
 
+// 敲门在排队，你正让它改代码；这一轮一停，敲门的那一轮紧跟着就开始，裁判还没来得及看。
+// 一轮开始的钩子挡着它，趁这一下信要先改成作废。
+func Test04QueuedKnockRightAfterEdit(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.spec["ms"] = map[string]int{"poll": 1500, "grace": 3000, "lost": 20000, "hook": 10000}
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "丙"})
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}}, rule{"when": "乙|", "open": []string{"意见1"}})
+		l.book("knock", rule{"when": "-", "times": 1, "hold": "路上"})
+		l.open()
+		l.untilLog("敲门在路上", 1, holding("路上"))
+		old := strconv.Itoa(l.state().Gate.Letter.ID)
+		l.say(rule{"text": "改成乙", "code": "乙", "hold": "忙着"})
+		l.untilLog("会话正忙", 1, holding("忙着"))
+		l.release("路上")
+		time.Sleep(100 * time.Millisecond)
+		l.release("忙着")
+		l.untilLog("旧的敲门轮到了", 1, reads(old, ""))
+		if l.count(reads(old, "作废")) != 1 {
+			l.fail("代码已经变了，读到的 %s 号信还是有效的", old)
+		}
+		l.merge(expect{})
+	})
+}
+
 func Test05UserKeepsTalking(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		l.oneReturn()
@@ -169,8 +198,19 @@ func Test06Hooks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			doors(t, func(t *testing.T, l *lab) {
 				l.oneReturn()
+				// 第一次只看不办：通知数错了，两次机会就会少给一次，跑来说它不交回执
+				l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "silent"}, rule{"when": "fix 意见1", "code": "乙"})
 				l.book("turn-hooks", rule{"when": "-", "hooks": hooks})
 				l.open()
+				if l.door == "claude" && slices.Contains(hooks, "drop-start") {
+					// 挂着等的那种，开始的钩子不来，下一扇门也就没挂上：停下来请你说句话
+					q := l.untilWait("stuck")
+					l.say(rule{"text": "在"})
+					l.untilLog("答了你", 1, func(e entry) bool { return e.Ev == "turn" && e.Text == "在" })
+					l.do("decide", strconv.Itoa(q), "keep", "接着来")
+					l.merge(expect{stuck: []string{"nodoor"}})
+					return
+				}
 				if name == "晚到" {
 					l.untilWait("deliver")
 					l.release("late-stop") // 全都办完了，停下的钩子这时才到
@@ -189,9 +229,10 @@ func Test07CodeChangesWhileChecking(t *testing.T) {
 		l.book("review", rule{"when": "甲|", "times": 1, "hold": "评审"}, rule{"when": "乙|", "open": []string{"意见1"}})
 		l.open()
 		l.untilLog("评审在跑", 1, holding("评审"))
-		l.say(rule{"text": "改成乙", "code": "乙", "hold": "忙着"})
-		l.untilLog("会话正忙", 1, holding("忙着"))
-		l.release("评审") // 甲过了，可是会话正在把它改成乙
+		l.say(rule{"text": "改成乙", "code": "乙", "linger": "忙着"})
+		l.untilLog("已经改成乙，还没停", 1, holding("忙着"))
+		l.release("评审") // 评审接着看它那一份，还得是甲
+		l.untilLog("甲过了", 1, func(e entry) bool { return e.Ev == "result" && e.Kind == "review" })
 		time.Sleep(200 * time.Millisecond)
 		l.release("忙着")
 		l.merge(expect{})
@@ -827,7 +868,7 @@ func Test35Esc(t *testing.T) {
 func Test36BrokenCheck(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		l.book("turn", rule{"when": "start 1", "code": "甲"})
-		l.book("check", rule{"when": "甲|", "times": 2, "garbage": true})
+		l.book("check", rule{"when": "甲|", "times": 1, "garbage": "half"}, rule{"when": "甲|", "times": 1, "garbage": "empty"})
 		l.open()
 		s := l.until("停下来找你", func(s status) bool { return slices.Contains(s.Held, "jobs") })
 		if !s.NeedsYou {
@@ -838,25 +879,84 @@ func Test36BrokenCheck(t *testing.T) {
 	})
 }
 
-// 现状删了能重算，半行事件当没发生过。
+// 现状删了能重算，一个字不差；半行事件当没发生过。
 func Test37StateRebuilt(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		l.oneReturn()
 		l.open()
-		l.untilWait("deliver")
-		before := l.state()
+		page := l.untilWait("deliver")
+		l.do("rework", strconv.Itoa(page), "再大一点")
+		l.until("第二页", func(s status) bool { return s.wait() == "deliver" && s.Gate.Wait.ID != page })
 		l.killBoth()
 		dir := l.home + "/tasks/" + l.task
-		l.ok(os.Remove(dir + "/state.json"))
+		before := read(dir + "/state.json")
 		f, err := os.OpenFile(dir+"/events.jsonl", os.O_APPEND|os.O_WRONLY, 0o600)
 		l.ok(err)
 		f.WriteString(`{"seq": 99999, "kind": "merge", "da`)
 		f.Close()
-		l.ctl("find")
-		after := l.until("接着等你看", func(s status) bool { return s.wait() == "deliver" })
-		if a, b := fmt.Sprintf("%+v", after.Gate.Last), fmt.Sprintf("%+v", before.Gate.Last); after.Gate.Contract != before.Gate.Contract || a != b {
-			l.fail("重算出来的不一样：%s 和 %s", b, a)
+		l.ok(os.Remove(dir + "/state.json"))
+		if _, after := l.ctl("state"); strings.TrimSpace(after) != strings.TrimSpace(before) {
+			l.fail("重算出来的不一样：\n%s\n原来：\n%s", after, before)
 		}
+		for i, line := range strings.Split(strings.TrimSpace(read(dir+"/events.jsonl")), "\n") {
+			var e struct {
+				Seq  int
+				Kind string
+				Data map[string]json.RawMessage
+			}
+			if json.Unmarshal([]byte(line), &e) != nil {
+				continue // 最后那半行
+			}
+			if e.Seq != i+1 || e.Kind == "" || e.Data["gate"] != nil {
+				l.fail("第 %d 行不是一件事：%s", i+1, line)
+			}
+		}
+		l.ctl("find")
+		l.ackAll(l.untilWait("deliver"))
+		l.merge(expect{})
+	})
+}
+
+// 连着按两次停、停掉以后再按别的：都有回话，不会干等。
+func Test39StopTwice(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.open()
+		l.untilWait("deliver")
+		for i := range 3 {
+			start := time.Now()
+			if code, out := l.ctl("stop"); code != 0 || time.Since(start) > 5*time.Second {
+				l.fail("第 %d 次停：%d %s，等了 %v", i+1, code, out, time.Since(start))
+			}
+		}
+		l.refused("merge", "1")
+		l.settled()
+	})
+}
+
+// 你每说一句话，钩子都要先问一声裁判。不能让你等到它下一次看。
+func Test40TalkIsNotDelayed(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.spec["ms"] = map[string]int{"poll": 2000, "grace": 3000, "lost": 5000, "hook": 10000}
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "hold": "评审"})
+		l.open()
+		l.untilLog("评审在跑", 1, holding("评审"))
+		for i := range 5 {
+			l.say(rule{"text": fmt.Sprintf("问一句 %d", i)})
+			time.Sleep(170 * time.Millisecond)
+		}
+		l.untilLog("都答了", 5, func(e entry) bool { return e.Ev == "turn" && strings.HasPrefix(e.Text, "问一句") })
+		var took []int
+		for _, e := range l.log() {
+			if e.Ev == "turn" && strings.HasPrefix(e.Text, "问一句") {
+				took = append(took, e.Ms)
+			}
+		}
+		slices.Sort(took)
+		if took[2] > 700 { // 机器忙的时候个别会慢，看中间那个
+			l.fail("隔两秒才看一次，说句话也跟着等：%v 毫秒", took)
+		}
+		l.release("评审")
 		l.merge(expect{})
 	})
 }

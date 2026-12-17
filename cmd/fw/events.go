@@ -36,13 +36,8 @@ func replay(repair bool) *runner {
 	for b := range bytes.Lines(task.Events(repair)) {
 		var e event
 		task.Must(json.Unmarshal(b, &e))
-		if e.Seq != j.Seq+1 {
-			panic("事件编号不连续")
-		}
-		if e.Kind == "" { // 兼容改版前的记录
-			j.State = new(task.State)
-			task.Must(json.Unmarshal(b, j.State))
-			continue
+		if e.Kind == "" || e.Seq != j.Seq+1 {
+			panic("事件类型缺失或编号不连续")
 		}
 		j.apply(e)
 		j.Seq = e.Seq
@@ -131,6 +126,7 @@ func (j *runner) apply(e event) string {
 
 func (j *runner) step(d facts, w gate.Seen, at int64) string {
 	s, g := j.State, j.Gate
+	j.view = task.Snapshot{Code: d.Code, Table: d.Table}
 	if q := d.Question; q != nil {
 		s.Question = *q
 		w.Question = &gate.Question{Contract: q.Contract}
@@ -151,9 +147,6 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 	}
 	if s.Opening && at-s.Sent >= int64(task.Config.MS.Hook) {
 		s.Opening = false
-	}
-	if s.Session == "busy" && hook.Pending(s) && d.Receipt != 0 {
-		w.Session = "grace"
 	}
 	action := g.Step(w)
 	if s.Launch != g.Launch {

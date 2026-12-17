@@ -43,7 +43,11 @@ func TestMain(m *testing.M) {
 		if raceOn {
 			args = append(args, "-race")
 		}
-		for _, b := range [][]string{{"-tags", "fwtest", "-o", built.fw, "../../cmd/fw"}, {"-o", built.fake, "./fake"}} {
+		fw := []string{"-tags", "fwtest", "-o", built.fw, "../../cmd/fw"}
+		if o := os.Getenv("FW_OVERLAY"); o != "" { // 改坏程序的那一轮，见 mutants_test.go
+			fw = append([]string{"-overlay", o}, fw...)
+		}
+		for _, b := range [][]string{fw, {"-o", built.fake, "./fake"}} {
 			if out, e := exec.Command("go", append(slices.Clone(args), b...)...).CombinedOutput(); e != nil {
 				err = errors.Join(err, fmt.Errorf("%v\n%s", e, out))
 			}
@@ -75,7 +79,7 @@ type entry struct {
 	Contract any      `json:"contract"`
 	Fails    []string `json:"fails"`
 	Open     []string `json:"open"`
-	Garbage  bool     `json:"garbage"`
+	Garbage  string   `json:"garbage"`
 	Resumed  bool     `json:"resumed"`
 	Words    string   `json:"words"`
 	Leaked   []string `json:"leaked"`
@@ -86,6 +90,7 @@ type entry struct {
 	Launch   string   `json:"launch"`
 	Receipt  bool     `json:"receipt"`
 	What     string   `json:"what"`
+	Ms       int      `json:"ms"`
 }
 
 type status struct {
@@ -799,7 +804,7 @@ func (l *lab) verify(x expect) {
 		case "result":
 			r := e
 			switch {
-			case e.Garbage:
+			case e.Garbage != "":
 			case e.Kind == "check":
 				check = &r
 				for _, p := range e.Fails {

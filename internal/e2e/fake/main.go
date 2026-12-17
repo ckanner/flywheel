@@ -35,16 +35,17 @@ type Rule struct {
 	Times int    `json:"times"`
 	Hold  string `json:"hold"` // 等 <目录>/go/<名字> 出现才往下走
 	// 客户端
-	Do    string   `json:"do"`    // done explain table silent question dispute esc quota crash
-	Code  string   `json:"code"`  // 把代码改成这样。空的不改
-	Issue string   `json:"issue"` // 申诉哪一条
-	Hooks []string `json:"hooks"` // drop-start drop-stop dup-start dup-stop late-stop stop-first
+	Do     string   `json:"do"`     // done explain table silent question dispute esc quota crash
+	Code   string   `json:"code"`   // 把代码改成这样。空的不改
+	Issue  string   `json:"issue"`  // 申诉哪一条
+	Linger string   `json:"linger"` // 改完代码、还没交回执，停在这里等 <目录>/go/<名字>
+	Hooks  []string `json:"hooks"`  // drop-start drop-stop dup-start dup-stop late-stop stop-first
 	// 检查
 	Fails   []string `json:"fails"`
 	Open    []string `json:"open"`
 	Proof   string   `json:"proof"`
 	Kept    bool     `json:"kept"`
-	Garbage bool     `json:"garbage"`
+	Garbage string   `json:"garbage"` // 写不合格的结果：half 是半截，empty 是格式对、该有的没有
 	Child   bool     `json:"child"`
 }
 
@@ -185,6 +186,9 @@ func job(kind string) {
 		note("child", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid)})
 	}
 	hold(r.Hold)
+	if read("code.txt") != code || read(os.Getenv("FW_CASES")) != cases {
+		note("broken", map[string]any{"error": "查到一半，副本被改了"})
+	}
 	list := func(ids []string) []map[string]string {
 		out := []map[string]string{}
 		for _, id := range ids {
@@ -207,8 +211,8 @@ func job(kind string) {
 		v = map[string]any{"kept": r.Kept}
 	}
 	b, _ := json.Marshal(v)
-	if r.Garbage {
-		b = []byte(`{"fails": [`)
+	if r.Garbage != "" {
+		b = []byte(map[string]string{"half": `{"fails": [`, "empty": `{}`}[r.Garbage])
 	}
 	put(filepath.Join(os.Getenv("FW_OUT"), "result.json"), b)
 	seen["fails"], seen["open"], seen["garbage"] = r.Fails, r.Open, r.Garbage
@@ -218,10 +222,11 @@ func job(kind string) {
 // ---- 客户端 ----
 
 type say struct {
-	Text string `json:"text"`
-	Code string `json:"code"` // 这一轮顺手把代码改成这样
-	Hold string `json:"hold"`
-	Esc  bool   `json:"esc"`
+	Text   string `json:"text"`
+	Code   string `json:"code"` // 这一轮顺手把代码改成这样
+	Hold   string `json:"hold"`
+	Linger string `json:"linger"`
+	Esc    bool   `json:"esc"`
 }
 
 type hook struct {
@@ -419,7 +424,7 @@ var itemLine = regexp.MustCompile(`(?m)^- (start|fix|ruled|answer|contract|word|
 func (s *session) turn(m say) {
 	id := newID()
 	knock := noteLine.FindStringSubmatch(m.Text)
-	do := Rule{Do: "chat", Code: m.Code, Hold: m.Hold}
+	do := Rule{Do: "chat", Code: m.Code, Hold: m.Hold, Linger: m.Linger}
 	if m.Esc {
 		do.Do = "esc"
 	}
@@ -431,6 +436,7 @@ func (s *session) turn(m say) {
 	}
 	mess := strings.Join(do.Hooks, " ")
 	s.record(map[string]any{"type": "start", "turn": id, "prompt": m.Text})
+	began := time.Now()
 	start := func() { s.fire("UserPromptSubmit", map[string]any{"prompt": m.Text}, id) }
 	if !strings.Contains(mess, "drop-start") && !strings.Contains(mess, "stop-first") {
 		start()
@@ -438,7 +444,7 @@ func (s *session) turn(m say) {
 	if strings.Contains(mess, "dup-start") {
 		start()
 	}
-	note("turn", map[string]any{"turn": id, "text": m.Text, "letter": letter})
+	note("turn", map[string]any{"turn": id, "text": m.Text, "letter": letter, "ms": time.Since(began).Milliseconds()}) // 钩子挡了它多久
 	receipt := filepath.Join(".fw", "done", letter+".json")
 	var items []string
 	contract := 0
@@ -485,6 +491,7 @@ func (s *session) turn(m say) {
 		put(".fw/cases.json", []byte(`{"A1.1":"`+id+`"}`))
 		note("edit", map[string]any{"cases": id, "by": letter})
 	}
+	hold(do.Linger)
 	switch do.Do {
 	case "done", "explain", "table":
 		note("did", map[string]any{"letter": letter, "items": items, "do": do.Do, "contract": contract})
