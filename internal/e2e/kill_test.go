@@ -220,6 +220,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 							l.way(long)
 							l.arm(role, "", n)
 							l.persist(long)
+							l.poll("飞轮退了", func() bool { p, j := l.runs(); return p == 0 && j == 0 }) // 回完话以后还有几步收尾，也在数里
 							if !l.killed() {
 								most = max(most, len(longest(points(l.home), role)))
 								continue

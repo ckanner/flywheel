@@ -55,11 +55,21 @@ func TestMain(m *testing.M) {
 	}
 	built.err = err
 	code := m.Run()
+	time.Sleep(200 * time.Millisecond)
+	for _, l := range labs { // 整轮跑完再总查一遍：一个不留
+		if left := l.procs(); len(left) > 0 {
+			fmt.Println("FAIL：测试跑完了还留着", left)
+			code = 1
+		}
+	}
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
 
 type rule = map[string]any
+
+var labs []*lab // 这一轮搭过的所有场地
+var labsLock sync.Mutex
 
 type entry struct {
 	T        int64    `json:"t"`
@@ -142,6 +152,9 @@ func newLab(t *testing.T, door, host string) *lab {
 	}
 	dir, _ = filepath.EvalSymlinks(dir)
 	l := &lab{T: t, dir: dir, home: dir + "/h", tree: dir + "/tree", dev: dir + "/dev", fw: dir + "/fw", task: "T1", host: host, door: door, stucks: map[string]bool{}}
+	labsLock.Lock()
+	labs = append(labs, l)
+	labsLock.Unlock()
 	t.Cleanup(l.clean)
 	for _, d := range []string{l.home, l.tree, l.dev + "/go", dir + "/plan/go", dir + "/user"} {
 		l.ok(os.MkdirAll(d, 0o700))
@@ -655,13 +668,11 @@ func (l *lab) clean() {
 			unix.Kill(e.Pid, unix.SIGKILL)
 		}
 	}
-	for range 20 {
-		ps := l.procs()
-		if len(ps) == 0 {
-			break
-		}
-		for _, p := range ps {
+	for quiet, tries := 0, 0; quiet < 3 && tries < 100; tries++ { // 连着几次都没有，才算收干净：刚杀掉一个，别的可能正要把它拉起来
+		quiet++
+		for _, p := range l.procs() {
 			unix.Kill(p.Pid, unix.SIGKILL)
+			quiet = 0
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
