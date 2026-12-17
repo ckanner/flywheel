@@ -9,7 +9,7 @@ import (
 func TestHoldAndQuota(t *testing.T) {
 	t.Setenv("FW_HOME", t.TempDir())
 	task.Init("judge", "T1")
-	j := runner{State: task.Replay(false)}
+	j := runner{State: task.New()}
 	w := gate.Seen{Question: &gate.Question{Contract: 1}}
 	j.Gate.Step(w)
 	m := task.Message{Op: "answer", Args: []string{"1", "hold"}}

@@ -106,17 +106,18 @@ func Files(dir string) []string {
 }
 
 type Message struct {
-	HookPID       int
-	HookBorn      int64
-	Op            string
-	Args          []string
-	Launch        int
-	PID           int
-	Session       string `json:"session_id"`
-	Path          string `json:"transcript_path"`
-	Prompt, Error string
-	Turn          string `json:"turn_id"`
-	PromptID      string `json:"prompt_id"`
+	HookPID  int      `json:",omitempty"`
+	HookBorn int64    `json:",omitempty"`
+	Op       string   `json:",omitempty"`
+	Args     []string `json:",omitempty"`
+	Launch   int      `json:",omitempty"`
+	PID      int      `json:",omitempty"`
+	Session  string   `json:"session_id,omitempty"`
+	Path     string   `json:"transcript_path,omitempty"`
+	Prompt   string   `json:",omitempty"`
+	Error    string   `json:",omitempty"`
+	Turn     string   `json:"turn_id,omitempty"`
+	PromptID string   `json:"prompt_id,omitempty"`
 }
 type Request struct {
 	ID, Issue, Evidence, Question string
@@ -133,7 +134,7 @@ type State struct {
 	Texts      map[string]string `json:"texts"`
 	Line       string            `json:"line"`
 	Needs      bool              `json:"needs_you"`
-	// 事件还记住待补写的信、输入游标和上次投信的处理结果。
+
 	Mail                                 map[int]string
 	Used                                 map[string]bool
 	Turns                                map[string]bool
@@ -161,8 +162,7 @@ func (s *State) Hold(why string, on bool) {
 	}
 }
 
-// 每条事件带完整的后继状态。恢复只取最后一个换行之前的记录。
-func Replay(repair bool) *State {
+func Events(repair bool) []byte {
 	path := Dir + "events.jsonl"
 	b, e := os.ReadFile(path)
 	if e != nil && !os.IsNotExist(e) {
@@ -173,21 +173,16 @@ func Replay(repair bool) *State {
 		Point("truncate")
 		Must(os.Truncate(path, int64(n)))
 	}
-	if n > 0 {
-		var s State
-		Must(json.Unmarshal(b[bytes.LastIndexByte(b[:n-1], '\n')+1:n], &s))
-		return &s
-	}
+	return b[:n]
+}
+func New() *State {
 	segments := Config.Segments
 	if segments == 1 {
 		segments = 0
 	}
 	return &State{Gate: gate.New(segments), Session: "idle", Held: []string{}, Texts: map[string]string{}, Mail: map[int]string{}, Used: map[string]bool{}, Turns: map[string]bool{}}
 }
-func (s *State) Commit() {
-	Mk(Dir)
-	s.Seq++
-	data := JSON(s)
+func Append(data []byte) {
 	Point("event")
 	f, e := os.OpenFile(Dir+"events.jsonl", os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
 	Must(e)

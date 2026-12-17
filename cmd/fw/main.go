@@ -52,7 +52,7 @@ func main() {
 	case "hook":
 		hook.Hook(a[2])
 	case "seat":
-		hook.Seat(a[2], number(a[3]))
+		hook.Seat(a[2], number(a[3]), func() *task.State { return replay(false).State })
 	case "run":
 		proc.Lock(task.Dir+"host.lock", true).Close()
 		host.Load(false)
@@ -102,7 +102,7 @@ func ctl(op string, args []string) {
 	if op == "state" {
 		data, e := os.ReadFile(task.Dir + "state.json")
 		if e != nil {
-			data = task.JSON(task.Replay(false))
+			data = task.JSON(replay(false).State)
 		}
 		fmt.Println(string(data))
 		return

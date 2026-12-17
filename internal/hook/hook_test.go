@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/task"
 	"strings"
 	"testing"
@@ -9,8 +10,8 @@ import (
 func TestRewrite(t *testing.T) {
 	t.Setenv("FW_HOME", t.TempDir())
 	task.Init("judge", "T1")
-	s := task.Replay(false)
-	s.Gate.Step(task.Snapshot{}.Seen("idle"))
+	s := task.New()
+	s.Gate.Step(gate.Seen{Session: "idle"})
 	l := s.Gate.Letter
 	Mail(s, l)
 	if !strings.Contains(s.Mail[l.ID], "- start 1：") {

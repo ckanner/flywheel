@@ -146,19 +146,26 @@ func TestKillEverywhere(t *testing.T) {
 					t.Errorf("没有记到 %s 的落点", role)
 				}
 				for n := 1; n <= len(names); n += step {
+					mu.Lock()
 					planned++
+					mu.Unlock()
 					t.Run(fmt.Sprintf("%s-%d-%s", role, n, strings.ReplaceAll(names[n-1], "/", "_")), func(t *testing.T) {
 						t.Parallel()
+						most := 0
 						for range 3 { // 时机差一点，落点个数会差几个；没走到第 n 个就换一块场地再来
 							l := newLab(t, door, host())
 							l.oneReturn()
 							l.arm(role, "", n)
 							l.persist()
 							if !l.killed() {
+								most = max(most, len(longest(points(l.home), role)))
 								continue
 							}
+							if l.host == "rex" {
+								l.oneSession()
+							}
 							l.settled()
-							l.verify(expect{})
+							l.verify(expect{hookDies: role == "hook"})
 							if got := read(l.tree + "/code.txt"); got != "乙" {
 								l.fail("最后的代码是 %q，没断过的是 乙", got)
 							}
@@ -167,7 +174,14 @@ func TestKillEverywhere(t *testing.T) {
 							mu.Unlock()
 							return
 						}
-						t.Logf("三次都没走到 %s 的第 %d 个落点", role, n)
+						if most < n { // 没断过的那一遍碰巧多看了几眼，这个落点在这里不存在，不算计划内
+							mu.Lock()
+							planned--
+							mu.Unlock()
+							t.Logf("%s 这三遍最多走了 %d 个落点，没有第 %d 个", role, most, n)
+							return
+						}
+						t.Errorf("走到过 %s 的第 %d 个落点，却没杀到", role, n)
 					})
 				}
 			}

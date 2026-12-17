@@ -34,6 +34,7 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 			s.Hold(why, false)
 		}
 		s.Failures = 0
+		s.Problem = ""
 	case "quota":
 		if len(a) != 1 {
 			return false

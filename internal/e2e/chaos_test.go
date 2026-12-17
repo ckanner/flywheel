@@ -74,6 +74,26 @@ func Test02KilledAfterKnock(t *testing.T) {
 	})
 }
 
+// 判成没送到、又敲了一次以后，前一次才到：两次敲的是同一封信，只办一次，也不换封信再派一遍。
+func Test02FirstKnockArrivesAfterSecond(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("knock", rule{"when": "-", "times": 1, "hold": "路上"})
+		l.open()
+		l.untilLog("敲门在路上", 1, holding("路上"))
+		first := l.state().Gate.Letter
+		if l.door == "claude" { // 叫醒过一次，门就没了；说句话又有
+			l.say(rule{"text": "在吗"})
+		}
+		l.until("又敲了一次", func(s status) bool { return s.Gate.Letter.ID == first.ID && s.Gate.Letter.Knock != first.Knock })
+		l.release("路上")
+		l.merge(expect{})
+		if n := l.count(did("")); n != 2 {
+			l.fail("一共该办两封信，办了 %d 封", n)
+		}
+	})
+}
+
 func Test03KilledAfterReceived(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "silent"}, rule{"when": "fix 意见1", "code": "乙"})
@@ -345,14 +365,20 @@ func Test14SecondRun(t *testing.T) {
 		if p, j := l.runs(); p != parent || j != judge {
 			l.fail("第一份被换掉了：%d %d 变成 %d %d", parent, judge, p, j)
 		}
-		unix.Kill(parent, unix.SIGKILL) // 裁判还拿着锁的这一小会儿，也开不出第二份
-		c := exec.Command(l.fw, "run", l.task)
-		c.Env = l.env()
-		c.Start()
-		go c.Wait()
+		// 只杀父的，裁判还拿着锁的这一小会儿，又来一份：前后脚，也只能有一个
+		unix.Kill(parent, unix.SIGKILL)
+		if l.host == "rex" {
+			l.rex("window", "new", "再来一份", "-s", l.blocks()[0].Session, "--keep-open", "--shell=none", "--focus=false",
+				"--env", "FW_HOME="+l.home, "--env", "REX_SERVER="+l.socket(), "--env", "FW_HOST=rex", "--json", "--", l.fw, "run", l.task)
+		} else {
+			c := exec.Command(l.fw, "run", l.task)
+			c.Env = l.env()
+			c.Start()
+			go c.Wait()
+		}
 		l.release("评审")
-		l.poll("裁判也退了", func() bool { return born(judge) == 0 })
-		l.ctl("find") // 第二份看到锁就走了；要有动静，才有人拉起来
+		l.poll("旧的裁判退了", func() bool { return born(judge) == 0 })
+		l.ctl("find") // 第二份要是看到锁就走了，得有动静才有人拉起来
 		l.merge(expect{})
 	})
 }

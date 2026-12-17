@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-
 	"strconv"
 	"strings"
 	"time"
@@ -68,6 +67,9 @@ func Post(m task.Message) string {
 	if !proc.Running() {
 		host.Load(false).Wake(false)
 	}
+	if m.Launch != 0 {
+		return task.Dir + "in/" + name
+	}
 	return task.Dir + "out/" + name
 }
 
@@ -101,7 +103,7 @@ func Hook(kind string) {
 		defer task.Remove(p)
 		for end := time.Now().Add(7 * 24 * time.Hour); time.Now().Before(end) && r.Alive(); time.Sleep(50 * time.Millisecond) {
 			if b, e := os.ReadFile(p + ".wake"); e == nil {
-				task.Point("wake")
+				task.Point("knock")
 				fmt.Fprintln(os.Stderr, string(b))
 				os.Exit(2)
 			}
@@ -116,7 +118,7 @@ func Hook(kind string) {
 	path := Post(m)
 	if kind == "start" || kind == "session" {
 		for end := task.Now() + int64(task.Config.MS.Hook); task.Now() < end; time.Sleep(10 * time.Millisecond) {
-			if _, e := os.Stat(path); e == nil {
+			if _, e := os.Stat(path); os.IsNotExist(e) {
 				return
 			}
 		}
@@ -133,7 +135,7 @@ func Knock(s *task.State, r proc.Record) bool {
 		task.Mk(out)
 		cmd := append(args, "queue", "--thread", s.Thread, "--message", msg)
 		vars := append(env("dev", s.Gate.Launch), "FW_OUT="+out)
-		task.Point("queue")
+		task.Point("knock")
 		job := proc.Start("queue", cmd, task.Config.Tree, out, vars)
 		for end := task.Now() + int64(task.Config.MS.Hook); !job.Done() && task.Now() < end; {
 			time.Sleep(10 * time.Millisecond)
@@ -160,6 +162,7 @@ func Knock(s *task.State, r proc.Record) bool {
 	if newest == "" {
 		return false
 	}
+	task.Point("knock")
 	task.Put(newest+".wake", []byte(msg), 0600)
 	return true
 }

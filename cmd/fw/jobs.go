@@ -65,13 +65,9 @@ func (j *runner) cancel() {
 		j.job = nil
 	}
 }
-func (j *runner) finish(w gate.Seen) {
+func (j *runner) finish(r *result, w gate.Seen) {
 	s, g := j.State, j.Gate
-	out := j.job.Out
-	j.cancel()
-	var r result
-	_, err := os.Stat(out + "/ok")
-	if err != nil || !task.Read(out+"/result.json", &r) || !r.valid(s.Stage) {
+	if r == nil {
 		if s.Stage == "verify" {
 			s.Proof = "核对不了"
 			s.Stage = ""
@@ -112,11 +108,11 @@ func (j *runner) finish(w gate.Seen) {
 	}
 	s.Stage = ""
 }
-func (j *runner) active(w gate.Seen) bool {
+func (j *runner) active(t task.Snapshot) bool {
 	g := j.Gate
 	switch j.Stage {
 	case "check", "review":
-		return g.Check != nil && g.Check.Key == (gate.Key{Segment: g.Segment, Code: w.Code, Table: w.Table, Contract: g.Contract})
+		return g.Check != nil && g.Check.Key == (gate.Key{Segment: g.Segment, Code: t.Code, Table: t.Table, Contract: g.Contract})
 	case "appeal":
 		return g.Wait != nil && g.Wait.Kind == "appeal"
 	case "verify":

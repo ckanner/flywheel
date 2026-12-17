@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -40,6 +41,16 @@ func Self() Record {
 	return r
 }
 func (r Record) Alive() bool { return r.Born != 0 && Lookup(r.PID).Born == r.Born }
+func (r Record) Terminate() {
+	task.Point("term")
+	if r.Alive() {
+		unix.Kill(r.PID, unix.SIGTERM)
+		for end := task.Now() + 3000; r.Alive() && task.Now() < end; {
+			time.Sleep(30 * time.Millisecond)
+		}
+		r.Kill(false)
+	}
+}
 func (r Record) Kill(group bool) {
 	pid := r.PID
 	if group {
@@ -99,25 +110,43 @@ func Sweep() {
 	}
 }
 func Run() {
-	signal.Ignore(syscall.SIGHUP)
+	// 终端消失时交还锁。撤销期内的关格没有挂断信号。
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	go func() {
+		<-hup
+		os.Exit(0)
+	}()
 	lock := Lock(task.Dir+"run.lock", false)
+	// 恢复的窗格可能先于旧裁判清理完毕。手动运行的第二份仍直接退出。
+	for end := task.Now() + 7000; lock == nil && os.Getenv("REX_BLOCK") != "" && task.Now() < end; {
+		time.Sleep(80 * time.Millisecond)
+		lock = Lock(task.Dir+"run.lock", false)
+	}
 	if lock == nil {
 		return
 	}
 	defer lock.Close()
 	task.Save(task.Dir+"run.json", Self())
+	delay := time.Second
 	for {
 		Sweep()
 		c := exec.Command(task.Self, "judge", task.ID, task.Num(os.Getpid()))
 		c.ExtraFiles = []*os.File{lock}
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		task.Point("judge")
+		start := time.Now()
 		err := c.Run()
 		Sweep()
 		if _, e := os.Stat(task.Dir); err == nil || os.IsNotExist(e) {
 			return
 		}
-		time.Sleep(150 * time.Millisecond)
+		if time.Since(start) > 10*time.Second {
+			delay = time.Second
+		}
+		fmt.Fprintf(os.Stderr, "裁判意外退出，%d 秒后重试\n", delay/time.Second)
+		time.Sleep(delay)
+		delay = min(30*time.Second, delay*2)
 	}
 }
 

@@ -40,14 +40,14 @@ func env(role string, n int) []string {
 	}
 	return append(clean, "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_LAUNCH="+task.Num(n), "FW_SEAT="+role, "FW_PID="+task.Num(os.Getpid()), "CODEX_HOME="+task.Dir+key(role, n))
 }
-func Seat(role string, n int) {
+func Seat(role string, n int, load func() *task.State) {
 	if role != "dev" && role != "plan" {
 		return
 	}
 	task.Must(os.Chdir(task.Config.Tree))
 	task.Mk(".fw")
 	defer proc.Lock(".fw/"+role+".lock", true).Close()
-	s := task.Replay(false)
+	s := load()
 	if s.Stopped || s.Gate.Done || !s.LaunchOpen || s.Gate.Paused {
 		return
 	}

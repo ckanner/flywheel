@@ -38,6 +38,23 @@ func Load(open bool) *Host {
 		}
 		h = &saved
 	}
+	// 开窗命令可能没来得及保存返回值，按本格编号找回原会话。
+	if task.Role == "judge" && h.Mode != "none" && h.Session == "" {
+		block := os.Getenv("REX_BLOCK")
+		var list struct{ Sessions []map[string]any }
+		if !h.rex(&list, "ls", "--json") {
+			h.rex(&list.Sessions, "ls", "--json")
+		}
+		for _, session := range list.Sessions {
+			h.Session, _ = session["session_id"].(string)
+			if h.Session != "" && h.Visible()[block] {
+				h.Blocks["run"] = block
+				h.Save()
+				return h
+			}
+		}
+		panic("暂时找不到飞轮所在的会话")
+	}
 	return h
 }
 func (h *Host) Save() { task.Save(task.Dir+"host.json", h) }

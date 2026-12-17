@@ -1,0 +1,172 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"slices"
+
+	"github.com/ckanner/flywheel/internal/gate"
+	"github.com/ckanner/flywheel/internal/hook"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+type event struct {
+	Seq  int    `json:"seq"`
+	At   int64  `json:"at"`
+	Kind string `json:"kind"`
+	Data facts  `json:"data"`
+}
+type facts struct {
+	Letter   int           `json:",omitempty"`
+	Knock    int           `json:",omitempty"`
+	Items    []gate.Item   `json:",omitempty"`
+	Code     string        `json:",omitempty"`
+	Table    string        `json:",omitempty"`
+	Receipt  int           `json:",omitempty"`
+	Lost     bool          `json:",omitempty"`
+	ID       string        `json:",omitempty"`
+	Message  *task.Message `json:",omitempty"`
+	Result   *result       `json:",omitempty"`
+	Question *task.Request `json:",omitempty"`
+	Dispute  *task.Request `json:",omitempty"`
+}
+
+func replay(repair bool) *runner {
+	j := &runner{State: task.New()}
+	for b := range bytes.Lines(task.Events(repair)) {
+		var e event
+		task.Must(json.Unmarshal(b, &e))
+		if e.Seq != j.Seq+1 {
+			panic("事件编号不连续")
+		}
+		if e.Kind == "" { // 兼容改版前的记录
+			j.State = new(task.State)
+			task.Must(json.Unmarshal(b, j.State))
+			continue
+		}
+		j.apply(e)
+		j.Seq = e.Seq
+	}
+	j.retire = false
+	return j
+}
+
+// 先试算。只有状态改变才追加，确认落盘以后才更新信箱和对外的现状。
+func (j *runner) record(kind string, d facts) string {
+	e := event{j.Seq + 1, task.Now(), kind, d}
+	before := task.JSON(j.State)
+	action := j.apply(e)
+	if !bytes.Equal(before, task.JSON(j.State)) {
+		if kind == "step" && action != "" {
+			e.Kind = "gate." + action
+		}
+		if action == "knock" {
+			l := j.Gate.Letter
+			e.Data.Letter, e.Data.Knock, e.Data.Items = l.ID, l.Knock, l.Items
+		}
+		task.Append(task.JSON(e))
+		j.Seq = e.Seq
+		j.publish()
+	}
+	return action
+}
+func (j *runner) apply(e event) string {
+	s, g, d := j.State, j.Gate, e.Data
+	w := gate.Seen{Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
+	old := g.Letter
+	action := ""
+	switch e.Kind {
+	case "restart":
+		g.Restart()
+		s.LaunchOpen = !s.Stopped && !g.Done
+		s.Stage = ""
+		if g.Wait != nil && g.Wait.Kind == "appeal" {
+			s.Stage = "appeal"
+		}
+	case "hold", "resume":
+		s.Hold(d.ID, e.Kind == "hold")
+	case "reopened":
+		s.Reopen = ""
+	case "unreadable":
+		s.Problem = d.ID
+		s.Hold("jobs", true)
+	case "cancel":
+		g.Check = nil
+		s.Stage = ""
+	case "opening", "sent", "missing":
+		s.Opening = e.Kind == "opening"
+		if s.Sent == 0 || s.Opening {
+			s.Sent = e.At
+		}
+		if e.Kind != "missing" || e.At-s.Sent >= int64(task.Config.MS.Lost) {
+			s.Knock = old.Knock
+		}
+	case "idle":
+		s.Sent = e.At
+	case "end":
+		s.End, s.Session = e.At, "grace"
+	case "timeout":
+		j.stopped(false, e.At, d, w)
+	case "check.result", "review.result", "verify.result", "appeal.result":
+		j.finish(d.Result, w)
+	default:
+		if m := d.Message; m != nil {
+			if m.Launch == 0 {
+				if !j.control(*m, w) {
+					return "reject"
+				}
+				s.Used["ctl/"+d.ID] = true
+			} else {
+				j.accept(*m, e.At, d, w)
+			}
+		} else {
+			action = j.step(d, w, e.At)
+		}
+	}
+	hook.Mail(s, old)
+	hook.Mail(s, g.Letter)
+	j.panel()
+	return action
+}
+
+func (j *runner) step(d facts, w gate.Seen, at int64) string {
+	s, g := j.State, j.Gate
+	if q := d.Question; q != nil {
+		s.Question = *q
+		w.Question = &gate.Question{Contract: q.Contract}
+		s.Used[q.ID] = true
+	} else if r := d.Dispute; r != nil {
+		if r.ID != s.Dispute.ID {
+			s.Dispute, s.Proof = *r, ""
+		}
+		if r.Contract != g.Contract || !slices.Contains(g.Open, r.Issue) || slices.Contains(g.Ruled, r.Issue) {
+			s.Proof = "不成立"
+		}
+		if s.Proof == "" {
+			g.Check, s.Stage = nil, "verify"
+			return "verify"
+		}
+		w.Dispute = &gate.Dispute{Issue: r.Issue, Proof: s.Proof, Contract: r.Contract}
+		s.Used[r.ID] = true
+	}
+	if s.Opening && at-s.Sent >= int64(task.Config.MS.Hook) {
+		s.Opening = false
+	}
+	if s.Session == "busy" && hook.Pending(s) && d.Receipt != 0 {
+		w.Session = "grace"
+	}
+	action := g.Step(w)
+	if s.Launch != g.Launch {
+		s.Launch, s.Thread, s.Transcript, s.Turn, s.Session = g.Launch, "", "", "", "idle"
+	}
+	switch action {
+	case "check":
+		s.Stage, s.Failures = "check", 0
+		s.Rounds++
+	case "appeal":
+		s.Stage, s.Failures = "appeal", 0
+	case "knock":
+		s.Sent, s.Opening = 0, false
+	}
+	return action
+}

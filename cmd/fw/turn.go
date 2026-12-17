@@ -3,101 +3,82 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/hook"
-	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
-	"os"
 )
 
-func request(name string) task.Request {
-	var q task.Request
-	if !task.Read(task.Config.Tree+"/.fw/"+name+".json", &q) {
-		return task.Request{}
+func (j *runner) observe(t task.Snapshot) facts {
+	d := facts{Code: t.Code, Table: t.Table}
+	if l := j.Gate.Letter; l != nil && l.State != "done" && l.State != "void" && task.Receipt(l.ID) {
+		d.Receipt = l.ID
 	}
-	return q
+	for name, to := range map[string]**task.Request{"question": &d.Question, "dispute": &d.Dispute} {
+		var q task.Request
+		if task.Read(task.Config.Tree+"/.fw/"+name+".json", &q) && q.ID != "" && !j.Used[q.ID] {
+			*to = &q
+		}
+	}
+	return d
 }
-func (j *runner) stopped(quota bool) {
-	s := j.State
-	if s.Turn == "" {
+func (j *runner) stopped(quota bool, at int64, d facts, w gate.Seen) {
+	if j.Turn == "" {
 		return
 	}
-	q, d := request("question"), request("dispute")
-	excused := quota || q.ID != "" && !s.Used[q.ID] || d.ID != "" && !s.Used[d.ID]
-	s.Gate.TurnStopped(s.Turn, excused, gate.Seen{Receipt: task.Receipt})
+	j.Gate.TurnStopped(j.Turn, quota || d.Question != nil || d.Dispute != nil, w)
 	if quota {
-		s.Gate.QuotaOut()
+		j.Gate.QuotaOut()
 	}
-	if hook.Pending(s) {
-		s.Sent = task.Now()
+	if hook.Pending(j.State) {
+		j.Sent = at
 	}
-	s.Turn, s.End, s.Session = "", 0, "idle"
+	j.Turn, j.End, j.Session = "", 0, "idle"
 }
 
-func (j *runner) begin(id, prompt string, w gate.Seen, live bool) {
-	s := j.State
-	if id == "" || s.Turns[id] {
+func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
+	if m.Op == "plan" {
+		j.PlanThread = m.Session
 		return
 	}
-	j.stopped(false)
-	s.Turns[id], s.Turn, s.Session = true, id, "busy"
-	l := s.Gate.Letter
-	if l != nil && prompt == hook.Note(l) && l.Launch == s.Gate.Launch {
-		// 同步开始钩子还挡着客户端，此时能在读信之前撤掉过期的信。
-		if live {
+	if m.Session != "" {
+		j.Transcript, j.Thread = m.Path, m.Session
+	}
+	if j.Opening {
+		j.Opening, j.Sent = false, at
+	}
+	if m.Op == "stop" && j.Turn == m.Turn {
+		j.stopped(m.Error == "quota", at, d, w)
+	}
+	if m.Op != "start" || m.Turn == "" || j.Turns[m.Turn] {
+		return
+	}
+	j.stopped(false, at, d, w)
+	j.Turns[m.Turn], j.Turn, j.Session = true, m.Turn, "busy"
+	if l := j.Gate.Letter; l != nil && m.Prompt == hook.Note(l) && l.Launch == j.Gate.Launch {
+		if m.PID != 0 { // 开始钩子还挡着客户端，先核对手上那封信。
 			w.Session = "grace"
-			s.Gate.Step(w)
+			j.Gate.Step(w)
 		}
-		s.Gate.TurnStarted(id, l.ID, l.Knock)
+		j.Gate.TurnStarted(m.Turn, l.ID, l.Knock)
 	}
 }
-func (j *runner) transcript(w gate.Seen) {
-	s := j.State
-	b, _ := os.ReadFile(s.Transcript)
-	for _, line := range bytes.Split(b, []byte{'\n'}) {
+
+func (j *runner) transcript(t task.Snapshot) {
+	b, _ := os.ReadFile(j.Transcript)
+	for line := range bytes.Lines(b) {
 		var e struct{ Type, Turn, Prompt string }
 		if json.Unmarshal(line, &e) != nil {
 			continue
 		}
-		if e.Type == "start" {
-			j.begin(e.Turn, e.Prompt, w, false)
+		if e.Type == "start" && !j.Turns[e.Turn] {
+			d := j.observe(t)
+			d.Message = &task.Message{Op: "start", Launch: j.Gate.Launch, Turn: e.Turn, Prompt: e.Prompt}
+			j.record("transcript.start", d)
 		}
-		if e.Type == "end" && s.Turn == e.Turn && s.End == 0 {
-			s.End = task.Now()
-			s.Session = "grace"
+		if e.Type == "end" && j.Turn == e.Turn && j.End == 0 {
+			j.record("end", facts{ID: e.Turn})
 		}
 	}
-	if s.End != 0 && task.Now()-s.End >= int64(task.Config.MS.Grace) {
-		j.stopped(false)
-	}
-}
-func (j *runner) accept(m task.Message, w gate.Seen) bool {
-	s := j.State
-	if m.Launch == 0 {
-		return j.control(m, w)
-	}
-	if m.Op == "plan" {
-		if j.seat("plan", 1).PID == m.PID {
-			s.PlanThread = m.Session
-		}
-		return true
-	}
-	if m.Launch != s.Gate.Launch || m.PID != j.seat("dev", m.Launch).PID {
-		return false
-	}
-	s.Transcript, s.Thread = m.Path, m.Session
-	if s.Opening {
-		j.blocking = proc.Record{PID: m.HookPID, Born: m.HookBorn}
-		s.Opening = false
-		s.Sent = task.Now()
-	}
-	if m.Op == "start" {
-		j.begin(m.Turn, m.Prompt, w, true)
-	}
-	j.transcript(w)
-	if m.Op == "stop" && s.Turn == m.Turn {
-		j.blocking = proc.Record{PID: m.HookPID, Born: m.HookBorn}
-		j.stopped(m.Error == "quota")
-	}
-	return true
 }

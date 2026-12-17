@@ -5,6 +5,7 @@ import (
 	"golang.org/x/sys/unix"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,6 +53,13 @@ func TestMain(m *testing.M) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
+		case "client":
+			ch := make(chan os.Signal, 1)
+			signal.Notify(ch, unix.SIGTERM)
+			task.Save(task.Dir+"client", Self())
+			<-ch
+			time.Sleep(75 * time.Millisecond)
+			task.Put(task.Dir+"saved", nil, 0600)
 		case "job":
 			Job(os.Args[3:])
 		}
@@ -121,5 +129,54 @@ func TestJobGroup(t *testing.T) {
 	waitFor(t, func() bool { return !child.Alive() })
 	if len(task.Files("jobs")) != 0 {
 		t.Fatal("登记未清理")
+	}
+}
+
+func TestRestoredRunWaitsForHandover(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	t.Setenv("FW_PROC_TEST", "yes")
+	t.Setenv("FW_HOST", "none")
+	t.Setenv("REX_BLOCK", "same")
+	task.Init("run", "T1")
+	task.Mk(task.Dir)
+	start := func() Record {
+		c := exec.Command(task.Self, "run", "T1")
+		task.Must(c.Start())
+		go c.Wait()
+		var parent Record
+		waitFor(t, func() bool { return task.Read(task.Dir+"parent", &parent) && parent.PID == c.Process.Pid })
+		return parent
+	}
+	defer task.Put(task.Dir+"quit", nil, 0600)
+	old := start()
+	var first, current Record
+	waitFor(t, func() bool { return task.Read(task.Dir+"child", &first) && first.Alive() })
+	next := start()
+	time.Sleep(250 * time.Millisecond)
+	if !next.Alive() || !old.Alive() || !task.Read(task.Dir+"run.json", &current) || current != old {
+		t.Fatal("交接前抢锁或提前退出")
+	}
+	task.Must(unix.Kill(old.PID, unix.SIGHUP))
+	waitFor(t, func() bool {
+		return task.Read(task.Dir+"run.json", &current) && current == next && !first.Alive() && task.Read(task.Dir+"child", &current) && current != first && current.Alive()
+	})
+	task.Put(task.Dir+"quit", nil, 0600)
+	waitFor(t, func() bool { return !next.Alive() && !Running() })
+}
+func TestTerminateAllowsSaving(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	t.Setenv("FW_PROC_TEST", "yes")
+	task.Init("run", "T1")
+	task.Mk(task.Dir)
+	c := exec.Command(task.Self, "client", "T1")
+	task.Must(c.Start())
+	var client Record
+	waitFor(t, func() bool { return task.Read(task.Dir+"client", &client) && client.Alive() })
+	client.Terminate()
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(task.Dir + "saved"); err != nil || client.Alive() {
+		t.Fatal("没有等会话保存退出")
 	}
 }

@@ -671,6 +671,7 @@ type expect struct {
 	sessions int      // 新开过几个会话（不算接着原对话重开的）。0 当 1
 	stuck    []string // 该碰到的“卡住”
 	dropped  []string // 这些意见撤回了、删掉了，不用再办
+	hookDies bool     // 杀的就是钩子，客户端看到它失败是应该的，最多一次
 }
 
 // merge 从交付页合并，再停掉这件事，然后六样全核对一遍。
@@ -678,15 +679,16 @@ func (l *lab) merge(x expect) {
 	l.Helper()
 	page := l.untilWait("deliver")
 	if l.host == "rex" {
-		n := 0
-		for _, b := range l.blocks() {
-			if strings.Contains(b.Args, " run "+l.task) {
-				n++
+		l.poll("飞轮那一格正好有一个，里面跑着裁判", func() bool {
+			n := 0
+			for _, b := range l.blocks() {
+				if strings.Contains(b.Args, " run "+l.task) {
+					n++
+				}
 			}
-		}
-		if n != 1 {
-			l.fail("飞轮那一格该正好有一个、里面跑着裁判，现在有 %d 个", n)
-		}
+			return n == 1
+		})
+		l.oneSession()
 	}
 	l.do("merge", strconv.Itoa(page))
 	if s := l.state(); !s.Gate.Done {
@@ -694,6 +696,14 @@ func (l *lab) merge(x expect) {
 	}
 	l.settled()
 	l.verify(x)
+}
+
+// oneSession 一件事在 Rex 里只有一个会话。开到一半断过，也不能多出一个。
+func (l *lab) oneSession() {
+	l.Helper()
+	if n := strings.Count(string(l.rex("ls", "-q")), "session"); n != 1 {
+		l.fail("这件事在 Rex 里有 %d 个会话：%s", n, l.rex("ls"))
+	}
 }
 
 // settled 停掉这件事，看有没有留下什么。
@@ -728,6 +738,7 @@ func (l *lab) verify(x expect) {
 	bad := func(format string, args ...any) { l.Helper(); l.dump(); l.Errorf(format, args...) }
 	due := map[string]bool{}                         // 查出来的、还没办的意见
 	opened := map[string]bool{}                      // 最近一次评审还开着的
+	again := map[string]bool{}                       // 哪封信里的哪条，办过了也可以再办
 	did, items := map[string]int{}, map[string]int{} // 每封信、每件事办了几次
 	owed := map[string]int{"start": 1}               // 你交代过几件，开工算一件
 	trees, codes := map[string]string{}, map[string]string{}
@@ -756,6 +767,10 @@ func (l *lab) verify(x expect) {
 		case "second-job":
 			bad("同时有两个检查在跑")
 		case "broken", "hook-failed":
+			if e.Ev == "hook-failed" && x.hookDies {
+				x.hookDies = false
+				continue
+			}
 			bad("%s：%s %s", e.Ev, e.Error, e.Stderr)
 		case "open":
 			if len(e.Leaked) > 0 {
@@ -799,6 +814,17 @@ func (l *lab) verify(x expect) {
 			}
 		case "read":
 			for _, i := range e.Items {
+				// 办过的还可以再办一次，只有两种：换了新会话，没关的全给它；
+				// 上次办完代码没变，还是最近查的那一份，那一份还是没过
+				_, id, _ := strings.Cut(i, " ")
+				for _, r := range []*entry{check, review} {
+					if r != nil && r.T > edited && slices.Contains(append(slices.Clone(r.Fails), r.Open...), id) {
+						again[e.Letter+" "+id] = true
+					}
+				}
+				if fresh && opened[id] {
+					again[e.Letter+" "+id] = true
+				}
 				if n := strings.TrimPrefix(i, "start "); n != i && n != "1" && e.Status == "有效" && !e.Receipt && items[i] == 0 {
 					passed("进第 " + n + " 段")
 				}
@@ -818,12 +844,7 @@ func (l *lab) verify(x expect) {
 					}
 					continue
 				}
-				// 可以再办一次的只有三种：又查出来了；换了新会话，没关的全给它；
-				// 上次办完代码没变，还是最近查的那一份，那一份还是没过
-				same := func(r *entry) bool {
-					return r != nil && r.T > edited && slices.Contains(append(slices.Clone(r.Fails), r.Open...), id)
-				}
-				if !due[id] && !(fresh && opened[id]) && !same(check) && !same(review) {
+				if !due[id] && !again[e.Letter+" "+id] {
 					bad("第 %s 封信里的 %s 早就办过了，没有再查出来，又让办一次", e.Letter, i)
 				}
 				delete(due, id)

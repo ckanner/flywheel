@@ -2,70 +2,107 @@ package main
 
 import (
 	"fmt"
-	"github.com/ckanner/flywheel/internal/task"
 	"maps"
 	"slices"
-	"strings"
+
+	"github.com/ckanner/flywheel/internal/task"
 )
+
+var reasons = map[string]string{
+	"user": "已暂停，等你继续", "run": "飞轮关了，请找回", "dev": "开发窗格关了，请重开",
+	"plan": "规划窗格关了，请重开", "seat": "会话状态不明，请核对", "jobs": "检查跑不通，请查看",
+	"nodoor": "信没送到，请帮忙", "noreceipt": "没收到回执，请帮忙", "noprogress": "改了几轮没进展，请定方向",
+}
 
 func (j *runner) panel() {
 	s, g := j.State, j.Gate
-	old := j.shown
+	a := g.Wait
 	s.Needs = false
 	switch {
 	case s.Stopped:
 		s.Line = "已停止"
 	case g.Done:
 		s.Line = "已合并"
+	case s.Problem != "":
+		s.Line, s.Needs = "工作树一直读不全，请检查", true
 	case len(s.Held) > 0:
-		s.Line, s.Needs = "暂停 · "+strings.Join(s.Held, "、"), true
+		s.Line, s.Needs = reasons[s.Held[0]], true
 	case g.Quota:
-		s.Line = "等额度"
-	case g.Wait != nil:
-		a := g.Wait
+		s.Line = "额度用完了，等恢复"
+	case a != nil:
 		s.Needs = a.Kind != "appeal"
 		switch a.Kind {
 		case "deliver":
-			s.Line = fmt.Sprintf("验过了 · 交付页 %d", a.ID)
+			s.Line = "验过了，请确认交付"
 		case "question":
-			s.Line = s.Question.Question
+			s.Line = "开发有问题，等你答复"
 		case "stuck":
-			s.Line = "需要解围 · " + a.Arg
+			s.Line = reasons[a.Arg]
 		case "dispute":
-			s.Line = "请裁定 · " + a.Arg
+			s.Line = "评审和开发意见不一，请裁定"
 		case "appeal":
-			s.Line = "申诉中 · " + a.Arg
+			s.Line = "等评审答复申诉"
 		}
 	case s.Stage != "":
 		s.Line = fmt.Sprintf("第 %d 次交回 · %s", s.Rounds, map[string]string{"check": "检查中", "review": "评审中", "verify": "核对中"}[s.Stage])
 	default:
 		s.Line = fmt.Sprintf("在写 · 第 %d 次", s.Rounds+1)
 	}
-	if s.Line != old {
-		j.shown = s.Line
-		fmt.Println(task.ID, task.Config.Name, "·", s.Line)
-		if s.Problem != "" {
-			fmt.Println(s.Problem)
+}
+func (j *runner) draw() {
+	g, id := j.Gate, task.ID
+	a := g.Wait
+	key := fmt.Sprint(j.Line, j.Held, g.Quota, a, g.Rework, j.Problem)
+	if key == j.shown || j.Line == "" {
+		return
+	}
+	j.shown = key
+	fmt.Println(id, task.Config.Name, "·", j.Line)
+	if j.Stopped || g.Done {
+		return
+	}
+	for _, why := range j.Held {
+		cmd := "resume " + id
+		if why == "run" {
+			cmd = "find " + id
 		}
-		if g.Segments > 0 {
-			fmt.Println("段", g.Segment, "/", g.Segments, "· 最后整体检查")
+		if why == "dev" || why == "plan" {
+			cmd = "reopen " + id + " " + why
 		}
-		if a := g.Wait; a != nil {
-			fmt.Println("编号", a.ID)
-			for _, id := range slices.Sorted(maps.Keys(g.Rework)) {
-				k := g.Rework[id]
-				status := "待点头"
-				if a.Key != nil && k != nil && *a.Key == *k {
-					status = "已点头"
-				}
-				fmt.Println(id, status, s.Texts["rework "+id])
+		if why == "jobs" && j.Problem != "" {
+			fmt.Println(j.Problem, "· 修好后执行 fw ctl", cmd)
+		} else {
+			fmt.Println(reasons[why], "· fw ctl", cmd)
+		}
+	}
+	if g.Quota {
+		fmt.Println("额度恢复后执行 fw ctl quota", id, "back")
+	}
+	if a == nil || g.Paused || g.Quota {
+		return
+	}
+	page := id + " " + task.Num(a.ID)
+	switch a.Kind {
+	case "question":
+		fmt.Println(j.Question.Question, j.Question.Why, "推荐", j.Question.Recommend)
+		for _, o := range j.Question.Options {
+			fmt.Println(o.Key, o.Text, o.Effect)
+		}
+		fmt.Println("fw ctl answer", page, "<选项>")
+	case "dispute":
+		fmt.Println(a.Arg, j.Texts[a.Arg])
+		fmt.Println("听开发 · fw ctl decide", page, "dev")
+		fmt.Println("听评审 · fw ctl decide", page, "review")
+	case "stuck":
+		fmt.Println("接着做 · fw ctl decide", page, "keep [一句话]")
+		fmt.Println("换会话 · fw ctl decide", page, "fresh [一句话]")
+	case "deliver":
+		for _, n := range slices.Sorted(maps.Keys(g.Rework)) {
+			if k := g.Rework[n]; k == nil || *k != *a.Key {
+				fmt.Println(j.Texts["rework "+n], "· fw ctl ack", page, n)
 			}
 		}
-		if a := g.Wait; a != nil && a.Kind == "question" {
-			fmt.Println(a.ID, s.Question.Why, "推荐", s.Question.Recommend)
-			for _, o := range s.Question.Options {
-				fmt.Println(o.Key, o.Text, o.Effect)
-			}
-		}
+		fmt.Println("合并 · fw ctl merge", page)
+		fmt.Println("返工 · fw ctl rework", page, "<要改什么>")
 	}
 }
