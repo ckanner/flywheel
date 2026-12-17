@@ -9,7 +9,11 @@ import (
 )
 
 var reasons = map[string]string{
-	"user": "已暂停，等你继续", "run": "飞轮关了，请找回", "dev": "开发窗格关了，请重开",
+	"deliver":  "验过了，请确认交付",
+	"question": "开发有问题，等你答复",
+	"dispute":  "评审和开发意见不一，请裁定",
+	"appeal":   "等评审答复申诉",
+	"user":     "已暂停，等你继续", "run": "飞轮关了，请找回", "dev": "开发窗格关了，请重开",
 	"plan": "规划窗格关了，请重开", "seat": "会话状态不明，请核对", "jobs": "检查跑不通，请查看",
 	"nodoor": "信没送到，请帮忙", "noreceipt": "没收到回执，请帮忙", "noprogress": "改了几轮没进展，请定方向",
 }
@@ -31,17 +35,9 @@ func (j *runner) panel() {
 		s.Line = "额度用完了，等恢复"
 	case a != nil:
 		s.Needs = a.Kind != "appeal"
-		switch a.Kind {
-		case "deliver":
-			s.Line = "验过了，请确认交付"
-		case "question":
-			s.Line = "开发有问题，等你答复"
-		case "stuck":
+		s.Line = reasons[a.Kind]
+		if a.Kind == "stuck" {
 			s.Line = reasons[a.Arg]
-		case "dispute":
-			s.Line = "评审和开发意见不一，请裁定"
-		case "appeal":
-			s.Line = "等评审答复申诉"
 		}
 	case s.Stage != "":
 		s.Line = fmt.Sprintf("第 %d 次交回 · %s", s.Rounds, map[string]string{"check": "检查中", "review": "评审中", "verify": "核对中"}[s.Stage])

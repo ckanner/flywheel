@@ -78,12 +78,7 @@ func Put(path string, b []byte, mode os.FileMode) {
 	Mk(dir)
 	tmp := path + "." + Token() + ".tmp"
 	Point("write")
-	f, e := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
-	Must(e)
-	_, e = f.Write(b)
-	Must(e)
-	Must(f.Sync())
-	Must(f.Close())
+	syncWrite(tmp, b, os.O_EXCL, mode)
 	Point("rename")
 	Must(os.Rename(tmp, path))
 	d, e := os.Open(dir)
@@ -184,9 +179,12 @@ func New() *State {
 }
 func Append(data []byte) {
 	Point("event")
-	f, e := os.OpenFile(Dir+"events.jsonl", os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	syncWrite(Dir+"events.jsonl", append(data, '\n'), os.O_APPEND, 0600)
+}
+func syncWrite(path string, b []byte, flag int, mode os.FileMode) {
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|flag, mode)
 	Must(e)
-	_, e = f.Write(append(data, '\n'))
+	_, e = f.Write(b)
 	Must(e)
 	Must(f.Sync())
 	Must(f.Close())

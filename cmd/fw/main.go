@@ -117,11 +117,7 @@ func ctl(op string, args []string) {
 			if !task.Read(task.Dir+"run.json", &run) || !run.Alive() || run == retiring {
 				continue
 			}
-			visible := host.Load(false).Visible()
-			if visible == nil {
-				panic("暂时连不上服务")
-			}
-			if visible[run.Block] {
+			if host.Load(false).Visible(true)[run.Block] {
 				return
 			}
 			await(hook.Post(task.Message{Op: "retire"}))

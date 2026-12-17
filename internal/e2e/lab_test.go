@@ -695,7 +695,7 @@ func (l *lab) clean() {
 // ---- 核对 ----
 
 type expect struct {
-	sessions int      // 新开过几个会话（不算接着原对话重开的）。0 当 1
+	sessions int      // 新开过几个会话（不算接着原对话重开的）。0 当 1，-1 是几个都行
 	stuck    []string // 该碰到的“卡住”
 	dropped  []string // 这些意见撤回了、删掉了，不用再办
 	hookDies bool     // 杀的就是钩子，客户端看到它失败是应该的，最多一次
@@ -906,7 +906,7 @@ func (l *lab) verify(x expect) {
 			bad("漏了或者多了：%s 该办 %d 件，办了 %d 件", kind, n, items[kind])
 		}
 	}
-	if want := max(1, x.sessions); sessions != want {
+	if want := max(1, x.sessions); x.sessions >= 0 && sessions != want {
 		bad("新开了 %d 个会话，该是 %d 个", sessions, want)
 	}
 	var stuck []string

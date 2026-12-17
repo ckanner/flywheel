@@ -1,6 +1,7 @@
 package host
 
 import (
+	"cmp"
 	"encoding/json"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -18,17 +19,13 @@ type Host struct {
 func Load(open bool) *Host {
 	h := &Host{Home: task.Home, Server: os.Getenv("REX_SERVER"), Mode: os.Getenv("FW_HOST"), Rex: os.Getenv("FW_REX"), Blocks: map[string]string{}}
 	if open {
-		if h.Mode == "" {
-			h.Mode = "rex"
-		}
+		h.Mode = cmp.Or(h.Mode, "rex")
 		if h.Mode != "none" && h.Server == "" {
 			panic("请设置 REX_SERVER")
 		}
 		if h.Rex == "" {
-			h.Rex, _ = exec.LookPath("rex")
-			if h.Rex == "" {
-				h.Rex = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
-			}
+			path, _ := exec.LookPath("rex")
+			h.Rex = cmp.Or(path, "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
 		}
 		h.Save()
 	} else {
@@ -50,18 +47,11 @@ func Claim() *Host {
 	if h.Mode == "none" || block == "" || h.Session != "" && h.Blocks["run"] == block {
 		return h
 	}
-	h.Blocks["run"] = block
-	// 开窗命令可能没来得及保存返回值，也可能从别的会话启动了裁判。
-	if h.Session == "" || !h.Visible()[block] {
-		candidate := *h
-		var list struct{ Sessions []map[string]any }
-		if !h.rex(&list, "ls", "--json") {
-			h.rex(&list.Sessions, "ls", "--json")
-		}
-		for _, session := range list.Sessions {
-			candidate.Session, _ = session["session_id"].(string)
-			if candidate.Session != "" && candidate.Visible()[block] {
-				h.Session = candidate.Session
+	// 开窗命令可能没来得及保存返回值。
+	if h.Session == "" || !h.Visible(false)[block] {
+		for id := range h.list("") {
+			if h.list(id)[block] {
+				h.Session = id
 				break
 			}
 		}
@@ -69,6 +59,7 @@ func Claim() *Host {
 			panic("暂时找不到飞轮所在的会话")
 		}
 	}
+	h.Blocks["run"] = block
 	h.Save()
 	return h
 }
@@ -83,29 +74,65 @@ func (h *Host) rex(v any, args ...string) bool {
 	b, e := c.Output()
 	return e == nil && (v == nil || json.Unmarshal(b, v) == nil)
 }
-func (h *Host) Visible() map[string]bool {
-	live := map[string]bool{}
-	if h.Mode == "none" {
-		return live
+
+// 空参数列会话，给出会话编号则列其中的格子。
+func (h *Host) list(session string) map[string]bool {
+	kind, cmd := "session", []string{"ls", "--json"}
+	if session != "" {
+		kind, cmd = "block", []string{"block", "ls", "-s", session, "--json"}
 	}
-	var list struct {
-		Blocks []struct {
-			ID string `json:"block_id"`
-		}
-	}
-	if !h.rex(&list, "block", "ls", "-s", h.Session, "--json") {
+	var reply json.RawMessage
+	if !h.rex(&reply, cmd...) {
 		return nil
 	}
-	for _, b := range list.Blocks {
-		live[b.ID] = true
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(reply, &envelope) == nil {
+		reply = envelope[kind+"s"]
 	}
-	return live
+	var rows []map[string]any
+	if json.Unmarshal(reply, &rows) != nil {
+		return nil
+	}
+	ids := map[string]bool{}
+	for _, row := range rows {
+		id, _ := row[kind+"_id"].(string)
+		if id == "" {
+			return nil
+		}
+		ids[id] = true
+	}
+	return ids
+}
+
+// nil 表示无法确认。只有服务明确列出了会话且旧会话已消失，才丢弃编号。
+func (h *Host) Visible(required bool) map[string]bool {
+	if h.Mode == "none" {
+		return map[string]bool{}
+	}
+	if h.Session != "" {
+		if v := h.list(h.Session); v != nil {
+			return v
+		}
+	}
+	if ids := h.list(""); ids == nil || ids[h.Session] {
+		if required && ids == nil {
+			panic("暂时连不上服务")
+		}
+		return nil
+	}
+	h.Session = ""
+	for role := range h.Blocks {
+		h.Blocks[role] = "" // 留下角色，找回后仍要提示重开。
+	}
+	return map[string]bool{}
 }
 func (h *Host) Close(role string) {
-	if id := h.Blocks[role]; id != "" {
+	if id, known := h.Blocks[role]; known {
 		delete(h.Blocks, role)
 		h.Save()
-		h.rex(nil, "block", "close", id)
+		if id != "" {
+			h.rex(nil, "block", "close", id)
+		}
 	}
 }
 func (h *Host) Open(role string, n int) {
@@ -122,22 +149,6 @@ func (h *Host) Open(role string, n int) {
 		go c.Wait()
 		return
 	}
-	var cmd []string
-	switch {
-	case h.Session == "":
-		cmd = []string{"new", task.ID + " " + task.Config.Name, "--window", "做"}
-	case role == "dev":
-		cmd = []string{"split", "-s", h.Session, "-b", h.Blocks["run"], "--split=left", "--ratio", "66", "--focus=false"}
-	case role == "run" && h.Blocks["dev"] != "":
-		cmd = []string{"split", "-s", h.Session, "-b", h.Blocks["dev"], "--split=right", "--ratio", "34", "--focus=false"}
-	default:
-		title := "聊"
-		if role == "run" {
-			title = "做"
-		}
-		cmd = []string{"window", "new", title, "-s", h.Session, "--focus=false"}
-	}
-	cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none", "--env", "FW_HOME="+h.Home, "--env", "REX_SERVER="+h.Server, "--env", "FW_HOST="+h.Mode, "--json", "--", task.Self)
 	type window struct {
 		IDs []string `json:"block_ids"`
 	}
@@ -146,12 +157,32 @@ func (h *Host) Open(role string, n int) {
 		Session string   `json:"session_id"`
 		Windows []window `json:"initial_windows"`
 	}
-	if !h.rex(&out, append(cmd, args...)...) {
-		panic("Rex 无法打开窗格")
+	open := func(cmd ...string) bool {
+		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none", "--env", "FW_HOME="+h.Home, "--env", "REX_SERVER="+h.Server, "--env", "FW_HOST="+h.Mode, "--json", "--", task.Self)
+		return h.rex(&out, append(cmd, args...)...)
+	}
+	v := h.Visible(true)
+	ok := false
+	if role == "dev" && v[h.Blocks["run"]] {
+		ok = open("split", "-s", h.Session, "-b", h.Blocks["run"], "--split=left", "--ratio", "66", "--focus=false")
+	} else if role == "run" && v[h.Blocks["dev"]] {
+		ok = open("split", "-s", h.Session, "-b", h.Blocks["dev"], "--split=right", "--ratio", "34", "--focus=false")
+	}
+	title := map[string]string{"run": "做", "dev": "做", "plan": "聊"}[role]
+	if !ok && h.Session != "" {
+		ok = open("window", "new", title, "-s", h.Session, "--focus=false")
+		if !ok {
+			h.Visible(true) // 开窗前会话可能刚被关掉。
+		}
 	}
 	if h.Session == "" {
+		if !open("new", task.ID+" "+task.Config.Name, "--window", title) {
+			panic("Rex 无法新建会话")
+		}
 		h.Session = out.Session
 		out.window = out.Windows[0]
+	} else if !ok {
+		panic("Rex 无法打开窗格")
 	}
 	h.Blocks[role] = out.IDs[0]
 	h.Save()
@@ -165,16 +196,13 @@ func (h *Host) Wake(force bool) {
 	}
 	h = Load(false)
 	if h.Mode != "none" {
-		v := h.Visible()
-		if force && v == nil && h.Session != "" {
-			panic("暂时连不上服务")
-		}
-		if !force && !v[h.Blocks["run"]] {
+		visible := h.Visible(force)[h.Blocks["run"]]
+		if !force && !visible {
 			return
 		}
 		// 找回时，登记过期的旧格可能还开着，不能替用户把它关了。
 		var last proc.Record
-		if h.Session != "" && (!task.Read(task.Dir+"run.json", &last) || last.Block == h.Blocks["run"]) {
+		if visible && (!task.Read(task.Dir+"run.json", &last) || last.Block == h.Blocks["run"]) {
 			h.Close("run")
 		}
 	}

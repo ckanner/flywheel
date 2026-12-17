@@ -523,6 +523,45 @@ func Test15PaneClosedThenFound(t *testing.T) {
 	})
 }
 
+// 两格都关了、整个会话都关了，按“找回”也要能回来；开发那一格照它说的重开。
+func Test15EverythingClosed(t *testing.T) {
+	t.Parallel()
+	for _, what := range []string{"两格", "整个会话"} {
+		t.Run(what, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				if l.host != "rex" {
+					t.Skip("没有窗格可关，没跑")
+				}
+				l.oneReturn()
+				l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "hold": "评审"})
+				l.open()
+				l.untilLog("评审在跑", 1, holding("评审"))
+				run, dev := l.pane("run"), l.pane("dev")
+				if what == "整个会话" {
+					l.rex("kill", run.Session)
+				} else { // 会话里留一格别的，免得关完两格会话也没了
+					l.rex("window", "new", "别的", "-s", run.Session, "--focus=false", "--json", "--", "/bin/sleep", "300")
+					l.rex("block", "close", dev.ID)
+					l.rex("block", "close", run.ID)
+				}
+				l.poll("都收干净了", func() bool { p, j := l.runs(); return p == 0 && j == 0 && l.clientPid() == 0 })
+				l.jobsGone()
+				if code, out := l.ctl("find"); code != 0 {
+					l.fail("找不回来：%d %s", code, out)
+				}
+				l.release("评审")
+				l.until("走到交付，或者请你重开", func(s status) bool {
+					return len(s.Held) == 0 && s.wait() == "deliver" || slices.Contains(s.Held, "dev")
+				})
+				if slices.Contains(l.state().Held, "dev") {
+					l.do("reopen", "dev")
+				}
+				l.merge(expect{})
+			})
+		})
+	}
+}
+
 // 关格子之前自己按过暂停的，找回来还是暂停着。
 func Test15PausedStaysPaused(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
@@ -819,6 +858,7 @@ func Test27RestartRex(t *testing.T) {
 					case "在查":
 						l.book("review", rule{"when": "甲|", "times": 1, "hold": "这里"}, rule{"when": "甲|", "open": []string{"意见1"}})
 					case "敲了没到":
+						l.spec["ms"] = map[string]int{"poll": 50, "grace": 500, "lost": 8000, "hook": 5000} // 重启前别先判成没送到
 						l.book("knock", rule{"when": "-", "times": 1, "hold": "这里"})
 					}
 					l.open()
@@ -826,6 +866,9 @@ func Test27RestartRex(t *testing.T) {
 						l.untilWait("deliver")
 					} else {
 						l.untilLog(when, 1, holding("这里"))
+					}
+					if hard { // 实测：格子开了不到一秒左右，Rex 还没存好盘，这时强杀，程序可能带不回来。那种见下一个测试
+						time.Sleep(2500 * time.Millisecond)
 					}
 					l.stopRex(hard)
 					time.Sleep(200 * time.Millisecond)
@@ -836,6 +879,35 @@ func Test27RestartRex(t *testing.T) {
 			})
 		}
 	}
+}
+
+// 格子刚开就强杀 Rex：它可能来不及存盘，只剩空 shell，甚至整格都没了。
+// 飞轮那一格没带回来，按“找回”接上；开发那一格没了，和你关掉的分不清，会停下来请你重开，照着按就接上。
+func Test27KilledTooEarly(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("要重启的就是 Rex，没跑")
+		}
+		l.oneReturn()
+		l.open()
+		l.untilLog("会话开了", 1, ev("open"))
+		l.stopRex(true)
+		time.Sleep(200 * time.Millisecond)
+		l.startRex()
+		time.Sleep(2 * time.Second)
+		if _, j := l.runs(); j == 0 {
+			if code, out := l.ctl("find"); code != 0 {
+				l.fail("找不回来：%d %s", code, out)
+			}
+		}
+		l.until("走到交付，或者请你重开", func(s status) bool {
+			return s.wait() == "deliver" || slices.Contains(s.Held, "dev")
+		})
+		if slices.Contains(l.state().Held, "dev") {
+			l.do("reopen", "dev")
+		}
+		l.merge(expect{sessions: -1}) // 会话还没来得及报上编号就没了，只能新开，一个两个都对
+	})
 }
 
 // ---- 表里没有、但规则里有的，在真流程里各走一遍 ----

@@ -43,7 +43,6 @@ func judge(parent int) {
 	if b, _ := os.ReadFile(p); string(b) != "*\n" {
 		task.Put(p, []byte("*\n"), 0600)
 	}
-	j.adopt()
 	j.publish()
 	j.record("restart", facts{})
 	var next int64
@@ -66,19 +65,6 @@ func judge(parent int) {
 	}
 }
 
-// 上次开格后还没拿到返回值就崩了，也可以从客户端登记找回格号。
-func (j *runner) adopt() {
-	if j.h.Mode == "none" {
-		return
-	}
-	for role, n := range map[string]int{"dev": j.Gate.Launch, "plan": 1} {
-		r := j.seat(role, n)
-		if r.Block != "" && r.Alive() && j.h.Blocks[role] != r.Block {
-			j.h.Blocks[role] = r.Block
-			j.h.Save()
-		}
-	}
-}
 func (j *runner) publish() {
 	hook.Flush(j.State)
 	task.Save(task.Dir+"state.json", j.State)
@@ -165,7 +151,7 @@ func (j *runner) snapshot() (t task.Snapshot) {
 }
 func (j *runner) tick() {
 	s, g := j.State, j.Gate
-	v := j.h.Visible()
+	v := j.h.Visible(false)
 	for role, id := range j.h.Blocks {
 		if v != nil && role != s.Reopen && slices.Contains(s.Held, role) == v[id] {
 			kind := "hold"
@@ -237,7 +223,7 @@ func (j *runner) tick() {
 		j.cancel()
 	}
 	if v != nil {
-		j.clients()
+		j.clients(v)
 		if !g.Paused && !g.Quota && s.Session == "idle" && j.job == nil && j.active(t) {
 			j.start(t)
 		}
@@ -287,17 +273,14 @@ func (j *runner) sweep(all bool) {
 		j.record("reopened", facts{})
 	}
 }
-func (j *runner) clients() {
+func (j *runner) clients(visible map[string]bool) {
 	s, g := j.State, j.Gate
 	j.sweep(false)
 	for _, role := range []string{"dev", "plan"} {
-		n := g.Launch
-		if role == "plan" {
-			if len(task.Config.Plan.Command) == 0 {
-				continue
-			}
-			n = 1
+		if role == "plan" && len(task.Config.Plan.Command) == 0 {
+			continue
 		}
+		n := map[string]int{"dev": g.Launch, "plan": 1}[role]
 		r := j.seat(role, n)
 		if !r.Alive() {
 			if g.Paused || task.Now()-j.lastOpen[role] < 1000 {
@@ -310,6 +293,10 @@ func (j *runner) clients() {
 			}
 			j.h.Open(role, n)
 			j.lastOpen[role] = task.Now()
+		} else if visible[r.Block] && j.h.Blocks[role] != r.Block {
+			// 开格时可能没存下返回值，只认本会话内的格号。
+			j.h.Blocks[role] = r.Block
+			j.h.Save()
 		} else if j.job == nil && !g.Paused && role == "dev" && hook.Pending(s) && s.Session == "idle" && s.Knock != g.Letter.Knock {
 			if hook.Knock(s, r) {
 				j.record("sent", facts{})

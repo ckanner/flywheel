@@ -2,7 +2,9 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,5 +75,126 @@ esac
 	j.tick()
 	if len(j.Held) != 0 {
 		t.Fatal("找回后仍然停着")
+	}
+}
+
+func rexFixture(t *testing.T, scenario string) *runner {
+	t.Helper()
+	j := newJudge(t)
+	t.Setenv("FW_HOST", "rex")
+	t.Setenv("FW_REX", task.Home+"/simulator")
+	t.Setenv("REX_SERVER", "private-test")
+	t.Setenv("SCENARIO", scenario)
+	task.Put(os.Getenv("FW_REX"), []byte(`#!/bin/sh
+test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
+cd "$FW_HOME" || exit 1
+case "$2 $3" in
+  "block ls")
+    test "$SCENARIO" != offline || exit 1
+    if test "$SCENARIO" = listed && test ! -e opened; then exit 1; fi
+    if test "$5" = old; then
+      test "$SCENARIO" != gone && test ! -e gone || exit 1
+    elif test "$5" != fresh; then exit 1; fi
+    if test -e opened; then cat opened
+    elif test "$SCENARIO" = split || test "$SCENARIO" = lost-anchor; then
+      echo '{"blocks":[{"block_id":"editor"}]}'
+    else echo '{"blocks":[]}'; fi ;;
+  "ls --json")
+    test "$SCENARIO" != offline || exit 1
+    if test "$SCENARIO" = gone || test -e gone; then
+      echo '{"sessions":[{"session_id":"other"}]}'
+    else echo '[{"session_id":"old"}]'; fi ;;
+  *)
+    echo "$2" >> actions
+    case "$2" in
+      split)
+        if test "$6" = found && test "$7" = --split=left; then
+          echo '{"blocks":[{"block_id":"found"},{"block_id":"reopened"}]}' > opened
+          echo '{"block_ids":["reopened"]}'
+          exit 0
+        fi
+        test "$6" = editor && test "$SCENARIO" = split || exit 1 ;;
+      window) if test "$SCENARIO" = lost-session; then touch gone; exit 1; fi ;;
+      new) test ! -e created || exit 1; touch created ;;
+      *) exit 1 ;;
+    esac
+    echo '{"blocks":[{"block_id":"found"}]}' > opened
+    if test "$2" = new; then
+      echo '{"session_id":"fresh","initial_windows":[{"block_ids":["found"]}]}'
+    else echo '{"block_ids":["found"]}'; fi ;;
+esac
+`), 0700)
+	j.h = host.Load(true)
+	j.h.Session = "old"
+	j.h.Blocks["run"], j.h.Blocks["dev"] = "wheel", "editor"
+	j.h.Save()
+	return j
+}
+
+func TestFindMissingPanes(t *testing.T) {
+	for scenario, commands := range map[string]string{
+		"split": "split", "empty": "window", "gone": "new", "listed": "window",
+		"lost-anchor": "split window", "lost-session": "window new",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			j := rexFixture(t, scenario)
+			ctl("find", nil)
+			b, _ := os.ReadFile(task.Home + "/actions")
+			if strings.Join(strings.Fields(string(b)), " ") != commands {
+				t.Fatalf("开窗顺序 %q，期望 %q", b, commands)
+			}
+			j.h = host.Load(false)
+			if j.h.Blocks["run"] != "found" {
+				t.Fatal("新格未登记")
+			}
+			if strings.HasSuffix(commands, "new") && (j.h.Session != "fresh" || j.h.Blocks["dev"] != "") {
+				t.Fatal("沿用了旧会话的编号", j.h)
+			}
+			if scenario == "split" {
+				return
+			}
+			task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+			j.lastOpen = map[string]int64{}
+			j.tick()
+			if !slices.Equal(j.Held, []string{"dev"}) || !j.Gate.Paused {
+				t.Fatal("应当只等用户重开开发格", j.Held)
+			}
+			j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}}})
+			j.tick()
+			if host.Load(false).Blocks["dev"] != "reopened" || j.Gate.Paused {
+				t.Fatal("重开后仍在等旧格")
+			}
+		})
+	}
+}
+
+func TestFindOffline(t *testing.T) {
+	j := rexFixture(t, "offline")
+	j.Gate.Done = true
+	j.tick()
+	j.h.Wake(false)
+	defer func() {
+		if recover() != "暂时连不上服务" {
+			t.Fatal("没有报告服务断线")
+		}
+		if _, err := os.Stat(task.Home + "/actions"); !os.IsNotExist(err) || len(j.Held) != 0 || j.h.Session != "old" || j.h.Blocks["dev"] != "editor" {
+			t.Fatal("断线时错误地开关了窗格或清空登记")
+		}
+	}()
+	ctl("find", nil)
+}
+
+func TestClientPaneFallback(t *testing.T) {
+	for _, role := range []string{"dev", "plan"} {
+		for _, scenario := range []string{"empty", "gone"} {
+			t.Run(role+"/"+scenario, func(t *testing.T) {
+				j := rexFixture(t, scenario)
+				j.h.Open(role, 1)
+				h := host.Load(false)
+				if h.Blocks[role] != "found" || (scenario == "gone") != (h.Session == "fresh") {
+					t.Fatal(h)
+				}
+			})
+		}
 	}
 }

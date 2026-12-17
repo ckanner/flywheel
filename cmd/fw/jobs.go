@@ -22,14 +22,9 @@ func (r result) valid(stage string) bool {
 		return slices.Contains([]string{"成立", "不成立", "核对不了"}, r.Proof)
 	case "appeal":
 		return r.Kept != nil
-	case "check":
-		if r.Fails == nil {
-			return false
-		}
-	case "review":
-		if r.Open == nil {
-			return false
-		}
+	}
+	if stage == "check" && r.Fails == nil || stage == "review" && r.Open == nil {
+		return false
 	}
 	for _, i := range slices.Concat(r.Fails, r.Open) {
 		if i.ID == "" || i.Text == "" {
