@@ -8,3 +8,6 @@ node_modules/
 /native/
 /dist-npm/
 /dist-claude/
+/bin/
+/design/
+.fw/
