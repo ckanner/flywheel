@@ -575,7 +575,18 @@ type proc struct {
 
 // procs 是这块场地的所有进程。程序放在场地自己的文件夹里，只会认到自己的。
 func (l *lab) procs() []proc {
-	out, _ := exec.Command("ps", "-axww", "-o", "pid=,ppid=,command=").Output()
+	me := fmt.Sprintf("%d ", os.Getpid())
+	var out []byte
+	for try := 0; ; try++ { // 没列出自己，就是没列成。绝不能当成“没有进程”
+		out, _ = exec.Command("ps", "-axww", "-o", "pid=,ppid=,command=").Output()
+		if slices.ContainsFunc(strings.Split(string(out), "\n"), func(s string) bool { return strings.HasPrefix(strings.TrimSpace(s), me) }) {
+			break
+		}
+		if try == 50 {
+			panic("列不出进程，没法核对有没有孤儿")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 	var all []proc
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Fields(line)
