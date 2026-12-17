@@ -157,3 +157,57 @@ func TestLateKnockWhileWriting(t *testing.T) {
 		t.Fatal("停下后没有一起收代码、表和回执")
 	}
 }
+
+func TestTranscriptBeforeHook(t *testing.T) {
+	for _, first := range []string{"start", "stop", "end"} {
+		t.Run(first, func(t *testing.T) {
+			j := newJudge(t)
+			task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+			j.record("restart", facts{})
+			snap := j.snapshot()
+			j.record("step", facts{Code: snap.Code, Table: snap.Table})
+			me := proc.Self()
+			task.Save(hook.Path("dev", 1), me)
+			m := task.Message{Op: "session", PID: me.PID, Launch: 1, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: task.Dir + "chat"}
+			post := func(op string) {
+				m.Op = op
+				task.Save(task.Dir+"in/hook.json", m)
+				j.input(task.Files("in"))
+			}
+			post("session")
+			m.Turn, m.Prompt = "turn", hook.Note(j.Gate.Letter)
+			line := task.JSON(map[string]string{"type": "start", "turn": m.Turn, "prompt": m.Prompt})
+			task.Put(m.Path, append(line, '\n'), 0600)
+			task.Put(task.Config.Tree+"/code", []byte("changed"), 0600)
+			j.h = &host.Host{Mode: "none"}
+			j.tick()
+			j = replay(true)
+			if j.Session != "busy" || j.Turns[m.Turn] || j.view != snap || j.Gate.Letter.State != "knocked" {
+				t.Fatal("记录抢先验信或没有挡住下一次敲门")
+			}
+			switch first {
+			case "start":
+				post("start")
+				if j.Gate.Letter.State != "void" || !strings.Contains(j.Mail[j.Gate.Letter.ID], "作废") {
+					t.Fatal("放行前没有作废旧信")
+				}
+				return
+			case "end":
+				task.Put(m.Path, append(line, []byte("\n{\"type\":\"end\",\"turn\":\"turn\"}\n")...), 0600)
+				j.transcript(j.view)
+				if j.Session != "grace" || j.Gate.Letter.State != "received" {
+					t.Fatal("没有从结束记录补上接信")
+				}
+			case "stop":
+				m.HookBorn++
+				post("start")
+				m.HookBorn = me.Born
+			}
+			post("stop")
+			post("start")
+			if j.Session != "idle" || j.Gate.Letter.Tries != 1 || j.Gate.Letter.State != "new" {
+				t.Fatalf("记录补报或迟到钩子计数错误 %+v", j.Gate.Letter)
+			}
+		})
+	}
+}

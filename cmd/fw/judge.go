@@ -21,6 +21,8 @@ type runner struct {
 	cache task.Cache
 	// 一轮内只用开头的版本。开始事件也记这份，重启时从事件还原。
 	view task.Snapshot
+	// 先看到记录就算忙，但等钩子验信才记入 Turns。没等到就用记录里的提示补。
+	prompt string
 	// blocking 是还挡着客户端的钩子。Sent 记本次敲门后的空闲起点，
 	// 钩子退出或上一轮结束时重置，避免把客户端忙碌的时间算成丢信。
 	blocking proc.Record
@@ -95,11 +97,13 @@ func (j *runner) input(paths []string) {
 			if m.Op == "plan" {
 				role, launch = "plan", 1
 			}
-			if m.Launch == launch && m.PID == j.seat(role, launch).PID {
+			r := proc.Record{PID: m.HookPID, Born: m.HookBorn}
+			// 开始钩子已退出时，客户端可能写到一半，交给对话记录补。
+			if m.Launch == launch && m.PID == j.seat(role, launch).PID && (m.Op != "start" || r.Alive()) {
 				// 排队的信可能紧跟着另一次改动，趁客户端还没读信先验版本。
 				if m.Op == "start" && !j.Turns[m.Turn] && hook.Pending(j.State) {
 					t = j.snapshot()
-					if t.Code == "" {
+					if t.Code == "" || !r.Alive() {
 						continue
 					}
 				}
@@ -107,7 +111,7 @@ func (j *runner) input(paths []string) {
 					j.transcript(t)
 				}
 				if j.Opening || m.Op == "stop" && j.Turn == m.Turn {
-					j.blocking = proc.Record{PID: m.HookPID, Born: m.HookBorn}
+					j.blocking = r
 				}
 				d := j.observe(t)
 				d.Message = &m

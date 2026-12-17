@@ -99,6 +99,7 @@ func (j *runner) apply(e event) string {
 	case "idle":
 		s.Sent = e.At
 	case "end":
+		j.confirmStart()
 		s.End, s.Session = e.At, "grace"
 	case "timeout":
 		j.stopped(false, e.At, d, w)

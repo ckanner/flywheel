@@ -39,7 +39,7 @@ type Rule struct {
 	Code   string   `json:"code"`   // 把代码改成这样。空的不改
 	Issue  string   `json:"issue"`  // 申诉哪一条
 	Linger string   `json:"linger"` // 改完代码、还没交回执，停在这里等 <目录>/go/<名字>
-	Hooks  []string `json:"hooks"`  // drop-start drop-stop dup-start dup-stop late-stop stop-first
+	Hooks  []string `json:"hooks"`  // drop-start drop-stop dup-start dup-stop late-stop stop-first slow-start
 	// 检查
 	Fails   []string `json:"fails"`
 	Open    []string `json:"open"`
@@ -436,6 +436,9 @@ func (s *session) turn(m say) {
 	}
 	mess := strings.Join(do.Hooks, " ")
 	s.record(map[string]any{"type": "start", "turn": id, "prompt": m.Text})
+	if strings.Contains(mess, "slow-start") { // 记录已经写了，钩子过一会儿才叫得起来：机器忙的时候就这样
+		time.Sleep(400 * time.Millisecond)
+	}
 	began := time.Now()
 	start := func() { s.fire("UserPromptSubmit", map[string]any{"prompt": m.Text}, id) }
 	if !strings.Contains(mess, "drop-start") && !strings.Contains(mess, "stop-first") {

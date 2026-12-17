@@ -161,25 +161,36 @@ func Test04OldKnockArrivesLate(t *testing.T) {
 // 敲门在排队，你正让它改代码；这一轮一停，敲门的那一轮紧跟着就开始，裁判还没来得及看。
 // 一轮开始的钩子挡着它，趁这一下信要先改成作废。
 func Test04QueuedKnockRightAfterEdit(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) { l.queuedAfterEdit(1500) })
+}
+
+// 同上，但是对话记录先写了，钩子慢了半拍：裁判先从记录里看到这一轮，也不能因此放过旧信。
+func Test04SlowStartHook(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
-		l.spec["ms"] = map[string]int{"poll": 1500, "grace": 3000, "lost": 20000, "hook": 10000}
-		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "丙"})
-		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}}, rule{"when": "乙|", "open": []string{"意见1"}})
-		l.book("knock", rule{"when": "-", "times": 1, "hold": "路上"})
-		l.open()
-		l.untilLog("敲门在路上", 1, holding("路上"))
-		old := strconv.Itoa(l.state().Gate.Letter.ID)
-		l.say(rule{"text": "改成乙", "code": "乙", "hold": "忙着"})
-		l.untilLog("会话正忙", 1, holding("忙着"))
-		l.release("路上")
-		time.Sleep(100 * time.Millisecond)
-		l.release("忙着")
-		l.untilLog("旧的敲门轮到了", 1, reads(old, ""))
-		if l.count(reads(old, "作废")) != 1 {
-			l.fail("代码已经变了，读到的 %s 号信还是有效的", old)
-		}
-		l.merge(expect{})
+		l.book("turn-hooks", rule{"when": "-", "hooks": []string{"slow-start"}})
+		l.queuedAfterEdit(50)
 	})
+}
+
+func (l *lab) queuedAfterEdit(poll int) {
+	l.Helper()
+	l.spec["ms"] = map[string]int{"poll": poll, "grace": 3000, "lost": 20000, "hook": 10000}
+	l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "丙"})
+	l.book("review", rule{"when": "甲|", "open": []string{"意见1"}}, rule{"when": "乙|", "open": []string{"意见1"}})
+	l.book("knock", rule{"when": "-", "times": 1, "hold": "路上"})
+	l.open()
+	l.untilLog("敲门在路上", 1, holding("路上"))
+	old := strconv.Itoa(l.state().Gate.Letter.ID)
+	l.say(rule{"text": "改成乙", "code": "乙", "hold": "忙着"})
+	l.untilLog("会话正忙", 1, holding("忙着"))
+	l.release("路上")
+	time.Sleep(100 * time.Millisecond)
+	l.release("忙着")
+	l.untilLog("旧的敲门轮到了", 1, reads(old, ""))
+	if l.count(reads(old, "作废")) != 1 {
+		l.fail("代码已经变了，读到的 %s 号信还是有效的", old)
+	}
+	l.merge(expect{})
 }
 
 func Test05UserKeepsTalking(t *testing.T) {
@@ -204,7 +215,7 @@ func Test05UserKeepsTalking(t *testing.T) {
 func Test06Hooks(t *testing.T) {
 	t.Parallel()
 	for name, hooks := range map[string][]string{"晚到": {"late-stop"}, "停下的来两次": {"dup-stop"}, "开始的来两次": {"dup-start"}, "停下的不来": {"drop-stop"},
-		"开始的不来": {"drop-start"}, "都不来": {"drop-start", "drop-stop"}, "停下的先到": {"stop-first"}} {
+		"开始的不来": {"drop-start"}, "都不来": {"drop-start", "drop-stop"}, "停下的先到": {"stop-first"}, "开始的慢半拍": {"slow-start"}} {
 		t.Run(name, func(t *testing.T) {
 			doors(t, func(t *testing.T, l *lab) {
 				l.oneReturn()

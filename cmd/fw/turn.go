@@ -27,6 +27,7 @@ func (j *runner) stopped(quota bool, at int64, d facts, w gate.Seen) {
 	if j.Turn == "" {
 		return
 	}
+	j.confirmStart()
 	j.Gate.TurnStopped(j.Turn, quota || d.Question != nil || d.Dispute != nil, w)
 	if quota {
 		j.Gate.QuotaOut()
@@ -54,15 +55,25 @@ func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 	if m.Op != "start" || m.Turn == "" || j.Turns[m.Turn] {
 		return
 	}
-	j.stopped(false, at, d, w)
+	if j.Turn != m.Turn {
+		j.stopped(false, at, d, w)
+	}
 	j.view = task.Snapshot{Code: d.Code, Table: d.Table}
-	j.Turns[m.Turn], j.Turn, j.Session = true, m.Turn, "busy"
+	j.prompt, j.Turn, j.Session = m.Prompt, m.Turn, "busy"
 	if m.PID != 0 {
 		w.Session = "grace"
 		j.Gate.Step(w)
+		j.confirmStart()
 	}
-	if l := j.Gate.Letter; l != nil && m.Prompt == hook.Note(l) && l.Launch == j.Gate.Launch {
-		j.Gate.TurnStarted(m.Turn, l.ID, l.Knock)
+}
+
+func (j *runner) confirmStart() {
+	if j.Turns[j.Turn] {
+		return
+	}
+	j.Turns[j.Turn] = true
+	if l := j.Gate.Letter; l != nil && j.prompt == hook.Note(l) && l.Launch == j.Gate.Launch {
+		j.Gate.TurnStarted(j.Turn, l.ID, l.Knock)
 	}
 }
 
@@ -73,7 +84,7 @@ func (j *runner) transcript(t task.Snapshot) {
 		if json.Unmarshal(line, &e) != nil {
 			continue
 		}
-		if e.Type == "start" && !j.Turns[e.Turn] {
+		if e.Type == "start" && e.Turn != j.Turn && !j.Turns[e.Turn] {
 			d := j.observe(t)
 			d.Message = &task.Message{Op: "start", Launch: j.Gate.Launch, Turn: e.Turn, Prompt: e.Prompt}
 			j.record("transcript.start", d)
