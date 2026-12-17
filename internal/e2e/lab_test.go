@@ -1,0 +1,916 @@
+// Package e2e 把真的 fw、假客户端和真的 Rex 放在一起，按剧本捣乱。
+//
+// 核对只看两样：假客户端和假检查自己记下的“真的发生过什么”（log.jsonl），和进程表。
+// 飞轮自己怎么说，只用来等时机，不用来证明它对。
+//
+//	FW_E2E_HOST=none   不开 Rex，快一些。默认用真的 Rex，开的是每个测试自己的私有服务
+//	FW_KILL_ALL=1      每一个落点都杀一次（默认隔几个杀一个）
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/gate"
+	"golang.org/x/sys/unix"
+)
+
+const rexApp = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+
+var built struct {
+	dir, fw, fake string
+	err           error
+}
+
+func TestMain(m *testing.M) {
+	os.Unsetenv("REX_SERVER") // 谁跑测试都一样，绝不沿用外面那个
+	dir, err := os.MkdirTemp("", "fwlab-bin")
+	if err == nil {
+		built.dir, built.fw, built.fake = dir, filepath.Join(dir, "fw"), filepath.Join(dir, "fake")
+		args := []string{"build"}
+		if raceOn {
+			args = append(args, "-race")
+		}
+		for _, b := range [][]string{{"-tags", "fwtest", "-o", built.fw, "../../cmd/fw"}, {"-o", built.fake, "./fake"}} {
+			if out, e := exec.Command("go", append(slices.Clone(args), b...)...).CombinedOutput(); e != nil {
+				err = errors.Join(err, fmt.Errorf("%v\n%s", e, out))
+			}
+		}
+	}
+	built.err = err
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+type rule = map[string]any
+
+type entry struct {
+	T        int64    `json:"t"`
+	Ev       string   `json:"ev"`
+	Pid      int      `json:"pid"`
+	Born     int64    `json:"born"`
+	Letter   string   `json:"letter"`
+	Status   string   `json:"status"`
+	Items    []string `json:"items"`
+	Do       string   `json:"do"`
+	Code     string   `json:"code"`
+	Cases    string   `json:"cases"`
+	Kind     string   `json:"kind"`
+	Tree     string   `json:"tree"`
+	Segment  string   `json:"segment"`
+	Issue    string   `json:"issue"`
+	Contract any      `json:"contract"`
+	Fails    []string `json:"fails"`
+	Open     []string `json:"open"`
+	Garbage  bool     `json:"garbage"`
+	Resumed  bool     `json:"resumed"`
+	Words    string   `json:"words"`
+	Leaked   []string `json:"leaked"`
+	Text     string   `json:"text"`
+	Name     string   `json:"name"`
+	Error    string   `json:"error"`
+	Stderr   string   `json:"stderr"`
+	Launch   string   `json:"launch"`
+	Receipt  bool     `json:"receipt"`
+	What     string   `json:"what"`
+}
+
+type status struct {
+	Seq      int               `json:"seq"`
+	Gate     gate.State        `json:"gate"`
+	Held     []string          `json:"held"`
+	Session  string            `json:"session"`
+	Texts    map[string]string `json:"texts"`
+	Line     string            `json:"line"`
+	NeedsYou bool              `json:"needs_you"`
+}
+
+func (s status) wait() string {
+	if s.Gate.Wait == nil {
+		return ""
+	}
+	return s.Gate.Wait.Kind
+}
+
+type lab struct {
+	*testing.T
+	dir, home, tree, dev, fw, task, host, door string
+	spec                                       map[string]any
+	stucks                                     map[string]bool // 等的时候见过哪几种“卡住”
+	mu                                         sync.Mutex
+	server                                     *exec.Cmd
+	dead                                       bool
+}
+
+func host() string {
+	if h := os.Getenv("FW_E2E_HOST"); h != "" {
+		return h
+	}
+	return "rex"
+}
+
+// newLab 搭一块自己的场地：自己的数据目录、工作树、Rex 服务。
+func newLab(t *testing.T, door, host string) *lab {
+	t.Helper()
+	if built.err != nil {
+		t.Fatal(built.err)
+	}
+	if _, err := os.Stat(rexApp); host == "rex" && err != nil {
+		t.Skip("这台机器没有 Rex，没跑")
+	}
+	dir, err := os.MkdirTemp("", "fwlab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ = filepath.EvalSymlinks(dir)
+	l := &lab{T: t, dir: dir, home: dir + "/h", tree: dir + "/tree", dev: dir + "/dev", fw: dir + "/fw", task: "T1", host: host, door: door, stucks: map[string]bool{}}
+	t.Cleanup(l.clean)
+	for _, d := range []string{l.home, l.tree, l.dev + "/go", dir + "/plan/go", dir + "/user"} {
+		l.ok(os.MkdirAll(d, 0o700))
+	}
+	b, err := os.ReadFile(built.fw)
+	l.ok(err)
+	l.ok(os.WriteFile(l.fw, b, 0o700)) // 每块场地一份，进程表里认得出是谁的
+	l.write(l.tree+"/code.txt", "开工")
+	l.write(l.tree+"/.gitignore", "skip.txt\n")
+	for _, a := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start"}} {
+		c := exec.Command("git", a...)
+		c.Dir = l.tree
+		out, err := c.CombinedOutput()
+		if err != nil {
+			l.Fatalf("git %v: %v\n%s", a, err, out)
+		}
+	}
+	fake := func(dir string) map[string]any {
+		return map[string]any{"door": door, "command": []string{built.fake, "client", "--lab", dir, "--door", door}}
+	}
+	job := func(kind string) []string { return []string{built.fake, "job", kind, "--lab", l.dev} }
+	l.spec = map[string]any{"name": "导出账单", "tree": l.tree, "segments": 1, "dev": fake(l.dev),
+		"check": job("check"), "review": job("review"), "verify": job("verify"), "appeal": job("appeal"),
+		"ms": map[string]int{"poll": 50, "grace": 500, "lost": 700, "hook": 5000}}
+	if host == "rex" {
+		l.write(dir+"/init.lua", fmt.Sprintf("rex.set('resume.trust.fw', { command = { '%s', 'run', rex.match.any }, detect = true })\n", l.fw))
+		l.startRex()
+	}
+	return l
+}
+
+func (l *lab) ok(err error) {
+	l.Helper()
+	if err != nil {
+		l.Fatal(err)
+	}
+}
+
+func (l *lab) write(path, text string) { l.Helper(); l.ok(os.WriteFile(path, []byte(text), 0o600)) }
+
+// book 写剧本。which 是 turn、knock、turn-hooks、check、review、verify、appeal。
+func (l *lab) book(which string, rules ...rule) {
+	l.Helper()
+	b, err := json.Marshal(rules)
+	l.ok(err)
+	l.ok(os.WriteFile(l.dev+"/"+which+".json.new", b, 0o600))
+	l.ok(os.Rename(l.dev+"/"+which+".json.new", l.dev+"/"+which+".json"))
+}
+
+func (l *lab) release(name string) { l.Helper(); l.write(l.dev+"/go/"+name, "") }
+
+// say 是你在开发那一格说一句话。code 非空，是你让它顺手改成这样。
+func (l *lab) say(more rule) {
+	l.Helper()
+	b, _ := json.Marshal(more)
+	l.ok(os.MkdirAll(l.dev+"/say", 0o700))
+	name := fmt.Sprintf("%s/say/%d", l.dev, time.Now().UnixNano())
+	l.write(name, string(b))
+	l.ok(os.Rename(name, name+".json"))
+}
+
+// ---- Rex ----
+
+func (l *lab) socket() string { return "unix://" + l.dir + "/r.sock" }
+
+func (l *lab) startRex() {
+	l.Helper()
+	if len(l.dir) > 90 {
+		l.Fatalf("套接字路径太长：%s", l.dir)
+	}
+	out, err := os.OpenFile(l.dir+"/server.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	l.ok(err)
+	defer out.Close()
+	c := exec.Command(rexApp, "server", "run", "--listen", l.socket(), "--state-dir", l.dir+"/state")
+	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.dir + "/user", "TMPDIR=" + os.TempDir(), "USER=" + os.Getenv("USER"), "SHELL=/bin/zsh", "REX_CONFIG=" + l.dir + "/init.lua"}
+	c.Stdout, c.Stderr = out, out
+	c.SysProcAttr = &unix.SysProcAttr{Setsid: true}
+	l.ok(c.Start())
+	l.server = c
+	for range 100 {
+		if _, err := l.tryRex("ls", "--json"); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	l.Fatal("私有的 Rex 服务没起来")
+}
+
+func (l *lab) stopRex(hard bool) {
+	l.Helper()
+	if hard {
+		l.server.Process.Kill()
+	} else if _, err := l.tryRex("server", "stop"); err != nil {
+		l.Fatal(err)
+	}
+	l.server.Wait()
+}
+
+// rexEnv 除了地址，HOME 也要和起服务时一样：停服务时它去 HOME 里找登记。
+func (l *lab) rexEnv() []string {
+	return append(slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, "REX") || strings.HasPrefix(s, "HOME=") }),
+		"REX_SERVER="+l.socket(), "HOME="+l.dir+"/user")
+}
+
+func (l *lab) tryRex(args ...string) ([]byte, error) {
+	c := exec.Command(rexApp, append([]string{"--autostart=false"}, args...)...)
+	c.Env = l.rexEnv()
+	var errs bytes.Buffer
+	c.Stderr = &errs
+	out, err := c.Output()
+	if err != nil {
+		err = fmt.Errorf("rex %v: %w %s", args, err, errs.String())
+	}
+	return out, err
+}
+
+func (l *lab) rex(args ...string) []byte {
+	l.Helper()
+	out, err := l.tryRex(args...)
+	l.ok(err)
+	return out
+}
+
+type block struct {
+	ID      string `json:"block_id"`
+	Window  string `json:"window_id"`
+	Session string
+	Args    string // 里面正在跑的
+	Pid     int
+}
+
+func (l *lab) blocks() []block {
+	l.Helper()
+	var ss struct {
+		Sessions []struct {
+			ID string `json:"session_id"`
+		} `json:"sessions"`
+	}
+	raw := l.rex("ls", "--json")
+	if json.Unmarshal(raw, &ss) != nil || ss.Sessions == nil {
+		l.ok(json.Unmarshal(raw, &ss.Sessions))
+	}
+	var all []block
+	for _, s := range ss.Sessions {
+		var bs struct{ Blocks []block }
+		l.ok(json.Unmarshal(l.rex("block", "ls", "-s", s.ID, "--json"), &bs))
+		for _, b := range bs.Blocks {
+			var p struct {
+				Child, Foreground struct{ Pid int }
+			}
+			if out, err := l.tryRex("block", "call", "-b", b.ID, "process"); err == nil {
+				json.Unmarshal(out, &p)
+			}
+			b.Session = s.ID
+			b.Pid = p.Foreground.Pid
+			if b.Pid == 0 {
+				b.Pid = p.Child.Pid
+			}
+			if b.Pid != 0 {
+				out, _ := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(b.Pid)).Output()
+				b.Args = strings.TrimSpace(string(out))
+			}
+			all = append(all, b)
+		}
+	}
+	return all
+}
+
+// pane 找一格：run 是飞轮那一格，dev、plan 是两个会话。
+func (l *lab) pane(which string) *block {
+	l.Helper()
+	want := map[string]string{"run": " run " + l.task, "dev": "client --lab " + l.dev + " ", "plan": "client --lab " + l.dir + "/plan "}[which]
+	for _, b := range l.blocks() {
+		if strings.Contains(b.Args, want) {
+			return &b
+		}
+	}
+	return nil
+}
+
+// closePane 像你在 Rex 里点关闭那样关一格：可以撤销。返回的函数是按下撤销。
+func (l *lab) closePane(which string) (undo func()) {
+	l.Helper()
+	b := l.pane(which)
+	if b == nil {
+		l.Fatalf("找不到 %s 那一格", which)
+	}
+	script := l.dir + "/close.lua"
+	l.write(script, `local a = rex.args
+rex.call("session.attach", {session_id=a.s})
+rex.call("block.close", {session_id=a.s, block_id=a.b, undoable=true})
+print("closed")
+for i=1,600 do
+  local f = io and io.open and io.open(a.undo)
+  if f then f:close() rex.call("client.undo_close", {}) print("undone") return end
+  rex.sleep(0.1)
+end
+`)
+	flag := fmt.Sprintf("%s/undo-%s", l.dir, which)
+	os.Remove(flag)
+	c := exec.Command(rexApp, "--autostart=false", "do", script, "s="+b.Session, "b="+b.ID, "undo="+flag)
+	c.Env = l.rexEnv()
+	var out bytes.Buffer
+	c.Stdout, c.Stderr = &out, &out
+	l.ok(c.Start())
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	l.Cleanup(func() { c.Process.Kill() })
+	l.poll("这一格关掉", func() bool {
+		return !slices.ContainsFunc(l.blocks(), func(x block) bool { return x.ID == b.ID })
+	})
+	return func() {
+		l.Helper()
+		l.write(flag, "")
+		select {
+		case err := <-done:
+			if err != nil {
+				l.Fatalf("撤销没成：%v %s", err, out.String())
+			}
+		case <-time.After(10 * time.Second):
+			l.Fatalf("撤销没成：%s", out.String())
+		}
+	}
+}
+
+// ---- fw ----
+
+func (l *lab) env() []string {
+	env := slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, "REX") || strings.HasPrefix(s, "FW_") })
+	env = append(env, "FW_HOME="+l.home, "AWS_PROFILE=不该漏进去")
+	if l.host == "rex" {
+		return append(env, "REX_SERVER="+l.socket(), "FW_REX="+rexApp)
+	}
+	return append(env, "FW_HOST=none")
+}
+
+func (l *lab) ctl(args ...string) (int, string) {
+	l.Helper()
+	c := exec.Command(l.fw, append([]string{"ctl", args[0], l.task}, args[1:]...)...)
+	c.Env = l.env()
+	c.Dir = l.dir
+	out, err := c.CombinedOutput()
+	if err != nil && c.ProcessState == nil {
+		l.Fatal(err)
+	}
+	return c.ProcessState.ExitCode(), string(out)
+}
+
+// do 做一个动作，要收下。收下了记一笔，最后对账。
+func (l *lab) do(args ...string) {
+	l.Helper()
+	if code, out := l.ctl(args...); code != 0 {
+		l.fail("fw ctl %v 退出 %d：%s", args, code, out)
+	}
+	l.user(args...)
+}
+
+func (l *lab) user(args ...string) {
+	b, _ := json.Marshal(map[string]any{"t": time.Now().UnixNano(), "ev": "user", "what": strings.Join(args, " ")})
+	f, err := os.OpenFile(l.dev+"/log.jsonl", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	l.ok(err)
+	f.Write(append(b, '\n'))
+	f.Close()
+}
+
+// refused 做一个动作，不该收下。
+func (l *lab) refused(args ...string) {
+	l.Helper()
+	if code, out := l.ctl(args...); code != 4 {
+		l.fail("fw ctl %v 该说没收下（4），退出的是 %d：%s", args, code, out)
+	}
+}
+
+func (l *lab) open() {
+	l.Helper()
+	l.writeSpec(l.dir + "/spec.json")
+	if code, out := l.ctl("open", l.dir+"/spec.json"); code != 0 {
+		l.fail("开不了：%d %s", code, out)
+	}
+}
+
+func (l *lab) writeSpec(path string) {
+	l.Helper()
+	b, err := json.Marshal(l.spec)
+	l.ok(err)
+	l.write(path, string(b))
+}
+
+func (l *lab) state() status {
+	var s status
+	c := exec.Command(l.fw, "ctl", "state", l.task)
+	c.Env = l.env()
+	if out, err := c.Output(); err == nil {
+		json.Unmarshal(out, &s)
+	}
+	if w := s.Gate.Wait; w != nil && w.Kind == "stuck" {
+		l.mu.Lock()
+		l.stucks[w.Arg] = true
+		l.mu.Unlock()
+	}
+	return s
+}
+
+func (l *lab) poll(what string, f func() bool) {
+	l.Helper()
+	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(25 * time.Millisecond) {
+		if f() {
+			return
+		}
+	}
+	l.fail("等不到：%s", what)
+}
+
+func (l *lab) until(what string, f func(s status) bool) status {
+	l.Helper()
+	var s status
+	l.poll(what, func() bool { s = l.state(); return f(s) })
+	return s
+}
+
+func (l *lab) untilWait(kind string) int {
+	l.Helper()
+	return l.until("在等 "+kind, func(s status) bool { return s.wait() == kind }).Gate.Wait.ID
+}
+
+func (l *lab) log() []entry {
+	b, _ := os.ReadFile(l.dev + "/log.jsonl")
+	var all []entry
+	for _, raw := range bytes.Split(b, []byte("\n")) {
+		var e entry
+		if len(raw) > 0 && json.Unmarshal(raw, &e) == nil {
+			all = append(all, e)
+		}
+	}
+	slices.SortStableFunc(all, func(a, b entry) int { return int(a.T - b.T) })
+	return all
+}
+
+func (l *lab) count(f func(e entry) bool) (n int) {
+	for _, e := range l.log() {
+		if f(e) {
+			n++
+		}
+	}
+	return n
+}
+
+// untilLog 等记录里出现够 n 条这样的。
+func (l *lab) untilLog(what string, n int, f func(e entry) bool) {
+	l.Helper()
+	l.poll(what, func() bool { return l.count(f) >= n })
+}
+
+func ev(name string) func(entry) bool { return func(e entry) bool { return e.Ev == name } }
+func holding(name string) func(entry) bool {
+	return func(e entry) bool { return e.Ev == "holding" && e.Name == name }
+}
+
+func (l *lab) fail(format string, args ...any) {
+	l.Helper()
+	l.dump()
+	l.Fatalf(format, args...)
+}
+
+func (l *lab) dump() {
+	if l.dead {
+		return
+	}
+	l.dead = true
+	var b strings.Builder
+	for _, e := range l.log() {
+		if e.Ev == "turn-end" || e.Ev == "waiter" {
+			continue
+		}
+		fmt.Fprintf(&b, "  %s %d %s %s%s%s%s%s %v %v%v %s%s%s%s\n", time.Unix(0, e.T).Format("05.000"), e.Pid, e.Ev, e.Kind, e.Status, e.Name, e.Do, e.Letter, e.Items, e.Fails, e.Open, e.Code, e.Text, e.What, e.Words+e.Error+e.Stderr)
+	}
+	tail := func(path string, n int) string {
+		lines := strings.Split(strings.TrimSpace(read(path)), "\n")
+		for i := range lines {
+			if r := []rune(lines[i]); len(r) > 400 {
+				lines[i] = string(r[:400]) + "…"
+			}
+		}
+		return strings.Join(lines[max(0, len(lines)-n):], "\n  ")
+	}
+	l.Logf("场地 %s（%s，%s）\n真的发生过的：\n%s现状：\n  %s\n事件：\n  %s\n进程：\n  %v", l.dir, l.host, l.door, b.String(),
+		tail(l.home+"/tasks/"+l.task+"/state.json", 60), tail(l.home+"/tasks/"+l.task+"/events.jsonl", 40), l.procs())
+	if l.host == "rex" {
+		if s, err := l.tryRex("ls"); err == nil {
+			l.Logf("Rex：%s", s)
+			for _, p := range l.blocks() {
+				out, _ := l.tryRex("capture", "-b", p.ID, "--trim")
+				l.Logf("格子 %s %s\n%s", p.ID, p.Args, out)
+			}
+		}
+	}
+}
+
+func read(path string) string { b, _ := os.ReadFile(path); return string(b) }
+
+// ---- 进程 ----
+
+type proc struct {
+	Pid, Parent int
+	Args        string
+}
+
+// procs 是这块场地的所有进程。程序放在场地自己的文件夹里，只会认到自己的。
+func (l *lab) procs() []proc {
+	out, _ := exec.Command("ps", "-axww", "-o", "pid=,ppid=,command=").Output()
+	var all []proc
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || !strings.Contains(line, l.dir+"/") || strings.Contains(line, "server run --listen") || strings.Contains(line, l.dir+"/close.lua") {
+			continue
+		}
+		pid, _ := strconv.Atoi(f[0])
+		parent, _ := strconv.Atoi(f[1])
+		if pid != os.Getpid() {
+			all = append(all, proc{pid, parent, strings.Join(f[2:], " ")})
+		}
+	}
+	return all
+}
+
+// runs 找 fw run 的父子两个。没有就是 0。
+func (l *lab) runs() (parent, judge int) {
+	all := l.procs()
+	for _, p := range all {
+		if !strings.HasPrefix(p.Args, l.fw+" run "+l.task) {
+			continue
+		}
+		for _, c := range all {
+			if c.Parent == p.Pid && strings.HasPrefix(c.Args, l.fw+" ") && !strings.HasPrefix(c.Args, l.fw+" job") && !strings.HasPrefix(c.Args, l.fw+" seat") {
+				return p.Pid, c.Pid
+			}
+		}
+		if !slices.ContainsFunc(all, func(q proc) bool { return q.Pid == p.Parent && strings.HasPrefix(q.Args, l.fw+" ") }) {
+			parent = p.Pid
+		}
+	}
+	return parent, 0
+}
+
+func (l *lab) killJudge() {
+	l.Helper()
+	_, judge := l.runs()
+	if judge == 0 {
+		l.fail("找不到裁判")
+	}
+	unix.Kill(judge, unix.SIGKILL)
+	l.poll("裁判换了一个", func() bool { _, j := l.runs(); return j != 0 && j != judge })
+}
+
+// killBoth 父子一起强杀，等于飞轮突然没了。
+func (l *lab) killBoth() {
+	l.Helper()
+	parent, judge := l.runs()
+	if parent == 0 || judge == 0 {
+		l.fail("父子没有都在：%d %d", parent, judge)
+	}
+	unix.Kill(parent, unix.SIGKILL)
+	unix.Kill(judge, unix.SIGKILL)
+	l.poll("父子都没了", func() bool { return born(parent) == 0 && born(judge) == 0 })
+}
+
+func (l *lab) clientPid() int {
+	l.Helper()
+	pid := 0
+	for _, e := range l.log() {
+		if e.Ev == "open" && born(e.Pid) == e.Born {
+			pid = e.Pid
+		}
+	}
+	return pid
+}
+
+func born(pid int) int64 {
+	k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || k.Proc.P_pid != int32(pid) || k.Proc.P_stat == 5 { // 5 是已经死了、还没被收走的
+		return 0
+	}
+	return k.Proc.P_starttime.Nano()
+}
+
+// orphans 是起过的、登记在记录里、现在还活着的，加上进程表里还有的。
+func (l *lab) orphans() []string {
+	var left []string
+	for _, e := range l.log() {
+		if e.Pid != 0 && e.Born != 0 && born(e.Pid) == e.Born {
+			left = append(left, fmt.Sprintf("%s %d", e.Ev, e.Pid))
+		}
+	}
+	for _, p := range l.procs() {
+		left = append(left, fmt.Sprintf("%d %s", p.Pid, p.Args))
+	}
+	return left
+}
+
+func (l *lab) clean() {
+	if l.Failed() {
+		l.dump()
+	}
+	if l.server != nil {
+		l.tryRex("server", "stop")
+		l.server.Process.Kill()
+		l.server.Wait()
+	}
+	for _, e := range l.log() { // 没过的测试，自己收干净自己起的
+		if e.Pid != 0 && e.Born != 0 && born(e.Pid) == e.Born {
+			unix.Kill(e.Pid, unix.SIGKILL)
+		}
+	}
+	for range 20 {
+		ps := l.procs()
+		if len(ps) == 0 {
+			break
+		}
+		for _, p := range ps {
+			unix.Kill(p.Pid, unix.SIGKILL)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if os.Getenv("FW_KEEP") == "" {
+		os.RemoveAll(l.dir)
+	}
+}
+
+// ---- 核对 ----
+
+type expect struct {
+	sessions int      // 新开过几个会话（不算接着原对话重开的）。0 当 1
+	stuck    []string // 该碰到的“卡住”
+	dropped  []string // 这些意见撤回了、删掉了，不用再办
+}
+
+// merge 从交付页合并，再停掉这件事，然后六样全核对一遍。
+func (l *lab) merge(x expect) {
+	l.Helper()
+	page := l.untilWait("deliver")
+	if l.host == "rex" {
+		n := 0
+		for _, b := range l.blocks() {
+			if strings.Contains(b.Args, " run "+l.task) {
+				n++
+			}
+		}
+		if n != 1 {
+			l.fail("飞轮那一格该正好有一个、里面跑着裁判，现在有 %d 个", n)
+		}
+	}
+	l.do("merge", strconv.Itoa(page))
+	if s := l.state(); !s.Gate.Done {
+		l.fail("合并收下了，却没记成已交付：%+v", s)
+	}
+	l.settled()
+	l.verify(x)
+}
+
+// settled 停掉这件事，看有没有留下什么。
+func (l *lab) settled() {
+	l.Helper()
+	if code, out := l.ctl("stop"); code != 0 {
+		l.fail("停不掉：%d %s", code, out)
+	}
+	for end := time.Now().Add(10 * time.Second); len(l.orphans()) > 0 && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if left := l.orphans(); len(left) > 0 {
+		l.fail("停掉以后还留着：\n  %s", strings.Join(left, "\n  "))
+	}
+	for _, dir := range []string{"jobs", "seats"} { // 登记过的，进程都要不在
+		files, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/" + dir + "/*.json")
+		for _, f := range files {
+			var r struct {
+				Pid  int
+				Born int64
+			}
+			json.Unmarshal([]byte(read(f)), &r)
+			if r.Pid != 0 && born(r.Pid) != 0 && born(r.Pid) == r.Born {
+				l.fail("登记着的 %s 还活着", f)
+			}
+		}
+	}
+}
+
+func (l *lab) verify(x expect) {
+	l.Helper()
+	bad := func(format string, args ...any) { l.Helper(); l.dump(); l.Errorf(format, args...) }
+	due := map[string]bool{}                         // 查出来的、还没办的意见
+	opened := map[string]bool{}                      // 最近一次评审还开着的
+	did, items := map[string]int{}, map[string]int{} // 每封信、每件事办了几次
+	owed := map[string]int{"start": 1}               // 你交代过几件，开工算一件
+	trees, codes := map[string]string{}, map[string]string{}
+	var check, review *entry // 最近真的查完的一次
+	var edited int64
+	code, cases, sessions, fresh := "开工", "", 0, false
+	passed := func(where string) {
+		l.Helper()
+		for name, r := range map[string]*entry{"检查": check, "评审": review} {
+			switch {
+			case r == nil:
+				bad("%s：%s从没查完过", where, name)
+			case r.Code != code || canon(r.Cases) != canon(cases):
+				bad("%s：%s查的是 %q %q，放行的是 %q %q", where, name, r.Code, r.Cases, code, cases)
+			case len(r.Fails)+len(r.Open) > 0:
+				bad("%s：最近一次%s没过", where, name)
+			case r.T < edited:
+				bad("%s：改完代码以后没有重新%s", where, name)
+			}
+		}
+	}
+	for _, e := range l.log() {
+		switch e.Ev {
+		case "second-writer":
+			bad("同时有两个能写的会话")
+		case "second-job":
+			bad("同时有两个检查在跑")
+		case "broken", "hook-failed":
+			bad("%s：%s %s", e.Ev, e.Error, e.Stderr)
+		case "open":
+			if len(e.Leaked) > 0 {
+				bad("不该带进会话的环境变量：%v", e.Leaked)
+			}
+			fresh = !e.Resumed
+			if fresh {
+				sessions++
+			}
+		case "edit":
+			if e.Code != "" && e.Code != code { // 原样又写了一遍不算改
+				code, edited = e.Code, e.T
+			}
+			if e.Cases != "" {
+				cases, edited = `{"A1.1":"`+e.Cases+`"}`, e.T
+			}
+		case "job":
+			if was, ok := trees[e.Tree]; ok && was != e.Code {
+				bad("同一个指纹 %s，两份不同的代码", e.Tree)
+			}
+			trees[e.Tree] = e.Code
+			if was, ok := codes[e.Code]; ok && was != e.Tree {
+				bad("同一份代码 %q，两个不同的指纹", e.Code)
+			}
+			codes[e.Code] = e.Tree
+		case "result":
+			r := e
+			switch {
+			case e.Garbage:
+			case e.Kind == "check":
+				check = &r
+				for _, p := range e.Fails {
+					due[p] = true
+				}
+			case e.Kind == "review":
+				review = &r
+				opened = map[string]bool{}
+				for _, p := range e.Open {
+					due[p], opened[p] = true, true
+				}
+			}
+		case "read":
+			for _, i := range e.Items {
+				if n := strings.TrimPrefix(i, "start "); n != i && n != "1" && e.Status == "有效" && !e.Receipt && items[i] == 0 {
+					passed("进第 " + n + " 段")
+				}
+			}
+		case "did":
+			if did[e.Letter]++; did[e.Letter] > 1 {
+				bad("第 %s 封信办了 %d 次", e.Letter, did[e.Letter])
+			}
+			for _, i := range e.Items {
+				kind, id, _ := strings.Cut(i, " ")
+				if kind != "fix" && kind != "ruled" {
+					if items[i]++; items[i] > 1 {
+						bad("%s 办了 %d 次", i, items[i])
+					}
+					if items[kind]++; kind == "start" && id != "1" {
+						owed["start"]++
+					}
+					continue
+				}
+				// 可以再办一次的只有三种：又查出来了；换了新会话，没关的全给它；
+				// 上次办完代码没变，还是最近查的那一份，那一份还是没过
+				same := func(r *entry) bool {
+					return r != nil && r.T > edited && slices.Contains(append(slices.Clone(r.Fails), r.Open...), id)
+				}
+				if !due[id] && !(fresh && opened[id]) && !same(check) && !same(review) {
+					bad("第 %s 封信里的 %s 早就办过了，没有再查出来，又让办一次", e.Letter, i)
+				}
+				delete(due, id)
+			}
+			fresh = false
+		case "user":
+			kind, _, _ := strings.Cut(e.What, " ")
+			switch f := strings.Fields(e.What); kind {
+			case "answer":
+				if len(f) < 3 || f[2] != "2" { // 2 是先停下，不算答了
+					owed["answer"]++
+				}
+			case "contract", "rework":
+				owed[kind]++
+			case "decide":
+				if f[2] == "keep" || f[2] == "fresh" {
+					owed["word"]++
+				}
+			case "merge":
+				passed("合并")
+			}
+		}
+	}
+	for _, p := range x.dropped {
+		delete(due, p)
+	}
+	for p := range due {
+		bad("漏了：%s 查出来了，一直没有送到、办掉", p)
+	}
+	for kind, n := range owed {
+		if items[kind] != n {
+			bad("漏了或者多了：%s 该办 %d 件，办了 %d 件", kind, n, items[kind])
+		}
+	}
+	if want := max(1, x.sessions); sessions != want {
+		bad("新开了 %d 个会话，该是 %d 个", sessions, want)
+	}
+	var stuck []string
+	for s := range l.stucks {
+		stuck = append(stuck, s)
+	}
+	slices.Sort(stuck)
+	slices.Sort(x.stuck)
+	if !slices.Equal(stuck, x.stuck) {
+		bad("碰到的卡住是 %v，该是 %v", stuck, x.stuck)
+	}
+	l.tidy(bad)
+}
+
+// tidy 看飞轮有没有动了不该动的：你的暂存区和分支，程序自己有没有崩过、抢过。
+func (l *lab) tidy(bad func(string, ...any)) {
+	l.Helper()
+	for _, a := range [][]string{{"diff", "--cached", "--quiet"}, {"diff", "--quiet", "main", "HEAD"}} {
+		c := exec.Command("git", a...)
+		c.Dir = l.tree
+		if c.Run() != nil {
+			bad("动了工作树的暂存区或者分支：git %v", a)
+		}
+	}
+	filepath.Walk(l.home, func(path string, i os.FileInfo, err error) error {
+		if err == nil && i.Mode().IsRegular() && i.Size() < 1<<22 {
+			if m := regexp.MustCompile(`(?m)^(WARNING: DATA RACE|panic: .*|fatal error: .*)$`).FindString(read(path)); m != "" {
+				bad("%s 里有：%s", path, m)
+			}
+		}
+		return nil
+	})
+}
+
+func canon(cases string) string {
+	var m map[string]any
+	json.Unmarshal([]byte(cases), &m)
+	b, _ := json.Marshal(m)
+	if string(b) == "null" {
+		return ""
+	}
+	return string(b)
+}
+
+// doors 两种敲门各跑一遍。
+func doors(t *testing.T, f func(t *testing.T, l *lab)) {
+	t.Helper()
+	t.Parallel()
+	for _, door := range []string{"claude", "codex"} {
+		t.Run(door, func(t *testing.T) {
+			t.Parallel()
+			f(t, newLab(t, door, host()))
+		})
+	}
+}

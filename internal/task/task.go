@@ -1,0 +1,198 @@
+package task
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/gate"
+)
+
+var Home, Dir, ID, Role, Self string
+var Config Spec
+
+type Client struct {
+	Door    string
+	Command []string
+}
+type Spec struct {
+	Name, Tree                    string
+	Segments                      int
+	Dev, Plan                     Client
+	Check, Review, Verify, Appeal []string
+	MS                            struct{ Poll, Grace, Lost, Hook int }
+}
+
+func Init(role, id string) {
+	Role, ID, Home = role, id, os.Getenv("FW_HOME")
+	if strings.ContainsAny(id, " \t\r\n") || !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." || id == "" {
+		panic("任务编号无效")
+	}
+	if Home == "" {
+		Home = filepath.Join(os.Getenv("HOME"), ".flywheel", "rex")
+	}
+	Home, _ = filepath.Abs(Home)
+	Self, _ = os.Executable()
+	Dir = filepath.Join(Home, "tasks", ID) + "/"
+	Config.MS.Poll, Config.MS.Grace, Config.MS.Lost, Config.MS.Hook = 1000, 60000, 60000, 10000
+}
+func Must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func Num(i int) string { return strconv.Itoa(i) }
+func Now() int64       { return time.Now().UnixMilli() }
+func Token() string {
+	var b [8]byte
+	rand.Read(b[:])
+	return fmt.Sprintf("%d-%x", time.Now().UnixNano(), b)
+}
+func JSON(v any) []byte { b, e := json.Marshal(v); Must(e); return b }
+func Read(path string, v any) bool {
+	b, e := os.ReadFile(path)
+	return e == nil && json.Unmarshal(b, v) == nil
+}
+func Mk(dir string) {
+	if _, e := os.Stat(dir); os.IsNotExist(e) {
+		Point("mkdir")
+		Must(os.MkdirAll(dir, 0700))
+	}
+}
+func Remove(path string) {
+	Point("remove")
+	if e := os.Remove(path); !os.IsNotExist(e) {
+		Must(e)
+	}
+}
+func Save(path string, v any) { Put(path, JSON(v), 0600) }
+func Put(path string, b []byte, mode os.FileMode) {
+	dir := filepath.Dir(path)
+	Mk(dir)
+	tmp := path + "." + Token() + ".tmp"
+	Point("write")
+	f, e := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
+	Must(e)
+	_, e = f.Write(b)
+	Must(e)
+	Must(f.Sync())
+	Must(f.Close())
+	Point("rename")
+	Must(os.Rename(tmp, path))
+	d, e := os.Open(dir)
+	Must(e)
+	Must(d.Sync())
+	Must(d.Close())
+}
+func Files(dir string) []string {
+	entries, e := os.ReadDir(Dir + dir)
+	if e != nil && !os.IsNotExist(e) {
+		Must(e)
+	}
+	var names []string
+	for _, entry := range entries {
+		if filepath.Ext(entry.Name()) == ".json" {
+			names = append(names, Dir+dir+"/"+entry.Name())
+		}
+	}
+	return names
+}
+
+type Message struct {
+	HookPID       int
+	HookBorn      int64
+	Op            string
+	Args          []string
+	Launch        int
+	PID           int
+	Session       string `json:"session_id"`
+	Path          string `json:"transcript_path"`
+	Prompt, Error string
+	Turn          string `json:"turn_id"`
+	PromptID      string `json:"prompt_id"`
+}
+type Request struct {
+	ID, Issue, Evidence, Question string
+	Contract                      int
+	Options                       []struct{ Key, Kind, Text, Effect string }
+	Why, Recommend                string
+}
+type State struct {
+	Seq        int               `json:"seq"`
+	Gate       *gate.State       `json:"gate"`
+	Held       []string          `json:"held"`
+	Session    string            `json:"session"`
+	LaunchOpen bool              `json:"launch_open"`
+	Texts      map[string]string `json:"texts"`
+	Line       string            `json:"line"`
+	Needs      bool              `json:"needs_you"`
+	// 事件还记住待补写的信、输入游标和上次投信的处理结果。
+	Mail                                 map[int]string
+	Used                                 map[string]bool
+	Turns                                map[string]bool
+	Turn, Transcript, Thread, PlanThread string
+	Launch, Knock, Rounds, Failures      int
+	Opening                              bool
+	End, Sent                            int64
+	Question, Dispute                    Request
+	Problem, Proof, Stage, Reopen        string
+	Stopped                              bool
+}
+
+func (s *State) Hold(why string, on bool) {
+	if on == slices.Contains(s.Held, why) {
+		return
+	}
+	if on {
+		s.Held = append(s.Held, why)
+		s.Gate.Pause()
+		return
+	}
+	s.Held = slices.DeleteFunc(s.Held, func(x string) bool { return x == why })
+	if len(s.Held) == 0 {
+		s.Gate.Resume()
+	}
+}
+
+// 每条事件带完整的后继状态。恢复只取最后一个换行之前的记录。
+func Replay(repair bool) *State {
+	path := Dir + "events.jsonl"
+	b, e := os.ReadFile(path)
+	if e != nil && !os.IsNotExist(e) {
+		Must(e)
+	}
+	n := bytes.LastIndexByte(b, '\n') + 1
+	if repair && n < len(b) {
+		Point("truncate")
+		Must(os.Truncate(path, int64(n)))
+	}
+	if n > 0 {
+		var s State
+		Must(json.Unmarshal(b[bytes.LastIndexByte(b[:n-1], '\n')+1:n], &s))
+		return &s
+	}
+	segments := Config.Segments
+	if segments == 1 {
+		segments = 0
+	}
+	return &State{Gate: gate.New(segments), Session: "idle", Held: []string{}, Texts: map[string]string{}, Mail: map[int]string{}, Used: map[string]bool{}, Turns: map[string]bool{}}
+}
+func (s *State) Commit() {
+	Mk(Dir)
+	s.Seq++
+	data := JSON(s)
+	Point("event")
+	f, e := os.OpenFile(Dir+"events.jsonl", os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+	Must(e)
+	_, e = f.Write(append(data, '\n'))
+	Must(e)
+	Must(f.Sync())
+	Must(f.Close())
+}

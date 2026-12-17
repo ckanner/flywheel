@@ -1,0 +1,145 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/hook"
+	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/task"
+	"golang.org/x/sys/unix"
+)
+
+func number(s string) int { n, _ := strconv.Atoi(s); return n }
+func main() {
+	defer func() {
+		if e := recover(); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+	}()
+	a := os.Args[1:]
+	if len(a) < 2 {
+		panic("用法 fw run|ctl|seat|hook|job …")
+	}
+	role, id := a[0], a[1]
+	if role == "ctl" {
+		id = a[2]
+	} else if role == "hook" {
+		id = os.Getenv("FW_TASK")
+	}
+	task.Init(role, id)
+	if (role == "run" || role == "ctl") && os.Getenv("FW_HOST") != "none" && os.Getenv("REX_SERVER") == "" {
+		panic("请设置 REX_SERVER")
+	}
+	if role == "job" {
+		proc.Job(a[2:])
+		return
+	}
+	if role == "ctl" && a[1] == "open" {
+		open(a[3])
+		return
+	}
+	if !task.Read(task.Dir+"spec.json", &task.Config) {
+		panic("任务不存在")
+	}
+	switch role {
+	case "hook":
+		hook.Hook(a[2])
+	case "seat":
+		hook.Seat(a[2], number(a[3]))
+	case "run":
+		proc.Lock(task.Dir+"host.lock", true).Close()
+		host.Load(false)
+		proc.Run()
+	case "judge":
+		fd := os.NewFile(3, "run.lock")
+		if fd == nil {
+			panic("缺少裁判锁")
+		}
+		defer fd.Close()
+		info, e := fd.Stat()
+		task.Must(e)
+		lock, e := os.Stat(task.Dir + "run.lock")
+		task.Must(e)
+		if !os.SameFile(info, lock) || unix.Flock(3, unix.LOCK_EX|unix.LOCK_NB) != nil {
+			panic("裁判锁无效")
+		}
+		unix.CloseOnExec(3)
+		if os.Getppid() == number(a[2]) {
+			judge(number(a[2]))
+		}
+	case "ctl":
+		ctl(a[1], a[3:])
+	default:
+		panic("未知命令")
+	}
+}
+func open(path string) {
+	b, e := os.ReadFile(path)
+	task.Must(e)
+	if json.Unmarshal(b, &task.Config) != nil || !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
+		panic("规格不完整")
+	}
+	task.Mk(filepath.Dir(filepath.Clean(task.Dir)))
+	defer proc.Lock(task.Home+"/open.lock", true).Close()
+	if _, e = os.Stat(task.Dir + "spec.json"); e == nil {
+		panic("任务已经存在")
+	}
+	task.Mk(task.Dir)
+	defer proc.Lock(task.Dir+"host.lock", true).Close()
+	h := host.Load(true)
+	task.Put(task.Dir+"spec.json", b, 0600)
+	h.Open("run", 0)
+}
+func ctl(op string, args []string) {
+	h := host.Load(false)
+	if op == "state" {
+		data, e := os.ReadFile(task.Dir + "state.json")
+		if e != nil {
+			data = task.JSON(task.Replay(false))
+		}
+		fmt.Println(string(data))
+		return
+	}
+	if op == "find" {
+		if proc.Running() {
+			visible := h.Visible()
+			if visible == nil {
+				panic("暂时连不上服务")
+			}
+			if h.Mode == "none" || visible[h.Blocks["run"]] {
+				return
+			}
+			await(hook.Post(task.Message{Op: "retire"}))
+			for end := task.Now() + 3000; proc.Running(); {
+				if task.Now() > end {
+					panic("旧裁判未退出")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		h.Wake(true)
+		return
+	}
+	await(hook.Post(task.Message{Op: op, Args: args}))
+}
+func await(path string) {
+	for end := task.Now() + 10000; task.Now() < end; time.Sleep(20 * time.Millisecond) {
+		var why string
+		if task.Read(path, &why) {
+			if why != "" {
+				fmt.Fprintln(os.Stderr, why)
+				os.Exit(4)
+			}
+			return
+		}
+	}
+	fmt.Fprintln(os.Stderr, "还没收到裁判的答复")
+	os.Exit(5)
+}

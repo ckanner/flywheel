@@ -1,0 +1,528 @@
+// fake 是测试用的假客户端和假检查，不叫任何模型。
+//
+//	fake client --lab <目录> --door <claude 或 codex> …   后面的参数和 docs/files.md 写的一样
+//	fake job <check、review、verify 或 appeal> --lab <目录>
+//
+// 它只照剧本做事，并把真的发生过什么一行一行记进 <目录>/log.jsonl。核对的人只看这份记录，
+// 不看飞轮自己怎么说。
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// Rule 是剧本里的一条。When 对得上、Times 没用完（0 是不限次数）的第一条生效。
+// 按“信里有什么”“代码是什么”来对，不按第几次，所以中间断过、重来过，结果也一样。
+type Rule struct {
+	When  string `json:"when"`
+	Times int    `json:"times"`
+	Hold  string `json:"hold"` // 等 <目录>/go/<名字> 出现才往下走
+	// 客户端
+	Do    string   `json:"do"`    // done explain table silent question dispute esc quota crash
+	Code  string   `json:"code"`  // 把代码改成这样。空的不改
+	Issue string   `json:"issue"` // 申诉哪一条
+	Hooks []string `json:"hooks"` // drop-start drop-stop dup-start dup-stop late-stop stop-first
+	// 检查
+	Fails   []string `json:"fails"`
+	Open    []string `json:"open"`
+	Proof   string   `json:"proof"`
+	Kept    bool     `json:"kept"`
+	Garbage bool     `json:"garbage"`
+	Child   bool     `json:"child"`
+}
+
+var lab string
+
+func check(err error) {
+	if err != nil {
+		note("broken", map[string]any{"error": err.Error()})
+		fmt.Fprintln(os.Stderr, "fake:", err)
+		os.Exit(70)
+	}
+}
+
+func born(pid int) int64 {
+	k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || k.Proc.P_pid != int32(pid) {
+		return 0
+	}
+	return k.Proc.P_starttime.Nano()
+}
+
+var noteLock sync.Mutex
+
+func note(ev string, more map[string]any) {
+	noteLock.Lock()
+	defer noteLock.Unlock()
+	line := map[string]any{"t": time.Now().UnixNano(), "ev": ev, "pid": os.Getpid(), "born": born(os.Getpid())}
+	for k, v := range more {
+		line[k] = v
+	}
+	b, _ := json.Marshal(line)
+	f, err := os.OpenFile(filepath.Join(lab, "log.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		f.Write(append(b, '\n')) // 一次写完，几个进程一起写也不会串行
+		f.Close()
+	}
+}
+
+// rule 取剧本里该用的那一条。用过几次记在盘上，换了进程接着数。
+func rule(book, text string) Rule {
+	var rules []Rule
+	if b, err := os.ReadFile(filepath.Join(lab, book+".json")); err == nil {
+		check(json.Unmarshal(b, &rules))
+	}
+	f, err := os.OpenFile(filepath.Join(lab, "used.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	check(err)
+	defer f.Close()
+	check(unix.Flock(int(f.Fd()), unix.LOCK_EX))
+	used := map[string]int{}
+	path := filepath.Join(lab, "used.json")
+	if b, err := os.ReadFile(path); err == nil {
+		check(json.Unmarshal(b, &used))
+	}
+	for i, r := range rules {
+		id := fmt.Sprintf("%s#%d", book, i)
+		if strings.Contains(text, r.When) && (r.Times == 0 || used[id] < r.Times) {
+			used[id]++
+			b, _ := json.Marshal(used)
+			put(path, b)
+			return r
+		}
+	}
+	return Rule{}
+}
+
+func put(path string, b []byte) {
+	check(os.MkdirAll(filepath.Dir(path), 0o700))
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	check(os.WriteFile(tmp, b, 0o600))
+	check(os.Rename(tmp, path))
+}
+
+func hold(name string) {
+	if name == "" {
+		return
+	}
+	note("holding", map[string]any{"name": name})
+	for {
+		if _, err := os.Stat(filepath.Join(lab, "go", name)); err == nil {
+			note("released", map[string]any{"name": name})
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func read(path string) string { b, _ := os.ReadFile(path); return string(b) }
+func newID() string           { b := make([]byte, 8); rand.Read(b); return hex.EncodeToString(b) }
+
+// alone 抢一把只有自己该拿的锁，抢不到就记下来：同时有两个。
+func alone(name, bad string) *os.File {
+	f, err := os.OpenFile(filepath.Join(lab, name), os.O_CREATE|os.O_RDWR, 0o600)
+	check(err)
+	if unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		note(bad, nil)
+	}
+	return f
+}
+
+func main() {
+	args := os.Args[1:]
+	if len(args) < 2 {
+		fmt.Fprintln(os.Stderr, "fake client|job …")
+		os.Exit(64)
+	}
+	kind := args[0]
+	door, rest := "", []string{}
+	for i := 1; i < len(args); i++ {
+		switch {
+		case args[i] == "--lab" && i+1 < len(args):
+			lab, i = args[i+1], i+1
+		case args[i] == "--door" && i+1 < len(args):
+			door, i = args[i+1], i+1
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	if kind == "job" {
+		job(rest[0])
+		return
+	}
+	client(door, rest)
+}
+
+// ---- 检查、评审、核对证据、问申诉 ----
+
+func job(kind string) {
+	code, cases := read("code.txt"), read(os.Getenv("FW_CASES"))
+	seen := map[string]any{"kind": kind, "code": code, "cases": cases, "tree": os.Getenv("FW_TREE"), "segment": os.Getenv("FW_SEGMENT"),
+		"contract": os.Getenv("FW_CONTRACT"), "issue": os.Getenv("FW_ISSUE"), "out": os.Getenv("FW_OUT")}
+	note("job", seen)
+	defer alone("job.lock", "second-job").Close()
+	text := code + "|" + cases + "|段" + os.Getenv("FW_SEGMENT") + "|" + os.Getenv("FW_ISSUE")
+	r := rule(kind, text)
+	if r.Child { // 检查自己又起了一个，收的时候也要收掉
+		c := exec.Command("sleep", "600")
+		check(c.Start())
+		note("child", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid)})
+	}
+	hold(r.Hold)
+	list := func(ids []string) []map[string]string {
+		out := []map[string]string{}
+		for _, id := range ids {
+			out = append(out, map[string]string{"id": id, "text": id + "的说明"})
+		}
+		return out
+	}
+	var v any
+	switch kind {
+	case "check":
+		v = map[string]any{"fails": list(r.Fails)}
+	case "review":
+		v = map[string]any{"open": list(r.Open)}
+	case "verify":
+		if r.Proof == "" {
+			r.Proof = "成立"
+		}
+		v = map[string]any{"proof": r.Proof}
+	case "appeal":
+		v = map[string]any{"kept": r.Kept}
+	}
+	b, _ := json.Marshal(v)
+	if r.Garbage {
+		b = []byte(`{"fails": [`)
+	}
+	put(filepath.Join(os.Getenv("FW_OUT"), "result.json"), b)
+	seen["fails"], seen["open"], seen["garbage"] = r.Fails, r.Open, r.Garbage
+	note("result", seen)
+}
+
+// ---- 客户端 ----
+
+type say struct {
+	Text string `json:"text"`
+	Code string `json:"code"` // 这一轮顺手把代码改成这样
+	Hold string `json:"hold"`
+	Esc  bool   `json:"esc"`
+}
+
+type hook struct {
+	Command     string `json:"command"`
+	AsyncRewake bool   `json:"asyncRewake"`
+}
+
+type session struct {
+	door, id, transcript string
+	hooks                map[string][]struct {
+		Hooks []hook `json:"hooks"`
+	}
+	in chan say
+}
+
+func client(door string, args []string) {
+	if door == "codex" && len(args) > 0 && args[0] == "queue" {
+		queue(args[1:])
+		return
+	}
+	s := &session{door: door, in: make(chan say, 100)}
+	var settings, words string
+	resumed := false
+	for i := 0; i < len(args); i++ {
+		next := func() string { i++; return args[i] }
+		switch {
+		case args[i] == "--session-id":
+			s.id = next()
+		case args[i] == "--resume", door == "codex" && args[i] == "resume" && i == 0:
+			s.id, resumed = next(), true
+		case args[i] == "--settings":
+			settings = next()
+		case strings.HasPrefix(args[i], "-"):
+			check(fmt.Errorf("不认识的参数 %s", args[i]))
+		default:
+			words = args[i]
+		}
+	}
+	if door == "codex" {
+		settings = filepath.Join(os.Getenv("CODEX_HOME"), "hooks.json")
+		if s.id == "" {
+			s.id = "thread-" + newID()
+		}
+	}
+	b, err := os.ReadFile(settings)
+	check(err)
+	var conf struct{ Hooks json.RawMessage }
+	check(json.Unmarshal(b, &conf))
+	check(json.Unmarshal(conf.Hooks, &s.hooks))
+	s.transcript = filepath.Join(lab, "transcript-"+s.id+".jsonl")
+	var leaked []string
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "REX") || name == "OSC7577_TOKEN" || name == "AWS_PROFILE" {
+			leaked = append(leaked, name)
+		}
+	}
+	note("open", map[string]any{"session": s.id, "resumed": resumed, "words": words, "leaked": leaked, "launch": os.Getenv("FW_LAUNCH")})
+	defer alone("writer.lock", "second-writer").Close()
+	stop := make(chan os.Signal, 4)
+	signal.Notify(stop, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
+	go func() {
+		sig := <-stop
+		note("exit", map[string]any{"signal": sig.String()})
+		os.Exit(0)
+	}()
+	s.fire("SessionStart", map[string]any{}, "")
+	if words != "" {
+		s.in <- say{Text: words}
+	}
+	go s.typed()
+	go s.mail()
+	fmt.Println("假客户端", door, s.id)
+	for m := range s.in {
+		s.turn(m)
+	}
+}
+
+// typed 是你在窗格里打的字：按了回车才算一句。没按回车的半句话留在输入框里。
+func (s *session) typed() {
+	in := bufio.NewScanner(os.Stdin)
+	for in.Scan() {
+		if in.Text() != "" {
+			s.in <- say{Text: in.Text()}
+		}
+	}
+}
+
+// mail 看测试替你说的话（say/），和 codex 排队的敲门（queue/）。
+func (s *session) mail() {
+	for {
+		for _, dir := range []string{"say", "queue-" + s.id} {
+			files, _ := filepath.Glob(filepath.Join(lab, dir, "*.json"))
+			sort.Strings(files)
+			for _, f := range files {
+				var m say
+				b, err := os.ReadFile(f)
+				if err != nil || json.Unmarshal(b, &m) != nil {
+					continue
+				}
+				os.Remove(f)
+				if dir == "say" {
+					s.in <- m
+				} else {
+					s.knocked(m.Text)
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// knocked 是一次敲门到了客户端门口。剧本 knock.json 可以让它丢掉，或者晚到。
+func (s *session) knocked(text string) {
+	r := rule("knock", text)
+	note("knocked", map[string]any{"text": text, "do": r.Do, "hold": r.Hold})
+	if r.Do == "lose" {
+		return
+	}
+	go func() {
+		hold(r.Hold)
+		s.in <- say{Text: text}
+	}()
+}
+
+func queue(args []string) {
+	var thread, message string
+	for i := 0; i+1 < len(args); i += 2 {
+		switch args[i] {
+		case "--thread":
+			thread = args[i+1]
+		case "--message":
+			message = args[i+1]
+		}
+	}
+	if thread == "" || message == "" || os.Getenv("CODEX_HOME") == "" {
+		check(fmt.Errorf("queue 缺参数：%v", args))
+	}
+	b, _ := json.Marshal(say{Text: message})
+	put(filepath.Join(lab, "queue-"+thread, fmt.Sprintf("%d.json", time.Now().UnixNano())), b)
+}
+
+// fire 叫钩子。平常的等它退出才往下走；挂着等的放到后台，以 2 退出就是被叫醒。
+func (s *session) fire(event string, more map[string]any, turn string) {
+	body := map[string]any{"hook_event_name": event, "session_id": s.id, "transcript_path": s.transcript, "cwd": func() string { d, _ := os.Getwd(); return d }()}
+	if turn != "" {
+		body[map[string]string{"claude": "prompt_id", "codex": "turn_id"}[s.door]] = turn
+	}
+	for k, v := range more {
+		body[k] = v
+	}
+	in, _ := json.Marshal(body)
+	for _, group := range s.hooks[event] {
+		for _, h := range group.Hooks {
+			c := exec.Command("sh", "-c", h.Command)
+			c.Stdin = bytes.NewReader(in)
+			var errs bytes.Buffer
+			c.Stderr = &errs
+			if !h.AsyncRewake {
+				start := time.Now()
+				if err := c.Run(); err != nil {
+					note("hook-failed", map[string]any{"event": event, "error": err.Error(), "stderr": errs.String()})
+				}
+				if d := time.Since(start); d > 5*time.Second {
+					note("hook-slow", map[string]any{"event": event, "ms": d.Milliseconds()})
+				}
+				continue
+			}
+			if s.door != "claude" {
+				note("hook-failed", map[string]any{"event": event, "error": "codex 没有挂着等的钩子"})
+				continue
+			}
+			check(c.Start())
+			note("waiter", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid)})
+			go func() {
+				c.Wait()
+				if c.ProcessState.ExitCode() == 2 {
+					s.knocked(strings.TrimSpace(errs.String()))
+				}
+			}()
+		}
+	}
+}
+
+func (s *session) record(line map[string]any) {
+	b, _ := json.Marshal(line)
+	f, err := os.OpenFile(s.transcript, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	check(err)
+	f.Write(append(b, '\n'))
+	f.Close()
+}
+
+var noteLine = regexp.MustCompile(`^\[飞轮 (\S+)-(\d+)-(\w+)\] `)
+var itemLine = regexp.MustCompile(`(?m)^- (start|fix|ruled|answer|contract|word|rework) (\S+?)：(.*)$`)
+
+func (s *session) turn(m say) {
+	id := newID()
+	knock := noteLine.FindStringSubmatch(m.Text)
+	do := Rule{Do: "chat", Code: m.Code, Hold: m.Hold}
+	if m.Esc {
+		do.Do = "esc"
+	}
+	letter, path, text := "", "", ""
+	if knock != nil {
+		letter = knock[2]
+		path = filepath.Join(".fw", "inbox", letter+".md")
+		do = rule("turn-hooks", m.Text) // 钩子怎么捣乱，开始之前就要定
+	}
+	mess := strings.Join(do.Hooks, " ")
+	s.record(map[string]any{"type": "start", "turn": id, "prompt": m.Text})
+	start := func() { s.fire("UserPromptSubmit", map[string]any{"prompt": m.Text}, id) }
+	if !strings.Contains(mess, "drop-start") && !strings.Contains(mess, "stop-first") {
+		start()
+	}
+	if strings.Contains(mess, "dup-start") {
+		start()
+	}
+	note("turn", map[string]any{"turn": id, "text": m.Text, "letter": letter})
+	receipt := filepath.Join(".fw", "done", letter+".json")
+	var items []string
+	contract := 0
+	if knock != nil {
+		text = read(path)
+		for _, i := range itemLine.FindAllStringSubmatch(text, -1) {
+			items = append(items, i[1]+" "+i[2])
+		}
+		fmt.Sscanf(regexp.MustCompile(`约定：第 (\d+) 版`).FindString(text), "约定：第 %d 版", &contract)
+		status := "读不懂"
+		for _, w := range []string{"有效", "作废", "已办"} {
+			if strings.Contains(text, "\n状态："+w+"\n") {
+				status = w
+			}
+		}
+		_, err := os.Stat(receipt)
+		seen := map[string]any{"letter": letter, "status": status, "items": items, "contract": contract, "code": read("code.txt"), "cases": read(".fw/cases.json"), "receipt": err == nil}
+		note("read", seen)
+		switch {
+		case status == "读不懂":
+			do = Rule{Do: "nothing"}
+		case status != "有效", err == nil && strings.Contains(text, "已经在了"): // 信里就是这么写的，照它说的做
+			do = Rule{Do: "nothing"}
+		default:
+			do = rule("turn", strings.Join(items, "|"))
+			if do.Do == "" {
+				do.Do = "done"
+				if do.Code == "" {
+					do.Code = "第" + letter + "封信改的"
+				}
+			}
+		}
+	}
+	hold(do.Hold)
+	if do.Do == "crash" {
+		note("crash", map[string]any{"letter": letter})
+		syscall.Kill(os.Getpid(), syscall.SIGKILL)
+	}
+	if do.Code != "" {
+		check(os.WriteFile("code.txt", []byte(do.Code), 0o600))
+		note("edit", map[string]any{"code": do.Code, "by": letter})
+	}
+	if do.Do == "table" {
+		put(".fw/cases.json", []byte(`{"A1.1":"`+id+`"}`))
+		note("edit", map[string]any{"cases": id, "by": letter})
+	}
+	switch do.Do {
+	case "done", "explain", "table":
+		note("did", map[string]any{"letter": letter, "items": items, "do": do.Do, "contract": contract})
+		how := "changed"
+		if do.Do == "explain" {
+			how = "explained"
+		}
+		put(receipt, []byte(`{"letter": `+letter+`, "how": "`+how+`", "note": "照办"}`))
+	case "question":
+		note("asked", map[string]any{"letter": letter, "contract": contract})
+		b, _ := json.Marshal(map[string]any{"id": "q-" + id, "contract": contract, "question": "旧的重复怎么处理？", "why": "约定没写",
+			"options": []map[string]string{{"key": "1", "text": "删掉", "effect": "少三条", "kind": "choice"}, {"key": "2", "text": "先停下", "kind": "hold"}}, "recommend": "1"})
+		put(".fw/question.json", b)
+	case "dispute":
+		note("disputed", map[string]any{"letter": letter, "issue": do.Issue, "contract": contract})
+		b, _ := json.Marshal(map[string]any{"id": "d-" + id, "contract": contract, "issue": do.Issue, "evidence": "反例"})
+		put(".fw/dispute.json", b)
+	}
+	how := "done"
+	if do.Do == "esc" {
+		how = "interrupted"
+	}
+	s.record(map[string]any{"type": "end", "turn": id, "how": how})
+	note("turn-end", map[string]any{"turn": id, "letter": letter, "do": do.Do})
+	end := func() { s.fire("Stop", nil, id) }
+	switch {
+	case do.Do == "esc":
+	case do.Do == "quota":
+		s.fire("StopFailure", map[string]any{"error": "quota"}, id)
+	case strings.Contains(mess, "late-stop"):
+		go func() { hold("late-stop"); end() }()
+	case !strings.Contains(mess, "drop-stop"):
+		end()
+	}
+	if strings.Contains(mess, "stop-first") {
+		start()
+	}
+	if strings.Contains(mess, "dup-stop") {
+		end()
+	}
+}

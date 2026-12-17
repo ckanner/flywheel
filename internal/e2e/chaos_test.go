@@ -1,0 +1,855 @@
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// 每一种捣乱一个测试。名字前的编号对着 docs/steps/1a-1.md 里的表。
+// 最后都走到交付、合并、停掉，再核对那六样（lab.verify 和 lab.settled）。
+
+// oneReturn 是最平常的一件事：第一次评审挑出一条，改掉，过了。
+func (l *lab) oneReturn() {
+	l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙"})
+	l.book("review", rule{"when": "甲|", "open": []string{"意见1"}})
+}
+
+func did(letter string) func(entry) bool {
+	return func(e entry) bool { return e.Ev == "did" && (letter == "" || e.Letter == letter) }
+}
+func reads(letter, status string) func(entry) bool {
+	return func(e entry) bool {
+		return e.Ev == "read" && (letter == "" || e.Letter == letter) && (status == "" || e.Status == status)
+	}
+}
+
+// letterWith 是办掉的、带着某件事的那封信。
+func (l *lab) letterWith(item string) string {
+	for _, e := range l.log() {
+		if e.Ev == "did" && slices.Contains(e.Items, item) {
+			return e.Letter
+		}
+	}
+	return ""
+}
+
+func (l *lab) inbox(letter string) string { return read(l.tree + "/.fw/inbox/" + letter + ".md") }
+
+func Test00Plain(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.open()
+		l.merge(expect{})
+	})
+}
+
+// 杀在敲门前后的哪一下，由 kill_test.go 把每个落点都走一遍；这里三种各挑明一次。
+func Test01KilledBeforeKnock(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.arm("judge", "knock", 1) // 第二封信，敲门之前（第一封跟着开场走）
+		l.open()
+		l.merge(expect{})
+		l.wasKilled()
+	})
+}
+
+func Test02KilledAfterKnock(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("knock", rule{"when": "-", "times": 1, "hold": "路上"}) // 敲了，还没到
+		l.open()
+		l.untilLog("敲门在路上", 1, holding("路上"))
+		l.killJudge()
+		l.release("路上")
+		l.merge(expect{})
+	})
+}
+
+func Test03KilledAfterReceived(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "silent"}, rule{"when": "fix 意见1", "code": "乙"})
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}})
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "silent", "hold": "看着信"}, rule{"when": "fix 意见1", "code": "乙"})
+		l.open()
+		l.untilLog("收到了，还没办", 1, holding("看着信"))
+		l.killJudge()
+		l.release("看着信")
+		l.merge(expect{})
+	})
+}
+
+// 收到了还没办，会话自己崩了：接着原对话重开，再送一次。
+func Test03ClientCrashes(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "crash"}, rule{"when": "fix 意见1", "code": "乙"})
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}})
+		l.open()
+		l.merge(expect{})
+		if l.count(func(e entry) bool { return e.Ev == "open" && e.Resumed }) == 0 {
+			l.fail("会话崩了，没有接着原对话重开")
+		}
+	})
+}
+
+// 7 号信作废、8 号信写好以后，7 号的敲门才到。
+func Test04OldKnockArrivesLate(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "丙"})
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}}, rule{"when": "乙|", "open": []string{"意见1"}})
+		l.book("knock", rule{"when": "-", "times": 1, "hold": "晚到"})
+		l.open()
+		l.untilLog("第二次敲门在路上", 1, holding("晚到"))
+		old := strconv.Itoa(l.state().Gate.Letter.ID)
+		l.say(rule{"text": "顺手改一下", "code": "乙"}) // 代码变了，这封信过期
+		s := l.until("换了一封新信", func(s status) bool { return s.Gate.Letter != nil && strconv.Itoa(s.Gate.Letter.ID) != old })
+		if !strings.Contains(l.inbox(old), "状态：作废") {
+			l.fail("旧信没有改成作废：%s", l.inbox(old))
+		}
+		l.release("晚到")
+		l.untilLog("旧的敲门到了", 1, reads(old, "作废"))
+		l.merge(expect{})
+		if l.count(did(old)) != 0 || l.count(did(strconv.Itoa(s.Gate.Letter.ID))) != 1 {
+			l.fail("该只办新信 %d，不办旧信 %s", s.Gate.Letter.ID, old)
+		}
+	})
+}
+
+func Test05UserKeepsTalking(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "hold": "评审"})
+		l.open()
+		l.untilLog("评审在跑", 1, holding("评审"))
+		for i := range 5 {
+			l.say(rule{"text": fmt.Sprintf("问一句 %d，顺便提到 [飞轮 T1-1-abcd]", i)})
+		}
+		l.untilLog("五句都答了，没等评审", 5, func(e entry) bool { return e.Ev == "turn" && strings.HasPrefix(e.Text, "问一句") })
+		l.release("评审")
+		for i := range 5 {
+			l.say(rule{"text": fmt.Sprintf("再问一句 %d", i)})
+			time.Sleep(30 * time.Millisecond)
+		}
+		l.merge(expect{})
+	})
+}
+
+func Test06Hooks(t *testing.T) {
+	t.Parallel()
+	for name, hooks := range map[string][]string{"晚到": {"late-stop"}, "停下的来两次": {"dup-stop"}, "开始的来两次": {"dup-start"}, "停下的不来": {"drop-stop"},
+		"开始的不来": {"drop-start"}, "都不来": {"drop-start", "drop-stop"}, "停下的先到": {"stop-first"}} {
+		t.Run(name, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				l.oneReturn()
+				l.book("turn-hooks", rule{"when": "-", "hooks": hooks})
+				l.open()
+				if name == "晚到" {
+					l.untilWait("deliver")
+					l.release("late-stop") // 全都办完了，停下的钩子这时才到
+					time.Sleep(300 * time.Millisecond)
+				}
+				l.merge(expect{})
+			})
+		})
+	}
+}
+
+// 正忙的时候改代码：结论查的是旧的那一份，不能放行。
+func Test07CodeChangesWhileChecking(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "丙"})
+		l.book("review", rule{"when": "甲|", "times": 1, "hold": "评审"}, rule{"when": "乙|", "open": []string{"意见1"}})
+		l.open()
+		l.untilLog("评审在跑", 1, holding("评审"))
+		l.say(rule{"text": "改成乙", "code": "乙", "hold": "忙着"})
+		l.untilLog("会话正忙", 1, holding("忙着"))
+		l.release("评审") // 甲过了，可是会话正在把它改成乙
+		time.Sleep(200 * time.Millisecond)
+		l.release("忙着")
+		l.merge(expect{})
+		if l.letterWith("fix 意见1") == "" {
+			l.fail("乙没有查过")
+		}
+	})
+}
+
+// 输入框里留半句话：敲门不打字，半句话还在，接着打完还是完整的一句。
+func Test08HalfTypedLine(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("没有窗格就没有输入框，没跑")
+		}
+		l.oneReturn()
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "hold": "评审"})
+		l.open()
+		l.untilLog("评审在跑", 1, holding("评审"))
+		b := l.pane("dev")
+		l.rex("send", "-b", b.ID, "这半句话")
+		l.release("评审")
+		l.untilLog("意见送到、办了", 2, did(""))
+		l.rex("send", "-b", b.ID, "没打完")
+		l.rex("send-key", "-b", b.ID, "enter")
+		l.untilLog("整句话还在", 1, func(e entry) bool { return e.Ev == "turn" && e.Text == "这半句话没打完" })
+		l.merge(expect{})
+	})
+}
+
+// 暂停时只改测试对应表，又提了新问题。
+func Test09PausedTableAndQuestion(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "question", "hold": "想着"}, rule{"when": "fix 意见1", "do": "table"})
+		l.book("review", rule{"when": `甲||`, "open": []string{"意见1"}})
+		l.open()
+		l.untilLog("手上有信", 1, holding("想着"))
+		l.do("pause")
+		l.write(l.tree+"/.fw/cases.json", `{"A1.1": "换了一个"}`)
+		l.release("想着")
+		l.untilLog("提了问题", 1, ev("asked"))
+		time.Sleep(300 * time.Millisecond)
+		if s := l.state(); s.wait() != "" || s.Gate.Check != nil {
+			l.fail("暂停着，不该往下走：%+v", s.Gate)
+		}
+		l.do("resume")
+		q := l.untilWait("question")
+		l.do("answer", strconv.Itoa(q), "1")
+		l.merge(expect{})
+	})
+}
+
+// 改约定以后，手机上的旧题才写回答复。
+func Test10OldQuestionAfterContract(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "contract 2", "code": "乙"}, rule{"when": "start 1", "do": "question"})
+		l.open()
+		q := l.untilWait("question")
+		l.do("contract", "2", "加一条")
+		l.refused("answer", strconv.Itoa(q), "1")
+		l.refused("contract", "2", "同一版又批了一次")
+		l.merge(expect{})
+	})
+}
+
+// 旧约定的信还在手上，约定换了版，它这才交出问题：不拿旧问题来问你。
+func Test10QuestionFromOldContract(t *testing.T) {
+	doors(t, oldQuestion)
+}
+
+func oldQuestion(t *testing.T, l *lab) {
+	l.book("turn", rule{"when": "contract 2", "code": "乙"}, rule{"when": "start 1", "do": "question", "hold": "想着"})
+	l.open()
+	l.untilLog("手上有信", 1, holding("想着"))
+	l.do("contract", "2", "加一条")
+	l.release("想着")
+	l.untilLog("提了问题", 1, ev("asked"))
+	s := l.until("不问你，直接接着走", func(s status) bool { return s.wait() != "" })
+	if s.wait() != "deliver" {
+		l.fail("拿旧约定下的问题来问你了：%+v", s.Gate.Wait)
+	}
+	l.merge(expect{})
+}
+
+// 检查登记之前杀裁判：它等不到放行，自己退；只留下一个检查。
+func Test11KilledBeforeJobRegisters(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.arm("judge", "release", 1) // 起了检查、还没放行
+		l.open()
+		l.merge(expect{})
+		l.wasKilled()
+	})
+}
+
+func Test12OnlyParentKilled(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("review", rule{"when": "甲|", "times": 1, "hold": "评审", "child": true, "open": []string{"意见1"}}, rule{"when": "甲|", "open": []string{"意见1"}})
+		l.open()
+		l.untilLog("评审在跑", 1, holding("评审"))
+		parent, judge := l.runs()
+		unix.Kill(parent, unix.SIGKILL)
+		l.poll("裁判发现父的没了，自己收干净退了", func() bool { return born(judge) == 0 })
+		l.jobsGone()
+		if born(l.clientPid()) == 0 {
+			l.fail("会话也被带走了")
+		}
+		l.say(rule{"text": "还在吗"}) // 有动静了，谁先看到谁拉起来
+		l.merge(expect{})
+	})
+}
+
+// jobsGone 起过的检查、它们自己起的子进程，一个都不在了。
+func (l *lab) jobsGone() {
+	l.Helper()
+	l.poll("检查都收干净了", func() bool {
+		return l.count(func(e entry) bool {
+			return (e.Ev == "job" || e.Ev == "child") && born(e.Pid) == e.Born
+		}) == 0
+	})
+}
+
+func Test13BothKilled(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("review", rule{"when": "甲|", "times": 1, "hold": "评审", "child": true, "open": []string{"意见1"}}, rule{"when": "甲|", "open": []string{"意见1"}})
+		l.open()
+		l.untilLog("评审在跑", 1, holding("评审"))
+		l.killBoth()
+		if code, out := l.ctl("find"); code != 0 {
+			l.fail("找不回来：%d %s", code, out)
+		}
+		l.merge(expect{})
+	})
+}
+
+// 父子都杀，没人去找：会话里一有动静就拉起来。
+func Test13RevivedByHook(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "干着"}, rule{"when": "fix 意见1", "code": "乙"})
+		l.open()
+		l.untilLog("在干活", 1, holding("干着"))
+		l.killBoth()
+		l.release("干着")
+		l.merge(expect{})
+	})
+}
+
+func Test14SecondRun(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "hold": "评审"})
+		l.open()
+		l.untilLog("评审在跑", 1, holding("评审"))
+		parent, judge := l.runs()
+		for range 3 {
+			c := exec.Command(l.fw, "run", l.task)
+			c.Env = l.env()
+			done := make(chan error, 1)
+			l.ok(c.Start())
+			go func() { done <- c.Wait() }()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				c.Process.Kill()
+				l.fail("第二份没有自己退")
+			}
+		}
+		if p, j := l.runs(); p != parent || j != judge {
+			l.fail("第一份被换掉了：%d %d 变成 %d %d", parent, judge, p, j)
+		}
+		unix.Kill(parent, unix.SIGKILL) // 裁判还拿着锁的这一小会儿，也开不出第二份
+		c := exec.Command(l.fw, "run", l.task)
+		c.Env = l.env()
+		c.Start()
+		go c.Wait()
+		l.release("评审")
+		l.poll("裁判也退了", func() bool { return born(judge) == 0 })
+		l.ctl("find") // 第二份看到锁就走了；要有动静，才有人拉起来
+		l.merge(expect{})
+	})
+}
+
+func Test15PaneClosedThenFound(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("没有窗格可关，没跑")
+		}
+		l.oneReturn()
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "hold": "评审"})
+		l.open()
+		l.untilLog("评审在跑", 1, holding("评审"))
+		l.closePane("run")
+		l.until("等于暂停", func(s status) bool { return slices.Contains(s.Held, "run") && s.Gate.Check == nil })
+		l.jobsGone()
+		l.say(rule{"text": "关着也能聊"})
+		l.untilLog("照常答", 1, func(e entry) bool { return e.Ev == "turn" && e.Text == "关着也能聊" })
+		time.Sleep(300 * time.Millisecond)
+		if l.pane("run") != nil {
+			l.fail("你关掉的，钩子不该拉起来")
+		}
+		if code, out := l.ctl("find"); code != 0 {
+			l.fail("找不回来：%d %s", code, out)
+		}
+		l.release("评审")
+		l.until("接着走", func(s status) bool { return len(s.Held) == 0 })
+		if l.pane("run") == nil {
+			l.fail("没有重新开出那一格")
+		}
+		l.merge(expect{})
+	})
+}
+
+// 关格子之前自己按过暂停的，找回来还是暂停着。
+func Test15PausedStaysPaused(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("没有窗格可关，没跑")
+		}
+		l.oneReturn()
+		l.open()
+		l.do("pause")
+		l.closePane("run")
+		l.until("两样都记着", func(s status) bool { return slices.Contains(s.Held, "run") && slices.Contains(s.Held, "user") })
+		l.ctl("find")
+		s := l.until("那一格回来了", func(s status) bool { return !slices.Contains(s.Held, "run") })
+		if !slices.Contains(s.Held, "user") {
+			l.fail("你按的暂停被解开了：%v", s.Held)
+		}
+		l.do("resume")
+		l.merge(expect{})
+	})
+}
+
+// 你插话，它只答了你，没办信：同一封信再送一次。
+func Test16SameLetterAgainAfterChat(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "silent", "hold": "看着信"}, rule{"when": "fix 意见1", "code": "乙"})
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}})
+		l.open()
+		l.untilLog("收到了", 1, holding("看着信"))
+		l.say(rule{"text": "先答我"})
+		l.release("看着信")
+		l.merge(expect{})
+		n := l.letterWith("fix 意见1")
+		if got := l.count(reads(n, "有效")); got != 2 {
+			l.fail("该是同一封信 %s 读了两次，读了 %d 次", n, got)
+		}
+	})
+}
+
+// 返工：只解释，不改代码。不算没进展，页重新摆出来，等你点头。
+func Test17ReworkExplained(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙"}, rule{"when": "rework", "do": "explain"})
+		l.open()
+		page := l.untilWait("deliver")
+		l.do("rework", strconv.Itoa(page), "按钮再大一点")
+		next := l.until("换了一页", func(s status) bool { return s.wait() == "deliver" && s.Gate.Wait.ID != page }).Gate.Wait.ID
+		l.refused("merge", strconv.Itoa(next)) // 没点头
+		l.ackAll(next)
+		l.merge(expect{})
+	})
+}
+
+// ackAll 把页上的返工逐条点掉。
+func (l *lab) ackAll(page int) {
+	l.Helper()
+	for id := range l.state().Gate.Rework {
+		l.do("ack", strconv.Itoa(page), id)
+	}
+}
+
+func Test18TalkDuringRework(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙"}, rule{"when": "rework", "times": 1, "do": "silent", "hold": "返工中"}, rule{"when": "rework", "code": "丙"})
+		l.open()
+		page := l.untilWait("deliver")
+		l.do("rework", strconv.Itoa(page), "按钮再大一点")
+		l.untilLog("在返工", 1, holding("返工中"))
+		l.say(rule{"text": "左边那个也看看"})
+		l.release("返工中")
+		next := l.until("换了一页", func(s status) bool { return s.wait() == "deliver" && s.Gate.Wait.ID != page }).Gate.Wait.ID
+		l.ackAll(next)
+		l.merge(expect{})
+	})
+}
+
+// 旧信把它敲醒时，新信已经写好：约定换了版，它醒来先看到的是作废。
+func Test19WokenByOldLetter(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙"})
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}})
+		l.book("knock", rule{"when": "-", "times": 1, "hold": "晚到"})
+		l.open()
+		l.untilLog("敲门在路上", 1, holding("晚到"))
+		old := l.state().Gate.Letter.ID
+		l.do("contract", "2", "多了一条")
+		s := l.until("新信写好了", func(s status) bool { return s.Gate.Letter != nil && s.Gate.Letter.ID > old })
+		l.release("晚到")
+		l.untilLog("读到的是作废", 1, reads(strconv.Itoa(old), "作废"))
+		l.merge(expect{})
+		if n := l.letterWith("contract 2"); n != strconv.Itoa(s.Gate.Letter.ID) || n != l.letterWith("fix 意见1") {
+			l.fail("新信 %d 该把没办完的都带上", s.Gate.Letter.ID)
+		}
+	})
+}
+
+func Test20HoldThenResume(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "times": 1, "do": "question"}, rule{"when": "start 1", "code": "甲"})
+		l.open()
+		q := l.untilWait("question")
+		l.do("answer", strconv.Itoa(q), "2") // 先停下
+		l.until("停着", func(s status) bool { return slices.Contains(s.Held, "user") })
+		l.refused("answer", strconv.Itoa(q), "1")
+		l.do("resume")
+		again := l.untilWait("question")
+		if again == q {
+			l.fail("重新摆出来的题没有换号")
+		}
+		l.refused("answer", strconv.Itoa(q), "1") // 旧题号
+		l.do("answer", strconv.Itoa(again), "1")
+		l.merge(expect{})
+	})
+}
+
+// 代码从甲改成乙、查过、又退回甲：甲要重新查。
+func Test21BackToOldCode(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "甲"})
+		l.book("review", rule{"when": "乙|", "open": []string{"意见1"}})
+		l.open()
+		l.untilWait("deliver") // 甲过了
+		l.say(rule{"text": "改成乙", "code": "乙"})
+		l.untilLog("乙没过，又改回甲", 1, func(e entry) bool { return e.Ev == "did" && slices.Contains(e.Items, "fix 意见1") })
+		l.merge(expect{})
+		if n := l.count(func(e entry) bool { return e.Ev == "result" && e.Kind == "review" && e.Code == "甲" }); n != 2 {
+			l.fail("甲该查两次，查了 %d 次", n)
+		}
+	})
+}
+
+// 停掉的检查后来才出结果：结果写出来了，不收。
+func Test22StoppedCheckReportsLate(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"})
+		l.book("check", rule{"when": "甲|", "times": 1, "hold": "查着"})
+		l.open()
+		l.untilLog("在查", 1, holding("查着"))
+		out := ""
+		for _, e := range l.log() {
+			if e.Ev == "job" {
+				out = l.outOf(e)
+			}
+		}
+		l.do("pause")
+		l.jobsGone()
+		l.write(out+"/result.json", `{"fails": [{"id": "检查迟到", "text": "停掉以后才写出来的"}]}`)
+		l.do("resume")
+		l.merge(expect{})
+		if l.letterWith("fix 检查迟到") != "" {
+			l.fail("收下了停掉的那次的结果")
+		}
+	})
+}
+
+func (l *lab) outOf(e entry) string {
+	for _, raw := range strings.Split(read(l.dev+"/log.jsonl"), "\n") {
+		if strings.Contains(raw, fmt.Sprintf(`"t":%d`, e.T)) {
+			_, rest, _ := strings.Cut(raw, `"out":"`)
+			dir, _, _ := strings.Cut(rest, `"`)
+			return dir
+		}
+	}
+	return ""
+}
+
+// 上一道题的答复、旧交付页上的合并，后来才到。
+func Test23LateDecisions(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "word", "code": "丁"}, rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙"}, rule{"when": "意见1", "code": "丙"})
+		l.book("review", rule{"when": "丁|"}, rule{"when": "", "open": []string{"意见1"}})
+		// 甲、乙、丙都挂着同一条：第一次没进展升档，第二次来问你
+		l.open()
+		first := l.untilWait("stuck")
+		l.do("decide", strconv.Itoa(first), "keep", "换个办法")
+		l.refused("decide", strconv.Itoa(first), "keep", "又点了一次")
+		page := l.untilWait("deliver")
+		l.refused("decide", strconv.Itoa(first), "fresh")
+		l.say(rule{"text": "再改一下", "code": "戊"})
+		l.book("review", rule{"when": "戊|"})
+		next := l.until("旧页撤了，摆出新页", func(s status) bool { return s.wait() == "deliver" && s.Gate.Wait.ID != page }).Gate.Wait.ID
+		l.refused("merge", strconv.Itoa(page))
+		l.refused("rework", strconv.Itoa(page), "旧页上的返工")
+		if s := l.state(); s.Gate.Done || s.Gate.Wait.ID != next {
+			l.fail("旧页上的动作生效了")
+		}
+		l.merge(expect{sessions: 2, stuck: []string{"noprogress"}})
+	})
+}
+
+func Test24MergeBeforeAck(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙"}, rule{"when": "rework", "code": "丙"})
+		l.open()
+		page := l.untilWait("deliver")
+		l.do("rework", strconv.Itoa(page), "一")
+		second := l.until("第二页", func(s status) bool { return s.wait() == "deliver" && s.Gate.Wait.ID != page }).Gate.Wait.ID
+		l.refused("merge", strconv.Itoa(second))
+		l.ackAll(second)
+		l.say(rule{"text": "又动了代码", "code": "丁"}) // 点过的头只对那一份有效
+		third := l.until("第三页", func(s status) bool { return s.wait() == "deliver" && s.Gate.Wait.ID > second }).Gate.Wait.ID
+		l.refused("merge", strconv.Itoa(third))
+		l.ackAll(third)
+		l.merge(expect{})
+	})
+}
+
+// 暂停时额度用完，再按继续：还得等额度。
+func Test25QuotaWhilePaused(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "times": 1, "do": "quota", "hold": "干着"}, rule{"when": "start 1", "code": "甲"})
+		l.open()
+		l.untilLog("在干活", 1, holding("干着"))
+		l.do("pause")
+		l.release("干着")
+		l.until("暂停着，又记下额度用完", func(s status) bool { return s.Gate.Quota && slices.Contains(s.Held, "user") })
+		l.do("resume")
+		time.Sleep(400 * time.Millisecond)
+		if s := l.state(); !s.Gate.Quota || l.count(reads("", "")) != 1 {
+			l.fail("额度没恢复就接着送了：%+v", s.Gate)
+		}
+		l.do("quota", "back")
+		l.merge(expect{})
+	})
+}
+
+// 三种窗格各关一次，再撤销一次。
+func Test26ClosePanes(t *testing.T) {
+	t.Parallel()
+	for _, which := range []string{"run", "dev", "plan"} {
+		t.Run(which, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				if l.host != "rex" {
+					t.Skip("没有窗格可关，没跑")
+				}
+				l.oneReturn()
+				l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "hold": "评审"})
+				l.spec["plan"] = map[string]any{"door": l.door, "command": []string{built.fake, "client", "--lab", l.dir + "/plan", "--door", l.door}}
+				l.open()
+				l.untilLog("评审在跑", 1, holding("评审"))
+				l.poll("规划那一格也开着", func() bool { return l.pane("plan") != nil })
+				before := l.pane(which)
+				undo := l.closePane(which)
+				s := l.until("停下来等你", func(s status) bool { return slices.Contains(s.Held, which) })
+				if !s.NeedsYou || s.Gate.Check != nil {
+					l.fail("关了 %s，该停下来等你：%+v", which, s)
+				}
+				l.jobsGone()
+				undo()
+				l.until("撤销了，接着来", func(s status) bool { return len(s.Held) == 0 })
+				if b := l.pane(which); b == nil || b.Pid != before.Pid {
+					l.fail("撤销以后该还是原来那个程序：%+v，原来 %+v", b, before)
+				}
+				l.release("评审")
+				l.merge(expect{})
+			})
+		})
+	}
+}
+
+// 关掉开发那一格，不撤销，让飞轮重新开：接着原对话。
+func Test26ReopenDev(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("没有窗格可关，没跑")
+		}
+		l.oneReturn()
+		l.open()
+		l.untilWait("deliver")
+		l.closePane("dev")
+		l.until("停下来等你", func(s status) bool { return slices.Contains(s.Held, "dev") })
+		l.do("reopen", "dev")
+		l.until("接着来", func(s status) bool { return len(s.Held) == 0 })
+		l.poll("那一格又开着", func() bool { return l.pane("dev") != nil })
+		l.merge(expect{})
+	})
+}
+
+func Test27RestartRex(t *testing.T) {
+	t.Parallel()
+	for name, hard := range map[string]bool{"正常重启": false, "强杀": true} {
+		for _, when := range []string{"在写", "在查", "等你", "敲了没到"} {
+			t.Run(name+"_"+when, func(t *testing.T) {
+				doors(t, func(t *testing.T, l *lab) {
+					if l.host != "rex" {
+						t.Skip("要重启的就是 Rex，没跑")
+					}
+					l.oneReturn()
+					switch when {
+					case "在写":
+						l.book("turn", rule{"when": "start 1", "times": 1, "do": "silent", "hold": "这里"}, rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙"})
+					case "在查":
+						l.book("review", rule{"when": "甲|", "times": 1, "hold": "这里"}, rule{"when": "甲|", "open": []string{"意见1"}})
+					case "敲了没到":
+						l.book("knock", rule{"when": "-", "times": 1, "hold": "这里"})
+					}
+					l.open()
+					if when == "等你" {
+						l.untilWait("deliver")
+					} else {
+						l.untilLog(when, 1, holding("这里"))
+					}
+					l.stopRex(hard)
+					time.Sleep(200 * time.Millisecond)
+					l.startRex()
+					l.poll("Rex 把它带回来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
+					l.merge(expect{})
+				})
+			})
+		}
+	}
+}
+
+// ---- 表里没有、但规则里有的，在真流程里各走一遍 ----
+
+func Test30Appeal(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		verify, appeal rule
+		decide         string
+		dropped        []string
+	}{
+		"撤回":     {rule{"proof": "成立"}, rule{"kept": false}, "", []string{"意见1"}},
+		"坚持_听评审": {rule{"proof": "成立"}, rule{"kept": true}, "review", nil},
+		"坚持_听开发": {rule{"proof": "成立"}, rule{"kept": true}, "dev", []string{"意见1"}},
+		"核对不了":   {rule{"proof": "核对不了"}, nil, "dev", []string{"意见1"}},
+		"不成立":    {rule{"proof": "不成立"}, nil, "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "dispute", "issue": "意见1"}, rule{"when": "意见1", "code": "乙"})
+				l.book("review", rule{"when": "甲|", "times": 1, "open": []string{"意见1"}}, rule{"when": "", "open": nil})
+				l.book("verify", c.verify)
+				if c.appeal != nil {
+					l.book("appeal", c.appeal)
+				}
+				l.open()
+				if c.decide != "" {
+					q := l.untilWait("dispute")
+					l.do("decide", strconv.Itoa(q), c.decide)
+				}
+				l.merge(expect{dropped: c.dropped})
+				if c.decide == "review" && l.letterWith("ruled 意见1") == "" {
+					l.fail("你定过听评审的，信里没标")
+				}
+			})
+		})
+	}
+}
+
+func Test31Segments(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.spec["segments"] = 2
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "start 2", "code": "乙"}, rule{"when": "fix 意见1", "code": "丙"})
+		l.book("review", rule{"when": "乙||段3", "open": []string{"意见1"}})
+		l.open()
+		l.merge(expect{sessions: 2})
+	})
+}
+
+// 检查一条都没改好，升一档还是一样，来问你；你让它换新会话。
+func Test32NoProgress(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "word", "code": "好了"}, rule{"when": "start 1", "code": "甲"})
+		l.book("check", rule{"when": "好了|"}, rule{"when": "", "fails": []string{"检查a"}})
+		l.open()
+		q := l.untilWait("stuck")
+		l.do("decide", strconv.Itoa(q), "fresh", "从头想")
+		l.merge(expect{sessions: 3, stuck: []string{"noprogress"}})
+	})
+}
+
+func Test33NoReceipt(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "word", "code": "甲"}, rule{"when": "start 1", "do": "silent"})
+		l.open()
+		q := l.untilWait("stuck")
+		if n := l.count(reads("", "有效")); n != 2 {
+			l.fail("该给两次机会，给了 %d 次", n)
+		}
+		l.do("decide", strconv.Itoa(q), "keep", "写回执")
+		l.merge(expect{stuck: []string{"noreceipt"}})
+	})
+}
+
+func Test34NoDoor(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		// 挂着等的那种，叫醒一次没接住，门就没了，后两次不用再丢；排队的那种要丢三次
+		l.book("knock", rule{"when": "-", "times": map[string]int{"claude": 1, "codex": 3}[l.door], "do": "lose"})
+		l.open()
+		q := l.untilWait("stuck")
+		l.say(rule{"text": "在"}) // 随便说一句，门就又有了
+		l.do("decide", strconv.Itoa(q), "keep", "再敲")
+		l.merge(expect{stuck: []string{"nodoor"}})
+	})
+}
+
+// 按了 Esc：那一分钟留给你说话，到了再接着敲。
+func Test35Esc(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "esc", "code": "半截"}, rule{"when": "fix 意见1", "code": "乙"})
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}}, rule{"when": "半截|", "open": []string{"意见1"}})
+		l.open()
+		l.merge(expect{})
+	})
+}
+
+// 检查写不出合格的结果：不算过，也不算没过，再跑一次还不行就找你。
+func Test36BrokenCheck(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"})
+		l.book("check", rule{"when": "甲|", "times": 2, "garbage": true})
+		l.open()
+		s := l.until("停下来找你", func(s status) bool { return slices.Contains(s.Held, "jobs") })
+		if !s.NeedsYou {
+			l.fail("没说要你管：%+v", s)
+		}
+		l.do("resume")
+		l.merge(expect{})
+	})
+}
+
+// 现状删了能重算，半行事件当没发生过。
+func Test37StateRebuilt(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.open()
+		l.untilWait("deliver")
+		before := l.state()
+		l.killBoth()
+		dir := l.home + "/tasks/" + l.task
+		l.ok(os.Remove(dir + "/state.json"))
+		f, err := os.OpenFile(dir+"/events.jsonl", os.O_APPEND|os.O_WRONLY, 0o600)
+		l.ok(err)
+		f.WriteString(`{"seq": 99999, "kind": "merge", "da`)
+		f.Close()
+		l.ctl("find")
+		after := l.until("接着等你看", func(s status) bool { return s.wait() == "deliver" })
+		if a, b := fmt.Sprintf("%+v", after.Gate.Last), fmt.Sprintf("%+v", before.Gate.Last); after.Gate.Contract != before.Gate.Contract || a != b {
+			l.fail("重算出来的不一样：%s 和 %s", b, a)
+		}
+		l.merge(expect{})
+	})
+}
+
+// 没指明连哪个 Rex，一律不跑。
+func Test38RefusesUnnamedServer(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "claude", "none")
+	b := `{"name":"x","tree":"` + l.tree + `","dev":{"door":"claude","command":["true"]}}`
+	l.write(l.dir+"/spec.json", b)
+	for _, args := range [][]string{{"ctl", "open", "T1", l.dir + "/spec.json"}, {"ctl", "find", "T1"}, {"run", "T1"}} {
+		c := exec.Command(l.fw, args...)
+		c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.dir + "/user", "FW_HOME=" + l.home}
+		out, err := c.CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "REX_SERVER") {
+			l.fail("fw %v：没设 REX_SERVER 该报错，说清缺什么：%v %s", args, err, out)
+		}
+	}
+	if left := l.procs(); len(left) > 0 {
+		l.fail("报错以后还留着：%v", left)
+	}
+}

@@ -1,0 +1,165 @@
+package hook
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/gate"
+	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+func Pending(s *task.State) bool {
+	l := s.Gate.Letter
+	return l != nil && l.State == "knocked" && l.Launch == s.Gate.Launch
+}
+func Note(l *gate.Letter) string {
+	return fmt.Sprintf("[飞轮 %s-%d-k%x] 有信，看 .fw/inbox/%d.md，照现在写的做", task.ID, l.ID, l.Knock, l.ID)
+}
+func Mail(s *task.State, l *gate.Letter) {
+	if l == nil {
+		return
+	}
+	status := "有效"
+	if l.State == "void" {
+		status = "作废"
+	} else if l.State == "done" {
+		status = "已办"
+	} else if s.Mail[l.ID] != "" {
+		return
+	}
+	text := fmt.Sprintf("# 第 %d 封信\n状态：%s\n约定：第 %d 版\n", l.ID, status, l.Key.Contract)
+	if status == "有效" {
+		text += "\n要办的：\n"
+		for _, i := range l.Items {
+			desc := s.Texts[i.Kind+" "+i.ID]
+			if i.Kind == "start" {
+				desc = "按约定完成 " + task.Config.Name
+			}
+			if i.Kind == "fix" || i.Kind == "ruled" {
+				desc = s.Texts[i.ID]
+			}
+			if i.Kind == "ruled" {
+				desc += "（用户定了听评审的，不能再申诉）"
+			}
+			text += fmt.Sprintf("- %s %s：%s\n", i.Kind, i.ID, strings.Join(strings.Fields(desc), " "))
+		}
+		text += fmt.Sprintf("\n办完以后写 .fw/done/%[1]d.json：{\"letter\": %[1]d, \"how\": \"changed 或 explained\", \"note\": \"一句话\"}。\n.fw/done/%[1]d.json 已经在了，就是办过了，什么都不用做。\n", l.ID)
+	}
+	s.Mail[l.ID] = text
+}
+func Flush(s *task.State) {
+	for id, text := range s.Mail {
+		path := task.Config.Tree + "/.fw/inbox/" + task.Num(id) + ".md"
+		if b, _ := os.ReadFile(path); string(b) != text {
+			task.Put(path, []byte(text), 0600)
+		}
+	}
+}
+func Post(m task.Message) string {
+	name := task.Token() + ".json"
+	task.Save(task.Dir+"in/"+name, m)
+	if !proc.Running() {
+		host.Load(false).Wake(false)
+	}
+	return task.Dir + "out/" + name
+}
+
+type waiter struct {
+	proc.Record
+	Client int
+}
+
+func Hook(kind string) {
+	var m task.Message
+	task.Must(json.NewDecoder(os.Stdin).Decode(&m))
+	m.PID, _ = strconv.Atoi(os.Getenv("FW_PID"))
+	m.Launch, _ = strconv.Atoi(os.Getenv("FW_LAUNCH"))
+	m.Op = kind
+	if m.Turn == "" {
+		m.Turn = m.PromptID
+	}
+	if os.Getenv("FW_SEAT") == "plan" {
+		if kind != "session" {
+			return
+		}
+		m.Op = "plan"
+	}
+	if kind == "wait" {
+		var r proc.Record
+		if !task.Read(Path("dev", m.Launch), &r) || r.PID != m.PID {
+			return
+		}
+		p := task.Dir + "wait/" + task.Token() + ".json"
+		task.Save(p, waiter{proc.Self(), m.PID})
+		defer task.Remove(p)
+		for end := time.Now().Add(7 * 24 * time.Hour); time.Now().Before(end) && r.Alive(); time.Sleep(50 * time.Millisecond) {
+			if b, e := os.ReadFile(p + ".wake"); e == nil {
+				task.Point("wake")
+				fmt.Fprintln(os.Stderr, string(b))
+				os.Exit(2)
+			}
+			if _, e := os.Stat(p); e != nil {
+				return
+			}
+		}
+		return
+	}
+	r := proc.Self()
+	m.HookPID, m.HookBorn = r.PID, r.Born
+	path := Post(m)
+	if kind == "start" || kind == "session" {
+		for end := task.Now() + int64(task.Config.MS.Hook); task.Now() < end; time.Sleep(10 * time.Millisecond) {
+			if _, e := os.Stat(path); e == nil {
+				return
+			}
+		}
+	}
+}
+func Knock(s *task.State, r proc.Record) bool {
+	msg := Note(s.Gate.Letter)
+	if task.Config.Dev.Door == "codex" {
+		if s.Thread == "" {
+			return false
+		}
+		args := task.Config.Dev.Command
+		out := task.Dir + "queue/" + task.Token()
+		task.Mk(out)
+		cmd := append(args, "queue", "--thread", s.Thread, "--message", msg)
+		vars := append(env("dev", s.Gate.Launch), "FW_OUT="+out)
+		task.Point("queue")
+		job := proc.Start("queue", cmd, task.Config.Tree, out, vars)
+		for end := task.Now() + int64(task.Config.MS.Hook); !job.Done() && task.Now() < end; {
+			time.Sleep(10 * time.Millisecond)
+		}
+		job.Stop()
+		_, err := os.Stat(out + "/ok")
+		return err == nil
+	}
+	newest := ""
+	for _, path := range task.Files("wait") {
+		var w waiter
+		if task.Read(path, &w) && w.Client == r.PID && w.Alive() {
+			if _, e := os.Stat(path + ".wake"); e == nil {
+				continue
+			}
+			if newest != "" {
+				task.Remove(newest)
+			}
+			newest = path
+		} else {
+			task.Remove(path)
+		}
+	}
+	if newest == "" {
+		return false
+	}
+	task.Put(newest+".wake", []byte(msg), 0600)
+	return true
+}

@@ -1,0 +1,129 @@
+package main
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/ckanner/flywheel/internal/gate"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+func (j *runner) control(m task.Message, w gate.Seen) bool {
+	s, g, a := j.State, j.Gate, m.Args
+	if s.Stopped {
+		return m.Op == "stop"
+	}
+	if g.Done && m.Op != "stop" && m.Op != "retire" {
+		return false
+	}
+	var id int
+	if len(a) > 0 {
+		id = number(a[0])
+	}
+	switch m.Op {
+	case "stop":
+		s.Stopped = true
+		g.Pause()
+		s.LaunchOpen = false
+	case "retire":
+		j.retire = true
+	case "pause":
+		s.Hold("user", true)
+	case "resume":
+		for _, why := range []string{"user", "jobs", "seat"} {
+			s.Hold(why, false)
+		}
+		s.Failures = 0
+	case "quota":
+		if len(a) != 1 {
+			return false
+		}
+		switch a[0] {
+		case "out":
+			g.QuotaOut()
+		case "back":
+			g.QuotaBack()
+		default:
+			return false
+		}
+	case "reopen":
+		if len(a) != 1 || !slices.Contains([]string{"dev", "plan"}, a[0]) || !slices.Contains(s.Held, a[0]) {
+			return false
+		}
+		s.Hold(a[0], false)
+		s.Reopen = a[0]
+	case "merge":
+		if len(a) != 1 || s.Session != "idle" || !g.Merge(id, w) {
+			return false
+		}
+		s.LaunchOpen = false
+	case "ack":
+		if len(a) != 2 {
+			return false
+		}
+		if _, ok := g.Rework[a[1]]; !ok {
+			return false
+		}
+		return g.Ack(id, a[1], w)
+	case "rework":
+		rid := task.Num(s.Seq + 1)
+		if len(a) != 2 || !g.AskRework(id, rid, w) {
+			return false
+		}
+		s.Texts["rework "+rid] = a[1]
+	case "answer":
+		if len(a) != 2 {
+			return false
+		}
+		how, text := "ok", a[1]
+		for _, o := range s.Question.Options {
+			if o.Key == a[1] {
+				how, text = o.Kind, o.Text
+			}
+		}
+		if !g.Answer(id, how, w) {
+			return false
+		}
+		if how == "hold" {
+			s.Hold("user", true)
+		} else {
+			s.Texts["answer "+a[0]] = text
+		}
+	case "decide":
+		if len(a) < 2 || len(a) > 3 || g.Wait == nil {
+			return false
+		}
+		switch a[1] {
+		case "dev", "review":
+			if g.Wait.Kind != "dispute" {
+				return false
+			}
+		case "keep", "fresh":
+			if g.Wait.Kind != "stuck" {
+				return false
+			}
+		default:
+			return false
+		}
+		word := task.Num(s.Seq + 1)
+		if !g.Unstick(id, a[1], word, w) {
+			return false
+		}
+		if a[1] == "keep" || a[1] == "fresh" {
+			s.Texts["word "+word] = strings.Join(a[2:], " ")
+		}
+	case "contract":
+		if id != g.Contract+1 || len(a) != 2 && (len(a) != 4 || a[2] != "--drop") {
+			return false
+		}
+		var drop []string
+		if len(a) == 4 {
+			drop = strings.Split(a[3], ",")
+		}
+		g.ContractChanged(drop, w)
+		s.Texts["contract "+a[0]] = a[1]
+	default:
+		return false
+	}
+	return true
+}
