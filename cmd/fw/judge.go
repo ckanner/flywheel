@@ -34,7 +34,7 @@ type runner struct {
 
 func judge(parent int) {
 	j := replay(true)
-	j.h, j.lastOpen = host.Load(false), map[string]int64{}
+	j.h, j.lastOpen = host.Claim(), map[string]int64{}
 	defer j.cancel()
 	task.Save(task.Dir+"judge.json", proc.Self())
 	p := task.Config.Tree + "/.fw/.gitignore"

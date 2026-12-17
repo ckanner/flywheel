@@ -54,7 +54,6 @@ func main() {
 	case "seat":
 		hook.Seat(a[2], number(a[3]), func() *task.State { return replay(false).State })
 	case "run":
-		proc.Lock(task.Dir+"host.lock", true).Close()
 		host.Load(false)
 		proc.Run()
 	case "judge":
@@ -108,21 +107,25 @@ func ctl(op string, args []string) {
 		return
 	}
 	if op == "find" {
-		if proc.Running() {
-			visible := h.Visible()
+		// 交接时 host.json 还可能指向旧格。只认持锁进程自己报的格号。
+		var retiring proc.Record
+		for end := task.Now() + 3000; h.Mode != "none" && proc.Running(); time.Sleep(20 * time.Millisecond) {
+			if task.Now() > end {
+				panic("旧裁判未退出")
+			}
+			var run proc.Record
+			if !task.Read(task.Dir+"run.json", &run) || !run.Alive() || run == retiring {
+				continue
+			}
+			visible := host.Load(false).Visible()
 			if visible == nil {
 				panic("暂时连不上服务")
 			}
-			if h.Mode == "none" || visible[h.Blocks["run"]] {
+			if visible[run.Block] {
 				return
 			}
 			await(hook.Post(task.Message{Op: "retire"}))
-			for end := task.Now() + 3000; proc.Running(); {
-				if task.Now() > end {
-					panic("旧裁判未退出")
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
+			retiring = run
 		}
 		h.Wake(true)
 		return

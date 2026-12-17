@@ -450,6 +450,38 @@ func Test14SecondRun(t *testing.T) {
 	})
 }
 
+// 裁判跑在哪一格，就认哪一格：在别的格子里手动开起来的也一样。
+// 原来那格关了不算你关了飞轮；关了它自己这一格才算，找得回来。
+func Test14RunInAnotherPane(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("没有窗格，没跑")
+		}
+		l.oneReturn()
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "hold": "评审"})
+		l.open()
+		l.untilLog("评审在跑", 1, holding("评审"))
+		old := l.pane("run")
+		l.killBoth()
+		l.rex("window", "new", "另一格", "-s", old.Session, "--keep-open", "--shell=none", "--focus=false",
+			"--env", "FW_HOME="+l.home, "--env", "REX_SERVER="+l.socket(), "--env", "FW_HOST=rex", "--json", "--", l.fw, "run", l.task)
+		l.poll("另一格里的裁判接上了", func() bool { _, j := l.runs(); return j != 0 })
+		l.rex("block", "close", old.ID)
+		time.Sleep(500 * time.Millisecond)
+		if s := l.state(); len(s.Held) != 0 {
+			l.fail("关的是没人用的旧格子，却停下来了：%v", s.Held)
+		}
+		l.closePane("run")
+		l.until("关了它自己这一格", func(s status) bool { return slices.Contains(s.Held, "run") })
+		if code, out := l.ctl("find"); code != 0 {
+			l.fail("找不回来：%d %s", code, out)
+		}
+		l.until("接着走", func(s status) bool { return len(s.Held) == 0 })
+		l.release("评审")
+		l.merge(expect{})
+	})
+}
+
 func Test15PaneClosedThenFound(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		if l.host != "rex" {

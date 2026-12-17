@@ -38,23 +38,38 @@ func Load(open bool) *Host {
 		}
 		h = &saved
 	}
-	// 开窗命令可能没来得及保存返回值，按本格编号找回原会话。
-	if task.Role == "judge" && h.Mode != "none" && h.Session == "" {
-		block := os.Getenv("REX_BLOCK")
+	return h
+}
+
+// Claim 只由拿到 run.lock 的裁判调用。等开窗的 ctl 写完再读，
+// 从此到裁判退出，Wake 看到 run.lock 就不会再改登记。
+func Claim() *Host {
+	defer proc.Lock(task.Dir+"host.lock", true).Close()
+	h := Load(false)
+	block := os.Getenv("REX_BLOCK")
+	if h.Mode == "none" || block == "" || h.Session != "" && h.Blocks["run"] == block {
+		return h
+	}
+	h.Blocks["run"] = block
+	// 开窗命令可能没来得及保存返回值，也可能从别的会话启动了裁判。
+	if h.Session == "" || !h.Visible()[block] {
+		candidate := *h
 		var list struct{ Sessions []map[string]any }
 		if !h.rex(&list, "ls", "--json") {
 			h.rex(&list.Sessions, "ls", "--json")
 		}
 		for _, session := range list.Sessions {
-			h.Session, _ = session["session_id"].(string)
-			if h.Session != "" && h.Visible()[block] {
-				h.Blocks["run"] = block
-				h.Save()
-				return h
+			candidate.Session, _ = session["session_id"].(string)
+			if candidate.Session != "" && candidate.Visible()[block] {
+				h.Session = candidate.Session
+				break
 			}
 		}
-		panic("暂时找不到飞轮所在的会话")
+		if h.Session == "" {
+			panic("暂时找不到飞轮所在的会话")
+		}
 	}
+	h.Save()
 	return h
 }
 func (h *Host) Save() { task.Save(task.Dir+"host.json", h) }
@@ -151,10 +166,15 @@ func (h *Host) Wake(force bool) {
 	h = Load(false)
 	if h.Mode != "none" {
 		v := h.Visible()
-		if !force && (v == nil || !v[h.Blocks["run"]]) || v == nil && h.Session != "" {
+		if force && v == nil && h.Session != "" {
+			panic("暂时连不上服务")
+		}
+		if !force && !v[h.Blocks["run"]] {
 			return
 		}
-		if h.Session != "" {
+		// 找回时，登记过期的旧格可能还开着，不能替用户把它关了。
+		var last proc.Record
+		if h.Session != "" && (!task.Read(task.Dir+"run.json", &last) || last.Block == h.Blocks["run"]) {
 			h.Close("run")
 		}
 	}

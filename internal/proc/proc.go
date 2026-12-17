@@ -160,7 +160,6 @@ func Job(args []string) {
 		if !task.Read(args[1], &leader) || leader.PID != group || os.Getppid() != group || !leader.Alive() {
 			return
 		}
-		task.Save(os.Getenv("FW_OUT")+"/worker.json", r)
 		finish := func() {
 			task.Point("finish")
 			if r.Alive() && unix.Getpgrp() == group {

@@ -447,8 +447,17 @@ func (l *lab) state() status {
 	var s status
 	c := exec.Command(l.fw, "ctl", "state", l.task)
 	c.Env = l.env()
-	if out, err := c.Output(); err == nil {
-		json.Unmarshal(out, &s)
+	var out, errs bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errs
+	began := time.Now()
+	// 只是看一眼，不该慢。卡到十五秒就让它吐出自己停在哪：吐得出来是 fw 的错；吐不出来是系统还没让它跑起来
+	stuck := time.AfterFunc(15*time.Second, func() { c.Process.Signal(unix.SIGQUIT) })
+	if c.Start() == nil && c.Wait() == nil {
+		json.Unmarshal(out.Bytes(), &s)
+	}
+	stuck.Stop()
+	if d := time.Since(began); d > 5*time.Second {
+		fmt.Printf("慢命令：看一眼现状用了 %v（%s）%s\n", d, l.dir, errs.String())
 	}
 	if w := s.Gate.Wait; w != nil && w.Kind == "stuck" {
 		l.mu.Lock()
@@ -460,10 +469,12 @@ func (l *lab) state() status {
 
 func (l *lab) poll(what string, f func() bool) {
 	l.Helper()
-	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(25 * time.Millisecond) {
+	// 四十秒，而且至少真的看过二十眼。机器卡住、一条命令就花掉几十秒的时候，不冤枉它
+	for end, looks := time.Now().Add(40*time.Second), 0; time.Now().Before(end) || looks < 20; looks++ {
 		if f() {
 			return
 		}
+		time.Sleep(25 * time.Millisecond)
 	}
 	l.fail("等不到：%s", what)
 }

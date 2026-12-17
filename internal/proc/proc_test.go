@@ -1,15 +1,16 @@
 package proc
 
 import (
-	"github.com/ckanner/flywheel/internal/task"
-	"golang.org/x/sys/unix"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
+
+	"github.com/ckanner/flywheel/internal/task"
+	"golang.org/x/sys/unix"
 )
 
 func TestBirthAndLock(t *testing.T) {
@@ -111,22 +112,40 @@ func TestSupervisor(t *testing.T) {
 }
 
 func TestJobGroup(t *testing.T) {
+	t.Run("stop", func(t *testing.T) { checkJobGroup(t, false) })
+	t.Run("leader-killed", func(t *testing.T) { checkJobGroup(t, true) })
+}
+
+func checkJobGroup(t *testing.T, killLeader bool) {
 	t.Setenv("FW_HOME", t.TempDir())
 	t.Setenv("FW_PROC_TEST", "yes")
 	task.Init("judge", "T1")
 	task.Mk(task.Dir)
 	env := append(os.Environ(), "FW_OUT="+task.Dir)
-	j := Start("check", []string{"sh", "-c", "sleep 90 & echo $! > child; wait"}, task.Dir, task.Dir, env)
+	j := Start("check", []string{"sh", "-c", "sleep 90 & echo $$ $! > child; wait"}, task.Dir, task.Dir, env)
 	defer j.Stop()
-	var child Record
+	var command, child Record
 	waitFor(t, func() bool {
 		b, _ := os.ReadFile(task.Dir + "child")
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-		child = Lookup(pid)
-		return child.Alive()
+		var shellPID, childPID int
+		if _, err := fmt.Sscan(string(b), &shellPID, &childPID); err != nil {
+			return false
+		}
+		command, child = Lookup(shellPID), Lookup(childPID)
+		return command.Alive() && child.Alive()
 	})
+	if killLeader {
+		var leader Record
+		paths := task.Files("jobs")
+		if len(paths) != 1 || !task.Read(paths[0], &leader) || !leader.Alive() {
+			t.Fatal("找不到组长")
+		}
+		leader.Kill(false)
+		// 裁判还没收尾，命令及其子进程也应当跟着组长退出。
+		waitFor(t, func() bool { return !command.Alive() && !child.Alive() })
+	}
 	j.Stop()
-	waitFor(t, func() bool { return !child.Alive() })
+	waitFor(t, func() bool { return !command.Alive() && !child.Alive() })
 	if len(task.Files("jobs")) != 0 {
 		t.Fatal("登记未清理")
 	}
