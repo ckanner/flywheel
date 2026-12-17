@@ -79,10 +79,11 @@ func (l *lab) way(long bool) {
 }
 
 // arm 上好一次强杀：这种角色的进程走到第 n 个落点。name 非空，只数叫这个名字的。
-func (l *lab) arm(role, name string, n int) {
+// who 是 parent，杀的是起它的那个。
+func (l *lab) arm(role, name string, n int, who ...string) {
 	l.Helper()
 	l.write(l.home+"/writes.log", "")
-	l.write(l.home+"/kill.json", fmt.Sprintf(`{"role": %q, "name": %q, "n": %d}`, role, name, n))
+	l.write(l.home+"/kill.json", fmt.Sprintf(`{"role": %q, "name": %q, "n": %d, "who": %q}`, role, name, n, strings.Join(who, "")))
 }
 
 func (l *lab) killed() bool { _, err := os.Stat(l.home + "/killed"); return err == nil }

@@ -26,12 +26,16 @@ func Point(name string) {
 		f.Close()
 	}
 	var k struct {
-		Role, Name string
-		N          int64
+		Role, Name, Who string
+		N               int64
 	}
 	if Read(Home+"/kill.json", &k) && k.Role == Role && (k.Name == "" || k.Name == name) && k.N == counts[k.Name] {
 		if f, e := os.OpenFile(Home+"/killed", os.O_CREATE|os.O_EXCL, 0600); e == nil {
 			f.Close()
+			if k.Who == "parent" { // 杀的是起它的那个，它自己接着走
+				syscall.Kill(os.Getppid(), syscall.SIGKILL)
+				return
+			}
 			syscall.Kill(os.Getpid(), syscall.SIGKILL)
 		}
 	}

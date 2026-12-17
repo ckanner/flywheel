@@ -72,6 +72,7 @@ func Test02KilledAfterKnock(t *testing.T) {
 		l.killJudge()
 		l.release("路上")
 		l.merge(expect{})
+		l.adopted()
 	})
 }
 
@@ -109,7 +110,16 @@ func Test03KilledAfterReceived(t *testing.T) {
 		l.killJudge()
 		l.release("看着信")
 		l.merge(expect{})
+		l.adopted()
 	})
+}
+
+// adopted 裁判换过一个，会话还是原来那个：没重开，也没另开。
+func (l *lab) adopted() {
+	l.Helper()
+	if n := l.count(ev("open")); n != 1 {
+		l.fail("旧会话还活着，该认领，却开了 %d 次", n)
+	}
 }
 
 // 收到了还没办，会话自己崩了：接着原对话重开，再送一次。
@@ -317,15 +327,31 @@ func oldQuestion(t *testing.T, l *lab) {
 	l.merge(expect{})
 }
 
-// 检查登记之前杀裁判：它等不到放行，自己退；只留下一个检查。
+// 检查登记之前杀裁判：检查已经起来了，还没登记自己，裁判就没了。它随后登记、等放行，等不到，
+// 自己退；新裁判另起一个。甲这一份真的跑起来的检查只有一次。
 func Test11KilledBeforeJobRegisters(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
-		l.oneReturn()
-		l.arm("judge", "release", 1) // 起了检查、还没放行
-		l.open()
-		l.merge(expect{})
-		l.wasKilled()
+		l.killedAroundRelease(func() { l.arm("job", "write", 1, "parent") })
 	})
+}
+
+// 登记好了，裁判在放行之前没了：一样。
+func Test11KilledBeforeRelease(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.killedAroundRelease(func() { l.arm("judge", "release", 1) })
+	})
+}
+
+func (l *lab) killedAroundRelease(arm func()) {
+	l.Helper()
+	l.oneReturn()
+	arm()
+	l.open()
+	l.merge(expect{})
+	l.wasKilled()
+	if n := l.count(func(e entry) bool { return e.Ev == "job" && e.Kind == "check" && e.Code == "甲" }); n != 1 {
+		l.fail("没放行的那次也跑起来了：甲查了 %d 次", n)
+	}
 }
 
 func Test12OnlyParentKilled(t *testing.T) {

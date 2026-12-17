@@ -909,9 +909,19 @@ func (l *lab) tidy(bad func(string, ...any)) {
 			bad("动了工作树的暂存区或者分支：git %v", a)
 		}
 	}
+	crash := regexp.MustCompile(`(?m)^\s*(WARNING: DATA RACE|panic: .*|fatal error: .*|goroutine \d+ .*)$`)
+	if l.host == "rex" { // 裁判的报错打在自己那一格里
+		for _, p := range l.blocks() {
+			if out, err := l.tryRex("capture", "-b", p.ID, "--trim"); err == nil {
+				if m := crash.FindString(string(out)); m != "" {
+					bad("格子里有：%s", m)
+				}
+			}
+		}
+	}
 	filepath.Walk(l.home, func(path string, i os.FileInfo, err error) error {
 		if err == nil && i.Mode().IsRegular() && i.Size() < 1<<22 {
-			if m := regexp.MustCompile(`(?m)^(WARNING: DATA RACE|panic: .*|fatal error: .*)$`).FindString(read(path)); m != "" {
+			if m := crash.FindString(read(path)); m != "" {
 				bad("%s 里有：%s", path, m)
 			}
 		}
