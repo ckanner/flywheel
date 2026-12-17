@@ -243,6 +243,24 @@ func Test06Hooks(t *testing.T) {
 	}
 }
 
+// 上一轮停下的钩子，晚到了下一轮改到一半的时候：不能把这一轮当成停了。
+func Test06LateStopDuringNextTurn(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙", "linger": "写到一半"})
+		l.book("turn-hooks", rule{"when": "-", "times": 1, "hooks": []string{"late-stop"}}) // 只有第一轮的晚到
+		l.open()
+		l.untilLog("下一轮改到一半", 1, holding("写到一半"))
+		l.release("late-stop")
+		time.Sleep(400 * time.Millisecond)
+		l.release("写到一半")
+		l.merge(expect{})
+		if n := l.count(did("")); n != 2 {
+			l.fail("一共该办两封信，办了 %d 封", n)
+		}
+	})
+}
+
 // 正忙的时候改代码：结论查的是旧的那一份，不能放行。
 func Test07CodeChangesWhileChecking(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {

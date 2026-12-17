@@ -19,7 +19,7 @@ var runtimeMutants = []struct {
 	{"会话正忙就拿半截代码去问裁判", "cmd/fw/judge.go", `if s.Turn == "" {`, `if true {`, "Test02FirstKnockArrivesAfterSecond",
 		[2]string{"if s.Turn != \"\" {\n\t\t\treturn\n\t\t}", ""}},
 	{"一轮开始时不先核对信过没过期", "cmd/fw/turn.go", `if m.PID != 0 {`, `if false {`, "Test04QueuedKnockRightAfterEdit", [2]string{}},
-	{"同一条钩子来两次算两轮", "cmd/fw/turn.go", ` || j.Turns[m.Turn] {`, ` {`, "Test06Hooks", [2]string{}},
+	{"停下的钩子不看是哪一轮的", "cmd/fw/turn.go", `if m.Op == "stop" && j.Turn == m.Turn {`, `if m.Op == "stop" {`, "Test06LateStopDuringNextTurn", [2]string{}},
 	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env)`, `proc.Start(s.Stage, cmd, c.Tree, out, env)`, "Test07CodeChangesWhileChecking", [2]string{}},
 	{"写不出合格的结果也收", "cmd/fw/jobs.go", "func (r result) valid(stage string) bool {\n", "func (r result) valid(stage string) bool {\n\tif stage != \"\" {\n\t\treturn true\n\t}\n", "Test36BrokenCheck", [2]string{}},
 	{"换会话时不关旧的", "cmd/fw/judge.go", `r.Terminate()`, `_ = r`, "Test32NoProgress", [2]string{}},
