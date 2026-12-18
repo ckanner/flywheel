@@ -203,7 +203,8 @@ func job(kind string) {
 	if r.Child { // 检查自己又起了一个，收的时候也要收掉
 		c := exec.Command("sleep", "600")
 		check(c.Start())
-		note("child", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid)})
+		pgid, _ := syscall.Getpgid(c.Process.Pid) // 取证：它该和起它的检查在同一个进程组
+		note("child", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid), "pgid": pgid, "parent_pgid": syscall.Getpgrp()})
 	}
 	hold(r.Hold)
 	if read("code.txt") != code || read(os.Getenv("FW_CASES")) != cases {

@@ -865,7 +865,15 @@ func (l *lab) settled() {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if left := l.orphans(); len(left) > 0 {
-		l.fail("停掉以后还留着：\n  %s", strings.Join(left, "\n  "))
+		// 取证：留下来的是什么状态、在哪个进程组
+		var pids []string
+		for _, e := range l.log() {
+			if e.Pid != 0 && e.Born != 0 && born(e.Pid) == e.Born {
+				pids = append(pids, strconv.Itoa(e.Pid))
+			}
+		}
+		state, _ := exec.Command("ps", "-o", "pid,ppid,pgid,stat,etime,command", "-p", strings.Join(pids, ",")).CombinedOutput()
+		l.fail("停掉以后还留着：\n  %s\n%s", strings.Join(left, "\n  "), state)
 	}
 	copies, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/rounds/*/*/tree")
 	if len(copies) > 0 { // 每次检查铺的副本，用完就该删
