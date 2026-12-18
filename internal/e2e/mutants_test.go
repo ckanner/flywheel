@@ -14,18 +14,26 @@ import (
 var runtimeMutants = []struct {
 	name, file, old, new, test string
 	also                       [2]string // 还要一起改的另一处
+	// 抓到它的必须是这一条核对，别的失败不算。有四处改坏的后果就是“该停的没停、该走的走不下去”，
+	// 只能靠等那一个具体的状态等不到来抓；原版在同样的环境里先跑一遍是过的
+	expect string
 }{
-	{"letter_version：问题按交出来的时候算，不按信上写的版本算", "cmd/fw/events.go", `Question{Contract: q.Contract}`, `Question{Contract: g.Contract}`, "Test10QuestionFromOldContract", [2]string{}},
-	{"会话正忙就拿半截代码去问裁判", "cmd/fw/judge.go", `if s.Turn == "" {`, `if true {`, "Test02FirstKnockArrivesAfterSecond",
-		[2]string{"if s.Turn != \"\" {\n\t\t\treturn\n\t\t}", ""}},
-	{"一轮开始时不先核对信过没过期", "cmd/fw/turn.go", `if m.PID != 0 {`, `if false {`, "Test04QueuedKnockRightAfterEdit", [2]string{}},
-	{"停下的钩子不看是哪一轮的", "cmd/fw/turn.go", `if m.Op == "stop" && j.Turn == m.Turn {`, `if m.Op == "stop" {`, "Test06LateStopDuringNextTurn", [2]string{}},
-	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env)`, `proc.Start(s.Stage, cmd, c.Tree, out, env)`, "Test07CodeChangesWhileChecking", [2]string{}},
-	{"写不出合格的结果也收", "cmd/fw/jobs.go", "func (r result) valid(stage string) bool {\n", "func (r result) valid(stage string) bool {\n\tif stage != \"\" {\n\t\treturn true\n\t}\n", "Test36BrokenCheck", [2]string{}},
-	{"换会话时不关旧的", "cmd/fw/judge.go", `r.Terminate()`, `_ = r`, "Test32NoProgress", [2]string{}},
-	{"锁漏给了子进程", "cmd/fw/main.go", `unix.CloseOnExec(3)`, ``, "Test13BothKilled", [2]string{}},
-	{"挂着等的钩子不看客户端还在不在", "internal/hook/hook.go", ` && r.Alive(); time.Sleep(50`, `; time.Sleep(50`, "Test00Plain", [2]string{}},
-	{"父的没了，裁判接着跑", "cmd/fw/judge.go", `for os.Getppid() == parent {`, `for parent != 0 {`, "Test12OnlyParentKilled", [2]string{}},
+	{"letter_version：问题按交出来的时候算，不按信上写的版本算", "cmd/fw/events.go", `Question{Contract: q.Contract}`, `Question{Contract: g.Contract}`, "Test10QuestionFromOldContract", [2]string{}, "拿旧约定下的问题来问你了"},
+	{"会话正忙就拿半截代码去问裁判", "cmd/fw/judge.go", `if s.Turn == "" {`, `if true {`, "Test02FirstKnockArrivesWhileSecondOnTheWay",
+		[2]string{"if s.Turn != \"\" {\n\t\t\treturn\n\t\t}", ""}, "早就办过了"},
+	{"一轮开始时不先核对信过没过期", "cmd/fw/turn.go", `if m.PID != 0 {`, `if false {`, "Test04QueuedKnockRightAfterEdit", [2]string{}, "还是有效的"},
+	{"停下的钩子不看是哪一轮的", "cmd/fw/turn.go", `if m.Op == "stop" && j.Turn == m.Turn {`, `if m.Op == "stop" {`, "Test06LateStopDuringNextTurn", [2]string{}, "一共该办两封信"},
+	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env)`, `proc.Start(s.Stage, cmd, c.Tree, out, env)`, "Test07CodeChangesWhileChecking", [2]string{}, "查到一半，副本被改了"},
+	{"写不出合格的结果也收", "cmd/fw/jobs.go", "func (r result) valid(stage string) bool {\n", "func (r result) valid(stage string) bool {\n\tif stage != \"\" {\n\t\treturn true\n\t}\n", "Test36BrokenCheck", [2]string{}, "等不到：停下来找你"},
+	{"换会话时不关旧的", "cmd/fw/judge.go", `r.Terminate()`, `_ = r`, "Test32NoProgress", [2]string{}, "等不到：在等 stuck"},
+	{"锁漏给了子进程", "cmd/fw/main.go", `unix.CloseOnExec(3)`, ``, "Test13BothKilled", [2]string{}, "等不到：在等 deliver"},
+	{"挂着等的钩子越攒越多", "internal/hook/hook.go", "waiter{proc.Self(), m.PID})\n\t\tlatestWaiter(r)\n", "waiter{proc.Self(), m.PID})\n", "TestP05WaitersDoNotPileUp", [2]string{}, "挂着等的钩子还活着"},
+	{"父的没了，裁判接着跑", "cmd/fw/judge.go", `for os.Getppid() == parent {`, `for parent != 0 {`, "Test12OnlyParentKilled", [2]string{}, "等不到：裁判发现父的没了"},
+	// 第一轮返工改的
+	{"检查没过只比编号，不比错在哪", "cmd/fw/jobs.go", `i.ID += "\x00" + i.Text`, `_ = i.Text`, "TestP03SameCheckNewError", [2]string{}, "新开了 2 个会话"},
+	{"客户端起不来就一直重开", "cmd/fw/judge.go", `if s.Starts[role] >= 3 {`, `if false {`, "TestP02ClientDiesAtStart", [2]string{}, "一共重开了"},
+	{"接过上一件事留下的信箱", "cmd/fw/mailbox.go", `for _, name := range []string{"inbox", "done", "question.json", "dispute.json"} {`, `for _, name := range []string{} {`, "TestP01LeftoverReceipt", [2]string{}, "start 该办 1 件，办了 0 件"},
+	{"环境不清就交给检查和客户端", "internal/hook/seat.go", `if strings.HasPrefix(k, "FW_") ||`, `if true ||`, "TestP06JobEnvironment", [2]string{}, "拿到了"},
 }
 
 func TestRuntimeMutants(t *testing.T) {
@@ -46,8 +54,28 @@ func TestRuntimeMutants(t *testing.T) {
 	if os.Getenv("FW_MUTANTS") == "" {
 		t.Skip("只核对了改法还对得上原文，没有真的改坏再跑。要跑：FW_MUTANTS=1")
 	}
+	run := func(test, overlay string) (string, error) {
+		c := exec.Command("go", "test", "-count=1", "-run", "^"+test+"$", ".")
+		c.Env = append(os.Environ(), "FW_OVERLAY="+overlay, "FW_E2E_HOST=none", "FW_MUTANTS=")
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+	// 先在同样的环境里跑原版：原版就不过，后面的“抓到”不算数
+	baseline := map[string]bool{}
+	for _, m := range runtimeMutants {
+		if only := os.Getenv("FW_MUTANT_ONLY"); baseline[m.test] || only != "" && !strings.Contains(m.name, only) {
+			continue
+		}
+		if out, err := run(m.test, ""); err != nil {
+			t.Fatalf("原版的 %s 就不过，没法拿它验：\n%s", m.test, out)
+		}
+		baseline[m.test] = true
+	}
 	caught := 0
 	for _, m := range runtimeMutants {
+		if only := os.Getenv("FW_MUTANT_ONLY"); only != "" && !strings.Contains(m.name, only) {
+			continue
+		}
 		dir := t.TempDir()
 		path := filepath.Join(root, m.file)
 		text := strings.Replace(read(path), m.old, m.new, 1)
@@ -61,14 +89,18 @@ func TestRuntimeMutants(t *testing.T) {
 		if err := os.WriteFile(dir+"/overlay.json", b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		c := exec.Command("go", "test", "-count=1", "-run", "^"+m.test+"$", ".")
-		c.Env = append(os.Environ(), "FW_OVERLAY="+dir+"/overlay.json", "FW_E2E_HOST=none", "FW_MUTANTS=")
-		out, err := c.CombinedOutput()
+		out, err := run(m.test, dir+"/overlay.json")
 		switch {
 		case err == nil:
 			t.Errorf("没抓到：%s（%s）", m.name, m.test)
-		case !strings.Contains(string(out), "--- FAIL: "+m.test) || !strings.Contains(string(out), "真的发生过的"):
-			t.Errorf("没跑起来，不算抓到：%s\n%s", m.name, out)
+		case !strings.Contains(out, "--- FAIL: "+m.test) || !strings.Contains(out, m.expect):
+			var why []string
+			for _, line := range strings.Split(out, "\n") {
+				if strings.Contains(line, "_test.go:") && !strings.Contains(line, "场地") {
+					why = append(why, strings.TrimSpace(line))
+				}
+			}
+			t.Errorf("没有撞上该撞的那条核对（%q），不算抓到：%s\n%s", m.expect, m.name, strings.Join(why, "\n"))
 		default:
 			caught++
 			t.Logf("抓到了：%s", m.name)

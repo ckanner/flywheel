@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -16,42 +17,37 @@ import (
 // 再一个一个来：走到第 n 个就强杀自己，看最后的结果和没断过的是不是一样。
 
 type point struct {
-	role, pid, name string
+	role, inst, pid, name string
 }
 
 func points(home string) (all []point) {
 	for _, line := range strings.Split(read(home+"/writes.log"), "\n") {
-		if f := strings.SplitN(line, " ", 3); len(f) == 3 {
-			all = append(all, point{f[0], f[1], f[2]})
+		if f := strings.SplitN(line, " ", 4); len(f) == 4 {
+			all = append(all, point{f[0], f[1], f[2], f[3]})
 		}
 	}
 	return all
 }
 
-// longest 是这种角色里，走得最长的那个进程经过的落点。
-func longest(all []point, role string) (names []string) {
+// byInstance 是每个进程实例依次经过的落点。实例是“角色:做什么#第几个”，见 internal/task/fault.go。
+func byInstance(all []point) map[string][]string {
 	by := map[string][]string{}
 	for _, p := range all {
-		if p.role == role {
-			by[p.pid] = append(by[p.pid], p.name)
-		}
+		by[p.inst] = append(by[p.inst], p.name)
 	}
-	for _, n := range by {
-		if len(n) > len(names) {
-			names = n
-		}
-	}
-	return names
+	return by
 }
 
-var refs sync.Map // 门和 host → 没断过的那一遍
+var refs sync.Map // 门、host、哪条路 → 没断过的那一遍
 
 type ref struct {
-	once sync.Once
-	all  []point
+	once      sync.Once
+	all       []point
+	happened  string // 该发生的事
+	finalCode string
 }
 
-func reference(t *testing.T, door, host string, long bool) []point {
+func reference(t *testing.T, door, host string, long bool) *ref {
 	t.Helper()
 	v, _ := refs.LoadOrStore(fmt.Sprint(door, host, long), new(ref))
 	r := v.(*ref)
@@ -62,20 +58,39 @@ func reference(t *testing.T, door, host string, long bool) []point {
 		l.persist(long)
 		l.settled()
 		l.verify(expect{})
-		r.all = points(l.home)
+		r.all, r.happened, r.finalCode = points(l.home), l.happened(), read(l.tree+"/code.txt")
 	})
 	if len(r.all) == 0 {
 		t.Fatal("没断过的那一遍没走完，数不出落点")
 	}
-	return r.all
+	return r
 }
 
-func (l *lab) way(long bool) {
-	if long {
-		l.longWay()
-	} else {
-		l.oneReturn()
+// happened 是该发生的事，按种类数：办了哪些事、提了几个问题、申诉了几次、你做了哪些动作。
+// 断过再接上，这些一件不能多、一件不能少。重跑的检查、重送的信不算：那是怎么做到的，不是做到了什么。
+func (l *lab) happened() string {
+	count := map[string]int{}
+	for _, e := range l.log() {
+		switch e.Ev {
+		case "did":
+			for _, i := range e.Items {
+				kind, id, _ := strings.Cut(i, " ")
+				if kind == "answer" || kind == "word" || kind == "rework" { // 编号是现发的
+					id = ""
+				}
+				count["办 "+kind+" "+id]++
+			}
+		case "asked", "disputed":
+			count[e.Ev]++
+		case "user":
+			count["你 "+strings.Fields(e.What)[0]]++
+		}
 	}
+	var lines []string
+	for _, k := range slices.Sorted(maps.Keys(count)) {
+		lines = append(lines, fmt.Sprintf("%s×%d", k, count[k]))
+	}
+	return strings.Join(lines, "，")
 }
 
 // arm 上好一次强杀：这种角色的进程走到第 n 个落点。name 非空，只数叫这个名字的。
@@ -86,6 +101,13 @@ func (l *lab) arm(role, name string, n int, who ...string) {
 	l.write(l.home+"/kill.json", fmt.Sprintf(`{"role": %q, "name": %q, "n": %d, "who": %q}`, role, name, n, strings.Join(who, "")))
 }
 
+// armInstance 上好一次强杀：这一个进程实例走到它的第 n 个落点。
+func (l *lab) armInstance(inst string, n int) {
+	l.Helper()
+	l.write(l.home+"/writes.log", "")
+	l.write(l.home+"/kill.json", fmt.Sprintf(`{"inst": %q, "n": %d}`, inst, n))
+}
+
 func (l *lab) killed() bool { _, err := os.Stat(l.home + "/killed"); return err == nil }
 
 func (l *lab) wasKilled() {
@@ -93,6 +115,14 @@ func (l *lab) wasKilled() {
 	if !l.killed() {
 		l.Fatal("没有杀到，这次不算")
 	}
+	var k struct {
+		Pid  int
+		Born int64
+	}
+	if json.Unmarshal([]byte(read(l.home+"/killed")), &k) != nil || k.Pid <= 0 || k.Born == 0 {
+		l.Fatalf("记下的目标看不懂：%s", read(l.home+"/killed"))
+	}
+	l.poll("被杀的那个真的死了", func() bool { return born(k.Pid) != k.Born }) // 在外面确认，不信它自己说的
 }
 
 // persist 像一个有耐心的你：动作没成就再按一次，飞轮没了就找回来。直到交付、合并。
@@ -196,62 +226,74 @@ func killAll(t *testing.T, long bool, step int, final string) {
 		step = 1
 	}
 	for _, door := range []string{"claude", "codex"} {
-		all := reference(t, door, host(), long)
+		ref := reference(t, door, host(), long)
+		insts := byInstance(ref.all)
+		type target struct {
+			inst string
+			n    int
+		}
+		var plan []target
+		for _, inst := range slices.Sorted(maps.Keys(insts)) {
+			for n := range insts[inst] {
+				plan = append(plan, target{inst, n + 1})
+			}
+		}
 		t.Run(door, func(t *testing.T) {
 			var mu sync.Mutex
-			planned, done := 0, 0
+			planned, done, missed := 0, 0, 0
 			t.Cleanup(func() {
-				t.Logf("%s：计划杀 %d 次（每 %d 个落点杀一个），真的杀到 %d 次", door, planned, step, done)
-				if planned != done && !t.Failed() {
-					t.Errorf("有 %d 次没杀到", planned-done)
+				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个），真的杀到 %d 次，三遍都没走到 %d 个",
+					door, len(insts), len(plan), planned, step, done, missed)
+				if planned != done+missed && !t.Failed() {
+					t.Errorf("对不上：计划 %d，杀到 %d，没走到 %d", planned, done, missed)
 				}
 			})
-			for _, role := range []string{"judge", "run", "job", "seat", "hook", "ctl"} {
-				names := longest(all, role)
-				if len(names) == 0 {
-					t.Errorf("没有记到 %s 的落点", role)
-				}
-				for n := 1; n <= len(names); n += step {
+			for i := 0; i < len(plan); i += step {
+				p := plan[i]
+				planned++
+				name := insts[p.inst][p.n-1]
+				t.Run(fmt.Sprintf("%s-%d-%s", p.inst, p.n, strings.ReplaceAll(name, "/", "_")), func(t *testing.T) {
+					t.Parallel()
+					for range 3 { // 时机差一点，实例的编号、走的步数都会差几个；没走到就换一块场地再来
+						l := newLab(t, door, host())
+						l.way(long)
+						l.armInstance(p.inst, p.n)
+						l.persist(long)
+						l.poll("飞轮退了", func() bool { p, j := l.runs(); return p == 0 && j == 0 }) // 回完话以后还有几步收尾，也在数里
+						if !l.killed() {
+							continue
+						}
+						l.wasKilled()
+						if l.host == "rex" {
+							l.oneSession()
+						}
+						l.settled()
+						l.verify(expect{hookDies: strings.HasPrefix(p.inst, "hook:")})
+						if got := read(l.tree + "/code.txt"); got != final {
+							l.fail("最后的代码是 %q，没断过的是 %q", got, final)
+						}
+						if got := l.happened(); got != ref.happened {
+							l.fail("该发生的事对不上：\n断过的：%s\n没断过：%s", got, ref.happened)
+						}
+						mu.Lock()
+						done++
+						mu.Unlock()
+						return
+					}
 					mu.Lock()
-					planned++
+					missed++ // 不从计划里减：单独数出来，写进汇总
 					mu.Unlock()
-					t.Run(fmt.Sprintf("%s-%d-%s", role, n, strings.ReplaceAll(names[n-1], "/", "_")), func(t *testing.T) {
-						t.Parallel()
-						most := 0
-						for range 3 { // 时机差一点，落点个数会差几个；没走到第 n 个就换一块场地再来
-							l := newLab(t, door, host())
-							l.way(long)
-							l.arm(role, "", n)
-							l.persist(long)
-							l.poll("飞轮退了", func() bool { p, j := l.runs(); return p == 0 && j == 0 }) // 回完话以后还有几步收尾，也在数里
-							if !l.killed() {
-								most = max(most, len(longest(points(l.home), role)))
-								continue
-							}
-							if l.host == "rex" {
-								l.oneSession()
-							}
-							l.settled()
-							l.verify(expect{hookDies: role == "hook"})
-							if got := read(l.tree + "/code.txt"); got != final {
-								l.fail("最后的代码是 %q，没断过的是 %q", got, final)
-							}
-							mu.Lock()
-							done++
-							mu.Unlock()
-							return
-						}
-						if most < n { // 没断过的那一遍碰巧多看了几眼，这个落点在这里不存在，不算计划内
-							mu.Lock()
-							planned--
-							mu.Unlock()
-							t.Logf("%s 这三遍最多走了 %d 个落点，没有第 %d 个", role, most, n)
-							return
-						}
-						t.Errorf("走到过 %s 的第 %d 个落点，却没杀到", role, n)
-					})
-				}
+					t.Logf("三遍都没走到 %s 的第 %d 个落点（%s）", p.inst, p.n, name)
+				})
 			}
 		})
+	}
+}
+
+func (l *lab) way(long bool) {
+	if long {
+		l.longWay()
+	} else {
+		l.oneReturn()
 	}
 }

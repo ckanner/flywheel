@@ -3,40 +3,107 @@
 package task
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // 避免竞态检测器退出前的一秒等待计入同步钩子的耗时。
 const HookEnv = "GORACE=atexit_sleep_ms=0 "
 
+// 只有测试版才有：每个落点之前，记一笔“哪个进程实例、第几步、叫什么”，到了点就强杀。
+// 实例是“角色:做什么#第几个”，比如 ctl:merge#2 是第二个按合并的那个 fw ctl。
+
 var mu sync.Mutex
 var counts = map[string]int64{}
+var inst string
+
+// instance 是这个进程的实例名。第一次走到落点时定下来，几个进程一起来也按先后编号。
+func instance() string {
+	if inst != "" {
+		return inst
+	}
+	key, a := Role, os.Args
+	switch Role {
+	case "ctl", "hook", "seat", "guard":
+		if n := map[string]int{"ctl": 2, "hook": 3, "seat": 3, "guard": 3}[Role]; len(a) > n {
+			key += ":" + a[n]
+		}
+	case "job":
+		for _, x := range a {
+			if strings.Contains(" check review verify appeal queue ", " "+x+" ") {
+				key += ":" + x
+				break
+			}
+		}
+		if len(a) > 3 && a[3] == "worker" {
+			key = "worker" + strings.TrimPrefix(key, "job")
+		}
+	}
+	f, err := os.OpenFile(Home+"/instances.log", os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
+	if err != nil {
+		inst = key + "#?"
+		return inst
+	}
+	defer f.Close()
+	unix.Flock(int(f.Fd()), unix.LOCK_EX)
+	b, _ := os.ReadFile(Home + "/instances.log")
+	n := 1
+	for _, line := range strings.Split(string(b), "\n") {
+		if k, _, _ := strings.Cut(line, " "); k == key {
+			n++
+		}
+	}
+	fmt.Fprintln(f, key, os.Getpid())
+	inst = fmt.Sprintf("%s#%d", key, n)
+	return inst
+}
+
+func born(pid int) int64 {
+	k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || k.Proc.P_pid != int32(pid) {
+		return 0
+	}
+	return k.Proc.P_starttime.Nano()
+}
 
 func Point(name string) {
 	mu.Lock()
 	defer mu.Unlock()
+	_, logging := os.Stat(Home + "/writes.log")
+	var k struct {
+		Role, Inst, Name, Who string
+		N                     int64
+	}
+	armed := Read(Home+"/kill.json", &k)
+	if logging != nil && !armed {
+		return
+	}
+	me := instance()
 	counts[""]++
 	counts[name]++
-
 	if f, e := os.OpenFile(Home+"/writes.log", os.O_WRONLY|os.O_APPEND, 0); e == nil {
-		fmt.Fprintln(f, Role, os.Getpid(), name)
+		fmt.Fprintln(f, Role, me, os.Getpid(), name)
 		f.Close()
 	}
-	var k struct {
-		Role, Name, Who string
-		N               int64
+	hit := k.Role == Role && k.Inst == "" || k.Inst != "" && k.Inst == me
+	if !armed || !hit || (k.Name != "" && k.Name != name) || k.N != counts[k.Name] {
+		return
 	}
-	if Read(Home+"/kill.json", &k) && k.Role == Role && (k.Name == "" || k.Name == name) && k.N == counts[k.Name] {
-		if f, e := os.OpenFile(Home+"/killed", os.O_CREATE|os.O_EXCL, 0600); e == nil {
-			f.Close()
-			if k.Who == "parent" { // 杀的是起它的那个，它自己接着走
-				syscall.Kill(os.Getppid(), syscall.SIGKILL)
-				return
-			}
-			syscall.Kill(os.Getpid(), syscall.SIGKILL)
-		}
+	target := os.Getpid()
+	if k.Who == "parent" { // 杀的是起它的那个，它自己接着走
+		target = os.Getppid()
+	}
+	// 先写下杀的是谁（号和出生时间），由测试在外面确认它真的死了。只杀一次
+	if f, e := os.OpenFile(Home+"/killed", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); e == nil {
+		b, _ := json.Marshal(map[string]any{"pid": target, "born": born(target), "inst": me, "name": name})
+		f.Write(b)
+		f.Close()
+		syscall.Kill(target, syscall.SIGKILL)
 	}
 }
