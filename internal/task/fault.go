@@ -105,7 +105,11 @@ func Point(name string) {
 		b, _ := json.Marshal(map[string]any{"pid": target, "born": born(target), "inst": me, "name": name})
 		f.Write(b)
 		f.Close()
+		was := born(target)
 		syscall.Kill(target, syscall.SIGKILL)
+		for target != os.Getpid() && born(target) == was { // 杀的是上级：等它真的死了再往下走，不然它还能抢着做完下一步
+			time.Sleep(time.Millisecond)
+		}
 		if target == os.Getpid() {
 			// 给自己发了强杀，系统不是当场收走：别的线程还能往下跑一小步，比如真的放行了检查。原地睡着等它。
 			// 不能用 select{}：所有协程都停住，Go 会自己报“死锁”退出，那就不是被杀死的了
