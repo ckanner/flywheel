@@ -72,35 +72,39 @@ var labs []*lab // 这一轮搭过的所有场地
 var labsLock sync.Mutex
 
 type entry struct {
-	T        int64    `json:"t"`
-	Ev       string   `json:"ev"`
-	Pid      int      `json:"pid"`
-	Born     int64    `json:"born"`
-	Letter   string   `json:"letter"`
-	Status   string   `json:"status"`
-	Items    []string `json:"items"`
-	Do       string   `json:"do"`
-	Code     string   `json:"code"`
-	Cases    string   `json:"cases"`
-	Kind     string   `json:"kind"`
-	Tree     string   `json:"tree"`
-	Segment  string   `json:"segment"`
-	Issue    string   `json:"issue"`
-	Contract any      `json:"contract"`
-	Fails    []string `json:"fails"`
-	Open     []string `json:"open"`
-	Garbage  string   `json:"garbage"`
-	Resumed  bool     `json:"resumed"`
-	Words    string   `json:"words"`
-	Leaked   []string `json:"leaked"`
-	Text     string   `json:"text"`
-	Name     string   `json:"name"`
-	Error    string   `json:"error"`
-	Stderr   string   `json:"stderr"`
-	Launch   string   `json:"launch"`
-	Receipt  bool     `json:"receipt"`
-	What     string   `json:"what"`
-	Ms       int      `json:"ms"`
+	T        int64             `json:"t"`
+	Ev       string            `json:"ev"`
+	Pid      int               `json:"pid"`
+	Born     int64             `json:"born"`
+	Letter   string            `json:"letter"`
+	Status   string            `json:"status"`
+	Items    []string          `json:"items"`
+	Do       string            `json:"do"`
+	Code     string            `json:"code"`
+	Cases    string            `json:"cases"`
+	Kind     string            `json:"kind"`
+	Tree     string            `json:"tree"`
+	Segment  string            `json:"segment"`
+	Issue    string            `json:"issue"`
+	Contract any               `json:"contract"`
+	Fails    []string          `json:"fails"`
+	Open     []string          `json:"open"`
+	Garbage  string            `json:"garbage"`
+	Resumed  bool              `json:"resumed"`
+	Words    string            `json:"words"`
+	Leaked   []string          `json:"leaked"`
+	Text     string            `json:"text"`
+	Name     string            `json:"name"`
+	Error    string            `json:"error"`
+	Stderr   string            `json:"stderr"`
+	Launch   string            `json:"launch"`
+	Receipt  bool              `json:"receipt"`
+	What     string            `json:"what"`
+	Ms       int               `json:"ms"`
+	Texts    map[string]string `json:"texts"`
+	Role     string            `json:"role"`
+	History  int               `json:"history"`
+	Session  string            `json:"session"`
 }
 
 type status struct {
@@ -755,6 +759,10 @@ func (l *lab) settled() {
 	}
 	if left := l.orphans(); len(left) > 0 {
 		l.fail("停掉以后还留着：\n  %s", strings.Join(left, "\n  "))
+	}
+	copies, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/rounds/*/*/tree")
+	if len(copies) > 0 { // 每次检查铺的副本，用完就该删
+		l.fail("停掉以后还留着 %d 份检查用的副本", len(copies))
 	}
 	for _, dir := range []string{"jobs", "seats"} { // 登记过的，进程都要不在
 		files, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/" + dir + "/*.json")

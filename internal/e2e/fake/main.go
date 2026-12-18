@@ -41,12 +41,15 @@ type Rule struct {
 	Linger string   `json:"linger"` // 改完代码、还没交回执，停在这里等 <目录>/go/<名字>
 	Hooks  []string `json:"hooks"`  // drop-start drop-stop dup-start dup-stop late-stop stop-first slow-start
 	// 检查
-	Fails   []string `json:"fails"`
-	Open    []string `json:"open"`
-	Proof   string   `json:"proof"`
-	Kept    bool     `json:"kept"`
-	Garbage string   `json:"garbage"` // 写不合格的结果：half 是半截，empty 是格式对、该有的没有
-	Child   bool     `json:"child"`
+	Fails   []string          `json:"fails"`
+	Open    []string          `json:"open"`
+	Proof   string            `json:"proof"`
+	Kept    bool              `json:"kept"`
+	Garbage string            `json:"garbage"` // 写不合格的结果：half 是半截，empty 是格式对、该有的没有
+	Child   bool              `json:"child"`
+	Texts   map[string]string `json:"texts"` // 检查、评审每一条的说明，没写就是“<编号>的说明”
+	// 客户端：这一轮顺手起一个后台的，一直活着（MCP、开着的服务、跑着的测试都是这样）
+	Spawn bool `json:"spawn"`
 }
 
 var lab string
@@ -132,6 +135,16 @@ func hold(name string) {
 	}
 }
 
+// leaked 是不该带进来的环境变量：Rex 的、终端状态的、外面终端里的密钥配置
+func leaked() (names []string) {
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "REX") || name == "OSC7577_TOKEN" || name == "AWS_PROFILE" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func read(path string) string { b, _ := os.ReadFile(path); return string(b) }
 func newID() string           { b := make([]byte, 8); rand.Read(b); return hex.EncodeToString(b) }
 
@@ -175,7 +188,7 @@ func main() {
 func job(kind string) {
 	code, cases := read("code.txt"), read(os.Getenv("FW_CASES"))
 	seen := map[string]any{"kind": kind, "code": code, "cases": cases, "tree": os.Getenv("FW_TREE"), "segment": os.Getenv("FW_SEGMENT"),
-		"contract": os.Getenv("FW_CONTRACT"), "issue": os.Getenv("FW_ISSUE"), "out": os.Getenv("FW_OUT")}
+		"contract": os.Getenv("FW_CONTRACT"), "issue": os.Getenv("FW_ISSUE"), "out": os.Getenv("FW_OUT"), "leaked": leaked()}
 	note("job", seen)
 	defer alone("job.lock", "second-job").Close()
 	text := code + "|" + cases + "|段" + os.Getenv("FW_SEGMENT") + "|" + os.Getenv("FW_ISSUE")
@@ -192,7 +205,11 @@ func job(kind string) {
 	list := func(ids []string) []map[string]string {
 		out := []map[string]string{}
 		for _, id := range ids {
-			out = append(out, map[string]string{"id": id, "text": id + "的说明"})
+			text := id + "的说明"
+			if t, ok := r.Texts[id]; ok {
+				text = t
+			}
+			out = append(out, map[string]string{"id": id, "text": text})
 		}
 		return out
 	}
@@ -227,6 +244,8 @@ type say struct {
 	Hold   string `json:"hold"`
 	Linger string `json:"linger"`
 	Esc    bool   `json:"esc"`
+	Do     string `json:"do"` // dispute：聊着聊着又交一份申诉
+	Issue  string `json:"issue"`
 }
 
 type hook struct {
@@ -239,7 +258,8 @@ type session struct {
 	hooks                map[string][]struct {
 		Hooks []hook `json:"hooks"`
 	}
-	in chan say
+	in       chan say
+	contract int // 手上最近一封信写的约定版本
 }
 
 func client(door string, args []string) {
@@ -249,7 +269,7 @@ func client(door string, args []string) {
 	}
 	s := &session{door: door, in: make(chan say, 100)}
 	var settings, words string
-	resumed := false
+	resumed, die := false, false
 	for i := 0; i < len(args); i++ {
 		next := func() string { i++; return args[i] }
 		switch {
@@ -259,6 +279,8 @@ func client(door string, args []string) {
 			s.id, resumed = next(), true
 		case args[i] == "--settings":
 			settings = next()
+		case args[i] == "--die":
+			die = true
 		case strings.HasPrefix(args[i], "-"):
 			check(fmt.Errorf("不认识的参数 %s", args[i]))
 		default:
@@ -277,14 +299,14 @@ func client(door string, args []string) {
 	check(json.Unmarshal(b, &conf))
 	check(json.Unmarshal(conf.Hooks, &s.hooks))
 	s.transcript = filepath.Join(lab, "transcript-"+s.id+".jsonl")
-	var leaked []string
-	for _, kv := range os.Environ() {
-		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "REX") || name == "OSC7577_TOKEN" || name == "AWS_PROFILE" {
-			leaked = append(leaked, name)
-		}
+	note("open", map[string]any{"session": s.id, "resumed": resumed, "words": words, "leaked": leaked(), "launch": os.Getenv("FW_LAUNCH"), "role": os.Getenv("FW_SEAT"),
+		"history": len(read(s.transcript))}) // 续开的，原来的对话记录得在
+	if die {
+		note("died", nil) // 一起来就退：命令写错了、续不上、登录失效都是这样
+		os.Exit(3)
 	}
-	note("open", map[string]any{"session": s.id, "resumed": resumed, "words": words, "leaked": leaked, "launch": os.Getenv("FW_LAUNCH")})
-	defer alone("writer.lock", "second-writer").Close()
+	// 同一个工作树，同一种角色，同时只能有一个。锁放在场地上，开发和规划各一把，两边的流水最后合起来核对
+	defer alone("../writer-"+os.Getenv("FW_SEAT")+".lock", "second-writer").Close()
 	stop := make(chan os.Signal, 4)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
 	go func() {
@@ -424,7 +446,10 @@ var itemLine = regexp.MustCompile(`(?m)^- (start|fix|ruled|answer|contract|word|
 func (s *session) turn(m say) {
 	id := newID()
 	knock := noteLine.FindStringSubmatch(m.Text)
-	do := Rule{Do: "chat", Code: m.Code, Hold: m.Hold, Linger: m.Linger}
+	do := Rule{Do: "chat", Code: m.Code, Hold: m.Hold, Linger: m.Linger, Issue: m.Issue}
+	if m.Do != "" {
+		do.Do = m.Do
+	}
 	if m.Esc {
 		do.Do = "esc"
 	}
@@ -450,13 +475,16 @@ func (s *session) turn(m say) {
 	note("turn", map[string]any{"turn": id, "text": m.Text, "letter": letter, "ms": time.Since(began).Milliseconds()}) // 钩子挡了它多久
 	receipt := filepath.Join(".fw", "done", letter+".json")
 	var items []string
-	contract := 0
+	texts := map[string]string{}
+	contract := s.contract
 	if knock != nil {
 		text = read(path)
 		for _, i := range itemLine.FindAllStringSubmatch(text, -1) {
 			items = append(items, i[1]+" "+i[2])
+			texts[i[1]+" "+i[2]] = i[3]
 		}
 		fmt.Sscanf(regexp.MustCompile(`约定：第 (\d+) 版`).FindString(text), "约定：第 %d 版", &contract)
+		s.contract = contract
 		status := "读不懂"
 		for _, w := range []string{"有效", "作废", "已办"} {
 			if strings.Contains(text, "\n状态："+w+"\n") {
@@ -464,7 +492,7 @@ func (s *session) turn(m say) {
 			}
 		}
 		_, err := os.Stat(receipt)
-		seen := map[string]any{"letter": letter, "status": status, "items": items, "contract": contract, "code": read("code.txt"), "cases": read(".fw/cases.json"), "receipt": err == nil}
+		seen := map[string]any{"letter": letter, "status": status, "items": items, "texts": texts, "contract": contract, "code": read("code.txt"), "cases": read(".fw/cases.json"), "receipt": err == nil}
 		note("read", seen)
 		switch {
 		case status == "读不懂":
@@ -489,6 +517,11 @@ func (s *session) turn(m say) {
 	if do.Code != "" {
 		check(os.WriteFile("code.txt", []byte(do.Code), 0o600))
 		note("edit", map[string]any{"code": do.Code, "by": letter})
+	}
+	if do.Spawn { // 不理挂断：关掉窗格也带不走它
+		c := exec.Command("/bin/sh", "-c", `trap "" HUP; exec sleep 600`)
+		check(c.Start())
+		note("child", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid)})
 	}
 	if do.Do == "table" {
 		put(".fw/cases.json", []byte(`{"A1.1":"`+id+`"}`))
