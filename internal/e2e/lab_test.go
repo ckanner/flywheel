@@ -763,7 +763,11 @@ func (l *lab) clean() {
 	if left := l.procs(); len(left) > 0 {
 		l.Errorf("收完以后还有没登记的进程，没动它们：%v", left)
 	}
-	if os.Getenv("FW_KEEP") == "" {
+	switch {
+	case os.Getenv("FW_KEEP") != "":
+	case l.Failed() && os.Getenv("FW_KEEP_FAILED") != "": // 没过的场地留着查：流水、事件、每次检查的结果目录都在
+		l.Logf("场地留着：%s", l.dir)
+	default:
 		os.RemoveAll(l.dir)
 	}
 }
