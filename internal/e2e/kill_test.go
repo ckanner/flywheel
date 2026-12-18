@@ -232,6 +232,9 @@ func killAll(t *testing.T, long bool, step int, final string) {
 	if os.Getenv("FW_KILL_ALL") != "" {
 		step = 1
 	}
+	if n, err := strconv.Atoi(os.Getenv("FW_KILL_STEP")); err == nil && n > 0 { // 每 n 个落点杀一个
+		step = n
+	}
 	for _, door := range []string{"claude", "codex"} {
 		ref := reference(t, door, host(), long)
 		insts := byInstance(ref.all)
