@@ -9,6 +9,39 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
+func TestHeadlessOutput(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	t.Setenv("FW_HOST", "none")
+	task.Init("ctl", "T1")
+	h := Load(true)
+	old := task.Self
+	t.Cleanup(func() { task.Self = old })
+	task.Self = task.Home + "/simulator"
+	task.Put(task.Self, []byte("#!/bin/sh\necho \"$*\"\necho 错误 >&2\n"), 0700)
+	for _, tc := range []struct{ role, file, args string }{
+		{"run", "run.out", "run T1"},
+		{"dev", "seat-dev.out", "seat T1 dev 2"},
+		{"plan", "seat-plan.out", "seat T1 plan 2"},
+	} {
+		path := task.Dir + tc.file
+		task.Put(path, []byte("旧输出\n"), 0600)
+		h.Open(tc.role, 2)
+		want := "旧输出\n" + tc.args + "\n错误\n"
+		for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) == want {
+				break
+			}
+			if time.Now().After(end) {
+				t.Fatalf("%s 收到 %q，期望 %q", tc.file, got, want)
+			}
+		}
+	}
+}
+
 func TestHostMismatch(t *testing.T) {
 	t.Setenv("FW_HOST", "none")
 	t.Setenv("FW_HOME", t.TempDir())

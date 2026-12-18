@@ -187,7 +187,16 @@ func (h *Host) Open(role string, n int) {
 		args = []string{"seat", task.ID, role, task.Num(n)}
 	}
 	if h.Mode == "none" {
+		name := "run.out"
+		if role != "run" {
+			name = "seat-" + role + ".out"
+		}
+		task.Point("output")
+		log, err := os.OpenFile(task.Dir+name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		task.Must(err)
+		defer log.Close()
 		c := exec.Command(task.Self, args...)
+		c.Stdout, c.Stderr = log, log
 		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		c.Env = append(os.Environ(), "FW_HOME="+h.Home, "FW_HOST=none")
 		task.Point(role)
