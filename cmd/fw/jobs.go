@@ -1,10 +1,15 @@
 package main
 
 import (
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/ckanner/flywheel/internal/gate"
+	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -27,7 +32,9 @@ func (r result) valid(stage string) bool {
 		return false
 	}
 	for _, i := range slices.Concat(r.Fails, r.Open) {
-		if i.ID == "" || i.Text == "" {
+		// 编号原样占信里的一格，不能含分隔符或换行。
+		if i.ID == "" || i.Text == "" || strings.ContainsRune(i.ID, '：') ||
+			strings.ContainsFunc(i.ID, unicode.IsSpace) || strings.ContainsFunc(i.ID, unicode.IsControl) {
 			return false
 		}
 	}
@@ -47,11 +54,12 @@ func (j *runner) start(t task.Snapshot) {
 	dir := task.Dir + "rounds/" + task.Num(n) + "/" + s.Stage + "-" + task.Token()
 	tree, out := dir+"/tree", dir+"/out"
 	if err := t.Freeze(tree); err != nil {
+		removeTree(tree)
 		j.record("unreadable", facts{ID: err.Error()})
 		return
 	}
 	task.Mk(out)
-	env := append(os.Environ(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_SEGMENT="+task.Num(g.Segment), "FW_CONTRACT="+task.Num(g.Contract), "FW_TREE="+t.Code, "FW_CASES="+tree+"/.fw/cases.json", "FW_OUT="+out)
+	env := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_SEGMENT="+task.Num(g.Segment), "FW_CONTRACT="+task.Num(g.Contract), "FW_TREE="+t.Code, "FW_CASES="+tree+"/.fw/cases.json", "FW_OUT="+out)
 	if s.Stage == "verify" || s.Stage == "appeal" {
 		env = append(env, "FW_ISSUE="+s.Dispute.Issue, "FW_EVIDENCE="+s.Dispute.Evidence)
 	}
@@ -60,6 +68,7 @@ func (j *runner) start(t task.Snapshot) {
 func (j *runner) cancel() {
 	if j.job != nil {
 		j.job.Stop()
+		removeTree(filepath.Join(filepath.Dir(j.job.Out), "tree"))
 		j.job = nil
 	}
 }
@@ -81,8 +90,12 @@ func (j *runner) finish(r *result, w gate.Seen) {
 	ids := func(list []issue) []string {
 		var v []string
 		for _, i := range list {
-			v = append(v, i.ID)
 			s.Texts[i.ID] = i.Text
+			// 检查程序提供稳定的错误描述，显示时仍用原编号。
+			if s.Stage == "check" {
+				i.ID += "\x00" + i.Text
+			}
+			v = append(v, i.ID)
 		}
 		return v
 	}
@@ -117,4 +130,17 @@ func (j *runner) active(t task.Snapshot) bool {
 		return j.Dispute.Contract == g.Contract && !j.Used[j.Dispute.ID] && g.Wait == nil
 	}
 	return false
+}
+
+// 每次检查独占的目录，保留结果，丢弃可由 git 重建的副本。
+func removeTree(path string) {
+	task.Point("remove")
+	task.Must(os.RemoveAll(path))
+}
+func cleanTrees() {
+	paths, err := fs.Glob(os.DirFS(task.Dir), "rounds/*/*/tree")
+	task.Must(err)
+	for _, p := range paths {
+		removeTree(task.Dir + p)
+	}
 }

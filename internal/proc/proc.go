@@ -238,3 +238,48 @@ func (j *JobRun) Stop() {
 	<-j.done
 	Sweep()
 }
+
+// 客户端直接占前台。另留一个同组成员，组长退出后由它收掉后台服务。
+// 锁随守护进程退出才释放，下一位写入者在那以后才能启动。
+func Guard(role string) {
+	if role != "dev" && role != "plan" {
+		return
+	}
+	r := Self()
+	group := unix.Getpgrp()
+	var leader Record
+	if !task.Read(".fw/"+role+".json", &leader) || leader.PID != group || os.Getppid() != group || !leader.Alive() {
+		return
+	}
+	signal.Ignore(syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
+	path := task.Dir + role + "-guard.json"
+	task.Save(path, r)
+	if _, err := os.Stdout.Write([]byte{1}); err != nil {
+		return
+	}
+	for leader.Alive() {
+		time.Sleep(25 * time.Millisecond)
+	}
+	var registered Record
+	task.Point("kill")
+	if task.Read(path, &registered) && registered == r && r.Alive() && unix.Getpgrp() == group {
+		unix.Kill(-group, unix.SIGKILL)
+	}
+}
+
+func GuardClient(role string) {
+	if unix.Getpgrp() != os.Getpid() {
+		panic("客户端需要独立进程组")
+	}
+	lock := Lock(task.Dir+role+".group.lock", true)
+	defer lock.Close()
+	cmd := exec.Command(task.Self, "guard", task.ID, role)
+	cmd.ExtraFiles = []*os.File{lock}
+	ready, err := cmd.StdoutPipe()
+	task.Must(err)
+	defer ready.Close()
+	task.Point("guard")
+	task.Must(cmd.Start())
+	_, err = ready.Read(make([]byte, 1))
+	task.Must(err)
+}

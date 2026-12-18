@@ -49,6 +49,8 @@ func main() {
 		panic("任务不存在")
 	}
 	switch role {
+	case "guard":
+		proc.Guard(a[2])
 	case "hook":
 		hook.Hook(a[2])
 	case "seat":

@@ -144,7 +144,7 @@ func TestLateKnockWhileWriting(t *testing.T) {
 	j.h = &host.Host{Mode: "none"}
 	task.Save(hook.Path("dev", 1), proc.Self())
 	j.tick()
-	if j.failed != 0 || j.view != start || j.Gate.Letter.State != "knocked" {
+	if j.failed != 0 || j.view != start || j.Gate.Letter.State != "received" || j.Gate.Letter.Used[0] != j.Gate.Letter.Knocks[0] {
 		t.Fatalf("忙时读了半截代码或作废信件 %+v", j.Gate.Letter)
 	}
 	task.Put(path, []byte("after"), 0600)
@@ -209,5 +209,78 @@ func TestTranscriptBeforeHook(t *testing.T) {
 				t.Fatalf("记录补报或迟到钩子计数错误 %+v", j.Gate.Letter)
 			}
 		})
+	}
+}
+
+func TestKnockMustMatchWholeNote(t *testing.T) {
+	j := newJudge(t)
+	j.record("step", facts{Code: "A"})
+	l := j.Gate.Letter
+	note := hook.Note(l)
+	for _, bad := range []string{"我说" + note, note + "。", strings.Replace(note, "/1.md", "/2.md", 1), hook.Note(&gate.Letter{ID: l.ID, Knock: l.Knock + 1})} {
+		j.prompt, j.Turn = bad, task.Token()
+		j.confirmStart()
+		if l.State != "knocked" || len(l.Used) > 0 {
+			t.Fatalf("误认了 %q", bad)
+		}
+	}
+}
+
+func TestMailboxHandover(t *testing.T) {
+	j := newJudge(t)
+	j.bindMailbox()
+	inbox := task.Config.Tree + "/.fw/inbox/1.md"
+	done := task.Config.Tree + "/.fw/done/1.json"
+	task.Put(inbox, []byte("旧信"), 0600)
+	task.Put(done, []byte(`{"letter":1,"how":"changed"}`), 0600)
+	task.Init("judge", "T2")
+	task.Mk(task.Dir)
+	other := &runner{State: task.New()}
+	other.bindMailbox()
+	mailbox(true)
+	if !other.Gate.Paused || !other.Needs || mailbox(false) == "" || !task.Receipt(1) {
+		t.Fatal("另一件事占走了信箱")
+	}
+	task.Init("judge", "T1")
+	j.bindMailbox()
+	if !task.Receipt(1) {
+		t.Fatal("原任务重启丢失回执")
+	}
+	mailbox(true)
+	task.Init("judge", "T2")
+	other.bindMailbox()
+	if _, err := os.Stat(inbox); !os.IsNotExist(err) || task.Receipt(1) || other.Gate.Paused {
+		t.Fatal("交接时没有隔离旧信、旧回执")
+	}
+}
+
+func TestReopenEndsOldTurn(t *testing.T) {
+	j := newJudge(t)
+	j.h = &host.Host{Mode: "none"}
+	j.record("restart", facts{})
+	j.record("step", facts{Code: "A"})
+	j.record("hook.start", facts{Code: "A", Message: &task.Message{Op: "start", Launch: 1, Turn: "a", PID: 1, Prompt: hook.Note(j.Gate.Letter)}})
+	j.record("hold", facts{ID: "dev"})
+	j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}}})
+	j.sweep(false)
+	got := replay(true)
+	if got.Turn != "" || got.Session != "idle" || got.Gate.Letter.State != "new" || got.Reopen != "" {
+		t.Fatalf("旧轮仍在占用会话 %+v", got.State)
+	}
+}
+
+func TestGraceSurvivesChat(t *testing.T) {
+	j := newJudge(t)
+	start := func(turn string) {
+		j.record("hook.start", facts{Message: &task.Message{Op: "start", Turn: turn, Launch: 1, PID: 1}})
+	}
+	start("first")
+	j.record("interrupted", facts{ID: "first"})
+	until := j.GraceUntil
+	start("second")
+	j.record("hook.stop", facts{Message: &task.Message{Op: "stop", Turn: "second", Launch: 1}})
+	got := replay(true)
+	if got.Session != "grace" || got.Turn != "" || got.GraceUntil != until || until == 0 {
+		t.Fatal("聊天结束提前解除了等待")
 	}
 }

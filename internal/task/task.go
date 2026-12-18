@@ -136,10 +136,12 @@ type State struct {
 	Turn, Transcript, Thread, PlanThread string
 	Launch, Knock, Rounds, Failures      int
 	Opening                              bool
-	End, Sent                            int64
+	End, Sent, GraceUntil                int64
 	Question, Dispute                    Request
 	Problem, Proof, Stage, Reopen        string
 	Stopped                              bool
+	Mailbox                              string
+	Starts                               map[string]int
 }
 
 func (s *State) Hold(why string, on bool) {
@@ -175,7 +177,7 @@ func New() *State {
 	if segments == 1 {
 		segments = 0
 	}
-	return &State{Gate: gate.New(segments), Session: "idle", Held: []string{}, Texts: map[string]string{}, Mail: map[int]string{}, Used: map[string]bool{}, Turns: map[string]bool{}}
+	return &State{Starts: make(map[string]int), Gate: gate.New(segments), Session: "idle", Held: []string{}, Texts: map[string]string{}, Mail: map[int]string{}, Used: map[string]bool{}, Turns: map[string]bool{}}
 }
 func Append(data []byte) {
 	Point("event")

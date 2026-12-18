@@ -21,6 +21,12 @@ func (j *runner) observe(t task.Snapshot) facts {
 			*to = &q
 		}
 	}
+	// 文件可能已被下一条申诉替换，先把核对中的这一条办完。
+	if j.Dispute.ID != "" && !j.Used[j.Dispute.ID] {
+		current := j.Dispute
+		d.Dispute = &current
+		d.Question = nil
+	}
 	return d
 }
 func (j *runner) stopped(quota bool, at int64, d facts, w gate.Seen) {
@@ -36,18 +42,30 @@ func (j *runner) stopped(quota bool, at int64, d facts, w gate.Seen) {
 		j.Sent = at
 	}
 	j.Turn, j.End, j.Session = "", 0, "idle"
+	// 打断后可以继续聊天，后来的对话不能缩短留给用户的时间。
+	if at < j.GraceUntil {
+		j.Session = "grace"
+	} else {
+		j.GraceUntil = 0
+	}
 }
 
 func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 	if m.Op == "plan" {
 		j.PlanThread = m.Session
+		if m.Turn != "" {
+			j.Starts["plan"] = 0
+		}
 		return
 	}
 	if m.Session != "" {
 		j.Transcript, j.Thread = m.Path, m.Session
 	}
 	if j.Opening {
-		j.Opening, j.Sent = false, at
+		j.Opening = false
+		if j.Starts["dev"] <= 1 {
+			j.Sent = at
+		}
 	}
 	if m.Op == "stop" && j.Turn == m.Turn {
 		j.stopped(m.Error == "quota", at, d, w)
@@ -59,6 +77,7 @@ func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 		j.stopped(false, at, d, w)
 	}
 	j.view = task.Snapshot{Code: d.Code, Table: d.Table}
+	j.Starts["dev"] = 0
 	j.prompt, j.Turn, j.Session = m.Prompt, m.Turn, "busy"
 	if m.PID != 0 {
 		w.Session = "grace"
@@ -72,15 +91,20 @@ func (j *runner) confirmStart() {
 		return
 	}
 	j.Turns[j.Turn] = true
-	if l := j.Gate.Letter; l != nil && j.prompt == hook.Note(l) && l.Launch == j.Gate.Launch {
-		j.Gate.TurnStarted(j.Turn, l.ID, l.Knock)
+	if l := j.Gate.Letter; l != nil && l.Launch == j.Gate.Launch {
+		for _, knock := range l.Knocks {
+			if j.prompt == hook.Note(&gate.Letter{ID: l.ID, Knock: knock}) {
+				j.Gate.TurnStarted(j.Turn, l.ID, knock)
+				break
+			}
+		}
 	}
 }
 
 func (j *runner) transcript(t task.Snapshot) {
 	b, _ := os.ReadFile(j.Transcript)
 	for line := range bytes.Lines(b) {
-		var e struct{ Type, Turn, Prompt string }
+		var e struct{ Type, Turn, Prompt, How string }
 		if json.Unmarshal(line, &e) != nil {
 			continue
 		}
@@ -90,7 +114,11 @@ func (j *runner) transcript(t task.Snapshot) {
 			j.record("transcript.start", d)
 		}
 		if e.Type == "end" && j.Turn == e.Turn && j.End == 0 {
-			j.record("end", facts{ID: e.Turn})
+			kind := "end"
+			if e.How == "interrupted" {
+				kind = "interrupted"
+			}
+			j.record(kind, facts{ID: e.Turn})
 		}
 	}
 }

@@ -27,7 +27,7 @@ func settings(door string) any {
 	}
 	return map[string]any{"hooks": hooks}
 }
-func env(role string, n int) []string {
+func CleanEnv() []string {
 	var clean []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
@@ -38,7 +38,10 @@ func env(role string, n int) []string {
 			clean = append(clean, kv)
 		}
 	}
-	return append(clean, "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_LAUNCH="+task.Num(n), "FW_SEAT="+role, "FW_PID="+task.Num(os.Getpid()), "CODEX_HOME="+task.Dir+key(role, n))
+	return clean
+}
+func env(role string, n int) []string {
+	return append(CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_LAUNCH="+task.Num(n), "FW_SEAT="+role, "FW_PID="+task.Num(os.Getpid()), "CODEX_HOME="+task.Dir+key(role, n))
 }
 func Seat(role string, n int, load func() *task.State) {
 	if role != "dev" && role != "plan" {
@@ -94,6 +97,7 @@ func Seat(role string, n int, load func() *task.State) {
 	task.Save(path, r)
 	exe, e := exec.LookPath(args[0])
 	task.Must(e)
+	proc.GuardClient(role)
 	task.Point("client")
 	task.Must(syscall.Exec(exe, args, env(role, n)))
 }

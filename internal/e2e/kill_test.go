@@ -132,7 +132,10 @@ func (l *lab) persist(long bool) {
 			l.fail("没能自己接上、走到合并")
 		}
 		nudge()
-		s := l.state()
+		s, ok := l.tryState() // 开一件事那一步被杀了，可能还没有现状：接着推，不算失败
+		if !ok {
+			continue
+		}
 		if s.Gate.Done {
 			break
 		}

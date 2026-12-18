@@ -39,10 +39,8 @@ func judge(parent int) {
 	j.h, j.lastOpen = host.Claim(), map[string]int64{}
 	defer j.cancel()
 	task.Save(task.Dir+"judge.json", proc.Self())
-	p := task.Config.Tree + "/.fw/.gitignore"
-	if b, _ := os.ReadFile(p); string(b) != "*\n" {
-		task.Put(p, []byte("*\n"), 0600)
-	}
+	cleanTrees()
+	j.bindMailbox()
 	j.publish()
 	j.record("restart", facts{})
 	var next int64
@@ -54,7 +52,7 @@ func judge(parent int) {
 			}
 			return
 		}
-		if task.Now() >= next {
+		if j.Mailbox == "" && task.Now() >= next {
 			if _, e := os.Stat(task.Dir); os.IsNotExist(e) {
 				return
 			}
@@ -66,7 +64,9 @@ func judge(parent int) {
 }
 
 func (j *runner) publish() {
-	hook.Flush(j.State)
+	if j.Mailbox == "" && !j.Stopped {
+		hook.Flush(j.State)
+	}
 	task.Save(task.Dir+"state.json", j.State)
 	j.draw()
 }
@@ -78,6 +78,9 @@ func (j *runner) input(paths []string) {
 		}
 		t := j.view
 		name := filepath.Base(p)
+		if j.Mailbox != "" && m.Op == "resume" && m.Launch == 0 {
+			j.bindMailbox()
+		}
 		if m.Launch != 0 {
 			role, launch := "dev", j.Gate.Launch
 			if m.Op == "plan" {
@@ -85,7 +88,8 @@ func (j *runner) input(paths []string) {
 			}
 			r := proc.Record{PID: m.HookPID, Born: m.HookBorn}
 			// 开始钩子已退出时，客户端可能写到一半，交给对话记录补。
-			if m.Launch == launch && m.PID == j.seat(role, launch).PID && (m.Op != "start" || r.Alive()) {
+			if j.Mailbox == "" && m.Launch == launch && m.PID == j.seat(role, launch).PID &&
+				(m.Op != "start" || r.Alive()) {
 				// 排队的信可能紧跟着另一次改动，趁客户端还没读信先验版本。
 				if m.Op == "start" && !j.Turns[m.Turn] && hook.Pending(j.State) {
 					t = j.snapshot()
@@ -93,10 +97,10 @@ func (j *runner) input(paths []string) {
 						continue
 					}
 				}
-				if m.Op == "stop" {
+				if m.Op == "stop" || m.Op == "start" && j.Turn != "" && j.Turn != m.Turn {
 					j.transcript(t)
 				}
-				if j.Opening || m.Op == "stop" && j.Turn == m.Turn {
+				if j.Opening && m.Op != "plan" || m.Op == "stop" && j.Turn == m.Turn {
 					j.blocking = r
 				}
 				d := j.observe(t)
@@ -106,17 +110,10 @@ func (j *runner) input(paths []string) {
 		} else {
 			why := ""
 			d := facts{ID: name, Message: &m}
-			if slices.Contains([]string{"merge", "ack", "rework"}, m.Op) {
-				if j.Turn == "" && !j.Stopped && !j.Gate.Done {
-					t = j.snapshot()
-					if t.Code == "" {
-						continue
-					}
-				}
-				d.Code, d.Table = t.Code, t.Table
-			}
 			if j.Used["ctl/"+name] {
 				j.retire = m.Op == "retire"
+			} else if slices.Contains([]string{"merge", "ack", "rework"}, m.Op) && !j.page(&d) {
+				why = "交付页暂不可用，请等会话空闲并确认窗格已打开"
 			} else if j.record("ctl."+m.Op, d) == "reject" {
 				why = "未收下，请核对当前状态、编号和版本"
 			}
@@ -149,8 +146,25 @@ func (j *runner) snapshot() (t task.Snapshot) {
 	j.failed = 0
 	return
 }
-func (j *runner) tick() {
-	s, g := j.State, j.Gate
+func (j *runner) page(d *facts) bool {
+	if j.Mailbox != "" || j.Stopped || j.Gate.Done || j.Reopen != "" {
+		return false
+	}
+	j.transcript(j.view)
+	if j.Session != "idle" {
+		return false
+	}
+	t := j.snapshot()
+	if t.Code == "" || j.panes() == nil || j.Gate.Paused {
+		return false
+	}
+	j.transcript(j.view)
+	d.Code, d.Table = t.Code, t.Table
+	return j.Session == "idle"
+}
+
+func (j *runner) panes() map[string]bool {
+	s := j.State
 	v := j.h.Visible(false)
 	for role, id := range j.h.Blocks {
 		if v != nil && role != s.Reopen && slices.Contains(s.Held, role) == v[id] {
@@ -161,12 +175,20 @@ func (j *runner) tick() {
 			j.record(kind, facts{ID: role})
 		}
 	}
+	return v
+}
+func (j *runner) tick() {
+	s, g := j.State, j.Gate
+	v := j.panes()
 	if g.Done {
 		return
 	}
 	j.transcript(j.view)
 	if s.Turn != "" && (s.End != 0 && task.Now()-s.End >= int64(task.Config.MS.Grace) || !j.seat("dev", g.Launch).Alive()) {
 		j.record("timeout", j.observe(j.view))
+	}
+	if s.Session == "grace" && s.Turn == "" && task.Now() >= s.GraceUntil {
+		j.record("grace.done", facts{})
 	}
 	t := j.view
 	d := facts{Code: t.Code, Table: t.Table}
@@ -203,7 +225,7 @@ func (j *runner) tick() {
 	}
 	if j.blocking.PID != 0 && !j.blocking.Alive() {
 		j.blocking = proc.Record{}
-		if hook.Pending(s) && s.Knock == g.Letter.Knock {
+		if hook.Pending(s) && s.Knock == g.Letter.Knock && s.Starts["dev"] <= 1 {
 			j.record("idle", facts{})
 		}
 	}
@@ -213,7 +235,10 @@ func (j *runner) tick() {
 		}
 		d.Lost = j.blocking.PID == 0 && !s.Opening && hook.Pending(s) && g.Letter.Knock == s.Knock && task.Now()-s.Sent >= int64(task.Config.MS.Lost)
 		switch j.record("step", d) {
-		case "return", "upgrade", "segment", "unpage", "drop", "reject":
+		case "reject":
+			d.Dispute = j.observe(t).Dispute
+			continue
+		case "return", "upgrade", "segment", "unpage", "drop":
 			d.Question, d.Dispute = nil, nil
 			continue
 		}
@@ -266,7 +291,16 @@ func (j *runner) sweep(all bool) {
 				j.record("hold", facts{ID: "seat"})
 			}
 		}
+		if all || role == j.Reopen {
+			proc.Lock(task.Dir+role+".group.lock", true).Close()
+		}
 		lock.Close()
+	}
+	if all {
+		mailbox(true)
+	}
+	if j.Reopen == "dev" && j.Turn != "" {
+		j.record("timeout", j.observe(j.view))
 	}
 	if j.Reopen != "" {
 		j.h.Close(j.Reopen)
@@ -286,7 +320,12 @@ func (j *runner) clients(visible map[string]bool) {
 			if g.Paused || task.Now()-j.lastOpen[role] < 1000 {
 				continue
 			}
+			if s.Starts[role] >= 3 {
+				j.record("hold", facts{ID: "startup"})
+				return
+			}
 			j.h.Close(role)
+			j.record("launch", facts{ID: role})
 			if role == "dev" && hook.Pending(s) {
 				j.record("opening", facts{})
 				task.Point("knock-open")

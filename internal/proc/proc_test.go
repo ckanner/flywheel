@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -63,10 +64,49 @@ func TestMain(m *testing.M) {
 			task.Put(task.Dir+"saved", nil, 0600)
 		case "job":
 			Job(os.Args[3:])
+		case "guard":
+			Guard("dev")
+		case "seat":
+			task.Save(".fw/dev.json", Self())
+			GuardClient("dev")
+			task.Must(exec.Command(task.Self, "service", task.ID).Run())
+		case "service":
+			signal.Ignore(unix.SIGTERM)
+			task.Save(task.Dir+"service", Self())
+			time.Sleep(30 * time.Second)
 		}
 		return
 	}
 	os.Exit(m.Run())
+}
+
+func TestGuardAfterClientKilled(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	t.Setenv("FW_PROC_TEST", "yes")
+	task.Init("judge", "T1")
+	task.Mk(task.Dir)
+	c := exec.Command(task.Self, "seat", task.ID)
+	c.Dir = task.Dir
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	task.Must(c.Start())
+	var client, service, guard Record
+	defer func() {
+		client.Kill(false)
+		service.Kill(false)
+		c.Wait()
+	}()
+	waitFor(t, func() bool {
+		return task.Read(task.Dir+".fw/dev.json", &client) && client.Alive() &&
+			task.Read(task.Dir+"service", &service) && service.Alive() &&
+			task.Read(task.Dir+"dev-guard.json", &guard) && guard.Alive()
+	})
+	client.Kill(false)
+	waitFor(t, func() bool { return !guard.Alive() && !service.Alive() })
+	if f := Lock(task.Dir+"dev.group.lock", false); f == nil {
+		t.Fatal("守护进程退出后锁仍被占用")
+	} else {
+		f.Close()
+	}
 }
 
 func waitFor(t *testing.T, f func() bool) {

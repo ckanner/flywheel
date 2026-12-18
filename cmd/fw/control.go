@@ -30,7 +30,8 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	case "pause":
 		s.Hold("user", true)
 	case "resume":
-		for _, why := range []string{"user", "jobs", "seat"} {
+		clear(s.Starts)
+		for _, why := range []string{"user", "jobs", "seat", "startup"} {
 			s.Hold(why, false)
 		}
 		s.Failures = 0
@@ -86,7 +87,7 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 		if how == "hold" {
 			s.Hold("user", true)
 		} else {
-			s.Texts["answer "+a[0]] = text
+			s.Texts["answer "+task.Num(id)] = text
 		}
 	case "decide":
 		if len(a) < 2 || len(a) > 3 || g.Wait == nil {
@@ -112,7 +113,7 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 			drop = strings.Split(a[3], ",")
 		}
 		g.ContractChanged(drop, w)
-		s.Texts["contract "+a[0]] = a[1]
+		s.Texts["contract "+task.Num(id)] = a[1]
 	default:
 		return false
 	}

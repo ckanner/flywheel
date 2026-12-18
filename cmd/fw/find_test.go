@@ -23,6 +23,7 @@ func TestFindUsesRunningPane(t *testing.T) {
 	task.Put(os.Getenv("FW_REX"), []byte(`#!/bin/sh
 test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
 case "$2 $3" in
+  "ls --json") echo '[{"session_id":"session"}]' ;;
   "block ls") cat "$FW_HOME/visible" ;;
   "block close") echo "$4" > "$FW_HOME/closed" ;;
   "window new") echo '{"block_ids":["found"]}' ;;
@@ -196,5 +197,82 @@ func TestClientPaneFallback(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPageNeedsVisibleDev(t *testing.T) {
+	j := rexFixture(t, "empty")
+	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+	if j.page(&facts{}) || !slices.Contains(j.Held, "dev") {
+		t.Fatal("没有及时发现开发格关闭")
+	}
+}
+
+func TestAbsentPaneDoesNotWake(t *testing.T) {
+	j := rexFixture(t, "empty")
+	if j.h.Wake(false) {
+		t.Fatal("找不到裁判却还在等")
+	}
+	if _, err := os.Stat(task.Home + "/actions"); !os.IsNotExist(err) {
+		t.Fatal("钩子开了用户关掉的窗格")
+	}
+}
+
+func TestWakeManualPaneOnce(t *testing.T) {
+	j := rexFixture(t, "split")
+	j.h.Blocks = map[string]string{"run": "editor"}
+	j.h.OwnedRun = "wheel"
+	j.h.Save()
+	task.Save(task.Dir+"run.json", proc.Record{Block: "editor"})
+	ready := make(chan bool, 8)
+	for range cap(ready) {
+		go func() { ready <- j.h.Wake(false) }()
+	}
+	for end := time.Now().Add(time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(task.Home + "/opened"); err == nil {
+			break
+		}
+	}
+	time.Sleep(150 * time.Millisecond)
+	lock := proc.Lock(task.Dir+"run.lock", true)
+	defer lock.Close()
+	task.Save(task.Dir+"run.json", proc.Self())
+	for range cap(ready) {
+		if !<-ready {
+			t.Error("未等到新的裁判")
+		}
+	}
+	if b, _ := os.ReadFile(task.Home + "/actions"); string(b) != "window\n" {
+		t.Fatalf("关了用户的窗格或重复开窗 %q", b)
+	}
+}
+
+func TestFollowMovedTab(t *testing.T) {
+	for _, old := range []string{"present", "gone"} {
+		t.Run(old, func(t *testing.T) {
+			j := rexFixture(t, old)
+			task.Put(os.Getenv("FW_REX"), []byte(`#!/bin/sh
+test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
+case "$2 $3" in
+ "block ls")
+   if test "$5" = new; then echo '{"blocks":[{"block_id":"editor"},{"block_id":"wheel"}]}'
+   elif test "$SCENARIO" = gone; then exit 1
+   else echo '{"blocks":[{"block_id":"plan"}]}'; fi ;;
+ "ls --json")
+   if test "$SCENARIO" = gone; then echo '[{"session_id":"new"}]'
+   else echo '[{"session_id":"old"},{"session_id":"new"}]'; fi ;;
+ *) exit 1 ;;
+esac
+`), 0700)
+			if old == "present" {
+				j.h.Blocks["plan"] = "plan"
+			}
+			for range 2 {
+				v := j.panes()
+				if !v["editor"] || !v["wheel"] || len(j.Held) != 0 || host.Load(false).Session != "new" {
+					t.Fatalf("没跟上新会话 %+v %+v", v, j.Held)
+				}
+			}
+		})
 	}
 }

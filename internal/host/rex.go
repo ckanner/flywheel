@@ -3,17 +3,20 @@ package host
 import (
 	"cmp"
 	"encoding/json"
-	"github.com/ckanner/flywheel/internal/proc"
-	"github.com/ckanner/flywheel/internal/task"
+	"maps"
 	"os"
 	"os/exec"
 	"syscall"
 	"time"
+
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/task"
 )
 
 type Host struct {
 	Home, Server, Mode, Rex, Session string
 	Blocks                           map[string]string
+	OwnedRun                         string
 }
 
 func Load(open bool) *Host {
@@ -104,27 +107,70 @@ func (h *Host) list(session string) map[string]bool {
 	return ids
 }
 
+func (h *Host) missing(visible map[string]bool) bool {
+	for _, id := range h.Blocks {
+		if id != "" && !visible[id] {
+			return true
+		}
+	}
+	return false
+}
+
 // nil 表示无法确认。只有服务明确列出了会话且旧会话已消失，才丢弃编号。
 func (h *Host) Visible(required bool) map[string]bool {
 	if h.Mode == "none" {
 		return map[string]bool{}
 	}
+	var visible map[string]bool
 	if h.Session != "" {
-		if v := h.list(h.Session); v != nil {
-			return v
+		visible = h.list(h.Session)
+		if visible != nil && !h.missing(visible) {
+			return visible
 		}
 	}
-	if ids := h.list(""); ids == nil || ids[h.Session] {
-		if required && ids == nil {
+	// 标签可以带着格号换会话。合并可见性，开新格时跟随飞轮。
+	sessions := h.list("")
+	if sessions == nil {
+		if required {
 			panic("暂时连不上服务")
 		}
 		return nil
 	}
-	h.Session = ""
-	for role := range h.Blocks {
-		h.Blocks[role] = "" // 留下角色，找回后仍要提示重开。
+	original := h.Session
+	unknown := visible == nil && sessions[original]
+	if visible == nil {
+		visible = map[string]bool{}
 	}
-	return map[string]bool{}
+	next := ""
+	if visible[h.Blocks["run"]] || visible[h.Blocks["dev"]] {
+		next = original
+	}
+	for session := range sessions {
+		if session == original || len(h.Blocks) == 0 {
+			continue
+		}
+		blocks := h.list(session)
+		if blocks[h.Blocks["run"]] || next == "" && blocks[h.Blocks["dev"]] {
+			next = session
+		}
+		maps.Copy(visible, blocks)
+	}
+	if unknown && h.missing(visible) {
+		return nil
+	}
+	h.Session = cmp.Or(next, original)
+	if !sessions[h.Session] {
+		h.Session, h.OwnedRun = "", ""
+		for role, id := range h.Blocks {
+			if !visible[id] {
+				h.Blocks[role] = ""
+			}
+		}
+	}
+	if task.Role == "judge" && h.Session != original {
+		h.Save()
+	}
+	return visible
 }
 func (h *Host) Close(role string) {
 	if id, known := h.Blocks[role]; known {
@@ -185,27 +231,37 @@ func (h *Host) Open(role string, n int) {
 		panic("Rex 无法打开窗格")
 	}
 	h.Blocks[role] = out.IDs[0]
+	if role == "run" {
+		h.OwnedRun = h.Blocks[role]
+	}
 	h.Save()
 }
 
 // 只允许找回动作重新打开用户关掉的裁判格。
-func (h *Host) Wake(force bool) {
+func (h *Host) Wake(force bool) bool {
 	defer proc.Lock(task.Dir+"host.lock", true).Close()
 	if proc.Running() {
-		return
+		return true
 	}
 	h = Load(false)
 	if h.Mode != "none" {
 		visible := h.Visible(force)[h.Blocks["run"]]
 		if !force && !visible {
-			return
+			return false
 		}
 		// 找回时，登记过期的旧格可能还开着，不能替用户把它关了。
 		var last proc.Record
-		if visible && (!task.Read(task.Dir+"run.json", &last) || last.Block == h.Blocks["run"]) {
+		if visible && h.OwnedRun == h.Blocks["run"] && (!task.Read(task.Dir+"run.json", &last) || last.Block == h.Blocks["run"]) {
 			h.Close("run")
 		}
 	}
 	h.Open("run", 0)
-	time.Sleep(40 * time.Millisecond)
+	// run 先拿锁、登记，裁判才等这里的 host.lock。只看锁可能碰上另一位查询者。
+	for end := task.Now() + 5000; task.Now() < end; time.Sleep(20 * time.Millisecond) {
+		var run proc.Record
+		if proc.Running() && task.Read(task.Dir+"run.json", &run) && run.Alive() {
+			return true
+		}
+	}
+	return false
 }

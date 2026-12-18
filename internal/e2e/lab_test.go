@@ -103,8 +103,10 @@ type entry struct {
 	Ms       int               `json:"ms"`
 	Texts    map[string]string `json:"texts"`
 	Role     string            `json:"role"`
-	History  int               `json:"history"`
+	History  bool              `json:"history"`
 	Session  string            `json:"session"`
+	Out      string            `json:"out"`
+	Kept     bool              `json:"kept"`
 }
 
 type status struct {
@@ -209,6 +211,18 @@ func (l *lab) book(which string, rules ...rule) {
 }
 
 func (l *lab) release(name string) { l.Helper(); l.write(l.dev+"/go/"+name, "") }
+
+// editTable 是你自己改了测试对应表，记进流水。
+func (l *lab) editTable(cases string) {
+	l.Helper()
+	l.ok(os.MkdirAll(l.tree+"/.fw", 0o700))
+	l.write(l.tree+"/.fw/cases.json", cases)
+	b, _ := json.Marshal(map[string]any{"t": time.Now().UnixNano(), "ev": "edit", "cases": cases, "role": "you"})
+	f, err := os.OpenFile(l.dev+"/log.jsonl", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	l.ok(err)
+	_, err = f.Write(append(b, '\n'))
+	l.ok(errors.Join(err, f.Close()))
+}
 
 // say 是你在开发那一格说一句话。code 非空，是你让它顺手改成这样。
 func (l *lab) say(more rule) {
@@ -417,11 +431,12 @@ func (l *lab) do(args ...string) {
 }
 
 func (l *lab) user(args ...string) {
+	l.Helper()
 	b, _ := json.Marshal(map[string]any{"t": time.Now().UnixNano(), "ev": "user", "what": strings.Join(args, " ")})
 	f, err := os.OpenFile(l.dev+"/log.jsonl", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	l.ok(err)
-	f.Write(append(b, '\n'))
-	f.Close()
+	_, err = f.Write(append(b, '\n'))
+	l.ok(errors.Join(err, f.Close()))
 }
 
 // refused 做一个动作，不该收下。
@@ -447,7 +462,21 @@ func (l *lab) writeSpec(path string) {
 	l.write(path, string(b))
 }
 
+// state 是飞轮自己说的现状，只拿来等时机。读不到就再读；一直读不到，测试失败，绝不拿零值去比。
 func (l *lab) state() status {
+	l.Helper()
+	for try := 0; ; try++ {
+		if s, ok := l.tryState(); ok {
+			return s
+		}
+		if try == 40 {
+			l.fail("一直读不到现状")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (l *lab) tryState() (status, bool) {
 	var s status
 	c := exec.Command(l.fw, "ctl", "state", l.task)
 	c.Env = l.env()
@@ -456,19 +485,17 @@ func (l *lab) state() status {
 	began := time.Now()
 	// 只是看一眼，不该慢。卡到十五秒就让它吐出自己停在哪：吐得出来是 fw 的错；吐不出来是系统还没让它跑起来
 	stuck := time.AfterFunc(15*time.Second, func() { c.Process.Signal(unix.SIGQUIT) })
-	if c.Start() == nil && c.Wait() == nil {
-		json.Unmarshal(out.Bytes(), &s)
-	}
+	ok := c.Start() == nil && c.Wait() == nil && json.Unmarshal(out.Bytes(), &s) == nil && s.Gate.Launch > 0
 	stuck.Stop()
 	if d := time.Since(began); d > 5*time.Second {
 		fmt.Printf("慢命令：看一眼现状用了 %v（%s）%s\n", d, l.dir, errs.String())
 	}
-	if w := s.Gate.Wait; w != nil && w.Kind == "stuck" {
+	if w := s.Gate.Wait; ok && w != nil && w.Kind == "stuck" {
 		l.mu.Lock()
 		l.stucks[w.Arg] = true
 		l.mu.Unlock()
 	}
-	return s
+	return s, ok
 }
 
 func (l *lab) poll(what string, f func() bool) {
@@ -486,7 +513,11 @@ func (l *lab) poll(what string, f func() bool) {
 func (l *lab) until(what string, f func(s status) bool) status {
 	l.Helper()
 	var s status
-	l.poll(what, func() bool { s = l.state(); return f(s) })
+	l.poll(what, func() bool {
+		got, ok := l.tryState() // 读不到的这一眼不算，接着等
+		s = got
+		return ok && f(s)
+	})
 	return s
 }
 
@@ -495,12 +526,25 @@ func (l *lab) untilWait(kind string) int {
 	return l.until("在等 "+kind, func(s status) bool { return s.wait() == kind }).Gate.Wait.ID
 }
 
+// log 是开发那一头、规划那一头记的流水，合在一起按时间排。读不懂的一行都不许跳过。
 func (l *lab) log() []entry {
-	b, _ := os.ReadFile(l.dev + "/log.jsonl")
 	var all []entry
-	for _, raw := range bytes.Split(b, []byte("\n")) {
-		var e entry
-		if len(raw) > 0 && json.Unmarshal(raw, &e) == nil {
+	for _, path := range []string{l.dev + "/log.jsonl", l.dir + "/plan/log.jsonl"} {
+		b, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			panic(fmt.Sprintf("读不了流水 %s：%v", path, err))
+		}
+		for i, raw := range bytes.Split(b, []byte("\n")) {
+			if len(raw) == 0 {
+				continue
+			}
+			var e entry
+			if err := json.Unmarshal(raw, &e); err != nil {
+				panic(fmt.Sprintf("流水 %s 第 %d 行读不懂：%v：%s", path, i+1, err, raw))
+			}
 			all = append(all, e)
 		}
 	}
@@ -625,26 +669,41 @@ func (l *lab) runs() (parent, judge int) {
 	return parent, 0
 }
 
+// kill 强杀一个进程：号要是正的、出生时间要对得上，不然不动手，测试失败。
+// 号是 0 的信号会发给整组，连测试自己一起杀掉。
+func (l *lab) kill(pid int, wasBorn int64) {
+	l.Helper()
+	if pid <= 0 || wasBorn == 0 || born(pid) != wasBorn {
+		l.fail("要杀的进程 %d 对不上（出生时间 %d，现在 %d），不动手", pid, wasBorn, born(pid))
+	}
+	unix.Kill(pid, unix.SIGKILL)
+	l.poll("真的死了", func() bool { return born(pid) != wasBorn })
+}
+
 func (l *lab) killJudge() {
 	l.Helper()
 	_, judge := l.runs()
 	if judge == 0 {
 		l.fail("找不到裁判")
 	}
-	unix.Kill(judge, unix.SIGKILL)
+	l.kill(judge, born(judge))
 	l.poll("裁判换了一个", func() bool { _, j := l.runs(); return j != 0 && j != judge })
 }
 
-// killBoth 父子一起强杀，等于飞轮突然没了。
+// killBoth 父子一起强杀，等于飞轮突然没了。两个信号紧挨着发；先确认都是活的、号对得上。
+// 发出去以后有一个已经自己退了不要紧（父的一死，裁判自己会走），要的是两个最后都不在。
 func (l *lab) killBoth() {
 	l.Helper()
 	parent, judge := l.runs()
-	if parent == 0 || judge == 0 {
+	pb, jb := born(parent), born(judge)
+	if parent <= 0 || judge <= 0 || pb == 0 || jb == 0 {
 		l.fail("父子没有都在：%d %d", parent, judge)
 	}
 	unix.Kill(parent, unix.SIGKILL)
-	unix.Kill(judge, unix.SIGKILL)
-	l.poll("父子都没了", func() bool { return born(parent) == 0 && born(judge) == 0 })
+	if born(judge) == jb {
+		unix.Kill(judge, unix.SIGKILL)
+	}
+	l.poll("父子都没了", func() bool { return born(parent) != pb && born(judge) != jb })
 }
 
 func (l *lab) clientPid() int {
@@ -689,22 +748,53 @@ func (l *lab) clean() {
 		l.server.Process.Kill()
 		l.server.Wait()
 	}
-	for _, e := range l.log() { // 没过的测试，自己收干净自己起的
-		if e.Pid != 0 && e.Born != 0 && born(e.Pid) == e.Born {
-			unix.Kill(e.Pid, unix.SIGKILL)
-		}
-	}
-	for quiet, tries := 0, 0; quiet < 3 && tries < 100; tries++ { // 连着几次都没有，才算收干净：刚杀掉一个，别的可能正要把它拉起来
+	// 没过的测试，只收自己起的、登记过的：假客户端流水里记的，和 fw 自己登记的，号和出生时间都对得上才动手。
+	// 别的只是命令行里带着场地的路径，可能是你开着看流水的窗口，只报出来，不动
+	for quiet, tries := 0, 0; quiet < 3 && tries < 100; tries++ {
 		quiet++
-		for _, p := range l.procs() {
-			unix.Kill(p.Pid, unix.SIGKILL)
-			quiet = 0
+		for pid, b := range l.registered() {
+			if born(pid) == b {
+				unix.Kill(pid, unix.SIGKILL)
+				quiet = 0
+			}
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	if left := l.procs(); len(left) > 0 {
+		l.Errorf("收完以后还有没登记的进程，没动它们：%v", left)
 	}
 	if os.Getenv("FW_KEEP") == "" {
 		os.RemoveAll(l.dir)
 	}
+}
+
+// registered 是登记过的进程：假客户端流水里记的，和 fw 自己写在数据目录里的。
+func (l *lab) registered() map[int]int64 {
+	all := map[int]int64{}
+	for _, e := range l.safeLog() {
+		if e.Pid > 0 && e.Born != 0 {
+			all[e.Pid] = e.Born
+		}
+	}
+	filepath.Walk(l.home, func(path string, i os.FileInfo, err error) error {
+		if err == nil && strings.HasSuffix(path, ".json") && i.Size() < 1<<16 {
+			var r struct {
+				Pid  int   `json:"pid"`
+				Born int64 `json:"born"`
+			}
+			if json.Unmarshal([]byte(read(path)), &r) == nil && r.Pid > 0 && r.Born != 0 {
+				all[r.Pid] = r.Born
+			}
+		}
+		return nil
+	})
+	return all
+}
+
+// safeLog 收尾时用：流水坏了也照样尽量收干净
+func (l *lab) safeLog() (all []entry) {
+	defer func() { recover() }()
+	return l.log()
 }
 
 // ---- 核对 ----
@@ -740,11 +830,17 @@ func (l *lab) merge(x expect) {
 	l.verify(x)
 }
 
-// oneSession 一件事在 Rex 里只有一个会话。开到一半断过，也不能多出一个。
+// oneSession 一件事在 Rex 里只有一个会话：飞轮和客户端的格子都在同一个会话里，也没有别的会话装着它们。
 func (l *lab) oneSession() {
 	l.Helper()
-	if n := strings.Count(string(l.rex("ls", "-q")), "session"); n != 1 {
-		l.fail("这件事在 Rex 里有 %d 个会话：%s", n, l.rex("ls"))
+	sessions := map[string]bool{}
+	for _, b := range l.blocks() {
+		if strings.Contains(b.Args, l.dir+"/") {
+			sessions[b.Session] = true
+		}
+	}
+	if len(sessions) != 1 {
+		l.fail("这件事的格子分在 %d 个会话里：%s", len(sessions), l.rex("ls"))
 	}
 }
 
@@ -782,23 +878,44 @@ func (l *lab) settled() {
 func (l *lab) verify(x expect) {
 	l.Helper()
 	bad := func(format string, args ...any) { l.Helper(); l.dump(); l.Errorf(format, args...) }
+	segments := 1
+	if n, ok := l.spec["segments"].(int); ok && n > 1 {
+		segments = n
+	}
 	due := map[string]bool{}                         // 查出来的、还没办的意见
+	gone := map[string]bool{}                        // 评审撤回了的：不重新查出来，就不许再派
 	opened := map[string]bool{}                      // 最近一次评审还开着的
 	again := map[string]bool{}                       // 哪封信里的哪条，办过了也可以再办
 	did, items := map[string]int{}, map[string]int{} // 每封信、每件事办了几次
-	owed := map[string]int{"start": 1}               // 你交代过几件，开工算一件
+	owed := map[string]int{"start": segments}        // 该办的：开工就有几段，不等它办了才算
+	asked := map[string][]string{}                   // 你交代过的每件事的原话，按种类
+	got := map[string][]string{}                     // 信里送到、办掉了的原话，按种类
+	texts := map[string]map[string]string{}          // 每封信里每件事的原话
 	trees, codes := map[string]string{}, map[string]string{}
 	var check, review *entry // 最近真的查完的一次
 	var edited int64
 	code, cases, sessions, fresh := "开工", "", 0, false
-	passed := func(where string) {
+	contract, segment := 1, 1        // 照你做过的事自己算：现在是第几版约定、第几段
+	round := func(e *entry) string { // 第几次交回：检查、评审在同一个尝试目录下
+		_, rest, _ := strings.Cut(e.Out, "/rounds/")
+		n, _, _ := strings.Cut(rest, "/")
+		return n
+	}
+	passed := func(where string, seg int) {
 		l.Helper()
+		if check != nil && review != nil && round(check) != round(review) {
+			bad("%s：放行用的检查和评审不是同一次交回的（%s 和 %s）", where, round(check), round(review))
+		}
 		for name, r := range map[string]*entry{"检查": check, "评审": review} {
 			switch {
 			case r == nil:
 				bad("%s：%s从没查完过", where, name)
 			case r.Code != code || canon(r.Cases) != canon(cases):
 				bad("%s：%s查的是 %q %q，放行的是 %q %q", where, name, r.Code, r.Cases, code, cases)
+			case fmt.Sprint(r.Contract) != strconv.Itoa(contract):
+				bad("%s：%s查的是第 %v 版约定，现在是第 %d 版", where, name, r.Contract, contract)
+			case r.Segment != strconv.Itoa(seg):
+				bad("%s：%s查的是第 %s 段，该是第 %d 段", where, name, r.Segment, seg)
 			case len(r.Fails)+len(r.Open) > 0:
 				bad("%s：最近一次%s没过", where, name)
 			case r.T < edited:
@@ -809,7 +926,7 @@ func (l *lab) verify(x expect) {
 	for _, e := range l.log() {
 		switch e.Ev {
 		case "second-writer":
-			bad("同时有两个能写的会话")
+			bad("同时有两个能写的%s会话", e.Role)
 		case "second-job":
 			bad("同时有两个检查在跑")
 		case "broken", "hook-failed":
@@ -822,18 +939,33 @@ func (l *lab) verify(x expect) {
 			if len(e.Leaked) > 0 {
 				bad("不该带进会话的环境变量：%v", e.Leaked)
 			}
+			if e.Resumed && !e.History {
+				bad("说是接着原对话，原来的对话记录却不在：%s", e.Session)
+			}
+			if e.Role == "plan" {
+				continue
+			}
 			fresh = !e.Resumed
 			if fresh {
 				sessions++
 			}
 		case "edit":
+			if e.Role == "plan" {
+				bad("规划那一格改了候选")
+			}
 			if e.Code != "" && e.Code != code { // 原样又写了一遍不算改
 				code, edited = e.Code, e.T
 			}
 			if e.Cases != "" {
-				cases, edited = `{"A1.1":"`+e.Cases+`"}`, e.T
+				cases, edited = e.Cases, e.T
+				if !strings.HasPrefix(cases, "{") {
+					cases = `{"A1.1":"` + e.Cases + `"}`
+				}
 			}
 		case "job":
+			if len(e.Leaked) > 0 {
+				bad("%s 拿到了不该给它的环境变量：%v", e.Kind, e.Leaked)
+			}
 			if was, ok := trees[e.Tree]; ok && was != e.Code {
 				bad("同一个指纹 %s，两份不同的代码", e.Tree)
 			}
@@ -849,16 +981,21 @@ func (l *lab) verify(x expect) {
 			case e.Kind == "check":
 				check = &r
 				for _, p := range e.Fails {
-					due[p] = true
+					due[p], gone[p] = true, false
 				}
 			case e.Kind == "review":
 				review = &r
 				opened = map[string]bool{}
 				for _, p := range e.Open {
-					due[p], opened[p] = true, true
+					due[p], opened[p], gone[p] = true, true, false
 				}
+			case e.Kind == "appeal" && !e.Kept: // 评审撤回了：这一条从此不用办
+				delete(due, e.Issue)
+				delete(opened, e.Issue)
+				gone[e.Issue] = true
 			}
 		case "read":
+			texts[e.Letter] = e.Texts
 			for _, i := range e.Items {
 				// 办过的还可以再办一次，只有两种：换了新会话，没关的全给它；
 				// 上次办完代码没变，还是最近查的那一份，那一份还是没过
@@ -872,7 +1009,8 @@ func (l *lab) verify(x expect) {
 					again[e.Letter+" "+id] = true
 				}
 				if n := strings.TrimPrefix(i, "start "); n != i && n != "1" && e.Status == "有效" && !e.Receipt && items[i] == 0 {
-					passed("进第 " + n + " 段")
+					k, _ := strconv.Atoi(n)
+					passed("进第 "+n+" 段", k-1)
 				}
 			}
 		case "did":
@@ -885,10 +1023,16 @@ func (l *lab) verify(x expect) {
 					if items[i]++; items[i] > 1 {
 						bad("%s 办了 %d 次", i, items[i])
 					}
-					if items[kind]++; kind == "start" && id != "1" {
-						owed["start"]++
+					items[kind]++
+					if kind == "start" {
+						segment, _ = strconv.Atoi(id)
+					} else {
+						got[kind] = append(got[kind], texts[e.Letter][i])
 					}
 					continue
+				}
+				if gone[id] {
+					bad("第 %s 封信里的 %s 评审已经撤回了，又让办", e.Letter, i)
 				}
 				if !due[id] && !again[e.Letter+" "+id] {
 					bad("第 %s 封信里的 %s 早就办过了，没有再查出来，又让办一次", e.Letter, i)
@@ -896,21 +1040,40 @@ func (l *lab) verify(x expect) {
 				delete(due, id)
 			}
 			fresh = false
-		case "user":
-			kind, _, _ := strings.Cut(e.What, " ")
-			switch f := strings.Fields(e.What); kind {
+		case "user": // 记账的是你真的做了、而且收下了的动作，原话照记
+			f := strings.Fields(e.What)
+			switch f[0] {
 			case "answer":
-				if len(f) < 3 || f[2] != "2" { // 2 是先停下，不算答了
-					owed["answer"]++
+				if f[2] == "2" { // 2 是先停下，不算答了
+					continue
 				}
-			case "contract", "rework":
-				owed[kind]++
+				owed["answer"]++
+				contract++
+				asked["answer"] = append(asked["answer"], map[string]string{"1": "删掉"}[f[2]]+strings.Join(f[3:], " "))
+				if f[2] != "1" {
+					asked["answer"][len(asked["answer"])-1] = strings.Join(f[2:], " ")
+				}
+			case "contract":
+				owed["contract"]++
+				contract, _ = strconv.Atoi(f[1])
+				asked["contract"] = append(asked["contract"], strings.Join(f[2:], " "))
+			case "rework":
+				owed["rework"]++
+				asked["rework"] = append(asked["rework"], strings.Join(f[2:], " "))
 			case "decide":
 				if f[2] == "keep" || f[2] == "fresh" {
 					owed["word"]++
+					asked["word"] = append(asked["word"], strings.Join(f[3:], " "))
 				}
 			case "merge":
-				passed("合并")
+				last := 1
+				if segments > 1 {
+					last = segments + 1 // 最后整体再查一遍
+				}
+				if segment != segments {
+					bad("合并时只做到第 %d 段，一共 %d 段", segment, segments)
+				}
+				passed("合并", last)
 			}
 		}
 	}
@@ -920,9 +1083,26 @@ func (l *lab) verify(x expect) {
 	for p := range due {
 		bad("漏了：%s 查出来了，一直没有送到、办掉", p)
 	}
-	for kind, n := range owed {
-		if items[kind] != n {
-			bad("漏了或者多了：%s 该办 %d 件，办了 %d 件", kind, n, items[kind])
+	kinds := map[string]bool{}
+	for k := range owed {
+		kinds[k] = true
+	}
+	for k := range items {
+		if !strings.Contains(k, " ") {
+			kinds[k] = true
+		}
+	}
+	for kind := range kinds {
+		if items[kind] != owed[kind] {
+			bad("漏了或者多了：%s 该办 %d 件，办了 %d 件", kind, owed[kind], items[kind])
+		}
+	}
+	for kind, want := range asked { // 原话也要对得上，丢了、空了都不行
+		have := slices.Clone(got[kind])
+		slices.Sort(want)
+		slices.Sort(have)
+		if !slices.Equal(want, have) {
+			bad("%s 你说的是 %q，信里送到的是 %q", kind, want, have)
 		}
 	}
 	if want := max(1, x.sessions); x.sessions >= 0 && sessions != want {

@@ -9,6 +9,7 @@ import (
 )
 
 var reasons = map[string]string{
+	"startup":  "客户端启动后连续退出",
 	"deliver":  "验过了，请确认交付",
 	"question": "开发有问题，等你答复",
 	"dispute":  "评审和开发意见不一，请裁定",
@@ -27,6 +28,8 @@ func (j *runner) panel() {
 		s.Line = "已停止"
 	case g.Done:
 		s.Line = "已合并"
+	case s.Mailbox != "":
+		s.Line, s.Needs = s.Mailbox, true
 	case s.Problem != "":
 		s.Line, s.Needs = "工作树一直读不全，请检查", true
 	case len(s.Held) > 0:
@@ -65,7 +68,9 @@ func (j *runner) draw() {
 		if why == "dev" || why == "plan" {
 			cmd = "reopen " + id + " " + why
 		}
-		if why == "jobs" && j.Problem != "" {
+		if why == "mailbox" {
+			fmt.Println("处理后执行 fw ctl", cmd)
+		} else if why == "jobs" && j.Problem != "" {
 			fmt.Println(j.Problem, "· 修好后执行 fw ctl", cmd)
 		} else {
 			fmt.Println(reasons[why], "· fw ctl", cmd)

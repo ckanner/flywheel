@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -82,8 +83,12 @@ func note(ev string, more map[string]any) {
 	b, _ := json.Marshal(line)
 	f, err := os.OpenFile(filepath.Join(lab, "log.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err == nil {
-		f.Write(append(b, '\n')) // 一次写完，几个进程一起写也不会串行
-		f.Close()
+		_, err = f.Write(append(b, '\n')) // 一次写完，几个进程一起写也不会串行
+		err = errors.Join(err, f.Close())
+	}
+	if err != nil { // 流水记不下来，核对就不可信：大声说，以退出码告诉起它的人
+		fmt.Fprintln(os.Stderr, "fake: 流水写不进去：", err)
+		os.Exit(71)
 	}
 }
 
@@ -144,6 +149,8 @@ func leaked() (names []string) {
 	}
 	return names
 }
+
+func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
 func read(path string) string { b, _ := os.ReadFile(path); return string(b) }
 func newID() string           { b := make([]byte, 8); rand.Read(b); return hex.EncodeToString(b) }
@@ -232,7 +239,8 @@ func job(kind string) {
 		b = []byte(map[string]string{"half": `{"fails": [`, "empty": `{}`}[r.Garbage])
 	}
 	put(filepath.Join(os.Getenv("FW_OUT"), "result.json"), b)
-	seen["fails"], seen["open"], seen["garbage"] = r.Fails, r.Open, r.Garbage
+	hold(r.Linger) // 结果写好了，人还没走：这时候被停掉，结果就是一份完整的旧结果
+	seen["fails"], seen["open"], seen["garbage"], seen["kept"] = r.Fails, r.Open, r.Garbage, r.Kept
 	note("result", seen)
 }
 
@@ -300,7 +308,10 @@ func client(door string, args []string) {
 	check(json.Unmarshal(conf.Hooks, &s.hooks))
 	s.transcript = filepath.Join(lab, "transcript-"+s.id+".jsonl")
 	note("open", map[string]any{"session": s.id, "resumed": resumed, "words": words, "leaked": leaked(), "launch": os.Getenv("FW_LAUNCH"), "role": os.Getenv("FW_SEAT"),
-		"history": len(read(s.transcript))}) // 续开的，原来的对话记录得在
+		"history": exists(s.transcript)}) // 续开的，原来那个会话的对话记录得在
+	if _, err := os.Stat(s.transcript); os.IsNotExist(err) {
+		put(s.transcript, nil) // 新开的会话一开始就有它的记录，哪怕一句话还没说
+	}
 	if die {
 		note("died", nil) // 一起来就退：命令写错了、续不上、登录失效都是这样
 		os.Exit(3)

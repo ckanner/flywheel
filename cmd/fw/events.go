@@ -71,10 +71,18 @@ func (j *runner) apply(e event) string {
 	old := g.Letter
 	action := ""
 	switch e.Kind {
+	case "mailbox":
+		s.Mailbox = d.ID
+		s.Hold("mailbox", d.ID != "")
+	case "launch":
+		s.Starts[d.ID]++
 	case "restart":
 		g.Restart()
 		s.LaunchOpen = !s.Stopped && !g.Done
 		s.Stage = ""
+		if s.Dispute.ID != "" && !s.Used[s.Dispute.ID] && s.Proof == "" {
+			s.Stage = "verify"
+		}
 		if g.Wait != nil && g.Wait.Kind == "appeal" {
 			s.Stage = "appeal"
 		}
@@ -90,7 +98,7 @@ func (j *runner) apply(e event) string {
 		s.Stage = ""
 	case "opening", "sent", "missing":
 		s.Opening = e.Kind == "opening"
-		if s.Sent == 0 || s.Opening {
+		if s.Sent == 0 {
 			s.Sent = e.At
 		}
 		if e.Kind != "missing" || e.At-s.Sent >= int64(task.Config.MS.Lost) {
@@ -98,9 +106,14 @@ func (j *runner) apply(e event) string {
 		}
 	case "idle":
 		s.Sent = e.At
-	case "end":
+	case "end", "interrupted":
 		j.confirmStart()
 		s.End, s.Session = e.At, "grace"
+		if e.Kind == "interrupted" {
+			s.GraceUntil = e.At + int64(task.Config.MS.Grace)
+		}
+	case "grace.done":
+		s.GraceUntil, s.Session = 0, "idle"
 	case "timeout":
 		j.stopped(false, e.At, d, w)
 	case "check.result", "review.result", "verify.result", "appeal.result":
@@ -151,6 +164,7 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 	}
 	action := g.Step(w)
 	if s.Launch != g.Launch {
+		s.Starts["dev"] = 0
 		s.Launch, s.Thread, s.Transcript, s.Turn, s.Session = g.Launch, "", "", "", "idle"
 	}
 	switch action {

@@ -42,7 +42,11 @@ func Mail(s *task.State, l *gate.Letter) {
 				desc = "按约定完成 " + task.Config.Name
 			}
 			if i.Kind == "fix" || i.Kind == "ruled" {
-				desc = s.Texts[i.ID]
+				id, detail, check := strings.Cut(i.ID, "\x00")
+				i.ID, desc = id, s.Texts[id]
+				if check {
+					desc = detail
+				}
 			}
 			if i.Kind == "ruled" {
 				desc += "（用户定了听评审的，不能再申诉）"
@@ -63,10 +67,8 @@ func Flush(s *task.State) {
 }
 
 // 投递时还拿着锁的裁判可能正在退出，等回话期间也要复查。
-func Wake() {
-	if !proc.Running() {
-		host.Load(false).Wake(false)
-	}
+func Wake() bool {
+	return proc.Running() || host.Load(false).Wake(false)
 }
 func Post(m task.Message) string {
 	name := task.Token() + ".json"
@@ -92,23 +94,29 @@ func Hook(kind string) {
 		m.Turn = m.PromptID
 	}
 	if os.Getenv("FW_SEAT") == "plan" {
-		if kind != "session" {
+		if kind != "session" && kind != "start" {
 			return
 		}
 		m.Op = "plan"
 	}
 	if kind == "wait" {
+		lock := proc.Lock(task.Dir+"wait.lock", true)
 		var r proc.Record
-		if !task.Read(Path("dev", m.Launch), &r) || r.PID != m.PID {
+		if !task.Read(Path("dev", m.Launch), &r) || r.PID != m.PID || !r.Alive() {
+			lock.Close()
 			return
 		}
 		p := task.Dir + "wait/" + task.Token() + ".json"
 		task.Save(p, waiter{proc.Self(), m.PID})
+		latestWaiter(r)
+		lock.Close()
 		defer task.Remove(p)
 		for end := time.Now().Add(7 * 24 * time.Hour); time.Now().Before(end) && r.Alive(); time.Sleep(50 * time.Millisecond) {
 			if b, e := os.ReadFile(p + ".wake"); e == nil {
 				task.Point("knock")
 				fmt.Fprintln(os.Stderr, string(b))
+				task.Remove(p)
+				task.Remove(p + ".wake")
 				os.Exit(2)
 			}
 			if _, e := os.Stat(p); e != nil {
@@ -124,7 +132,9 @@ func Hook(kind string) {
 		if _, e := os.Stat(path); os.IsNotExist(e) {
 			return
 		}
-		Wake()
+		if !Wake() {
+			return
+		}
 	}
 }
 func Knock(s *task.State, r proc.Record) bool {
@@ -147,6 +157,17 @@ func Knock(s *task.State, r proc.Record) bool {
 		_, err := os.Stat(out + "/ok")
 		return err == nil
 	}
+	defer proc.Lock(task.Dir+"wait.lock", true).Close()
+	newest := latestWaiter(r)
+	if newest == "" {
+		return false
+	}
+	task.Point("knock")
+	task.Put(newest+".wake", []byte(msg), 0600)
+	return true
+}
+
+func latestWaiter(r proc.Record) string {
 	newest := ""
 	for _, path := range task.Files("wait") {
 		var w waiter
@@ -160,12 +181,10 @@ func Knock(s *task.State, r proc.Record) bool {
 			newest = path
 		} else {
 			task.Remove(path)
+			if _, err := os.Stat(path + ".wake"); err == nil {
+				task.Remove(path + ".wake")
+			}
 		}
 	}
-	if newest == "" {
-		return false
-	}
-	task.Point("knock")
-	task.Put(newest+".wake", []byte(msg), 0600)
-	return true
+	return newest
 }

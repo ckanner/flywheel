@@ -368,4 +368,3 @@ func TestP17TabMovedToAnotherSession(t *testing.T) {
 		l.merge(expect{})
 	})
 }
-
