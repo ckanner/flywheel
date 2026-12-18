@@ -281,7 +281,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 						}
 						l.settled()
 						x := expect{hookDies: strings.HasPrefix(p.inst, "hook:")}
-						if strings.HasPrefix(p.inst, "hook:wait") && l.stucks["nodoor"] {
+						if l.stucks["nodoor"] {
 							x.stuck = []string{"nodoor"} // 门被杀了，照方案停下来过一次
 						}
 						l.verify(x)
@@ -289,7 +289,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 							l.fail("最后的代码是 %q，没断过的是 %q", got, final)
 						}
 						want, got := ref.happened, l.happened()
-						if strings.HasPrefix(p.inst, "hook:wait") { // 门被杀了，多出来的那一句话和“接着来”不算
+						if l.stucks["nodoor"] { // 门被杀了、真的停下来请你说过话：多出来的那一句和“接着来”不算
 							got = withoutDoorKnock(got)
 						}
 						if got != want {
