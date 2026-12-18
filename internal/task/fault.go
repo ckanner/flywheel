@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -106,8 +107,11 @@ func Point(name string) {
 		f.Close()
 		syscall.Kill(target, syscall.SIGKILL)
 		if target == os.Getpid() {
-			// 给自己发了强杀，系统不是当场收走：别的线程还能往下跑一小步，比如真的放行了检查。原地停住等它
-			select {}
+			// 给自己发了强杀，系统不是当场收走：别的线程还能往下跑一小步，比如真的放行了检查。原地睡着等它。
+			// 不能用 select{}：所有协程都停住，Go 会自己报“死锁”退出，那就不是被杀死的了
+			for {
+				time.Sleep(time.Hour)
+			}
 		}
 	}
 }
