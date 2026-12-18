@@ -17,7 +17,8 @@ import (
 )
 
 // 小模型捣乱，Go 的裁判跟着走，逐步对照。串数：FW_LOCKSTEP，默认三千。
-// FW_CHOICE=1 时只比“选了什么”，不比整个现状；改坏规则的那一轮用它，免得靠看内部状态来抓。
+// FW_CHOICE=1 时只比看得见的：返回的字、等什么、信箱里那封信写着“有效”“作废”还是“已办”、
+// 敲的是哪一次、在查哪一份、第几次启动。改坏规则的那一轮用它，免得靠看内部状态来抓。
 
 func keyText(k *Key) string {
 	if k == nil {
@@ -53,7 +54,8 @@ func choiceText(s *State) string {
 		wait = fmt.Sprintf("%s#%d %s", w.Kind, w.ID, arg)
 	}
 	if l := s.Letter; l != nil {
-		letter = fmt.Sprintf("%d[%s]%s k%d", l.ID, itemsText(l.Items), l.State, l.Knock)
+		mailbox := map[string]string{"knocked": "有效", "received": "有效", "new": "有效", "void": "作废", "done": "已办"}[l.State]
+		letter = fmt.Sprintf("%d[%s]%s k%d", l.ID, itemsText(l.Items), mailbox, l.Knock)
 	}
 	if c := s.Check; c != nil {
 		check = fmt.Sprintf("%d@%s", c.N, keyText(&c.Key))
@@ -64,7 +66,15 @@ func choiceText(s *State) string {
 func stateText(s *State) string {
 	letter, last, checks := "-", "-", "nil"
 	if l := s.Letter; l != nil {
-		letter = fmt.Sprintf("%s l%d t%s %d %d", keyText(&l.Key), l.Launch, l.Turn, l.Tries, l.Lost)
+		nums := func(xs []int) string {
+			var b []string
+			for _, x := range xs {
+				b = append(b, strconv.Itoa(x))
+			}
+			return strings.Join(b, ",")
+		}
+		letter = fmt.Sprintf("%s %s l%d t%s %d %d knocks=%s used=%s turns=%s", l.State, keyText(&l.Key), l.Launch, l.Turn, l.Tries, l.Lost,
+			nums(l.Knocks), nums(l.Used), strings.Join(l.Turns, ","))
 	}
 	if r := s.Last; r != nil {
 		last = fmt.Sprintf("%s %s %s %s %d", keyText(&r.Key), r.Stage, set(r.Fails), set(r.Open), bit(r.Judged))
@@ -111,7 +121,8 @@ func parse(raw []byte) (line, error) {
 		Code, Table, Session string
 		Question             int
 		Dispute              []any
-		Receipt, Lost        bool
+		Receipts             []int
+		Lost                 bool
 	}
 	for i, to := range []any{&l.args, &s, &l.ret, &l.choice, &l.state} {
 		if err := json.Unmarshal(f[i+1], to); err != nil {
@@ -125,7 +136,8 @@ func parse(raw []byte) (line, error) {
 	if s.Dispute != nil {
 		l.seen.Dispute = &Dispute{Issue: s.Dispute[0].(string), Proof: s.Dispute[1].(string), Contract: int(s.Dispute[2].(float64))}
 	}
-	l.seen.Receipt = func(int) bool { return s.Receipt }
+	// 开发真写过的回执编号。Go 问哪一封，就查哪一封
+	l.seen.Receipt = func(n int) bool { return slices.Contains(s.Receipts, n) }
 	return l, nil
 }
 
@@ -196,7 +208,7 @@ func replay(r io.Reader) (runs, steps int, err error) {
 	onlyChoice := os.Getenv("FW_CHOICE") != ""
 	var s *State
 	var trail []string
-	seed, total := -1, -1
+	seed, total, open := -1, -1, false
 	for in.Scan() {
 		l, err := parse(in.Bytes())
 		if err != nil {
@@ -204,13 +216,16 @@ func replay(r io.Reader) (runs, steps int, err error) {
 		}
 		switch l.op {
 		case "W":
-			s, seed, trail = New(l.num(1)), l.num(0), nil
+			if s != nil && open {
+				return runs, steps, fmt.Errorf("种子 %d 没走完就开始了下一串", seed)
+			}
+			s, seed, trail, open = New(l.num(1)), l.num(0), nil, true
 			continue
 		case "E":
 			if l.num(0) != seed {
 				return runs, steps, fmt.Errorf("记录乱了：%d 和 %d", l.num(0), seed)
 			}
-			runs++
+			runs, open = runs+1, false
 			continue
 		case "T":
 			total = l.num(0)
@@ -249,8 +264,8 @@ func TestLockstep(t *testing.T) {
 	want := 3000
 	if v := os.Getenv("FW_LOCKSTEP"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || n <= 0 {
+			t.Fatalf("FW_LOCKSTEP 要正整数，给的是 %q", v)
 		}
 		want = n
 	}
@@ -290,6 +305,15 @@ func TestLockstep(t *testing.T) {
 			}
 		})
 	}
+	// 剧本有几串，问小模型自己
+	out, err := exec.Command("python3", "-B", "-c", "import sys; sys.path.insert(0, 'testdata'); import next_step; print(len(next_step.SCRIPTS))").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scripts, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || scripts == 0 {
+		t.Fatalf("问不出剧本有几串：%q", out)
+	}
 	// 先照小模型原样分两段走满 want 串，再走五分之一不分段的
 	total := 0
 	for _, seg := range []struct{ segments, n int }{{2, want}, {0, want / 5}} {
@@ -297,13 +321,16 @@ func TestLockstep(t *testing.T) {
 			jobs <- part{first, min(size, seg.n-first), seg.segments}
 		}
 		if seg.n > 0 {
-			total += seg.n + 4 // 外加四串剧本
+			total += seg.n + scripts // 外加几串剧本
 		}
 	}
 	close(jobs)
 	wg.Wait()
+	if !t.Failed() && steps == 0 {
+		t.Error("一步都没走，不算过")
+	}
 	if !t.Failed() && runs != total {
 		t.Errorf("要走 %d 串，真的走完 %d 串", total, runs)
 	}
-	t.Logf("走完 %d 串（分两段 %d，不分段 %d，剧本各四串），%d 步", runs, want, want/5, steps)
+	t.Logf("走完 %d 串（分两段 %d，不分段 %d，剧本各 %d 串），%d 步", runs, want, want/5, scripts, steps)
 }

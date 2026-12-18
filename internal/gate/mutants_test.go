@@ -14,12 +14,12 @@ import (
 // 名字和 next_step.py 的 RULES 一样。每段原文必须正好出现一次，gate.go 改了这里就会报错，不会悄悄变成没改。
 //
 // letter_version 不在这里：它管的是“问题算哪一版约定，看信上写的，不看交出来的时候”，
-// 规则落在读文件的那一层，由 internal/e2e 的 TestMutantLetterVersion 改坏那一行来验。
+// 规则落在读文件的那一层，由 internal/e2e 的 TestRuntimeMutants 改坏那一行来验。
 var mutants = map[string][][2]string{
 	"wait_means_wait": {{`if waiting || w.Session == "busy"`, `if w.Session == "busy"`}},
 	"grace":           {{` || w.Session == "grace"`, ``}},
 	"confirm_first":   {{`if !w.Lost {`, `if false {`}},
-	"stale_letter":    {{`if l != nil && l.State == "knocked" && (waiting`, `if false && l != nil && l.State == "knocked" && (waiting`}},
+	"stale_letter":    {{`if l != nil && (l.State == "knocked" || l.State == "new") && (waiting`, `if false && (waiting`}},
 	"todo_kept": {{"l.State = \"void\"\n\t}\n\tif s.Wait != nil",
 		"l.State = \"void\"\n\t\ts.Todo = slices.DeleteFunc(s.Todo, func(i Item) bool { return slices.Contains(l.Items, i) })\n\t}\n\tif s.Wait != nil"}},
 	"receipt":        {{`|| !w.received(l.ID) {`, `|| !w.received(l.ID) && l.State != "new" {`}},
@@ -50,10 +50,10 @@ var mutants = map[string][][2]string{
 		{`s.add(Item{"answer"`, "s.Wait = nil\n\ts.add(Item{\"answer\""}},
 	"dropped_gone":    {{"for _, p := range dropped {\n\t\ts.drop(p)", "for _, p := range dropped {\n\t\t_ = p"}},
 	"user_resets":     {{"reset() {\n", "reset() {\n\tif true {\n\t\treturn\n\t}\n"}},
-	"quota_apart":     {{`{ s.Quota = true }`, `{ s.Quota = s.Quota || s.Wait == nil && !s.Paused }`}},
+	"quota_apart":     {{"{ s.Quota, s.Check = true, nil }", "{\n\ts.Quota = s.Quota || s.Wait == nil && !s.Paused\n\tif s.Quota {\n\t\ts.Check = nil\n\t}\n}"}},
 	"dispute_checked": {{`d.Contract != s.Contract || !slices.Contains(s.Open, d.Issue) || `, ``}},
 	"turn_id":         {{` && l.Turn == turn`, ``}},
-	"knock_code":      {{` && l.Knock == knock`, ``}},
+	"knock_code":      {{`!slices.Contains(l.Knocks, knock) || `, ``}},
 	"attempt_id":      {{`c != nil && c.N == n`, `c != nil`}},
 	"appeal_new_id":   {{`s.Wait = &Wait{Kind: "appeal", ID: s.num(), Arg: a.Arg}`, ``}},
 	"latest_only": {{`func emptyBase()`, "var old = map[*State]map[Key]*Result{}\nvar oldLock sync.Mutex\n\nfunc (s *State) results() map[Key]*Result {\n\toldLock.Lock()\n\tdefer oldLock.Unlock()\n\tif old[s] == nil {\n\t\told[s] = map[Key]*Result{}\n\t}\n\treturn old[s]\n}\n\nfunc emptyBase()"},
@@ -68,8 +68,14 @@ var mutants = map[string][][2]string{
 	"ruling_expires":  {{"s.Ruled, s.Wait = []string{}, nil\n\ts.retag()", `s.Wait = nil`}},
 	"ruling_closes": {{`s.Ruled = slices.DeleteFunc(s.Ruled, func(p string) bool { return !slices.Contains(s.Open, p) })`, ``},
 		{`s.Open, s.Fails, s.Ruled = []string{}, []string{}, []string{}`, `s.Open, s.Fails = []string{}, []string{}`}},
-	"receipt_by_id":    {{`return i == j || i.issue() && j.issue() && i.ID == j.ID`, `return i == j`}},
-	"letter_rewritten": {{` || l.State != "new" || l.Key != k {`, ` || l.State != "new" {`}, {`s.Letter.State, s.Letter.Knock = "knocked", s.num()`, `s.Letter.State, s.Letter.Knock, s.Letter.Key = "knocked", s.num(), k`}},
+	"receipt_by_id": {{`return i == j || i.issue() && j.issue() && i.ID == j.ID`, `return i == j`}},
+	// 第一轮返工加的五条
+	"late_ok": {{`(l.State != "knocked" && l.State != "new")`, `l.State != "knocked"`}, {`!slices.Contains(l.Knocks, knock) || `, `knock != l.Knock || `},
+		{`if !slices.Contains(l.Used, l.Knock) {`, `if false {`}},
+	"void_new":          {{`(l.State == "knocked" || l.State == "new") && (waiting`, `l.State == "knocked" && (waiting`}},
+	"turn_once":         {{` || slices.Contains(l.Turns, turn)`, ``}},
+	"wait_sticks":       {{"s.readReceipt(w)\n\tl, k :=", "if s.Wait != nil && s.Wait.Kind == \"question\" {\n\t\ts.Wait = nil\n\t}\n\ts.readReceipt(w)\n\tl, k :="}},
+	"quota_stops_check": {{`s.Quota, s.Check = true, nil`, `s.Quota = true`}},
 }
 
 func TestMutants(t *testing.T) {

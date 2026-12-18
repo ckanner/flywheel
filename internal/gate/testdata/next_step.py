@@ -18,14 +18,18 @@ RULES = """wait_means_wait grace confirm_first stale_letter todo_kept receipt re
  pause_stops_check revive withdraw_own kept_asks same_fail no_close recur upgrade_remembers one_upgrade carry_open
  page_bound page_number ack_needed ack_bound question_number decision_number contract_clears letter_version dropped_gone
  user_resets quota_apart dispute_checked turn_id knock_code attempt_id appeal_new_id latest_only old_check_stops told_once
- pass_counts ruling_told ruled_once ruling_expires ruling_closes receipt_by_id letter_rewritten""".split()
+ pass_counts ruling_told ruled_once ruling_expires ruling_closes receipt_by_id
+ late_ok void_new turn_once wait_sticks quota_stops_check""".split()
 ON = dict.fromkeys(RULES, True)
-RARE = ("receipt_resets", "recur")           # 要很巧才撞上的，多跑十倍
+RARE = ("receipt_resets", "recur", "pass_counts")           # 要很巧才撞上的，多跑十倍
 SCRIPTS = [                                  # 评审时找出来的几串动作，每次先照着走一遍，再走到交付
     (9182, "收到 只解释 查完 收到 申诉 你来解围 收到 只改对应表 查完 收到 只改对应表 查完 收到 只改对应表 查完 收到 申诉"),
     (38, "收到 只解释 查完 收到 申诉 评审回复 你来解围 收到 暂停 改约定 办完 继续 收到"),
     (16, "收到 只解释 查完 收到 申诉 评审回复 你来解围 收到 提问 答题 收到 申诉"),
-    (52, "收到 只解释 查完 收到 申诉 评审回复 你来解围 改约定 收到 只解释 收到 申诉 评审回复 你来解围 收到")]
+    (52, "收到 只解释 查完 收到 申诉 评审回复 你来解围 改约定 收到 只解释 收到 申诉 评审回复 你来解围 收到"),
+    # 迟到的敲门：裁判以为没送到、又敲了一次，前一次后来才到
+    (1, "卡在路上 迟到的到了 暂停 办完 继续"),                  # 正办着的时候暂停，回执要认，不能再派一遍
+    (1, "卡在路上 收到 提问 迟到的到了 办完 答题")]              # 等你答题的时候，迟到的那次不能把信办了
 
 
 class Broken(Exception):
@@ -41,7 +45,7 @@ class Judge:
         s.wait = None                            # (哪一种, 编号, 别的)：question、appeal 意见、dispute 意见、stuck 原因、deliver 份
         s.seg = s.contract = s.launch = 1
         s.todo = [("start", 1)]                  # 还没办的事。有回执才划掉
-        s.letter = None                          # dict(id, items, key, launch, state, knock, turn, tries, lost)
+        s.letter = None                          # dict(id, items, key, launch, state, knock, knocks, used, turn, turns, tries, lost)
         s.last = None                            # 最近查完的一次：dict(key, stage, fails, open, judged)。更早的只留记录，不拿来判断
         s.old = {}                               # 只在改坏 latest_only 时用
         s.check = None                           # 正在查的那一次：(第几次, 份)
@@ -80,10 +84,11 @@ class Judge:
     def step(s):
         w = s.w
         if s.done: return None
+        if not ON["wait_sticks"] and s.wait and s.wait[0] == "question": s.wait = None      # 题只有你答了、或者约定换版了才收
         s.read_receipt()
         L = s.letter; waiting = s.paused or s.quota or s.wait
-        # 0 没收到的信，只要在等、或者过期了，马上作废。作废不算送，什么时候都能做
-        if L and L["state"] == "knocked" and ON["stale_letter"] and (
+        # 0 没在办的信（敲过没收到的，收到过没办完的），只要在等、或者过期了，马上作废。作废不算送，什么时候都能做
+        if L and ON["stale_letter"] and (L["state"] == "knocked" or L["state"] == "new" and ON["void_new"]) and (
                 waiting or L["items"] != s.todo or L["key"] != s.key() or L["launch"] != s.launch):
             L["state"] = "void"
             if not ON["todo_kept"]: s.todo = [i for i in s.todo if i not in L["items"]]
@@ -114,11 +119,11 @@ class Judge:
         if s.todo:
             same = L and L["items"] == s.todo and L["launch"] == s.launch
             if same and L["tries"] >= 2: return s.ask("stuck", s.num(), "noreceipt")
-            if not (same and L["state"] == "new" and (L["key"] == s.key() or not ON["letter_rewritten"])):      # 代码变了就换一封，次数照样接着数
+            if not (same and L["state"] == "new" and L["key"] == s.key()):      # 过期的在第 0 条已经作废；这里换一封，次数照样接着数
                 if L and L["state"] != "done": L["state"] = "void"
-                s.letter = dict(id=s.num(), items=list(s.todo), launch=s.launch, turn=None, tries=L["tries"] if same else 0, lost=L["lost"] if same else 0)
+                s.letter = dict(id=s.num(), items=list(s.todo), launch=s.launch, turn=None, turns=[], knocks=[], used=[], tries=L["tries"] if same else 0, lost=L["lost"] if same else 0)
                 L = s.letter
-            L.update(key=s.key(), state="knocked", knock=s.num())
+            L.update(key=s.key(), state="knocked", knock=s.num()); L["knocks"].append(L["knock"])
             if not ON["tries_by_turn"]: L["tries"] += 1
             w.knock(L); return "knock"
         # 7 最近查完的不是这一份
@@ -185,15 +190,20 @@ class Judge:
             if ON["receipt_resets"]: L["tries"] = L["lost"] = 0
 
     def turn_started(s, turn, letter, knock):
+        """一轮开始，原文里有这封信的敲门。这封信敲过的哪一次都算：以为没送到、又敲了一次，前一次后来才到，办的还是这封信。"""
         L = s.letter
-        if L and L["id"] == letter and L["state"] == "knocked" and (L["knock"] == knock or not ON["knock_code"]):
-            L.update(state="received", turn=turn)
+        if not (L and L["id"] == letter): return
+        if ON["late_ok"]: ok = L["state"] in ("knocked", "new") and (knock in L["knocks"] or not ON["knock_code"])
+        else: ok = L["state"] == "knocked" and (knock == L["knock"] or not ON["knock_code"])
+        if ok and turn in L["turns"] and ON["turn_once"]: ok = False            # 同一轮的通知又来一次
+        if ok:
+            L.update(state="received", turn=turn); L["turns"].append(turn); L["used"].append(knock)
             if ON["lost_in_a_row"]: L["lost"] = 0
 
     def turn_stopped(s, turn, excused):
         L = s.letter
         if L and L["state"] == "received" and (L["turn"] == turn or not ON["turn_id"]):
-            L["state"] = "new"
+            L["state"] = "knocked" if ON["late_ok"] and L["knock"] not in L["used"] else "new"      # 这一轮是迟到的那次敲出来的：最新敲的那次还在路上，接着等它，不再敲
             if not excused and L["id"] not in s.w.receipts and ON["tries_by_turn"]: L["tries"] += 1
 
     def check_done(s, n, out):
@@ -207,6 +217,7 @@ class Judge:
 
     def quota_out(s):
         if ON["quota_apart"] or not (s.wait or s.paused): s.quota = True
+        if s.quota and ON["quota_stops_check"]: s.stop_check()                # 等额度也是等：正在查的停掉，恢复了重查
 
     def pause(s):
         s.paused = True
@@ -275,12 +286,13 @@ class Truth:
         t.open = set(); t.fails = set(); t.dead = set()
         t.rounds = []; t.checks = None; t.upgrades = 0
         t.acked = {}; t.pages = {}; t.must_ask = None; t.ruled = set()
+        t.pending = None                         # 摆出来、还没人答的：question dispute stuck appeal deliver。只在真的答了、撤了的时候清
 
     def real(t): return (t.w.seg, t.w.code, t.w.table, t.w.contract)
     def latest(t): return t.last[1] if t.last[0] == t.real() else None
     def passed(t): return (t.latest() or {}).get("stage") == "pass"
     def unacked(t): return [i for i, k in t.acked.items() if k != t.real()]
-    def waiting(t): return t.w.paused or t.w.quota or t.w.j.wait
+    def waiting(t): return t.w.paused or t.w.quota or t.pending
 
     def free(t, what):
         w = t.w
@@ -343,6 +355,8 @@ class Truth:
             w.seg += 1; t.rounds = []; t.checks = None; t.upgrades = 0
             if w.seg <= SEGMENTS: t.due.add(("start", w.seg))
         if a == "deliver": t.pages[j.wait[1]] = t.real()
+        if a in ("ask", "appeal", "deliver"): t.pending = j.wait[0]           # 裁判摆出来的那张卡片
+        if a == "unpage": t.pending = None
         if a == "drop" and w.asked == w.contract: raise Broken("现在这版的问题没问你")
         if a == "reject":
             p, proof, ver = w.claimed
@@ -382,11 +396,13 @@ class World:
         if batch != w.batch: w.batch = batch; w.unanswered = w.lost_run = 0
         if w.letters.setdefault(L["id"], t.real()) != t.real(): raise Broken("同一封信，换了一份代码又送")
         if w.unanswered >= 2: raise Broken("两次都没回执，还接着敲")
-        x = dict(L=L, code=L["knock"], items=list(L["items"]), batch=batch, real=t.real(), epoch=w.epoch, lost=not w.good and w.r.random() < .2)
-        if any((y["batch"], y["real"], y["epoch"]) == (batch, x["real"], w.epoch) and not y["lost"] for y in w.door): raise Broken("上一次敲门还没确认，同一批事又敲了一次")
+        x = dict(L=L, code=L["knock"], items=list(L["items"]), batch=batch, real=t.real(), epoch=w.epoch, lost=not w.good and w.r.random() < .2, slow=False)
+        # 前一次还在路上、它那封信也还有效，就不该再敲。信已经作废或办完的不算：到了只会读到“不用做”
+        if any((y["batch"], y["real"], y["epoch"]) == (batch, x["real"], w.epoch) and not (y["lost"] or y["slow"]) and y["L"]["state"] not in ("void", "done") for y in w.door): raise Broken("上一次敲门还没确认，同一批事又敲了一次")
         w.lost_run = w.lost_run + 1 if x["lost"] else w.lost_run; w.door.append(x)
 
-    def lost(w, L): return all(x["lost"] for x in w.door if x["code"] == L["knock"])
+    def lost(w, L): return all(x["lost"] or x["slow"] for x in w.door if x["code"] == L["knock"])      # 卡在路上的，裁判等到点也只能当它丢了
+    def waiting_at_door(w, slow): return [x for x in w.door if not x["lost"] and x["slow"] == slow]
     def check_started(w, n): w.truth.free("开了检查"); w.running = dict(n=n, real=w.truth.real())
     def check_stopped(w):
         if w.running: w.late.append(("check", w.running["n"])); w.running = None
@@ -409,7 +425,7 @@ class World:
         before = snap()
         if w.j.step() is not None or snap() != before: raise Broken("同一个现状，算两遍不一样")
         if w.j.wait and w.j.wait[0] == "question": w.questions.add(w.j.wait[1])
-        if w.truth.must_ask and w.j.wait and w.j.wait[::2] == ("dispute", w.truth.must_ask): w.truth.must_ask = None
+        if w.truth.must_ask and w.j.wait and w.j.wait[::2] == ("dispute", w.truth.must_ask): w.truth.must_ask = None; w.truth.pending = "dispute"
         w.epoch += bool(w.truth.waiting())
 
     def edit(w):
@@ -420,9 +436,9 @@ class World:
         w.epoch += 1
 
     # ---- 开发的一轮 ----
-    def begin(w):
-        x = next(x for x in w.door if not x["lost"]); w.door.remove(x)
-        valid = x["L"]["state"] != "void"                 # 读到的是信，还是“作废”
+    def begin(w, slow=False):
+        x = w.waiting_at_door(slow)[0]; w.door.remove(x)
+        valid = x["L"]["state"] not in ("void", "done")   # 读到的是信，还是“作废”“已办”
         if valid: w.lost_run = 0; w.truth.letter_read(x)
         w.session = "busy"; w.turn = dict(id=w.num(), letter=x["L"]["id"], items=x["items"] if valid else [], valid=valid, ver=x["real"][3])
         h = ("turn_started", w.turn["id"], x["L"]["id"], x["code"]); w.hooks.append(h); getattr(w.j, h[0])(*h[1:])
@@ -456,8 +472,9 @@ class World:
             if w.turn["valid"] and [i for i in w.turn["items"] if i[0] in ("fix", "ruled") and i[1] in t.open]: c += ["申诉"] * 3
             if w.turn["valid"] and t.dead: c += ["拿旧编号申诉"]
         else:
-            if w.session == "idle" and [x for x in w.door if not x["lost"]]: c += ["收到"] * 8
-            c += ["聊天", "聊天改了代码"] + ["一分钟到"] * 4 * (w.session == "grace")
+            if w.session == "idle" and w.waiting_at_door(False): c += ["收到"] * 8 + ["卡在路上"] * 2
+            if w.session == "idle" and w.waiting_at_door(True): c += ["迟到的到了"] * 4
+            c += ["聊天", "聊天改了代码", "聊天提到了信的编号"] + ["一分钟到"] * 4 * (w.session == "grace")
         if w.running: c += ["查完"] * 8
         if w.appealing: c += ["评审回复"] * 5
         if j.wait and not w.paused:
@@ -481,6 +498,11 @@ class World:
     def do(w, e):
         r, j, t = w.r, w.j, w.truth
         if e == "收到": w.begin()
+        elif e == "卡在路上": w.waiting_at_door(False)[0]["slow"] = True; w.lost_run += 1
+        elif e == "迟到的到了": w.begin(slow=True)
+        elif e == "聊天提到了信的编号":
+            w.session = "idle"; L = j.letter; tid = w.num()
+            if L: w.unmoved("你自己提到信的编号，被当成了敲门", lambda: (j.turn_started(tid, L["id"], -1), j.turn_stopped(tid, False)))
         elif e == "办完": w.stop(True, code=r.random() < .8)
         elif e == "只解释": w.stop(True)
         elif e == "只改对应表": w.stop(True, table=True)
@@ -498,7 +520,7 @@ class World:
             p = r.choice(fixes if e == "申诉" else sorted(t.dead))
             w.asked = w.turn["ver"]; w.dispute = (p, r.choice(["成立", "成立", "不成立", "核对不了"]), w.asked if ON["letter_version"] else w.contract); w.claimed = (*w.dispute[:2], w.asked); w.stop(r.random() < .5, excused=True)
         elif e == "评审回复":
-            (n, p), w.appealing = w.appealing, None
+            (n, p), w.appealing = w.appealing, None; t.pending = None
             kept = not w.good and r.random() < .5
             if kept: t.must_ask = p
             else: t.kill(p)
@@ -514,10 +536,11 @@ class World:
             else: w.unmoved("收下了作废的申诉的回复", j.appeal_reply, n, True)
         elif e == "旧通知又来一次":
             h = r.choice(w.hooks[:-1] or w.hooks) if w.turn else r.choice(w.hooks)
-            getattr(j, h[0])(*h[1:])
+            w.unmoved("重复的通知改变了现状", getattr(j, h[0]), *h[1:])
         elif e == "答题":
             q = j.wait[1]; t.new_version(); t.due.add(("answer", q))
             if not j.answer(q, "ok"): raise Broken("你答的题没收下")
+            t.pending = None
         elif e == "先停下": j.answer(j.wait[1], "hold"); w.paused = True
         elif e == "旧题的回答":
             old = sorted(w.questions - ({j.wait[1]} if j.wait and j.wait[0] == "question" else set()))
@@ -529,6 +552,7 @@ class World:
                 t.due.add(("word", n))
                 if how == "fresh": t.all_open()
             if not j.unstick(q, how, n): raise Broken("你定的没收下")
+            t.pending = None
             w.decided.append((q, how, n))
         elif e == "解围的答复又来一次": w.unmoved("上一道题的答复，被拿去定了下一道", j.unstick, *r.choice(w.decided))
         elif e == "点头":
@@ -538,17 +562,17 @@ class World:
         elif e == "返工":
             rid = w.num()
             if not j.ask_rework(j.wait[1], rid): raise Broken("你要的返工没收下")
-            t.acked[rid] = None; t.due.add(("rework", rid)); t.user()
+            t.acked[rid] = None; t.due.add(("rework", rid)); t.user(); t.pending = None
         elif e == "合并":
             page = j.wait[1]
-            if j.merge(page): t.merged(page)
+            if j.merge(page): t.merged(page); t.pending = None
             elif not t.unacked(): raise Broken("能合并却不让合并")
         elif e == "旧交付页的确认":
             old = sorted(set(t.pages) - ({j.wait[1]} if j.wait and j.wait[0] == "deliver" else set()))
             if old: w.unmoved("旧交付页上的确认被当成了新页的", r.choice([lambda p: j.merge(p), lambda p: j.ask_rework(p, -1), lambda p: j.ack(p, next(iter(t.acked), -1))]), r.choice(old))
         elif e == "改约定":
             gone = [p for p in sorted(t.open) if r.random() < .4]
-            t.new_version(); t.due.add(("contract", w.contract)); t.must_ask = None
+            t.new_version(); t.due.add(("contract", w.contract)); t.must_ask = None; t.pending = None
             for p in gone: t.kill(p)
             j.contract_changed(gone)
         elif e == "暂停": w.paused = True; j.pause()
@@ -572,7 +596,8 @@ class World:
             elif w.appealing: w.do("评审回复")
             elif w.running: w.do("查完")
             elif j.wait: w.do({"question": "答题", "deliver": "点头" if w.truth.unacked() else "合并"}.get(j.wait[0], "你来解围"))
-            elif [x for x in w.door if not x["lost"]]: w.do("收到")
+            elif w.waiting_at_door(False): w.do("收到")
+            elif w.waiting_at_door(True): w.do("迟到的到了")
             w.settle()
         raise Broken("卡死了，走不到交付")
 

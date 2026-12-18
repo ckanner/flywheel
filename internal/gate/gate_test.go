@@ -6,6 +6,67 @@ import (
 	"testing"
 )
 
+func TestLateKnock(t *testing.T) {
+	s := New(1)
+	w := Seen{}
+	s.Step(w)
+	s.Step(Seen{Lost: true})
+	l := s.Letter
+	s.TurnStarted("late", l.ID, 2)
+	s.TurnStopped("late", false, w)
+	if l.State != "knocked" || l.Tries != 1 || l.Lost != 0 || s.Step(w) != "" {
+		t.Fatalf("迟到的一轮停下后应继续等第二次敲门 %+v", l)
+	}
+	s.TurnStarted("late", l.ID, 2)
+	s.TurnStarted("next", l.ID, 3)
+	s.TurnStopped("next", true, w)
+	if l.State != "new" || !slices.Equal(l.Knocks, []int{2, 3}) ||
+		!slices.Equal(l.Used, []int{2, 3}) || !slices.Equal(l.Turns, []string{"late", "next"}) {
+		t.Fatalf("重复通知不应占掉下一轮 %+v", l)
+	}
+	s.TurnStarted("again", l.ID, 2)
+	if l.State != "received" || l.Turn != "again" {
+		t.Fatal("收到过但没办完的信，旧敲门也能开始新一轮")
+	}
+}
+
+func TestQuestionVoidsUnfinishedLetter(t *testing.T) {
+	s := New(1)
+	w := Seen{}
+	s.Step(w)
+	l := s.Letter
+	s.TurnStarted("t", l.ID, l.Knock)
+	s.TurnStopped("t", true, w)
+	if s.Step(Seen{Question: &Question{s.Contract}}) != "ask" || s.Step(w) != "" || l.State != "void" {
+		t.Fatal("等答题时应作废没办完的信")
+	}
+	s.TurnStarted("late", l.ID, l.Knock)
+	if l.State != "void" || s.Wait == nil || !s.Answer(s.Wait.ID, "hold", w) {
+		t.Fatal("迟到的通知不能重新办信，题应保留")
+	}
+	s.Resume()
+	if s.Step(w) != "" || s.Wait == nil || !s.Answer(s.Wait.ID, "ok", w) || s.Wait != nil {
+		t.Fatal("继续后仍要等答题")
+	}
+}
+
+func TestQuotaStopsCheck(t *testing.T) {
+	s := New(1)
+	w := Seen{Receipt: func(int) bool { return true }}
+	s.Step(w)
+	s.Step(w)
+	n := s.Check.N
+	s.QuotaOut()
+	s.CheckDone(n, "pass", nil, nil)
+	if s.Check != nil || s.Last != nil || s.Step(w) != "" {
+		t.Fatal("等额度时应停查，迟到的结果不算")
+	}
+	s.QuotaBack()
+	if s.Step(w) != "check" || s.Check.N == n {
+		t.Fatal("额度恢复后应重新查")
+	}
+}
+
 func TestEmptyChecksSurviveJSON(t *testing.T) {
 	s := New(1)
 	w := Seen{Receipt: func(id int) bool { return id == 1 }}

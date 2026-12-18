@@ -19,7 +19,10 @@ type Letter struct {
 	Launch      int
 	State       string
 	Knock       int
+	Knocks      []int
+	Used        []int
 	Turn        string
+	Turns       []string
 	Tries, Lost int
 }
 type Wait struct {
@@ -123,7 +126,7 @@ func (s *State) Step(w Seen) string {
 	waiting := s.Paused || s.Quota || s.Wait != nil
 	same := l != nil && l.Launch == s.Launch && slices.Equal(l.Items, s.Todo)
 	// 0–2 作废和撤页在等待期间也要做。
-	if l != nil && l.State == "knocked" && (waiting || !same || l.Key != k) {
+	if l != nil && (l.State == "knocked" || l.State == "new") && (waiting || !same || l.Key != k) {
 		l.State = "void"
 	}
 	if s.Wait != nil && s.Wait.Kind == "deliver" && *s.Wait.Key != k {
@@ -177,6 +180,7 @@ func (s *State) Step(w Seen) string {
 			}
 		}
 		s.Letter.State, s.Letter.Knock = "knocked", s.num()
+		s.Letter.Knocks = append(s.Letter.Knocks, s.Letter.Knock)
 		return "knock"
 	}
 	// 7 只认最近完成的一次。
@@ -250,13 +254,23 @@ func (s *State) readReceipt(w Seen) {
 	})
 }
 func (s *State) TurnStarted(turn string, letter, knock int) {
-	if l := s.Letter; l != nil && l.ID == letter && l.State == "knocked" && l.Knock == knock {
-		l.State, l.Turn, l.Lost = "received", turn, 0
+	l := s.Letter
+	if l == nil || l.ID != letter || (l.State != "knocked" && l.State != "new") {
+		return
 	}
+	if !slices.Contains(l.Knocks, knock) || slices.Contains(l.Turns, turn) {
+		return
+	}
+	l.State, l.Turn, l.Lost = "received", turn, 0
+	l.Turns = append(l.Turns, turn)
+	l.Used = append(l.Used, knock)
 }
 func (s *State) TurnStopped(turn string, excused bool, w Seen) {
 	if l := s.Letter; l != nil && l.State == "received" && l.Turn == turn {
 		l.State = "new"
+		if !slices.Contains(l.Used, l.Knock) {
+			l.State = "knocked" // 迟到的那一轮停了，最新一次敲门还在路上。
+		}
 		if !excused && !w.received(l.ID) {
 			l.Tries++
 		}
@@ -293,7 +307,7 @@ func (s *State) AppealReply(n int, kept bool, w Seen) {
 		}
 	}
 }
-func (s *State) QuotaOut()  { s.Quota = true }
+func (s *State) QuotaOut()  { s.Quota, s.Check = true, nil }
 func (s *State) QuotaBack() { s.Quota = false }
 func (s *State) Pause()     { s.Paused, s.Check = true, nil }
 func (s *State) Resume() {

@@ -8,6 +8,7 @@
 不改 next_step.py，只在外面包一层。每行一个 JSON：
   ["W", 种子, 分几段]                          新的一串
   [方法, 参数, 裁判看得到的, 返回, 选择, 整个现状]
+                                               回执给的是开发真写过的全部编号，问哪封查哪封
   ["E", 种子]                                  这一串真的走完了
   ["T", 串数]                                  全写完了。没有这一行就是中途断了
 """
@@ -30,15 +31,21 @@ def wait(w):
     return "%s#%d %s" % (kind, n, key(arg) if kind == "deliver" else arg or "")
 
 
+MAILBOX = dict(knocked="有效", received="有效", new="有效", void="作废", done="已办")
+
+
 def choice(j):
+    """看得见的：等什么、信箱里那封信写着什么、敲的是哪一次、在查哪一份、第几次启动。"""
     L, c = j.letter, j.check
-    letter = "-" if not L else "%d[%s]%s k%s" % (L["id"], items(L["items"]), L["state"], L.get("knock", ""))
+    letter = "-" if not L else "%d[%s]%s k%s" % (L["id"], items(L["items"]), MAILBOX[L["state"]], L.get("knock", ""))
     return "wait=%s letter=%s check=%s launch=%d seg=%d done=%d" % (wait(j.wait), letter, "%d@%s" % (c[0], key(c[1])) if c else "-", j.launch, j.seg, j.done)
 
 
 def state(j):
     L, r = j.letter, j.last
-    letter = "-" if not L else "%s l%d t%s %d %d" % (key(L["key"]), L["launch"], L["turn"] or "", L["tries"], L["lost"])
+    nums = lambda xs: ",".join(map(str, xs))
+    letter = "-" if not L else "%s %s l%d t%s %d %d knocks=%s used=%s turns=%s" % (L["state"], key(L["key"]), L["launch"], L["turn"] or "", L["tries"], L["lost"],
+                                                                         nums(L["knocks"]), nums(L["used"]), nums(L["turns"]))
     last = "-" if not r else "%s %s %s %s %d" % (key(r["key"]), r["stage"], group(r["fails"]), group(r["open"]), r["judged"])
     return "p%d q%d c%d todo=[%s] letter=%s last=%s open=%s fails=%s base=%s %s %s up=%d rework={%s} ruled=%s n=%d" % (
         j.paused, j.quota, j.contract, items(j.todo), letter, last, group(j.open), group(j.fails), *map(group, j.base), j.upgraded,
@@ -49,7 +56,7 @@ def seen(j):
     w, L = j.w, j.letter
     return dict(code="c%d" % w.code, table="t%d" % w.table, session=w.session, question=w.question or 0,
                 dispute=[w.dispute[0], w.dispute[1], w.dispute[2]] if w.dispute else None,
-                receipt=bool(L and L["id"] in w.receipts), lost=bool(L and L["state"] == "knocked" and w.lost(L)))
+                receipts=sorted(w.receipts), lost=bool(L and L["state"] == "knocked" and w.lost(L)))
 
 
 def emit(j, op, args, before, ret):
