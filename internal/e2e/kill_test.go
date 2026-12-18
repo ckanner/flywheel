@@ -179,7 +179,14 @@ func (l *lab) persist(long bool) {
 		case "dispute":
 			once("decide "+id, "decide", id, "review")
 		case "stuck":
-			l.fail("卡住了：%s", s.Gate.Wait.Arg)
+			if s.Gate.Wait.Arg != "nodoor" {
+				l.fail("卡住了：%s", s.Gate.Wait.Arg)
+			}
+			// 杀的是挂着等的那个钩子，门就没了：照方案停下来请你说一句话，你说了、让它接着来
+			if !told["在 "+id] {
+				l.say(rule{"text": "在"})
+			}
+			once("在 "+id, "decide", id, "keep", "再敲")
 		case "deliver":
 			changed := slices.ContainsFunc(slices.Collect(maps.Keys(s.Texts)), func(k string) bool { return strings.HasPrefix(k, "contract ") })
 			switch {
@@ -250,9 +257,11 @@ func killAll(t *testing.T, long bool, step int, final string) {
 			})
 			for i := 0; i < len(plan); i += step {
 				p := plan[i]
-				planned++
 				name := insts[p.inst][p.n-1]
 				t.Run(fmt.Sprintf("%s-%d-%s", p.inst, p.n, strings.ReplaceAll(name, "/", "_")), func(t *testing.T) {
+					mu.Lock()
+					planned++ // 真跑到这一项才算进计划：用 -run 只挑几项时，汇总照样对得上
+					mu.Unlock()
 					t.Parallel()
 					for range 3 { // 时机差一点，实例的编号、走的步数都会差几个；没走到就换一块场地再来
 						l := newLab(t, door, host())
@@ -268,12 +277,20 @@ func killAll(t *testing.T, long bool, step int, final string) {
 							l.oneSession()
 						}
 						l.settled()
-						l.verify(expect{hookDies: strings.HasPrefix(p.inst, "hook:")})
+						x := expect{hookDies: strings.HasPrefix(p.inst, "hook:")}
+						if strings.HasPrefix(p.inst, "hook:wait") && l.stucks["nodoor"] {
+							x.stuck = []string{"nodoor"} // 门被杀了，照方案停下来过一次
+						}
+						l.verify(x)
 						if got := read(l.tree + "/code.txt"); got != final {
 							l.fail("最后的代码是 %q，没断过的是 %q", got, final)
 						}
-						if got := l.happened(); got != ref.happened {
-							l.fail("该发生的事对不上：\n断过的：%s\n没断过：%s", got, ref.happened)
+						want, got := ref.happened, l.happened()
+						if strings.HasPrefix(p.inst, "hook:wait") { // 门被杀了，多出来的那一句话和“接着来”不算
+							got = withoutDoorKnock(got)
+						}
+						if got != want {
+							l.fail("该发生的事对不上：\n断过的：%s\n没断过：%s", got, want)
 						}
 						mu.Lock()
 						done++
@@ -296,4 +313,21 @@ func (l *lab) way(long bool) {
 	} else {
 		l.oneReturn()
 	}
+}
+
+// withoutDoorKnock 去掉“没门可敲时你说一句、让它接着来”带来的那两样：你多做的一次决定、信里多出的一句话
+func withoutDoorKnock(happened string) string {
+	var keep []string
+	for _, part := range strings.Split(happened, "，") {
+		k, n, _ := strings.Cut(part, "×")
+		if k == "你 decide" || k == "办 word " {
+			count, _ := strconv.Atoi(n)
+			if count--; count == 0 {
+				continue
+			}
+			part = fmt.Sprintf("%s×%d", k, count)
+		}
+		keep = append(keep, part)
+	}
+	return strings.Join(keep, "，")
 }

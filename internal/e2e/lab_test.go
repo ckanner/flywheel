@@ -830,12 +830,19 @@ func (l *lab) merge(x expect) {
 	l.verify(x)
 }
 
-// oneSession 一件事在 Rex 里只有一个会话：飞轮和客户端的格子都在同一个会话里，也没有别的会话装着它们。
+// oneSession 一件事在 Rex 里只有一个会话：飞轮登记过的格子、还跑着这块场地程序的格子，都在同一个会话里。
+// 停掉以后格子里的程序退了，就按 host.json 登记的格子编号认。
 func (l *lab) oneSession() {
 	l.Helper()
+	var h struct{ Blocks map[string]string }
+	json.Unmarshal([]byte(read(l.home+"/tasks/"+l.task+"/host.json")), &h)
+	ours := map[string]bool{}
+	for _, id := range h.Blocks {
+		ours[id] = true
+	}
 	sessions := map[string]bool{}
 	for _, b := range l.blocks() {
-		if strings.Contains(b.Args, l.dir+"/") {
+		if ours[b.ID] || strings.Contains(b.Args, l.dir+"/") {
 			sessions[b.Session] = true
 		}
 	}
