@@ -22,6 +22,7 @@ const HookEnv = "GORACE=atexit_sleep_ms=0 "
 
 var mu sync.Mutex
 var counts = map[string]int64{}
+var since int64 = -1 // 走过 after 那一步以后，又走了几步。-1 是还没走到它
 var inst string
 
 // instance 是这个进程的实例名。第一次走到落点时定下来，几个进程一起来也按先后编号。
@@ -78,8 +79,8 @@ func Point(name string) {
 	defer mu.Unlock()
 	_, logging := os.Stat(Home + "/writes.log")
 	var k struct {
-		Role, Inst, Name, Who string
-		N                     int64
+		Role, Inst, Name, Who, Do, After string
+		N                                int64
 	}
 	armed := Read(Home+"/kill.json", &k)
 	if logging != nil && !armed {
@@ -93,7 +94,26 @@ func Point(name string) {
 		f.Close()
 	}
 	hit := k.Role == Role && k.Inst == "" || k.Inst != "" && k.Inst == me
+	if k.After != "" && hit { // 不从头数，从 after 那一步之后数：前面走多少步每遍会浮动，后面这一段是定的
+		if since < 0 {
+			if name == k.After {
+				since = 0
+			}
+			return
+		}
+		if since++; since != k.N {
+			return
+		}
+		counts[k.Name] = k.N
+	}
 	if !armed || !hit || (k.Name != "" && k.Name != name) || k.N != counts[k.Name] {
+		return
+	}
+	if k.Do == "panic" { // 不是强杀，是崩一次：看它的报错有没有留下来
+		if f, e := os.OpenFile(Home+"/killed", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); e == nil {
+			f.Close()
+			panic("panic: 故意崩一次 " + me)
+		}
 		return
 	}
 	target := os.Getpid()

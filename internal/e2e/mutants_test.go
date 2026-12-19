@@ -10,7 +10,7 @@ import (
 )
 
 // 把外圈的程序改坏几处，看上面那些捣乱抓不抓得住。抓不住，说明核对是摆设。
-// letter_version 是小模型 46 条规则里的最后一条，落在读文件的这一层。
+// letter_version 是小模型 50 条规则里的一条，别的 49 条在 internal/gate，落在读文件的这一层。
 var runtimeMutants = []struct {
 	name, file, old, new, test string
 	also                       [2]string // 还要一起改的另一处

@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
@@ -237,5 +238,73 @@ func TestTerminateAllowsSaving(t *testing.T) {
 	}
 	if _, err := os.Stat(task.Dir + "saved"); err != nil || client.Alive() {
 		t.Fatal("没有等会话保存退出")
+	}
+}
+
+// 自成一组的小命令，测试自己起、自己收。
+func ownGroup(t *testing.T, script string) (*exec.Cmd, Record) {
+	t.Helper()
+	c := exec.Command("sh", "-c", script)
+	c.Dir = task.Dir
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	task.Must(c.Start())
+	r := Lookup(c.Process.Pid)
+	if r.Born == 0 {
+		t.Fatal("刚起的进程查不到")
+	}
+	return c, r
+}
+
+// 组长死了，组里还有人：清登记的时候也要收掉，不能因为组长不在就只删登记。
+func TestSweepAfterLeaderDied(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	task.Init("run", "T1")
+	task.Mk(task.Dir + "jobs")
+	c, leader := ownGroup(t, "sleep 60 & echo $! > child; wait")
+	var child Record
+	waitFor(t, func() bool {
+		b, _ := os.ReadFile(task.Dir + "child")
+		pid, _ := strconv.Atoi(string(bytes.TrimSpace(b)))
+		child = Lookup(pid)
+		return child.Alive()
+	})
+	defer child.Kill(false)
+	task.Save(task.Dir+"jobs/x.json", leader)
+	leader.Kill(false) // 只杀组长一个
+	c.Wait()
+	if !child.Alive() {
+		t.Fatal("子进程跟着没了，这次什么也没验到")
+	}
+	Sweep()
+	if child.Alive() {
+		t.Error("组长死了以后，组里剩下的没人收")
+	}
+	if len(task.Files("jobs")) != 0 {
+		t.Error("登记未清理")
+	}
+}
+
+// 登记的那一组早就空了，号被别人拿去用：一个也不许碰，也不许一直等它空。
+func TestSweepSparesStrangers(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	task.Init("run", "T1")
+	task.Mk(task.Dir + "jobs")
+	c, stranger := ownGroup(t, "sleep 60 & wait")
+	defer func() { unix.Kill(-stranger.PID, unix.SIGKILL); c.Wait() }()
+	old := stranger
+	old.Born -= int64(time.Minute) // 登记的是一分钟前用过这个号的那个
+	task.Save(task.Dir+"jobs/x.json", old)
+	done := make(chan struct{})
+	go func() { Sweep(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("一直在等别人的组空掉")
+	}
+	if !stranger.Alive() {
+		t.Error("杀了别人的进程")
+	}
+	if len(task.Files("jobs")) != 0 {
+		t.Error("登记未清理")
 	}
 }

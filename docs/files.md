@@ -187,7 +187,7 @@
 
 只有用 `-tags fwtest` 编出来的 `fw` 才有，正式的里没有：
 
-- `FW_HOME/kill.json` 写 `{"inst": "ctl:merge#2", "n": 3}`：这个进程实例走到它的第 3 个落点时强杀（SIGKILL）。实例是“角色:做什么#第几个”，比如第二个按合并的 `fw ctl`、第五个一轮开始的钩子 `hook:start#5`；第一次走到落点时定下来，记在 `FW_HOME/instances.log`。也可以写 `{"role": "judge", "name": "release", "n": 1}`：这种角色的进程，第 1 次走到叫这个名字的落点。`who` 写 `parent`，杀的是起它的那个进程，它自己接着走。只杀一次；杀之前把目标的进程号和出生时间写进 `FW_HOME/killed`，测试在外面确认它真的死了。
+- `FW_HOME/kill.json` 写 `{"inst": "ctl:merge#2", "n": 3}`：这个进程实例走到它的第 3 个落点时强杀（SIGKILL）。实例是“角色:做什么#第几个”，比如第二个按合并的 `fw ctl`、第五个一轮开始的钩子 `hook:start#5`；第一次走到落点时定下来，记在 `FW_HOME/instances.log`。也可以写 `{"role": "judge", "name": "release", "n": 1}`：这种角色的进程，第 1 次走到叫这个名字的落点。`who` 写 `parent`，杀的是起它的那个进程，它自己接着走。`after` 写一个落点的名字，从这个实例第一次走过它之后数起，`n` 是之后第几步。`do` 写 `panic`，不强杀，让它在那里崩一次，用来看报错有没有留下来。只来一次；杀之前把目标的进程号和出生时间写进 `FW_HOME/killed`，测试在外面确认它真的死了。
 - `FW_HOME/writes.log`：这个文件在，每个落点追加一行 `<角色> <实例> <进程号> <名字>`。
 
 落点：每一次往盘上写、改名、删，和每一个往外做的动作（开关窗格、敲门、起子进程、放行、结束进程），**做之前**各一个。角色是 `run judge job seat hook ctl guard`，`n` 在一个进程里从 1 数。敲门叫 `knock`，放行检查叫 `release`。

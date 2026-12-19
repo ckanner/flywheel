@@ -24,11 +24,12 @@ func TestNamedKill(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		n, lines int
-	}{{"knock", 2, 5}, {"release", 1, 4}, {"", 3, 3}} {
+		after    string
+	}{{"knock", 2, 5, ""}, {"release", 1, 4, ""}, {"", 3, 3, ""}, {"", 1, 4, "knock-open"}, {"", 3, 4, "write"}} {
 		home := t.TempDir()
 		path := home + "/writes.log"
 		Must(os.WriteFile(path, nil, 0600))
-		Must(os.WriteFile(home+"/kill.json", JSON(map[string]any{"role": "judge", "name": tc.name, "n": tc.n}), 0600))
+		Must(os.WriteFile(home+"/kill.json", JSON(map[string]any{"role": "judge", "name": tc.name, "n": tc.n, "after": tc.after}), 0600))
 		c := exec.Command(os.Args[0], "-test.run=^TestNamedKill$")
 		c.Env = append(os.Environ(), "FW_HOME="+home, "FW_POINT_HELPER=yes")
 		err := c.Run()

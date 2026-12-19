@@ -57,7 +57,11 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	time.Sleep(200 * time.Millisecond)
 	for _, l := range labs { // 整轮跑完再总查一遍：一个不留
-		if left := l.procs(); len(left) > 0 {
+		left := groupsLeft(l.gone)
+		for _, p := range l.procs() {
+			left = append(left, p.Args)
+		}
+		if len(left) > 0 {
 			fmt.Println("FAIL：测试跑完了还留着", left)
 			code = 1
 		}
@@ -107,6 +111,8 @@ type entry struct {
 	Session  string            `json:"session"`
 	Out      string            `json:"out"`
 	Kept     bool              `json:"kept"`
+	Pgid     int               `json:"pgid"`        // 检查、客户端各自的进程组
+	Leader   int64             `json:"leader_born"` // 那个组的组长什么时候出生的
 }
 
 type status struct {
@@ -134,6 +140,7 @@ type lab struct {
 	mu                                         sync.Mutex
 	server                                     *exec.Cmd
 	dead                                       bool
+	gone                                       []entry // 收场时的流水：场地删了以后，总查还要按组再看一遍
 }
 
 func host() string {
@@ -725,6 +732,70 @@ func born(pid int) int64 {
 	return k.Proc.P_starttime.Nano()
 }
 
+// inGroup 是原来那个进程组里还活着的进程。组长死了、组里还有人，号就不会被别人拿去用；
+// 组长那个号上现在活着的是另一个进程，说明原来的组早就空了，这是别人的组，不算。
+func inGroup(pgid int, leaderBorn int64) (left []int) {
+	if pgid <= 1 || leaderBorn == 0 {
+		return nil
+	}
+	if b := born(pgid); b != 0 && b != leaderBorn {
+		return nil
+	}
+	var all []unix.KinfoProc
+	for try := 0; ; try++ {
+		var err error
+		if all, err = unix.SysctlKinfoProcSlice("kern.proc.pgrp", pgid); err == nil {
+			break
+		}
+		if try == 50 { // 列不出来绝不能当成没有
+			panic(fmt.Sprintf("列不出进程组 %d：%v", pgid, err))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, k := range all {
+		if k.Proc.P_stat != 5 {
+			left = append(left, int(k.Proc.P_pid))
+		}
+	}
+	return left
+}
+
+// groups 是这块场地起过的每一个检查组、客户端组。
+func groups(log []entry) (all []entry) {
+	seen := map[string]bool{}
+	for _, e := range log {
+		if id := fmt.Sprint(e.Pgid, e.Leader); (e.Ev == "job" || e.Ev == "open") && e.Pgid > 0 && !seen[id] {
+			seen[id] = true
+			all = append(all, e)
+		}
+	}
+	return all
+}
+
+// groupsLeft 按组核对：没来得及登记的、命令行里不带场地路径的（比如 sleep），只有这样看得见。
+func groupsLeft(log []entry) (left []string) {
+	for _, g := range groups(log) {
+		if pids := inGroup(g.Pgid, g.Leader); len(pids) > 0 {
+			left = append(left, fmt.Sprintf("%s%s 那一组 %d：%v", g.Ev, g.Kind, g.Pgid, pids))
+		}
+	}
+	return left
+}
+
+// clearGroup 收掉原来那个组里剩下的。只对自己起的、流水里记过组号和组长出生时间的组，一个一个按号加出生时间杀。
+func clearGroup(pgid int, leaderBorn int64) {
+	for quiet, tries := 0, 0; quiet < 3 && tries < 500; tries++ {
+		quiet++
+		for _, pid := range inGroup(pgid, leaderBorn) {
+			if b := born(pid); b != 0 && slices.Contains(inGroup(pgid, leaderBorn), pid) && born(pid) == b {
+				unix.Kill(pid, unix.SIGKILL)
+				quiet = 0
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 // orphans 是起过的、登记在记录里、现在还活着的，加上进程表里还有的。
 func (l *lab) orphans() []string {
 	var left []string
@@ -736,13 +807,14 @@ func (l *lab) orphans() []string {
 	for _, p := range l.procs() {
 		left = append(left, fmt.Sprintf("%d %s", p.Pid, p.Args))
 	}
-	return left
+	return append(left, groupsLeft(l.log())...)
 }
 
 func (l *lab) clean() {
 	if l.Failed() {
 		l.dump()
 	}
+	defer func() { l.gone = groups(l.gone) }()
 	if l.server != nil {
 		l.tryRex("server", "stop")
 		l.server.Process.Kill()
@@ -760,9 +832,13 @@ func (l *lab) clean() {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	for _, g := range groups(l.safeLog()) {
+		clearGroup(g.Pgid, g.Leader)
+	}
 	if left := l.procs(); len(left) > 0 {
 		l.Errorf("收完以后还有没登记的进程，没动它们：%v", left)
 	}
+	l.gone = l.safeLog()
 	switch {
 	case os.Getenv("FW_KEEP") != "":
 	case l.Failed() && os.Getenv("FW_KEEP_FAILED") != "": // 没过的场地留着查：流水、事件、每次检查的结果目录都在
@@ -870,6 +946,11 @@ func (l *lab) settled() {
 		for _, e := range l.log() {
 			if e.Pid != 0 && e.Born != 0 && born(e.Pid) == e.Born {
 				pids = append(pids, strconv.Itoa(e.Pid))
+			}
+		}
+		for _, g := range groups(l.log()) {
+			for _, pid := range inGroup(g.Pgid, g.Leader) {
+				pids = append(pids, strconv.Itoa(pid))
 			}
 		}
 		state, _ := exec.Command("ps", "-o", "pid,ppid,pgid,stat,etime,command", "-p", strings.Join(pids, ",")).CombinedOutput()

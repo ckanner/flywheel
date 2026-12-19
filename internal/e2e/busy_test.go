@@ -1,0 +1,322 @@
+package e2e
+
+import (
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// 第二轮返工：给整组进程发强杀的那一刻，组里要是有人正在起子进程，新生的那个收不到（macOS 就是这样）。
+// 真的测试程序一直在起子进程。所以趁检查、客户端正忙着起子进程的时候结束它们，各种结束的办法各来几百次，
+// 每次都在外面按组看一眼：组里要没人。一次都不许漏。
+
+// busyTimes 是每种办法来几次。FW_BUSY 可以改。
+func busyTimes() int {
+	if n, err := strconv.Atoi(os.Getenv("FW_BUSY")); err == nil && n > 0 {
+		return n
+	}
+	return 300
+}
+
+// tally 把几块场地的次数合起来算，全跑完再说漏了几次，不在第一次就停。
+type tally struct {
+	sync.Mutex
+	times, leaks int
+	examples     []string
+}
+
+// empty 等原来那一组空掉；三秒还有人，记成漏了一次，收掉，接着来。
+func (c *tally) empty(g entry) {
+	var left []int
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if left = inGroup(g.Pgid, g.Leader); len(left) == 0 || time.Now().After(end) {
+			break
+		}
+	}
+	c.Lock()
+	defer c.Unlock()
+	c.times++
+	if len(left) > 0 {
+		if c.leaks++; len(c.examples) < 3 {
+			c.examples = append(c.examples, fmt.Sprintf("%s 那一组 %d 里还有 %v", g.Ev+g.Kind, g.Pgid, left))
+		}
+		clearGroup(g.Pgid, g.Leader)
+	}
+}
+
+func (c *tally) report(t *testing.T, want int) {
+	t.Helper()
+	c.Lock()
+	defer c.Unlock()
+	t.Logf("结束了 %d 次正忙着起子进程的，%d 次漏了", c.times, c.leaks)
+	if c.leaks > 0 {
+		t.Errorf("%d 次里有 %d 次，结束以后组里还有活着的：%s", c.times, c.leaks, strings.Join(c.examples, "；"))
+	}
+	if c.times < want && !t.Failed() {
+		t.Errorf("只来了 %d 次，该来 %d 次", c.times, want)
+	}
+}
+
+// busyGroup 等第 n 个（从 1 数）忙起来的检查或者客户端，返回它那一组。
+func (l *lab) busyGroup(kind string, n int) (g entry) {
+	l.Helper()
+	l.poll(fmt.Sprintf("第 %d 个%s忙起来", n, kind), func() bool {
+		log, seen := l.log(), 0
+		for _, e := range log {
+			if e.Ev != "busy" {
+				continue
+			}
+			for _, o := range log { // 忙的可能是它自己，也可能是它起的后台程序，按组对
+				if o.Ev == kind && o.Pgid == e.Pgid && o.Leader == e.Leader {
+					if seen++; seen == n {
+						g = o
+						return true
+					}
+					break
+				}
+			}
+		}
+		return false
+	})
+	time.Sleep(time.Duration(rand.Intn(20000)) * time.Microsecond) // 不要老赶在同一个时候
+	return g
+}
+
+func (l *lab) must(args ...string) {
+	l.Helper()
+	if code, out := l.ctl(args...); code != 0 {
+		l.fail("fw ctl %v 退出 %d：%s", args, code, out)
+	}
+}
+
+// spread 把次数分到几块场地上，一起跑。
+func spread(t *testing.T, where string, f func(l *lab, n int, c *tally)) {
+	t.Helper()
+	const yards = 6
+	c, each := new(tally), (busyTimes()+yards-1)/yards
+	t.Run("场地", func(t *testing.T) {
+		for i := range yards {
+			door := []string{"claude", "codex"}[i%2]
+			t.Run(fmt.Sprintf("%d-%s", i, door), func(t *testing.T) {
+				t.Parallel()
+				f(newLab(t, door, where), each, c)
+			})
+		}
+	})
+	c.report(t, busyTimes())
+}
+
+// 检查正忙着起子进程，用五种办法结束它；第六种“停止”在下一个测试。怎么收的和 Rex 无关，不开 Rex 跑，快一些。
+func TestBusyCheck(t *testing.T) {
+	book := func(l *lab) { l.book("check", rule{"when": "", "busy": "self", "hold": "一直不放"}) }
+	t.Run("正常跑完", func(t *testing.T) { // 留下一个还在不停起子进程的后台程序
+		spread(t, "none", func(l *lab, n int, c *tally) {
+			l.book("check", rule{"when": "", "busy": "child"})
+			l.open()
+			for i := range n {
+				g := l.busyGroup("job", i+1)
+				l.poll("查完、摆出交付页", func() bool { s, ok := l.tryState(); return ok && s.wait() == "deliver" })
+				c.empty(g)
+				l.write(l.tree+"/code.txt", fmt.Sprintf("你改的第 %d 回", i+1))
+			}
+			l.settled()
+		})
+	})
+	t.Run("暂停", func(t *testing.T) {
+		spread(t, "none", func(l *lab, n int, c *tally) {
+			book(l)
+			l.open()
+			for i := range n {
+				g := l.busyGroup("job", i+1)
+				l.must("pause")
+				c.empty(g)
+				l.must("resume")
+			}
+			l.settled()
+		})
+	})
+	t.Run("改代码", func(t *testing.T) {
+		spread(t, "none", func(l *lab, n int, c *tally) {
+			book(l)
+			l.open()
+			g := l.busyGroup("job", 1)
+			for i := range n {
+				l.write(l.tree+"/code.txt", fmt.Sprintf("你改的第 %d 回", i+1))
+				next := l.busyGroup("job", i+2) // 新的起来了，旧的就早该收干净了
+				c.empty(g)
+				g = next
+			}
+			l.settled()
+		})
+	})
+	t.Run("额度用完", func(t *testing.T) {
+		spread(t, "none", func(l *lab, n int, c *tally) {
+			book(l)
+			l.open()
+			for i := range n {
+				g := l.busyGroup("job", i+1)
+				l.must("quota", "out")
+				c.empty(g)
+				l.must("quota", "back")
+			}
+			l.settled()
+		})
+	})
+	t.Run("杀裁判", func(t *testing.T) {
+		spread(t, "none", func(l *lab, n int, c *tally) {
+			book(l)
+			l.open()
+			for i := range n {
+				g := l.busyGroup("job", i+1)
+				parent, judge := l.runs()
+				pb := born(parent)
+				if parent == 0 || judge == 0 {
+					l.fail("父子没有都在：%d %d", parent, judge)
+				}
+				l.kill(judge, born(judge))
+				c.empty(g) // 父的还在：它该来收
+				// 裁判老死，父的会越等越久才重开。连父的一起换掉，每次都从头来
+				l.kill(parent, pb)
+				l.poll("裁判也没了", func() bool { p, j := l.runs(); return p == 0 && j == 0 })
+				l.must("find")
+			}
+			l.settled()
+		})
+	})
+}
+
+// 停掉整件事：检查和客户端都正忙着起子进程。每次是新的一件事。
+// 不开 Rex 跑：停掉的格子都留着给你看，几百件事会把系统的终端用光，还会挤到你正在用的。
+func TestBusyStop(t *testing.T) {
+	spread(t, "none", func(l *lab, n int, c *tally) {
+		l.book("check", rule{"when": "", "busy": "self", "hold": "一直不放"})
+		dev := l.spec["dev"].(map[string]any)
+		dev["command"] = append(dev["command"].([]string), "--busy")
+		for i := range n {
+			l.task = fmt.Sprintf("T%d", i+1)
+			l.open()
+			client, check := l.busyGroup("open", i+1), l.busyGroup("job", i+1)
+			l.must("stop")
+			c.empty(check)
+			c.empty(client)
+		}
+		l.settled()
+	})
+}
+
+// 客户端留着一个不停起子进程的后台程序（MCP、跑着的测试），自己突然没了。
+func TestBusyClientKilled(t *testing.T) {
+	spread(t, host(), func(l *lab, n int, c *tally) {
+		dev := l.spec["dev"].(map[string]any)
+		dev["command"] = append(dev["command"].([]string), "--busy")
+		l.open()
+		for i := range n {
+			g := l.busyGroup("open", i+1)
+			l.kill(g.Pid, g.Born)
+			c.empty(g)
+			l.must("resume") // 这里杀得太勤，不让“起不来”的计数拦着
+		}
+		l.settled()
+	})
+}
+
+// 健康的客户端被重开几次，中间没有新的一轮（停在交付页等人的那几天就是这样），不算起不来。
+// 活过三秒的就算健康。真的一起来就退，由 TestP02ClientDiesAtStart 管。
+func TestHealthyClientReopened(t *testing.T) {
+	for _, role := range []string{"dev", "plan"} {
+		t.Run(role, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				l.spec["plan"] = map[string]any{"door": l.door, "command": []string{built.fake, "client", "--lab", l.dir + "/plan", "--door", l.door}}
+				l.oneReturn()
+				l.open()
+				l.untilWait("deliver")
+				current := func() (last entry) {
+					for _, e := range l.log() {
+						if e.Ev == "open" && e.Role == role && born(e.Pid) == e.Born {
+							last = e
+						}
+					}
+					return last
+				}
+				// 等它开着；等的时候一旦被停下来，当场说清停成了什么
+				opened := func(what string) (c entry) {
+					l.poll(what, func() bool {
+						if s, ok := l.tryState(); ok && len(s.Held) > 0 {
+							l.fail("健康的客户端重开了几次，被停成了 %v：%s", s.Held, s.Line)
+						}
+						c = current()
+						return c.Pid != 0
+					})
+					return c
+				}
+				for i := range 4 {
+					c := opened(fmt.Sprintf("%s 那一格第 %d 次开着", role, i+1))
+					l.poll("它好好活过了三秒", func() bool { return time.Since(time.Unix(0, c.Born)) > 3500*time.Millisecond })
+					l.kill(c.Pid, c.Born)
+				}
+				opened(role + " 那一格第 4 次重开")
+				l.merge(expect{})
+			})
+		})
+	}
+}
+
+// 父子都没了，会话里的钩子去叫醒裁判：旧格已经注销、新格还没开，这时钩子自己被杀。
+// 这不是你关的那一格，下一次有动静还得叫得起来，不该非要你去找回。
+func TestKilledWhileWaking(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("只有 Rex 里才有格子，没跑")
+		}
+		l.oneReturn()
+		l.open()
+		l.untilWait("deliver")
+		l.killBoth()
+		l.arm("hook", "rex-split", 1)
+		l.say(rule{"text": "在吗"})
+		l.poll("叫醒的那个被杀了", l.killed)
+		l.wasKilled()
+		l.say(rule{"text": "还在吗"})
+		l.poll("裁判又起来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
+		l.merge(expect{hookDies: true})
+	})
+}
+
+// 检查的组长、干活的那个、守着客户端的那个要是崩了，报错要留得下来，不然“没有报竞态”就不包括它们。
+// 让它们各崩一次，在这件事的数据目录里要找得到那句话。每个测试最后都会扫这个目录。
+func TestCrashOutputKept(t *testing.T) {
+	for _, inst := range []string{"job:check#1", "worker:check#1", "guard:dev#1"} {
+		t.Run(inst, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				l.oneReturn()
+				l.write(l.home+"/kill.json", fmt.Sprintf(`{"inst": %q, "n": 1, "do": "panic"}`, inst))
+				l.open()
+				l.untilWait("deliver") // 崩一次不耽误事：重来就是
+				if !l.killed() {
+					l.fail("没有崩到")
+				}
+				if where := l.find("故意崩一次 " + inst); where == "" {
+					l.fail("%s 崩了，报错哪儿都找不到", inst)
+				}
+				l.settled()
+			})
+		})
+	}
+}
+
+// find 在数据目录里找一句话，返回在哪个文件。
+func (l *lab) find(text string) (where string) {
+	filepath.WalkDir(l.home, func(path string, d os.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() && strings.Contains(read(path), text) {
+			where = path
+		}
+		return nil
+	})
+	return where
+}

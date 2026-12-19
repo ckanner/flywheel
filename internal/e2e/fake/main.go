@@ -2,6 +2,7 @@
 //
 //	fake client --lab <目录> --door <claude 或 codex> …   后面的参数和 docs/files.md 写的一样
 //	fake job <check、review、verify 或 appeal> --lab <目录>
+//	fake busy --lab <目录>   上面两种自己起的：一直不停地起子进程
 //
 // 它只照剧本做事，并把真的发生过什么一行一行记进 <目录>/log.jsonl。核对的人只看这份记录，
 // 不看飞轮自己怎么说。
@@ -48,6 +49,7 @@ type Rule struct {
 	Kept    bool              `json:"kept"`
 	Garbage string            `json:"garbage"` // 写不合格的结果：half 是半截，empty 是格式对、该有的没有
 	Child   bool              `json:"child"`
+	Busy    string            `json:"busy"`  // 一直不停地起子进程，真的测试程序就是这样。self 是检查自己起，child 是它留下的后台程序在起
 	Texts   map[string]string `json:"texts"` // 检查、评审每一条的说明，没写就是“<编号>的说明”
 	// 客户端：这一轮顺手起一个后台的，一直活着（MCP、开着的服务、跑着的测试都是这样）
 	Spawn bool `json:"spawn"`
@@ -150,6 +152,48 @@ func leaked() (names []string) {
 	return names
 }
 
+// group 是自己在哪个进程组、组长什么时候出生的：测试在外面照这个去看，停掉以后组里还有没有人。
+func group() (pgid int, leaderBorn int64) { pgid = syscall.Getpgrp(); return pgid, born(pgid) }
+
+// busy 在后台不停地起子进程，最多同时留 12 个，多了收掉最老的。每个自己活二十秒，漏了也不会一直留着。
+func busy(ready *os.File) {
+	var live []*exec.Cmd
+	for n := 0; ; n++ {
+		c := exec.Command("/bin/sleep", "20")
+		if c.Start() != nil {
+			time.Sleep(time.Millisecond)
+			continue
+		}
+		if n == 3 {
+			pgid, leader := group()
+			note("busy", map[string]any{"pgid": pgid, "leader_born": leader})
+			if ready != nil {
+				ready.Write([]byte{1})
+				ready.Close()
+			}
+		}
+		if live = append(live, c); len(live) > 12 {
+			live[0].Process.Kill()
+			live[0].Wait()
+			live = live[1:]
+		}
+	}
+}
+
+// busyChild 起一个后台程序，由它不停地起子进程。等它真忙起来才返回。
+func busyChild() {
+	self, err := os.Executable()
+	check(err)
+	ready, w, err := os.Pipe()
+	check(err)
+	c := exec.Command(self, "busy", "--lab", lab)
+	c.ExtraFiles = []*os.File{w}
+	check(c.Start())
+	w.Close()
+	note("child", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid)})
+	ready.Read(make([]byte, 1))
+}
+
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
 func read(path string) string { b, _ := os.ReadFile(path); return string(b) }
@@ -183,6 +227,11 @@ func main() {
 			rest = append(rest, args[i])
 		}
 	}
+	if kind == "busy" { // 从第 3 号文件告诉起它的人：忙起来了
+		signal.Ignore(syscall.SIGHUP, syscall.SIGTERM) // 不理挂断：关掉窗格也带不走它
+		unix.CloseOnExec(3)
+		busy(os.NewFile(3, "ready"))
+	}
 	if kind == "job" {
 		job(rest[0])
 		return
@@ -196,6 +245,7 @@ func job(kind string) {
 	code, cases := read("code.txt"), read(os.Getenv("FW_CASES"))
 	seen := map[string]any{"kind": kind, "code": code, "cases": cases, "tree": os.Getenv("FW_TREE"), "segment": os.Getenv("FW_SEGMENT"),
 		"contract": os.Getenv("FW_CONTRACT"), "issue": os.Getenv("FW_ISSUE"), "out": os.Getenv("FW_OUT"), "leaked": leaked()}
+	seen["pgid"], seen["leader_born"] = group()
 	note("job", seen)
 	defer alone("job.lock", "second-job").Close()
 	text := code + "|" + cases + "|段" + os.Getenv("FW_SEGMENT") + "|" + os.Getenv("FW_ISSUE")
@@ -205,6 +255,13 @@ func job(kind string) {
 		check(c.Start())
 		pgid, _ := syscall.Getpgid(c.Process.Pid) // 取证：它该和起它的检查在同一个进程组
 		note("child", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid), "pgid": pgid, "parent_pgid": syscall.Getpgrp()})
+	}
+	switch r.Busy {
+	case "self":
+		go busy(nil)
+	case "child":
+		busyChild()
+		time.Sleep(time.Duration(time.Now().UnixNano()/1000%10000) * time.Microsecond) // 不要老赶在同一个时候收工
 	}
 	hold(r.Hold)
 	if read("code.txt") != code || read(os.Getenv("FW_CASES")) != cases {
@@ -278,7 +335,7 @@ func client(door string, args []string) {
 	}
 	s := &session{door: door, in: make(chan say, 100)}
 	var settings, words string
-	resumed, die := false, false
+	resumed, die, forks := false, false, false
 	for i := 0; i < len(args); i++ {
 		next := func() string { i++; return args[i] }
 		switch {
@@ -290,6 +347,8 @@ func client(door string, args []string) {
 			settings = next()
 		case args[i] == "--die":
 			die = true
+		case args[i] == "--busy":
+			forks = true
 		case strings.HasPrefix(args[i], "-"):
 			check(fmt.Errorf("不认识的参数 %s", args[i]))
 		default:
@@ -308,7 +367,8 @@ func client(door string, args []string) {
 	check(json.Unmarshal(b, &conf))
 	check(json.Unmarshal(conf.Hooks, &s.hooks))
 	s.transcript = filepath.Join(lab, "transcript-"+s.id+".jsonl")
-	note("open", map[string]any{"session": s.id, "resumed": resumed, "words": words, "leaked": leaked(), "launch": os.Getenv("FW_LAUNCH"), "role": os.Getenv("FW_SEAT"),
+	pgid, leader := group()
+	note("open", map[string]any{"pgid": pgid, "leader_born": leader, "session": s.id, "resumed": resumed, "words": words, "leaked": leaked(), "launch": os.Getenv("FW_LAUNCH"), "role": os.Getenv("FW_SEAT"),
 		"history": exists(s.transcript)}) // 续开的，原来那个会话的对话记录得在
 	if _, err := os.Stat(s.transcript); os.IsNotExist(err) {
 		put(s.transcript, nil) // 新开的会话一开始就有它的记录，哪怕一句话还没说
@@ -326,6 +386,9 @@ func client(door string, args []string) {
 		note("exit", map[string]any{"signal": sig.String()})
 		os.Exit(0)
 	}()
+	if forks {
+		busyChild()
+	}
 	s.fire("SessionStart", map[string]any{}, "")
 	if words != "" {
 		s.in <- say{Text: words}

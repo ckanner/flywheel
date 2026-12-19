@@ -56,9 +56,10 @@ func reference(t *testing.T, door, host string, long bool) *ref {
 		l.write(l.home+"/writes.log", "")
 		l.way(long)
 		l.persist(long)
+		r.all = points(l.home) // 要在 settled 之前数：它自己还要按一次停止，强杀的那几遍走不到那里
 		l.settled()
 		l.verify(expect{})
-		r.all, r.happened, r.finalCode = points(l.home), l.happened(), read(l.tree+"/code.txt")
+		r.happened, r.finalCode = l.happened(), read(l.tree+"/code.txt")
 	})
 	if len(r.all) == 0 {
 		t.Fatal("没断过的那一遍没走完，数不出落点")
@@ -101,14 +102,31 @@ func (l *lab) arm(role, name string, n int, who ...string) {
 	l.write(l.home+"/kill.json", fmt.Sprintf(`{"role": %q, "name": %q, "n": %d, "who": %q}`, role, name, n, strings.Join(who, "")))
 }
 
-// armInstance 上好一次强杀：这一个进程实例走到它的第 n 个落点。
-func (l *lab) armInstance(inst string, n int) {
+// landmark 给第 n 个落点找一个路标：它前面最近的、在这个实例里只出现一次的名字，和离它几步。没有就是空的。
+func landmark(names []string, n int) (after string, steps int) {
+	for i := n - 2; i >= 0; i-- {
+		if first := slices.Index(names, names[i]); first == i && !slices.Contains(names[i+1:], names[i]) {
+			return names[i], n - 1 - i
+		}
+	}
+	return "", n
+}
+
+// armInstance 上好一次强杀：这一个进程实例走到它的第 n 个落点。after 非空，从走过叫这个名字的那一步之后数起。
+func (l *lab) armInstance(inst string, n int, after string) {
 	l.Helper()
 	l.write(l.home+"/writes.log", "")
-	l.write(l.home+"/kill.json", fmt.Sprintf(`{"inst": %q, "n": %d}`, inst, n))
+	l.write(l.home+"/kill.json", fmt.Sprintf(`{"inst": %q, "n": %d, "after": %q}`, inst, n, after))
 }
 
 func (l *lab) killed() bool { _, err := os.Stat(l.home + "/killed"); return err == nil }
+
+// killedAt 是杀在哪一步上。
+func (l *lab) killedAt() string {
+	var k struct{ Name string }
+	json.Unmarshal([]byte(read(l.home+"/killed")), &k)
+	return k.Name
+}
 
 func (l *lab) wasKilled() {
 	l.Helper()
@@ -205,10 +223,13 @@ func (l *lab) persist(long bool) {
 		}
 	}
 	l.user("merge")
-	for range 3 {
-		if code, _ := l.ctl("stop"); code == 0 {
-			break
+	for range 2 { // 停了以后又按一次停止：会再叫起一个裁判来回话，那一段也要数进落点、也要杀
+		for range 3 {
+			if code, _ := l.ctl("stop"); code == 0 {
+				break
+			}
 		}
+		l.poll("飞轮退了", func() bool { p, j := l.runs(); return p == 0 && j == 0 }) // 回完话以后还有几步收尾，也在数里
 	}
 }
 
@@ -250,12 +271,14 @@ func killAll(t *testing.T, long bool, step int, final string) {
 		}
 		t.Run(door, func(t *testing.T) {
 			var mu sync.Mutex
-			planned, done, missed := 0, 0, 0
+			planned, done, aligned := 0, 0, 0
+			var missed []string
 			t.Cleanup(func() {
-				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个），真的杀到 %d 次，三遍都没走到 %d 个",
-					door, len(insts), len(plan), planned, step, done, missed)
-				if planned != done+missed && !t.Failed() {
-					t.Errorf("对不上：计划 %d，杀到 %d，没走到 %d", planned, done, missed)
+				slices.Sort(missed)
+				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个），真的杀到 %d 次（其中 %d 次是从路标数的），没走到 %d 个：%s",
+					door, len(insts), len(plan), planned, step, done, aligned, len(missed), strings.Join(missed, "、"))
+				if planned != done+len(missed) && !t.Failed() {
+					t.Errorf("对不上：计划 %d，杀到 %d，没走到 %d", planned, done, len(missed))
 				}
 			})
 			for i := 0; i < len(plan); i += step {
@@ -266,13 +289,20 @@ func killAll(t *testing.T, long bool, step int, final string) {
 					planned++ // 真跑到这一项才算进计划：用 -run 只挑几项时，汇总照样对得上
 					mu.Unlock()
 					t.Parallel()
-					for range 3 { // 时机差一点，实例的编号、走的步数都会差几个；没走到就换一块场地再来
+					n, after := p.n, ""
+					for try := range 8 { // 时机差一点，实例的编号、走的步数都会差几个；没走到就换一块场地再来
 						l := newLab(t, door, host())
 						l.way(long)
-						l.armInstance(p.inst, p.n)
+						if try == 3 { // 同一个实例，前面走多少步每遍差几步，末尾的落点从头数就够不着。改成从路标数
+							after, n = landmark(insts[p.inst], p.n)
+						}
+						l.armInstance(p.inst, n, after)
 						l.persist(long)
-						l.poll("飞轮退了", func() bool { p, j := l.runs(); return p == 0 && j == 0 }) // 回完话以后还有几步收尾，也在数里
 						if !l.killed() {
+							continue
+						}
+						if after != "" && l.killedAt() != name { // 杀到的不是要杀的那一步，不算
+							l.settled()
 							continue
 						}
 						l.wasKilled()
@@ -297,13 +327,16 @@ func killAll(t *testing.T, long bool, step int, final string) {
 						}
 						mu.Lock()
 						done++
+						if after != "" {
+							aligned++
+						}
 						mu.Unlock()
 						return
 					}
 					mu.Lock()
-					missed++ // 不从计划里减：单独数出来，写进汇总
+					missed = append(missed, fmt.Sprintf("%s 第 %d 步 %s", p.inst, p.n, name)) // 不从计划里减：按实例列出来，写进汇总
 					mu.Unlock()
-					t.Logf("三遍都没走到 %s 的第 %d 个落点（%s）", p.inst, p.n, name)
+					t.Logf("八遍都没走到 %s 的第 %d 个落点（%s）", p.inst, p.n, name)
 				})
 			}
 		})
