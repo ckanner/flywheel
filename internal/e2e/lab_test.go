@@ -104,6 +104,7 @@ type entry struct {
 	Launch   string            `json:"launch"`
 	Receipt  bool              `json:"receipt"`
 	What     string            `json:"what"`
+	Args     []string          `json:"args"` // 你做的那个动作，参数原样
 	Ms       int               `json:"ms"`
 	Texts    map[string]string `json:"texts"`
 	Role     string            `json:"role"`
@@ -439,7 +440,7 @@ func (l *lab) do(args ...string) {
 
 func (l *lab) user(args ...string) {
 	l.Helper()
-	b, _ := json.Marshal(map[string]any{"t": time.Now().UnixNano(), "ev": "user", "what": strings.Join(args, " ")})
+	b, _ := json.Marshal(map[string]any{"t": time.Now().UnixNano(), "ev": "user", "what": strings.Join(args, " "), "args": args})
 	f, err := os.OpenFile(l.dev+"/log.jsonl", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	l.ok(err)
 	_, err = f.Write(append(b, '\n'))
@@ -1141,7 +1142,7 @@ func (l *lab) verify(x expect) {
 			}
 			fresh = false
 		case "user": // 记账的是你真的做了、而且收下了的动作，原话照记
-			f := strings.Fields(e.What)
+			f := e.Args
 			switch f[0] {
 			case "answer":
 				if f[2] == "2" { // 2 是先停下，不算答了
@@ -1149,21 +1150,22 @@ func (l *lab) verify(x expect) {
 				}
 				owed["answer"]++
 				contract++
-				asked["answer"] = append(asked["answer"], map[string]string{"1": "删掉"}[f[2]]+strings.Join(f[3:], " "))
-				if f[2] != "1" {
-					asked["answer"][len(asked["answer"])-1] = strings.Join(f[2:], " ")
+				text := f[2]
+				if text == "1" {
+					text = "删掉" // 选的是第一项，信里写的是那一项的字
 				}
+				asked["answer"] = append(asked["answer"], text)
 			case "contract":
 				owed["contract"]++
 				contract, _ = strconv.Atoi(f[1])
-				asked["contract"] = append(asked["contract"], strings.Join(f[2:], " "))
+				asked["contract"] = append(asked["contract"], f[2])
 			case "rework":
 				owed["rework"]++
-				asked["rework"] = append(asked["rework"], strings.Join(f[2:], " "))
+				asked["rework"] = append(asked["rework"], f[2])
 			case "decide":
 				if f[2] == "keep" || f[2] == "fresh" {
 					owed["word"]++
-					asked["word"] = append(asked["word"], strings.Join(f[3:], " "))
+					asked["word"] = append(asked["word"], strings.Join(f[3:], ""))
 				}
 			case "merge":
 				last := 1

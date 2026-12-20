@@ -80,6 +80,9 @@ func note(ev string, more map[string]any) {
 	noteLock.Lock()
 	defer noteLock.Unlock()
 	line := map[string]any{"t": time.Now().UnixNano(), "ev": ev, "pid": os.Getpid(), "born": born(os.Getpid())}
+	if role := os.Getenv("FW_SEAT"); role != "" { // 哪一格记的：开发还是规划
+		line["role"] = role
+	}
 	for k, v := range more {
 		line[k] = v
 	}
@@ -346,7 +349,7 @@ func client(door string, args []string) {
 	}
 	s := &session{door: door, in: make(chan say, 100)}
 	var settings, words string
-	resumed, die, forks := false, false, false
+	resumed, die, dieStarted, forks := false, false, false, false
 	for i := 0; i < len(args); i++ {
 		next := func() string { i++; return args[i] }
 		switch {
@@ -358,6 +361,8 @@ func client(door string, args []string) {
 			settings = next()
 		case args[i] == "--die":
 			die = true
+		case args[i] == "--die-started":
+			dieStarted = true
 		case args[i] == "--busy":
 			forks = true
 		case strings.HasPrefix(args[i], "-"):
@@ -401,6 +406,11 @@ func client(door string, args []string) {
 		busyChild()
 	}
 	s.fire("SessionStart", map[string]any{}, "")
+	if dieStarted { // 续开时自己接着跑上次没跑完的那一轮，刚报了“开始”就崩
+		s.fire("UserPromptSubmit", map[string]any{"prompt": "接着上次没跑完的"}, newID())
+		note("died", nil)
+		os.Exit(3)
+	}
 	if words != "" {
 		s.in <- say{Text: words}
 	}
@@ -527,7 +537,7 @@ func (s *session) record(line map[string]any) {
 }
 
 var noteLine = regexp.MustCompile(`^\[飞轮 (\S+)-(\d+)-(\w+)\] `)
-var itemLine = regexp.MustCompile(`(?m)^- (start|fix|ruled|answer|contract|word|rework) (\S+?)：(.*)$`)
+var itemLine = regexp.MustCompile(`(?m)^- (start|fix|ruled|answer|contract|word|rework) (\S+?)：(.*(?:\n  .*)*)$`)
 
 func (s *session) turn(m say) {
 	id := newID()
@@ -567,7 +577,7 @@ func (s *session) turn(m say) {
 		text = read(path)
 		for _, i := range itemLine.FindAllStringSubmatch(text, -1) {
 			items = append(items, i[1]+" "+i[2])
-			texts[i[1]+" "+i[2]] = i[3]
+			texts[i[1]+" "+i[2]] = strings.ReplaceAll(i[3], "\n  ", "\n") // 占几行的，后面几行前头多加了两格，见 docs/files.md
 		}
 		fmt.Sscanf(regexp.MustCompile(`约定：第 (\d+) 版`).FindString(text), "约定：第 %d 版", &contract)
 		s.contract = contract

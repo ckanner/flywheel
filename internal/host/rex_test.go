@@ -2,6 +2,7 @@ package host
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,5 +121,70 @@ echo '{"blocks":[{"block_id":"mine"}]}'
 		if got.Session != "latest" || got.Blocks["dev"] != "editor" || got.Blocks["run"] != "mine" {
 			t.Fatalf("登记丢失 %+v", got)
 		}
+	}
+}
+
+// 叫醒、找回都只许留一个飞轮格：飞轮自己开的旧格还在，就先关它再开新的。三种容易漏的：
+// moved 上一个叫醒的人记下“旧格待关”就被杀了，那一格早被你挪到别的会话；
+// unreadable 找回时头一次列格没列出来；manual 登记的是你在自己终端里手动跑的那一份。
+func TestWakeLeavesNoSecondPane(t *testing.T) {
+	for _, scenario := range []string{"moved", "unreadable", "manual"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("FW_HOME", t.TempDir())
+			t.Setenv("FW_HOST", "rex")
+			t.Setenv("FW_REX", t.TempDir()+"/simulator")
+			t.Setenv("REX_SERVER", "private-test")
+			t.Setenv("REX_BLOCK", "")
+			t.Setenv("SCENARIO", scenario)
+			task.Init("ctl", "T1")
+			task.Put(os.Getenv("FW_REX"), []byte(`#!/bin/sh
+test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
+cd "$FW_HOME" || exit 1
+echo "$2 $3 $4 $5" >> calls
+wheel='{"block_id":"wheel"}'
+if grep -q "block close wheel" calls; then wheel='{"block_id":"unrelated"}'; fi
+case "$2 $3" in
+  "ls --json") echo '[{"session_id":"orig"},{"session_id":"other"}]' ;;
+  "block ls")
+    if test "$5" = orig; then
+      if test "$SCENARIO" = unreadable && test ! -e retried; then touch retried; exit 1; fi
+      if test "$SCENARIO" = moved; then echo '{"blocks":[{"block_id":"editor"}]}'
+      else echo "{\"blocks\":[{\"block_id\":\"editor\"},{\"block_id\":\"user\"},$wheel]}"; fi
+    elif test "$SCENARIO" = moved; then echo "{\"blocks\":[$wheel]}"
+    else echo '{"blocks":[]}'; fi ;;
+  "block close") ;;
+  "split -s"|"window new") echo '{"block_ids":["wheel2"]}' ;;
+  *) exit 1 ;;
+esac
+`), 0700)
+			h := Load(true)
+			h.Session = "orig"
+			h.Blocks["run"], h.Blocks["dev"] = "wheel", "editor"
+			h.OwnedRun = "wheel"
+			h.Opened["run"] = task.Now() - 60000
+			h.Save()
+			last := proc.Record{PID: 1, Born: (task.Now() - 30000) * 1e6, Block: "wheel"}
+			if scenario == "manual" {
+				last.Block = "user"
+			}
+			task.Save(task.Dir+"run.json", last)
+			if scenario == "moved" {
+				h.begin("run", "wheel")
+			}
+			h.Wake(scenario != "moved")
+			b, _ := os.ReadFile(task.Home + "/calls")
+			calls := string(b)
+			opened := max(strings.Index(calls, "split -s"), strings.Index(calls, "window new"))
+			closed := strings.Index(calls, "block close wheel")
+			if opened < 0 {
+				t.Fatalf("没有开新格：\n%s", calls)
+			}
+			if closed < 0 || closed > opened {
+				t.Errorf("旧格没关就开了新的：\n%s", calls)
+			}
+			if strings.Contains(calls, "block close user") {
+				t.Errorf("关了你自己开的格：\n%s", calls)
+			}
+		})
 	}
 }

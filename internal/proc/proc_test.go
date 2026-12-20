@@ -241,12 +241,23 @@ func TestTerminateAllowsSaving(t *testing.T) {
 	}
 }
 
-// 自成一组的小命令，测试自己起、自己收。
+// 自成一组的小命令，测试自己起、自己收。和飞轮起的一样，另开一个会话。
 func ownGroup(t *testing.T, script string) (*exec.Cmd, Record) {
+	t.Helper()
+	return group(t, script, &syscall.SysProcAttr{Setsid: true})
+}
+
+// shellGroup 是终端里敲的一条命令：自成一组，会话还是外面那个 shell 的。
+func shellGroup(t *testing.T, script string) (*exec.Cmd, Record) {
+	t.Helper()
+	return group(t, script, &syscall.SysProcAttr{Setpgid: true})
+}
+
+func group(t *testing.T, script string, how *syscall.SysProcAttr) (*exec.Cmd, Record) {
 	t.Helper()
 	c := exec.Command("sh", "-c", script)
 	c.Dir = task.Dir
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.SysProcAttr = how
 	task.Must(c.Start())
 	r := Lookup(c.Process.Pid)
 	if r.Born == 0 {
@@ -336,5 +347,70 @@ func TestSweepSparesGroupsAfterReboot(t *testing.T) {
 	}
 	if len(task.Files("jobs")) != 0 {
 		t.Error("登记未清理")
+	}
+}
+
+// 同一次开机里，登记的号被别人的一组拿去用，那一组的组长又先退了：终端里 git log | less 就是这样，
+// git 先走，less 还开着。查不到组长，不等于剩下的是自己的。检查、客户端两种登记都一样。
+func TestSweepSparesLeaderlessStrangers(t *testing.T) {
+	for _, kind := range []string{"job", "client"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("FW_HOME", t.TempDir())
+			task.Init("run", "T1")
+			task.Mk(task.Dir + "jobs")
+			c, leader := shellGroup(t, "sleep 60 & echo $! > child; exit 0")
+			c.Wait()
+			var child Record
+			waitFor(t, func() bool {
+				b, _ := os.ReadFile(task.Dir + "child")
+				pid, _ := strconv.Atoi(string(bytes.TrimSpace(b)))
+				child = Lookup(pid)
+				return child.Alive()
+			})
+			defer func() {
+				if child.Alive() {
+					unix.Kill(child.PID, unix.SIGKILL)
+				}
+			}()
+			old := Record{PID: leader.PID, Born: leader.Born - int64(time.Second)} // 早一点用过这个号的，是飞轮起的
+			if kind == "job" {
+				task.Save(task.Dir+"jobs/x.json", old)
+			} else {
+				task.Save(task.Dir+"dev-guard.json", guardRecord{Record{PID: os.Getpid(), Born: 1}, old})
+			}
+			Sweep()
+			if !child.Alive() {
+				t.Error("组长先退了的别人的组，被当成自己的杀了")
+			}
+		})
+	}
+}
+
+// 组长登记完、裁判还没放行就断了线：什么也没起过，这份登记没有用，留着只会等到号被别人拿去。当场删掉。
+func TestUnreleasedJobLeavesNoRecord(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	t.Setenv("FW_PROC_TEST", "yes")
+	t.Setenv("FW_OUT", t.TempDir())
+	task.Init("judge", "T1")
+	task.Mk(task.Dir + "jobs")
+	r, w, err := os.Pipe()
+	task.Must(err)
+	defer w.Close()
+	path := task.Dir + "jobs/x.json"
+	c := exec.Command(task.Self, "job", "T1", path, "true")
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	c.Stdin = r
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	task.Must(err)
+	defer null.Close()
+	c.ExtraFiles = []*os.File{null}
+	task.Must(c.Start())
+	r.Close()
+	var leader Record
+	waitFor(t, func() bool { return task.Read(path, &leader) && leader.PID == c.Process.Pid })
+	w.Close() // 裁判没了
+	c.Wait()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Error("没放行过的登记还留着")
 	}
 }

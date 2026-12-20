@@ -284,3 +284,42 @@ func TestGraceSurvivesChat(t *testing.T) {
 		t.Fatal("聊天结束提前解除了等待")
 	}
 }
+
+// 第一声敲门还在路上，重敲的第二声先到。它改了代码、没交回执就停，信回到待送；还没轮到下一次看代码，
+// 第一声到了。这时信是照旧代码写的，开始的钩子还挡着客户端，要先看一眼现在的代码，不能让它照旧信再干一轮。
+func TestLateKnockAfterCodeChanged(t *testing.T) {
+	for _, changed := range []bool{true, false} {
+		j := newJudge(t)
+		task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+		path := task.Config.Tree + "/code"
+		task.Put(path, []byte("before"), 0600)
+		before := j.snapshot()
+		d := facts{Code: before.Code, Table: before.Table}
+		j.record("restart", facts{})
+		j.record("step", d)
+		id, first := j.Gate.Letter.ID, hook.Note(j.Gate.Letter)
+		d.Lost = true
+		j.record("step", d)
+		second := hook.Note(j.Gate.Letter)
+		me := proc.Self()
+		task.Save(hook.Path("dev", 1), me)
+		fire := func(op, turn, note string) {
+			task.Save(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
+			j.input(task.Files("in"))
+		}
+		fire("start", "second", second)
+		if changed {
+			task.Put(path, []byte("after"), 0600)
+		}
+		fire("stop", "second", "")
+		if first == second || j.Gate.Letter.ID != id || j.Gate.Letter.State != "new" {
+			t.Fatalf("没摆成要验的样子：%+v", j.Gate.Letter)
+		}
+		fire("start", "first", first)
+		b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(id) + ".md")
+		task.Must(err)
+		if valid := strings.Contains(string(b), "状态：有效"); valid == changed {
+			t.Errorf("代码改过没有：%v，照旧代码写的那封信却是：\n%s", changed, b)
+		}
+	}
+}
