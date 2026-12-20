@@ -1,0 +1,173 @@
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// 这里验的是核对自己：摆一个明明不对的样子，看它响不响；摆一个和我们无关的，看它会不会误伤。
+
+// 崩溃和竞态报告，哪块场地都要扫，哪怕它只停了一下、没有走到交付。只放过安排好的那一次。
+func TestCrashScanCatches(t *testing.T) {
+	l := newLab(t, "claude", "none")
+	out := l.home + "/tasks/T1/rounds/1/check-1/out"
+	l.ok(os.MkdirAll(out, 0o700))
+	race, trace := "==================\nWARNING: DATA RACE\nWrite at 0x00c0\n", "\n\ngoroutine 1 [running]:\nmain.main()\n\t/x.go:1 +0x1\nexit status 2\n"
+	for _, c := range []struct {
+		what, text, planned string
+		bad                 int
+	}{
+		{"没事", "一切正常\n", "", 0},
+		{"干活的报了竞态", race, "", 1},
+		{"崩了", "panic: 没想到" + trace, "", 1},
+		{"安排好的那一次", "panic: 故意崩一次 x" + trace, "panic: 故意崩一次 x", 0},
+		{"安排好的那一次，前头还有竞态", race + "panic: 故意崩一次 x" + trace, "panic: 故意崩一次 x", 1},
+		{"安排好的那一次，后头又有竞态", "panic: 故意崩一次 x" + trace + "\n" + race, "panic: 故意崩一次 x", 1},
+		{"安排了一次，崩了两次", "panic: 故意崩一次 x" + trace + "\npanic: 故意崩一次 x" + trace, "panic: 故意崩一次 x", 1},
+	} {
+		l.planned = c.planned
+		l.write(out+"/worker.out", c.text)
+		if got := l.crashedFiles(); len(got) != c.bad {
+			t.Errorf("%s：该报 %d 处，报了 %q", c.what, c.bad, got)
+		}
+	}
+	l.planned = ""
+	l.write(out+"/worker.out", "读不了的")
+	l.ok(os.Chmod(out+"/worker.out", 0))
+	if len(l.crashedFiles()) == 0 {
+		t.Error("读不了的文件，当成没事了")
+	}
+	l.ok(os.RemoveAll(l.home + "/tasks"))
+}
+
+// 规划那一格改了候选，开发后来又盖掉：最后的代码看不出来，也要响。
+func TestPlanEditIsCaught(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		plan := l.dir + "/plan"
+		l.spec["plan"] = map[string]any{"door": l.door, "command": []string{built.fake, "client", "--lab", plan, "--door", l.door}}
+		l.oneReturn()
+		l.open()
+		l.untilWait("deliver")
+		l.ok(os.MkdirAll(plan+"/say", 0o700))
+		l.write(plan+"/say/1.json", `{"text": "改一下", "code": "规划改的"}`)
+		l.untilLog("规划改了", 1, func(e entry) bool { return e.Ev == "edit" && e.Code == "规划改的" })
+		l.say(rule{"text": "盖掉它", "code": "开发改的"})
+		l.untilLog("开发盖掉了", 1, func(e entry) bool { return e.Ev == "edit" && e.Code == "开发改的" })
+		l.settled()
+		if got := l.audit(expect{}); !slices.Contains(got, "规划那一格改了候选") {
+			l.fail("规划改了候选，没有核对出来：%q", got)
+		}
+	})
+}
+
+// 按组核对：认得出自己的、别人的、认不清的。空过的组再也不碰。
+func TestGroupsTellOursFromStrangers(t *testing.T) {
+	group := func(ours bool) (g entry, child int) {
+		t.Helper()
+		out := t.TempDir() + "/child"
+		c := exec.Command("sh", "-c", "read x; sleep 60 & echo $! > "+out+"; exit 0")
+		c.SysProcAttr = &unix.SysProcAttr{Setsid: ours, Setpgid: !ours} // 终端里敲的命令自成一组，会话还是外面的
+		in, err := c.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		g = entry{Ev: "job", Pgid: c.Process.Pid, Leader: born(c.Process.Pid)}
+		fmt.Fprintln(in)
+		c.Wait() // 组长先退了，组里还剩一个
+		child, _ = strconv.Atoi(strings.TrimSpace(read(out)))
+		if born(child) == 0 {
+			t.Fatal("组里没剩下人，没摆成")
+		}
+		was := born(child)
+		t.Cleanup(func() {
+			if born(child) == was {
+				unix.Kill(child, unix.SIGKILL)
+			}
+		})
+		return g, child
+	}
+	alive := func(pid int) bool { return born(pid) != 0 }
+
+	g, child := group(true)
+	if left, sure := inGroup(g.Pgid, g.Leader); !sure || !slices.Equal(left, []int{child}) {
+		t.Errorf("自己的组，组长先退了，剩下的没认出来：%v %v", left, sure)
+	}
+	unsure := g
+	unsure.Leader = 0 // 记的时候组长已经没了
+	if left := groupsLeft([]entry{unsure}); len(left) != 1 || !strings.Contains(left[0], "认不清") {
+		t.Errorf("组长的出生时间没记下，就当成空组了：%q", left)
+	}
+	if clearGroup(unsure); !alive(child) {
+		t.Error("认不清的也动手了")
+	}
+	if clearGroup(g); alive(child) {
+		t.Error("自己的组没收掉")
+	}
+
+	g, child = group(false)
+	g.Leader -= int64(time.Second) // 早一点用过这个号的是我们
+	for _, x := range []entry{g, {Ev: "job", Pgid: g.Pgid}} {
+		if left := groupsLeft([]entry{x}); len(left) != 0 {
+			t.Errorf("别人的组算到自己头上了：%q", left)
+		}
+		if clearGroup(x); !alive(child) {
+			t.Fatal("杀了别人的进程")
+		}
+	}
+	g, child = group(true)
+	emptied.Store(g.group(), true) // 早就看清楚空过了，这是后来拿到同一个号的
+	if clearGroup(g); !alive(child) || len(groupsLeft([]entry{g})) != 0 {
+		t.Error("空过的组，又按号去找了")
+	}
+}
+
+// 排队敲门的那个命令也在飞轮起的一组里，它的组要记进流水，一起核对。
+func TestQueueGroupIsChecked(t *testing.T) {
+	l := newLab(t, "codex", "none")
+	l.oneReturn()
+	l.open()
+	l.merge(expect{})
+	n := 0
+	for _, g := range groups(l.log()) {
+		if g.Ev == "queue" && g.Pgid > 0 {
+			n++
+		}
+	}
+	if n == 0 {
+		l.fail("敲过门，流水里却没有它的组")
+	}
+}
+
+// 门没被杀，裁判却说没门可敲：不能替它圆过去。只有真杀了等着的钩子、又一个都不剩，才算。
+func TestDoorKilledReadsTheLog(t *testing.T) {
+	l := newLab(t, "claude", "none")
+	l.ok(os.MkdirAll(l.home, 0o700))
+	for _, c := range []struct {
+		what, log string
+		want      bool
+	}{
+		{"杀的是等着的那个，没有别的了", `{"t":1,"ev":"waiter","pid":11,"born":1}|{"t":2,"ev":"waiter-exit","of":11}`, true},
+		{"杀的不是等着的", `{"t":1,"ev":"waiter","pid":12,"born":1}|{"t":2,"ev":"waiter-exit","of":12}`, false},
+		{"还有一个等着", `{"t":1,"ev":"waiter","pid":11,"born":1}|{"t":2,"ev":"waiter-exit","of":11}|{"t":3,"ev":"waiter","pid":13,"born":1}`, false},
+		{"别的那个是上一个客户端的，早没了", `{"t":1,"ev":"waiter","pid":13,"born":1}|{"t":2,"ev":"open","pid":7}|{"t":3,"ev":"waiter","pid":11,"born":1}|{"t":4,"ev":"waiter-exit","of":11}`, true},
+	} {
+		l.write(l.home+"/killed", `{"pid": 11, "born": 1}`)
+		l.write(l.dev+"/log.jsonl", strings.ReplaceAll(c.log, "|", "\n")+"\n")
+		if l.noDoorAt = 10; l.doorKilled() != c.want {
+			t.Errorf("%s：该是 %v", c.what, c.want)
+		}
+	}
+	l.ok(os.Remove(filepath.Join(l.dev, "log.jsonl")))
+}

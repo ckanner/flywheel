@@ -42,6 +42,7 @@ type Rule struct {
 	Issue  string   `json:"issue"`  // 申诉哪一条
 	Linger string   `json:"linger"` // 改完代码、还没交回执，停在这里等 <目录>/go/<名字>
 	Hooks  []string `json:"hooks"`  // drop-start drop-stop dup-start dup-stop late-stop stop-first slow-start
+	Filed  string   `json:"filed"`  // 回执写好了、记录里也写了结束，停下的钩子还没叫，停在这里等 <目录>/go/<名字>
 	// 检查
 	Fails   []string          `json:"fails"`
 	Open    []string          `json:"open"`
@@ -51,6 +52,7 @@ type Rule struct {
 	Child   bool              `json:"child"`
 	Busy    string            `json:"busy"`  // 一直不停地起子进程，真的测试程序就是这样。self 是检查自己起，child 是它留下的后台程序在起
 	Noise   int               `json:"noise"` // 往标准输出打这么多字节
+	Bulk    int               `json:"bulk"`  // 往结果目录里写这么大一个普通文件
 	Texts   map[string]string `json:"texts"` // 检查、评审每一条的说明，没写就是“<编号>的说明”
 	// 客户端：这一轮顺手起一个后台的，一直活着（MCP、开着的服务、跑着的测试都是这样）
 	Spawn bool `json:"spawn"`
@@ -159,11 +161,13 @@ func leaked() (names []string) {
 // group 是自己在哪个进程组、组长什么时候出生的：测试在外面照这个去看，停掉以后组里还有没有人。
 func group() (pgid int, leaderBorn int64) { pgid = syscall.Getpgrp(); return pgid, born(pgid) }
 
-// busy 在后台不停地起子进程，最多同时留 12 个，多了收掉最老的。每个自己活二十秒，漏了也不会一直留着。
+// busy 在后台不停地起子进程，最多同时留 4 个，多了收掉最老的。每个自己也一直在起：真的测试程序就是这样，
+// 编译器又起编译器。所以只要漏了一个，它就接着生下去，光收一两遍收不干净。
+// 每个自己活二十秒，漏了也不会一直留着。
 func busy(ready *os.File) {
 	var live []*exec.Cmd
 	for n := 0; ; n++ {
-		c := exec.Command("/bin/sleep", "20")
+		c := exec.Command("/bin/sh", "-c", `end=$((SECONDS+20)); while [ $SECONDS -lt $end ]; do /usr/bin/true & /usr/bin/true; done`)
 		if c.Start() != nil {
 			time.Sleep(time.Millisecond)
 			continue
@@ -176,7 +180,7 @@ func busy(ready *os.File) {
 				ready.Close()
 			}
 		}
-		if live = append(live, c); len(live) > 12 {
+		if live = append(live, c); len(live) > 4 {
 			live[0].Process.Kill()
 			live[0].Wait()
 			live = live[1:]
@@ -276,6 +280,13 @@ func job(kind string) {
 		}
 		fmt.Fprintln(w, "最后一行")
 		check(w.Flush())
+	}
+	if r.Bulk > 0 { // 覆盖率、编译产物、录像，检查写出几百兆文件很平常
+		path := filepath.Join(os.Getenv("FW_OUT"), "bulk.bin")
+		check(os.WriteFile(path, make([]byte, r.Bulk), 0o600))
+		info, err := os.Stat(path)
+		check(err)
+		note("bulk", map[string]any{"size": info.Size()})
 	}
 	hold(r.Hold)
 	if read("code.txt") != code || read(os.Getenv("FW_CASES")) != cases {
@@ -482,6 +493,8 @@ func queue(args []string) {
 	if thread == "" || message == "" || os.Getenv("CODEX_HOME") == "" {
 		check(fmt.Errorf("queue 缺参数：%v", args))
 	}
+	pgid, leader := group()
+	note("queue", map[string]any{"pgid": pgid, "leader_born": leader}) // 它也在飞轮起的一组里，也要收干净
 	b, _ := json.Marshal(say{Text: message})
 	put(filepath.Join(lab, "queue-"+thread, fmt.Sprintf("%d.json", time.Now().UnixNano())), b)
 }
@@ -517,9 +530,11 @@ func (s *session) fire(event string, more map[string]any, turn string) {
 				continue
 			}
 			check(c.Start())
-			note("waiter", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid)})
+			pid := c.Process.Pid
+			note("waiter", map[string]any{"pid": pid, "born": born(pid)})
 			go func() {
 				c.Wait()
+				note("waiter-exit", map[string]any{"of": pid})
 				if c.ProcessState.ExitCode() == 2 {
 					s.knocked(strings.TrimSpace(errs.String()))
 				}
@@ -648,6 +663,7 @@ func (s *session) turn(m say) {
 	}
 	s.record(map[string]any{"type": "end", "turn": id, "how": how})
 	note("turn-end", map[string]any{"turn": id, "letter": letter, "do": do.Do})
+	hold(do.Filed)
 	end := func() { s.fire("Stop", nil, id) }
 	switch {
 	case do.Do == "esc":

@@ -97,12 +97,14 @@ func Test02FirstKnockArrivesAfterSecond(t *testing.T) {
 	})
 }
 
-// 前一次先到、后一次还在路上：它照前一次办，改到一半的时候裁判不能把手上的信作废；
-// 后一次到的时候，信已经办完了。
+// 前一次先到、后一次还在路上：它照前一次办，改到一半的时候裁判不能把手上的信作废；回执写好了、这一轮还没停，
+// 也不能就当它办完了往下走。后一次到的时候，信已经办完了。
+// 两个时候都把它挡住，让裁判看上好几眼，只从会话那一头看：信箱里那封信写的还是不是“有效”。
 func Test02FirstKnockArrivesWhileSecondOnTheWay(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		l.oneReturn()
-		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙", "linger": "写到一半"})
+		l.spec["ms"].(map[string]int)["grace"] = 5000 // 钩子晚到，裁判等这么久才自己算它停了：够在中间看清楚
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙", "linger": "写到一半", "filed": "回执写好了"})
 		l.book("knock", rule{"when": "-", "times": 1, "hold": "路上"}, rule{"when": "-", "times": 1, "hold": "第二次"})
 		l.open()
 		l.untilLog("第一次敲门在路上", 1, holding("路上"))
@@ -112,47 +114,29 @@ func Test02FirstKnockArrivesWhileSecondOnTheWay(t *testing.T) {
 		}
 		second := l.until("又敲了一次", func(s status) bool { return s.Gate.Letter.ID == first.ID && s.Gate.Letter.Knock != first.Knock }).Gate.Letter
 		l.untilLog("第二次也在路上", 1, holding("第二次"))
+		checked := l.count(ev("job"))
 		l.release("路上")
-		l.untilLog("代码改了，回执还没交", 1, holding("写到一半"))
-		time.Sleep(300 * time.Millisecond) // 够裁判看好几眼
-		l.release("写到一半")
-		l.untilLog("办完了", 1, did(strconv.Itoa(first.ID)))
+		for _, stop := range []string{"写到一半", "回执写好了"} {
+			l.untilLog("停在"+stop, 1, holding(stop))
+			inbox := fmt.Sprintf("%s/.fw/inbox/%d.md", l.tree, first.ID)
+			for end := time.Now().Add(600 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) { // 五十毫秒看一轮，够它看好几眼
+				if text := read(inbox); !strings.Contains(text, "\n状态：有效\n") {
+					l.fail("会话还忙着（%s），信就变成了：\n%s", stop, text)
+				}
+			}
+			if l.count(ev("job")) != checked {
+				l.fail("会话还忙着（%s），就开始检查了", stop)
+			}
+			l.release(stop)
+		}
 		l.release("第二次")
 		l.untilLog("后一次也到了", 1, began(second.Knock))
 		l.untilWait("deliver")
-		l.noReceiptWhileBusy()
 		l.merge(expect{})
 		if n := l.count(did(strconv.Itoa(first.ID))); n != 1 {
 			l.fail("第 %d 封信办了 %d 次", first.ID, n)
 		}
 	})
-}
-
-// noReceiptWhileBusy 一轮从开始到停下之间，裁判不能收回执、不能往下推进。收早了多半看不出来，
-// 碰上下一次敲门紧跟着到，才会让同一件事再办一遍，所以直接看它记下的先后。
-func (l *lab) noReceiptWhileBusy() {
-	l.Helper()
-	busy := false
-	for _, line := range strings.Split(read(l.home+"/tasks/"+l.task+"/events.jsonl"), "\n") {
-		var e struct {
-			Seq  int
-			Kind string
-			Data struct{ Receipt int }
-		}
-		if json.Unmarshal([]byte(line), &e) != nil {
-			continue
-		}
-		switch e.Kind {
-		case "transcript.start", "hook.start":
-			busy = true
-		case "hook.stop", "timeout":
-			busy = false
-		default:
-			if busy && e.Data.Receipt != 0 {
-				l.fail("会话还忙着就收了回执：第 %d 条 %s", e.Seq, line)
-			}
-		}
-	}
 }
 
 // began 是会话里真的开始了一轮，原文带着这一次敲门的暗号。

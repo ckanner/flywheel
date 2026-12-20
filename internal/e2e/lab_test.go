@@ -57,6 +57,10 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	time.Sleep(200 * time.Millisecond)
 	for _, l := range labs { // 整轮跑完再总查一遍：一个不留
+		if !l.scanned {
+			fmt.Println("FAIL：有一块场地没扫过崩溃和竞态报告就收掉了：", l.Name())
+			code = 1
+		}
 		left := groupsLeft(l.gone)
 		for _, p := range l.procs() {
 			left = append(left, p.Args)
@@ -105,6 +109,8 @@ type entry struct {
 	Receipt  bool              `json:"receipt"`
 	What     string            `json:"what"`
 	Args     []string          `json:"args"` // 你做的那个动作，参数原样
+	Of       int               `json:"of"`   // 退了的是哪一个挂着等的钩子
+	Size     int64             `json:"size"`
 	Ms       int               `json:"ms"`
 	Texts    map[string]string `json:"texts"`
 	Role     string            `json:"role"`
@@ -138,10 +144,14 @@ type lab struct {
 	dir, home, tree, dev, fw, task, host, door string
 	spec                                       map[string]any
 	stucks                                     map[string]bool // 等的时候见过哪几种“卡住”
+	noDoorAt                                   int64           // 头一次看到“没门可敲”是什么时候
 	mu                                         sync.Mutex
 	server                                     *exec.Cmd
 	dead                                       bool
 	gone                                       []entry // 收场时的流水：场地删了以后，总查还要按组再看一遍
+	planned                                    string  // 这个测试自己安排的崩法：它的第一句话。只放过它
+	plannedTimes                               int     // 安排了几次，0 当 1
+	scanned                                    bool    // 收掉之前扫过崩溃和竞态报告
 }
 
 func host() string {
@@ -312,21 +322,26 @@ type block struct {
 	Pid     int
 }
 
-func (l *lab) blocks() []block {
+func (l *lab) blocks() []block { l.Helper(); return l.listBlocks(l.ok) }
+
+func (l *lab) listBlocks(ok func(error)) []block {
 	l.Helper()
 	var ss struct {
 		Sessions []struct {
 			ID string `json:"session_id"`
 		} `json:"sessions"`
 	}
-	raw := l.rex("ls", "--json")
+	raw, err := l.tryRex("ls", "--json")
+	ok(err)
 	if json.Unmarshal(raw, &ss) != nil || ss.Sessions == nil {
-		l.ok(json.Unmarshal(raw, &ss.Sessions))
+		ok(json.Unmarshal(raw, &ss.Sessions))
 	}
 	var all []block
 	for _, s := range ss.Sessions {
 		var bs struct{ Blocks []block }
-		l.ok(json.Unmarshal(l.rex("block", "ls", "-s", s.ID, "--json"), &bs))
+		raw, err := l.tryRex("block", "ls", "-s", s.ID, "--json")
+		ok(err)
+		ok(json.Unmarshal(raw, &bs))
 		for _, b := range bs.Blocks {
 			var p struct {
 				Child, Foreground struct{ Pid int }
@@ -500,7 +515,9 @@ func (l *lab) tryState() (status, bool) {
 	}
 	if w := s.Gate.Wait; ok && w != nil && w.Kind == "stuck" {
 		l.mu.Lock()
-		l.stucks[w.Arg] = true
+		if l.stucks[w.Arg] = true; w.Arg == "nodoor" && l.noDoorAt == 0 {
+			l.noDoorAt = time.Now().UnixNano()
+		}
 		l.mu.Unlock()
 	}
 	return s, ok
@@ -733,15 +750,8 @@ func born(pid int) int64 {
 	return k.Proc.P_starttime.Nano()
 }
 
-// inGroup 是原来那个进程组里还活着的进程。组长死了、组里还有人，号就不会被别人拿去用；
-// 组长那个号上现在活着的是另一个进程，说明原来的组早就空了，这是别人的组，不算。
-func inGroup(pgid int, leaderBorn int64) (left []int) {
-	if pgid <= 1 || leaderBorn == 0 {
-		return nil
-	}
-	if b := born(pgid); b != 0 && b != leaderBorn {
-		return nil
-	}
+// members 是这个组号下面现在活着的进程，不管是谁的。
+func members(pgid int) (left []int) {
 	var all []unix.KinfoProc
 	for try := 0; ; try++ {
 		var err error
@@ -761,12 +771,47 @@ func inGroup(pgid int, leaderBorn int64) (left []int) {
 	return left
 }
 
-// groups 是这块场地起过的每一个检查组、客户端组。
+// inGroup 是原来那个进程组里还活着的进程。没人就是没人，不用管记没记全；有人，就要认得出是不是原来那一组：
+//   - 组长还在，出生时间对得上是原来的，对不上是别人的；
+//   - 组长不在，看会话号。飞轮起的组都是自己会话的头一个，会话号等于组号；终端里敲的命令不是。
+//
+// sure 是假的，说明组长的出生时间当时没记下，剩下的这几个认不清：算没过，但不许动手。
+func inGroup(pgid int, leaderBorn int64) (left []int, sure bool) {
+	if pgid <= 1 {
+		return nil, true
+	}
+	now := members(pgid)
+	if len(now) == 0 {
+		return nil, true
+	}
+	if b := born(pgid); b != 0 && leaderBorn != 0 {
+		if b != leaderBorn {
+			return nil, true
+		}
+		return now, true
+	}
+	for _, pid := range now {
+		if sid, err := unix.Getsid(pid); err == nil && sid == pgid {
+			left = append(left, pid)
+		}
+	}
+	return left, leaderBorn != 0
+}
+
+// remains 是那一组里还剩谁，认不清的也算。
+func remains(g entry) []int { left, _ := inGroup(g.Pgid, g.Leader); return left }
+
+// emptied 是已经看清楚空了的组。空了以后号随时会被别人拿去，再也不许按号去找、去收。
+var emptied sync.Map
+
+func (e entry) group() string { return fmt.Sprint(e.Pgid, " ", e.Leader) }
+
+// groups 是这块场地起过的每一个检查组、客户端组、排队敲门的组。
 func groups(log []entry) (all []entry) {
 	seen := map[string]bool{}
 	for _, e := range log {
-		if id := fmt.Sprint(e.Pgid, e.Leader); (e.Ev == "job" || e.Ev == "open") && e.Pgid > 0 && !seen[id] {
-			seen[id] = true
+		if (e.Ev == "job" || e.Ev == "open" || e.Ev == "queue") && e.Pgid > 0 && !seen[e.group()] {
+			seen[e.group()] = true
 			all = append(all, e)
 		}
 	}
@@ -776,21 +821,40 @@ func groups(log []entry) (all []entry) {
 // groupsLeft 按组核对：没来得及登记的、命令行里不带场地路径的（比如 sleep），只有这样看得见。
 func groupsLeft(log []entry) (left []string) {
 	for _, g := range groups(log) {
-		if pids := inGroup(g.Pgid, g.Leader); len(pids) > 0 {
-			left = append(left, fmt.Sprintf("%s%s 那一组 %d：%v", g.Ev, g.Kind, g.Pgid, pids))
+		if _, gone := emptied.Load(g.group()); gone {
+			continue
+		}
+		if pids, sure := inGroup(g.Pgid, g.Leader); len(pids) > 0 {
+			what := ""
+			if !sure {
+				what = "（组长的出生时间没记下，认不清是不是原来那一组）"
+			}
+			left = append(left, fmt.Sprintf("%s%s 那一组 %d：%v%s", g.Ev, g.Kind, g.Pgid, pids, what))
 		}
 	}
 	return left
 }
 
 // clearGroup 收掉原来那个组里剩下的。只对自己起的、流水里记过组号和组长出生时间的组，一个一个按号加出生时间杀。
-func clearGroup(pgid int, leaderBorn int64) {
-	for quiet, tries := 0, 0; quiet < 3 && tries < 500; tries++ {
-		quiet++
-		for _, pid := range inGroup(pgid, leaderBorn) {
-			if b := born(pid); b != 0 && slices.Contains(inGroup(pgid, leaderBorn), pid) && born(pid) == b {
+// 已经空过的、认不清的，一个也不动。
+func clearGroup(g entry) {
+	if _, gone := emptied.Load(g.group()); gone {
+		return
+	}
+	for quiet, tries := 0, 0; tries < 500; tries++ {
+		left, sure := inGroup(g.Pgid, g.Leader)
+		if !sure {
+			return
+		}
+		if quiet++; len(left) > 0 {
+			quiet = 0
+		} else if quiet == 3 {
+			emptied.Store(g.group(), true)
+			return
+		}
+		for _, pid := range left {
+			if b := born(pid); b != 0 && slices.Contains(remains(g), pid) && born(pid) == b {
 				unix.Kill(pid, unix.SIGKILL)
-				quiet = 0
 			}
 		}
 		time.Sleep(2 * time.Millisecond)
@@ -816,6 +880,7 @@ func (l *lab) clean() {
 		l.dump()
 	}
 	defer func() { l.gone = groups(l.gone) }()
+	bad := l.crashedPanes() // 服务停了，格子里写过什么就看不到了
 	if l.server != nil {
 		l.tryRex("server", "stop")
 		l.server.Process.Kill()
@@ -834,10 +899,16 @@ func (l *lab) clean() {
 		time.Sleep(50 * time.Millisecond)
 	}
 	for _, g := range groups(l.safeLog()) {
-		clearGroup(g.Pgid, g.Leader)
+		clearGroup(g)
 	}
 	if left := l.procs(); len(left) > 0 {
 		l.Errorf("收完以后还有没登记的进程，没动它们：%v", left)
+	}
+	bad = append(bad, l.crashedFiles()...) // 进程都没了再扫：收尾时才打出来的也看得到
+	l.scanned = true
+	if len(bad) > 0 {
+		l.dump()
+		l.Errorf("程序自己崩过或者抢过：\n  %s", strings.Join(bad, "\n  "))
 	}
 	l.gone = l.safeLog()
 	switch {
@@ -932,6 +1003,20 @@ func (l *lab) oneSession() {
 	}
 }
 
+// onePane 数这个私有服务里的每一格，开着没在跑的也算：飞轮一格，开发一格，都在同一个会话里，多一格都不行。
+// 不看飞轮自己登记了什么。只给没有你自己的格子、也没有规划的场地用。
+func (l *lab) onePane() {
+	l.Helper()
+	all := l.blocks()
+	sessions := map[string]bool{}
+	for _, b := range all {
+		sessions[b.Session] = true
+	}
+	if len(all) != 2 || len(sessions) != 1 {
+		l.fail("该是一个会话、两格，有 %d 个会话、%d 格：%+v\n%s", len(sessions), len(all), all, l.rex("ls"))
+	}
+}
+
 // settled 停掉这件事，看有没有留下什么。
 func (l *lab) settled() {
 	l.Helper()
@@ -950,7 +1035,7 @@ func (l *lab) settled() {
 			}
 		}
 		for _, g := range groups(l.log()) {
-			for _, pid := range inGroup(g.Pgid, g.Leader) {
+			for _, pid := range remains(g) {
 				pids = append(pids, strconv.Itoa(pid))
 			}
 		}
@@ -978,7 +1063,16 @@ func (l *lab) settled() {
 
 func (l *lab) verify(x expect) {
 	l.Helper()
-	bad := func(format string, args ...any) { l.Helper(); l.dump(); l.Errorf(format, args...) }
+	for _, what := range l.audit(x) {
+		l.dump()
+		l.Errorf("%s", what)
+	}
+}
+
+// audit 把对不上的一条一条列出来，空的是全对。核对自己的测试直接看它。
+func (l *lab) audit(x expect) (wrong []string) {
+	l.Helper()
+	bad := func(format string, args ...any) { wrong = append(wrong, fmt.Sprintf(format, args...)) }
 	segments := 1
 	if n, ok := l.spec["segments"].(int); ok && n > 1 {
 		segments = n
@@ -1220,9 +1314,10 @@ func (l *lab) verify(x expect) {
 		bad("碰到的卡住是 %v，该是 %v", stuck, x.stuck)
 	}
 	l.tidy(bad)
+	return wrong
 }
 
-// tidy 看飞轮有没有动了不该动的：你的暂存区和分支，程序自己有没有崩过、抢过。
+// tidy 看飞轮有没有动了不该动的：你的暂存区和分支。
 func (l *lab) tidy(bad func(string, ...any)) {
 	l.Helper()
 	for _, a := range [][]string{{"diff", "--cached", "--quiet"}, {"diff", "--quiet", "main", "HEAD"}} {
@@ -1232,24 +1327,70 @@ func (l *lab) tidy(bad func(string, ...any)) {
 			bad("动了工作树的暂存区或者分支：git %v", a)
 		}
 	}
-	crash := regexp.MustCompile(`(?m)^\s*(WARNING: DATA RACE|panic: .*|fatal error: .*|goroutine \d+ .*)$`)
-	if l.host == "rex" { // 裁判的报错打在自己那一格里
-		for _, p := range l.blocks() {
-			if out, err := l.tryRex("capture", "-b", p.ID, "--trim"); err == nil {
-				if m := crash.FindString(string(out)); m != "" {
-					bad("格子里有：%s", m)
-				}
-			}
+}
+
+var crash = regexp.MustCompile(`(?m)^\s*(WARNING: DATA RACE|panic: .*|fatal error: .*|goroutine \d+ .*)$`)
+
+// excuse 把安排好的那一种崩从文字里去掉，返回去掉了几次。崩在半路的，从那一句起到下一次报告之前都是它的现场。
+func (l *lab) excuse(text string) (rest string, times int) {
+	if l.planned == "" {
+		return text, 0
+	}
+	scene := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(l.planned) + `.*\n?(?:\s*\[recovered\].*\n?)?(?:\n?goroutine \d+ (?:.+\n?)*)*`)
+	return scene.ReplaceAllString(text, ""), len(scene.FindAllString(text, -1))
+}
+
+// crashedPanes 是各个格子里看得到的崩溃和竞态报告：裁判的报错打在自己那一格里。
+func (l *lab) crashedPanes() (bad []string) {
+	if l.server == nil {
+		return nil
+	}
+	defer func() {
+		if e := recover(); e != nil {
+			bad = append(bad, fmt.Sprint("格子看不全：", e))
+		}
+	}()
+	for _, p := range l.listBlocks(func(err error) {
+		if err != nil {
+			panic(err)
+		}
+	}) {
+		if out, err := l.tryRex("capture", "-b", p.ID, "--trim"); err != nil {
+			bad = append(bad, fmt.Sprint("格子看不到：", err))
+		} else if text, _ := l.excuse(string(out)); crash.MatchString(text) {
+			m := crash.FindString(text)
+			bad = append(bad, "格子里有："+m)
 		}
 	}
-	filepath.Walk(l.home, func(path string, i os.FileInfo, err error) error {
-		if err == nil && i.Mode().IsRegular() && i.Size() < 1<<22 {
-			if m := crash.FindString(read(path)); m != "" {
-				bad("%s 里有：%s", path, m)
-			}
+	return bad
+}
+
+// crashedFiles 扫这块场地的整个数据目录：裁判、检查的组长、干活的、守着客户端的，输出都在里面。读不了也算不过。
+func (l *lab) crashedFiles() (bad []string) {
+	excused := 0
+	err := filepath.WalkDir(l.home, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		text := string(b)
+		text, n := l.excuse(text)
+		excused += n
+		if m := crash.FindString(text); m != "" {
+			bad = append(bad, fmt.Sprintf("%s 里有：%s", path, m))
 		}
 		return nil
 	})
+	if err != nil {
+		bad = append(bad, fmt.Sprint("没扫完：", err))
+	}
+	if excused > max(1, l.plannedTimes) {
+		bad = append(bad, fmt.Sprintf("安排崩 %d 次，崩了 %d 次", max(1, l.plannedTimes), excused))
+	}
+	return bad
 }
 
 func canon(cases string) string {

@@ -18,22 +18,23 @@ import (
 
 type point struct {
 	role, inst, pid, name string
+	place                 string // 动作名、从哪几行走到这里、裁判最近记下的是哪种事，见 internal/task/fault.go
 }
 
 func points(home string) (all []point) {
 	for _, line := range strings.Split(read(home+"/writes.log"), "\n") {
-		if f := strings.SplitN(line, " ", 4); len(f) == 4 {
-			all = append(all, point{f[0], f[1], f[2], f[3]})
+		if f := strings.SplitN(line, " ", 5); len(f) == 5 {
+			all = append(all, point{f[0], f[1], f[2], f[3], f[4]})
 		}
 	}
 	return all
 }
 
 // byInstance 是每个进程实例依次经过的落点。实例是“角色:做什么#第几个”，见 internal/task/fault.go。
-func byInstance(all []point) map[string][]string {
-	by := map[string][]string{}
+func byInstance(all []point) map[string][]point {
+	by := map[string][]point{}
 	for _, p := range all {
-		by[p.inst] = append(by[p.inst], p.name)
+		by[p.inst] = append(by[p.inst], p)
 	}
 	return by
 }
@@ -41,10 +42,9 @@ func byInstance(all []point) map[string][]string {
 var refs sync.Map // 门、host、哪条路 → 没断过的那一遍
 
 type ref struct {
-	once      sync.Once
-	all       []point
-	happened  string // 该发生的事
-	finalCode string
+	once     sync.Once
+	all      []point
+	happened string // 该发生的事
 }
 
 func reference(t *testing.T, door, host string, long bool) *ref {
@@ -59,7 +59,7 @@ func reference(t *testing.T, door, host string, long bool) *ref {
 		r.all = points(l.home) // 要在 settled 之前数：它自己还要按一次停止，强杀的那几遍走不到那里
 		l.settled()
 		l.verify(expect{})
-		r.happened, r.finalCode = l.happened(), read(l.tree+"/code.txt")
+		r.happened = l.happened()
 	})
 	if len(r.all) == 0 {
 		t.Fatal("没断过的那一遍没走完，数不出落点")
@@ -102,30 +102,80 @@ func (l *lab) arm(role, name string, n int, who ...string) {
 	l.write(l.home+"/kill.json", fmt.Sprintf(`{"role": %q, "name": %q, "n": %d, "who": %q}`, role, name, n, strings.Join(who, "")))
 }
 
-// landmark 给第 n 个落点找一个路标：它前面最近的、在这个实例里只出现一次的名字，和离它几步。没有就是空的。
-func landmark(names []string, n int) (after string, steps int) {
-	for i := n - 2; i >= 0; i-- {
-		if first := slices.Index(names, names[i]); first == i && !slices.Contains(names[i+1:], names[i]) {
-			return names[i], n - 1 - i
-		}
-	}
-	return "", n
-}
-
-// armInstance 上好一次强杀：这一个进程实例走到它的第 n 个落点。after 非空，从走过叫这个名字的那一步之后数起。
-func (l *lab) armInstance(inst string, n int, after string) {
+// armAfter 同上，从这个进程走过叫 after 的那一步以后数起，杀在之后第 n 步。
+func (l *lab) armAfter(role, after string, n int) {
 	l.Helper()
 	l.write(l.home+"/writes.log", "")
-	l.write(l.home+"/kill.json", fmt.Sprintf(`{"inst": %q, "n": %d, "after": %q}`, inst, n, after))
+	l.write(l.home+"/kill.json", fmt.Sprintf(`{"role": %q, "after": %q, "n": %d}`, role, after, n))
+}
+
+// aim 是瞄准哪一个落点，字段照 internal/task/fault.go。
+type aim struct {
+	Anchor, Place string
+	Times, N      int
+	Loose         bool
+}
+
+// polling 是早晚、次数都不定的那些，和 fault.go 里的 Polling 一致。
+func (p point) polling() bool {
+	return p.name == "git" || p.name == "rex-ls" || p.name == "rex-block" || strings.HasSuffix(p.place, "<healthy")
+}
+
+// aimAt 说清第 n 个落点在哪：它前面最近的那个不是“看一眼”的动作是路标（第几次走过它），
+// 路标以后第几次到这个位置。
+func aimAt(steps []point, n int) (a aim) {
+	p := steps[n-1]
+	a.Place, a.N = p.place, 1
+	i := n - 2
+	for ; i >= 0 && steps[i].polling(); i-- {
+		if steps[i].place == p.place {
+			a.N++
+		}
+	}
+	if i < 0 {
+		return a
+	}
+	a.Anchor = steps[i].place
+	for _, q := range steps[:i+1] {
+		if q.place == a.Anchor {
+			a.Times++
+		}
+	}
+	return a
+}
+
+// loose 是同一个位置的第几次，不管前面是哪个路标。事情先后差一点（记录和钩子谁先到），路标就对不上，位置还是那个位置。
+func loose(steps []point, n int) aim {
+	a := aim{Place: steps[n-1].place, Loose: true}
+	for _, q := range steps[:n] {
+		if q.place == a.Place {
+			a.N++
+		}
+	}
+	return a
+}
+
+// armInstance 上好一次强杀：这一个进程实例走到瞄准的那个落点。
+func (l *lab) armInstance(inst string, a aim) {
+	l.Helper()
+	l.write(l.home+"/writes.log", "")
+	b, err := json.Marshal(map[string]any{"inst": inst, "aim": a})
+	l.ok(err)
+	l.write(l.home+"/kill.json", string(b))
 }
 
 func (l *lab) killed() bool { _, err := os.Stat(l.home + "/killed"); return err == nil }
 
-// killedAt 是杀在哪一步上。
-func (l *lab) killedAt() string {
-	var k struct{ Name string }
+// victim 是杀的是谁、杀在哪一步上。
+type victim struct {
+	Pid               int
+	Born              int64
+	Inst, Name, Place string
+}
+
+func (l *lab) victim() (k victim) {
 	json.Unmarshal([]byte(read(l.home+"/killed")), &k)
-	return k.Name
+	return k
 }
 
 func (l *lab) wasKilled() {
@@ -133,11 +183,8 @@ func (l *lab) wasKilled() {
 	if !l.killed() {
 		l.Fatal("没有杀到，这次不算")
 	}
-	var k struct {
-		Pid  int
-		Born int64
-	}
-	if json.Unmarshal([]byte(read(l.home+"/killed")), &k) != nil || k.Pid <= 0 || k.Born == 0 { // 这张记录有就是完整的
+	k := l.victim()
+	if k.Pid <= 0 || k.Born == 0 { // 这张记录有就是完整的
 		l.fail("杀的是谁没记全：%q", read(l.home+"/killed"))
 	}
 	l.poll("被杀的那个真的死了", func() bool { return born(k.Pid) != k.Born }) // 在外面确认，不信它自己说的
@@ -167,7 +214,7 @@ func (l *lab) persist(long bool) {
 			l.ctl("open", spec)
 		}
 	}
-	told := map[string]bool{}
+	told, acked, refused := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	once := func(key string, args ...string) { // 按几次都行，账上只记一件
 		l.ctl(args...)
 		if !told[key] {
@@ -206,27 +253,62 @@ func (l *lab) persist(long bool) {
 			}
 			once("在 "+id, "decide", id, "keep", "再敲")
 		case "deliver":
-			changed := slices.ContainsFunc(slices.Collect(maps.Keys(s.Texts)), func(k string) bool { return strings.HasPrefix(k, "contract ") })
+			// 办过哪几件返工，看假客户端自己的账，不问裁判
+			var reworked []string
+			changed := false
+			for _, e := range l.log() {
+				for _, i := range e.Items {
+					if rid, ok := strings.CutPrefix(i, "rework "); ok && e.Ev == "did" {
+						reworked = append(reworked, rid)
+					}
+					changed = changed || e.Ev == "did" && strings.HasPrefix(i, "contract ")
+				}
+			}
 			switch {
 			case long && !changed:
 				once("contract", "contract", strconv.Itoa(s.Gate.Contract+1), "多一条")
-			case long && len(s.Gate.Rework) == 0:
+			case long && len(reworked) == 0:
 				once("rework", "rework", id, "再大一点")
 			default:
-				for rid, k := range s.Gate.Rework {
-					if k == nil || *k != *s.Gate.Wait.Key {
-						l.ctl("ack", id, rid)
+				for _, rid := range reworked {
+					if acked[id+" "+rid] {
+						continue
+					}
+					// 没点头就按合并，要被挡住。按的那一下也可能正好被杀，那就没有答复，再按
+					if !refused[rid] {
+						switch code, out := l.ctl("merge", id); code {
+						case 0:
+							l.fail("返工 %s 办完了还没点头，合并就收下了：%s", rid, out)
+						case 4:
+							refused[rid] = true
+						}
+					}
+					if !refused[rid] {
+						break
+					}
+					if code, _ := l.ctl("ack", id, rid); code == 0 {
+						acked[id+" "+rid] = true
+						if !told["ack "+rid] {
+							told["ack "+rid] = true
+							l.user("ack", id, rid)
+						}
 					}
 				}
-				l.ctl("merge", id)
+				if !slices.ContainsFunc(reworked, func(rid string) bool { return !acked[id+" "+rid] }) {
+					l.ctl("merge", id)
+				}
 			}
 		}
 	}
 	l.user("merge")
 	for range 2 { // 停了以后又按一次停止：会再叫起一个裁判来回话，那一段也要数进落点、也要杀
-		for range 3 {
-			if code, _ := l.ctl("stop"); code == 0 {
+		for try := 1; ; try++ { // 每一轮都要真的答复一次“停了”。按的那一下可能正好被杀，再按
+			code, out := l.ctl("stop")
+			if code == 0 {
 				break
+			}
+			if try == 3 {
+				l.fail("按了三次停止都没有收到答复，最后一次退出 %d：%s", code, out)
 			}
 		}
 		l.poll("飞轮退了", func() bool { p, j := l.runs(); return p == 0 && j == 0 }) // 回完话以后还有几步收尾，也在数里
@@ -271,70 +353,76 @@ func killAll(t *testing.T, long bool, step int, final string) {
 		}
 		t.Run(door, func(t *testing.T) {
 			var mu sync.Mutex
-			planned, done, aligned := 0, 0, 0
+			planned, done, earlier, loosened := 0, 0, 0, 0
 			var missed []string
 			t.Cleanup(func() {
 				slices.Sort(missed)
-				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个），真的杀到 %d 次（其中 %d 次是从路标数的），没走到 %d 个：%s",
-					door, len(insts), len(plan), planned, step, done, aligned, len(missed), strings.Join(missed, "、"))
+				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个），真的杀到 %d 次，每次都核对过是同一个实例、同一个动作、同一处代码（其中 %d 次取的是同一段等待里靠前的一眼，%d 次不看前一步是什么），没走到 %d 个：%s",
+					door, len(insts), len(plan), planned, step, done, earlier, loosened, len(missed), strings.Join(missed, "、"))
 				if planned != done+len(missed) && !t.Failed() {
 					t.Errorf("对不上：计划 %d，杀到 %d，没走到 %d", planned, done, len(missed))
 				}
 			})
 			for i := 0; i < len(plan); i += step {
 				p := plan[i]
-				name := insts[p.inst][p.n-1]
+				steps := insts[p.inst]
+				name := steps[p.n-1].name
 				t.Run(fmt.Sprintf("%s-%d-%s", p.inst, p.n, strings.ReplaceAll(name, "/", "_")), func(t *testing.T) {
 					mu.Lock()
 					planned++ // 真跑到这一项才算进计划：用 -run 只挑几项时，汇总照样对得上
 					mu.Unlock()
 					t.Parallel()
-					n, after := p.n, ""
-					for try := range 8 { // 时机差一点，实例的编号、走的步数都会差几个；没走到就换一块场地再来
+					for try := range 8 { // 时机差一点，走的就是另一段：没走到就换一块场地再来
+						how := aimAt(steps, p.n)
+						switch {
+						case try >= 6:
+							if how = loose(steps, p.n); steps[p.n-1].polling() {
+								how.N = 1
+							}
+						case try >= 3 && steps[p.n-1].polling(): // 这一段等待里看了几眼每遍不一样，够不着就取头一眼
+							how.N = 1
+						}
 						l := newLab(t, door, host())
 						l.way(long)
-						if try == 3 { // 同一个实例，前面走多少步每遍差几步，末尾的落点从头数就够不着。改成从路标数
-							after, n = landmark(insts[p.inst], p.n)
-						}
-						l.armInstance(p.inst, n, after)
+						l.armInstance(p.inst, how)
 						l.persist(long)
 						if !l.killed() {
 							continue
 						}
-						if after != "" && l.killedAt() != name { // 杀到的不是要杀的那一步，不算
-							l.settled()
-							continue
-						}
 						l.wasKilled()
+						if k := l.victim(); k.Inst != p.inst || k.Place != steps[p.n-1].place {
+							l.fail("要杀的是 %s 的 %s，杀在了 %s 的 %s", p.inst, steps[p.n-1].place, k.Inst, k.Place)
+						}
 						if l.host == "rex" {
-							l.oneSession()
+							l.onePane()
 						}
 						l.settled()
 						x := expect{hookDies: strings.HasPrefix(p.inst, "hook:")}
-						if l.stucks["nodoor"] {
-							x.stuck = []string{"nodoor"} // 门被杀了，照方案停下来过一次
+						got := l.happened()
+						if l.stucks["nodoor"] && l.doorKilled() { // 门真的被杀了，照方案停下来请你说过一次话
+							x.stuck = []string{"nodoor"}
+							got = withoutDoorKnock(got)
 						}
 						l.verify(x)
 						if got := read(l.tree + "/code.txt"); got != final {
 							l.fail("最后的代码是 %q，没断过的是 %q", got, final)
 						}
-						want, got := ref.happened, l.happened()
-						if l.stucks["nodoor"] { // 门被杀了、真的停下来请你说过话：多出来的那一句和“接着来”不算
-							got = withoutDoorKnock(got)
-						}
-						if got != want {
+						if want := ref.happened; got != want {
 							l.fail("该发生的事对不上：\n断过的：%s\n没断过：%s", got, want)
 						}
 						mu.Lock()
 						done++
-						if after != "" {
-							aligned++
+						switch {
+						case how.Loose:
+							loosened++
+						case how != aimAt(steps, p.n):
+							earlier++
 						}
 						mu.Unlock()
 						return
 					}
 					mu.Lock()
-					missed = append(missed, fmt.Sprintf("%s 第 %d 步 %s", p.inst, p.n, name)) // 不从计划里减：按实例列出来，写进汇总
+					missed = append(missed, fmt.Sprintf("%s 第 %d 步 %s", p.inst, p.n, steps[p.n-1].place)) // 不从计划里减：按实例列出来，写进汇总
 					mu.Unlock()
 					t.Logf("八遍都没走到 %s 的第 %d 个落点（%s）", p.inst, p.n, name)
 				})
@@ -366,4 +454,26 @@ func withoutDoorKnock(happened string) string {
 		keep = append(keep, part)
 	}
 	return strings.Join(keep, "，")
+}
+
+// doorKilled 是凭假客户端的账看：杀的真是挂着等的钩子，而且看到“没门可敲”的时候，一个等着的都没有。
+// 别的落点报没门，是程序错了。
+func (l *lab) doorKilled() bool {
+	k := l.victim()
+	waiting, was := map[int]bool{}, false
+	for _, e := range l.log() {
+		if e.T > l.noDoorAt {
+			break
+		}
+		switch e.Ev {
+		case "open": // 换了客户端，上一个挂着的都跟着没了，没人替它们记退出
+			clear(waiting)
+		case "waiter":
+			waiting[e.Pid] = true
+			was = was || e.Pid == k.Pid && e.Born == k.Born
+		case "waiter-exit":
+			delete(waiting, e.Of)
+		}
+	}
+	return was && len(waiting) == 0
 }

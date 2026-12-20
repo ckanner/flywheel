@@ -35,7 +35,7 @@ type tally struct {
 func (c *tally) empty(g entry) {
 	var left []int
 	for end := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if left = inGroup(g.Pgid, g.Leader); len(left) == 0 || time.Now().After(end) {
+		if left = remains(g); len(left) == 0 || time.Now().After(end) {
 			break
 		}
 	}
@@ -46,8 +46,8 @@ func (c *tally) empty(g entry) {
 		if c.leaks++; len(c.examples) < 3 {
 			c.examples = append(c.examples, fmt.Sprintf("%s 那一组 %d 里还有 %v", g.Ev+g.Kind, g.Pgid, left))
 		}
-		clearGroup(g.Pgid, g.Leader)
 	}
+	clearGroup(g) // 空了就记下来，以后不再按号去找
 }
 
 func (c *tally) report(t *testing.T, want int) {
@@ -225,6 +225,27 @@ func TestBusyStop(t *testing.T) {
 	})
 }
 
+// 收到“停了”的那一刻，检查和客户端就该都没了，信箱也放手了：同一个工作树马上能开下一件事。
+// 先答复、后收拾，接着开的那一件就会撞上还没放手的信箱。
+func TestStopAnswersWhenDone(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.book("check", rule{"when": "", "hold": "一直不放"})
+		for i := range 5 {
+			l.task = fmt.Sprintf("T%d", i+1)
+			l.open()
+			l.untilLog("查着", i+1, holding("一直不放"))
+			l.must("stop")
+			if left := l.client("dev"); left.Pid != 0 {
+				l.fail("说停了，客户端 %d 还活着", left.Pid)
+			}
+			if left := groupsLeft(l.log()); len(left) > 0 {
+				l.fail("说停了，还剩：%v", left)
+			}
+		}
+		l.settled()
+	})
+}
+
 // 客户端留着一个不停起子进程的后台程序（MCP、跑着的测试），自己突然没了。
 func TestBusyClientKilled(t *testing.T) {
 	spread(t, host(), func(l *lab, n int, c *tally) {
@@ -282,40 +303,100 @@ func TestHealthyClientReopened(t *testing.T) {
 	}
 }
 
-// 父子都没了，会话里的钩子去叫醒裁判：旧格已经注销、新格还没开，这时钩子自己被杀。
-// 这不是你关的那一格，下一次有动静还得叫得起来，不该非要你去找回。
-func TestKilledWhileWaking(t *testing.T) {
+// 裁判不在的时候，客户端活过了三秒才退：守着它的那个留了凭据，裁判回来要认，前面攒的两次就清掉了。
+// 认不得，就会把它当成第三次起不来，停下来叫人。
+func TestHealthyWhileJudgeAway(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
-		if l.host != "rex" {
-			t.Skip("只有 Rex 里才有格子，没跑")
-		}
 		l.oneReturn()
 		l.open()
 		l.untilWait("deliver")
+		l.poll("头一个活过了三秒", func() bool { return time.Since(time.Unix(0, l.client("dev").Born)) > 3500*time.Millisecond })
+		last := 0
+		next := func() (c entry) {
+			l.poll("又开着了", func() bool {
+				if s, ok := l.tryState(); ok && len(s.Held) > 0 {
+					l.fail("被停成了 %v：%s", s.Held, s.Line)
+				}
+				c = l.client("dev")
+				return c.Pid != 0 && c.Pid != last
+			})
+			last = c.Pid
+			return c
+		}
+		early := func() {
+			c := next()
+			if l.kill(c.Pid, c.Born); time.Since(time.Unix(0, c.Born)) > 2500*time.Millisecond {
+				l.fail("没赶在三秒里杀掉，这次不算")
+			}
+		}
+		c := next()
+		l.kill(c.Pid, c.Born) // 活过三秒的，不算
+		early()
+		early()
+		c = next()
 		l.killBoth()
-		l.arm("hook", "rex-split", 1)
-		l.say(rule{"text": "在吗"})
-		l.poll("叫醒的那个被杀了", l.killed)
-		l.wasKilled()
-		l.say(rule{"text": "还在吗"})
-		l.poll("裁判又起来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
-		l.poll("裁判看到这句话聊完了", func() bool { // 还没聊完就按合并，本来就该退回来
-			events := read(l.home + "/tasks/" + l.task + "/events.jsonl")
-			i := strings.LastIndex(events, "还在吗")
-			return i >= 0 && strings.Contains(events[i:], `"kind":"hook.stop"`)
-		})
-		l.merge(expect{hookDies: true})
+		l.poll("它活过了三秒", func() bool { return time.Since(time.Unix(0, c.Born)) > 3500*time.Millisecond })
+		l.kill(c.Pid, c.Born)
+		l.must("find")
+		early()
+		early()
+		next()
+		l.merge(expect{})
 	})
 }
 
+// 父子都没了，会话里的钩子去叫醒裁判，钩子自己被杀。这不是你关的那一格，下一次有动静还得叫得起来，
+// 不该非要你去找回；也不能多留下一格。三个时候各杀一次：旧格已经注销、新格还没开；新格开出来了、
+// 还没来得及改登记；登记写好了、还没换上去。
+func TestKilledWhileWaking(t *testing.T) {
+	for _, when := range []string{"开格之前", "开了还没登记", "登记还没换上去"} {
+		t.Run(when, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				if l.host != "rex" {
+					t.Skip("只有 Rex 里才有格子，没跑")
+				}
+				l.oneReturn()
+				l.open()
+				l.untilWait("deliver")
+				l.killBoth()
+				switch when {
+				case "开格之前":
+					l.arm("hook", "rex-split", 1)
+				case "开了还没登记":
+					l.armAfter("hook", "rex-split", 1)
+				case "登记还没换上去":
+					l.armAfter("hook", "rex-split", 2)
+				}
+				l.say(rule{"text": "在吗"})
+				l.poll("叫醒的那个被杀了", l.killed)
+				l.wasKilled()
+				if want := map[string]string{"开格之前": "rex-split", "开了还没登记": "write", "登记还没换上去": "rename"}[when]; l.victim().Name != want {
+					l.fail("该杀在 %s，杀在了 %s", want, l.victim().Place)
+				}
+				l.say(rule{"text": "还在吗"})
+				l.poll("裁判又起来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
+				l.poll("裁判看到这句话聊完了", func() bool { // 还没聊完就按合并，本来就该退回来
+					events := read(l.home + "/tasks/" + l.task + "/events.jsonl")
+					i := strings.LastIndex(events, "还在吗") // 停下的钩子来得太晚，裁判等够了就自己结掉，也算聊完
+					return i >= 0 && (strings.Contains(events[i:], `"kind":"hook.stop"`) || strings.Contains(events[i:], `"kind":"timeout"`))
+				})
+				l.onePane()
+				l.merge(expect{hookDies: true})
+				l.onePane()
+			})
+		})
+	}
+}
+
 // 检查的组长、干活的那个、守着客户端的那个要是崩了，报错要留得下来，不然“没有报竞态”就不包括它们。
-// 让它们各崩一次，在这件事的数据目录里要找得到那句话。每个测试最后都会扫这个目录。
+// 让它们各崩一次，在这件事的数据目录里要找得到那句话。每块场地收掉之前都会扫这个目录。
 func TestCrashOutputKept(t *testing.T) {
 	for _, inst := range []string{"job:check#1", "worker:check#1", "guard:dev#1"} {
 		t.Run(inst, func(t *testing.T) {
 			doors(t, func(t *testing.T, l *lab) {
 				l.oneReturn()
 				l.write(l.home+"/kill.json", fmt.Sprintf(`{"inst": %q, "n": 1, "do": "panic"}`, inst))
+				l.planned = "panic: 故意崩一次 " + inst
 				l.open()
 				l.untilWait("deliver") // 崩一次不耽误事：重来就是
 				if !l.killed() {
@@ -361,6 +442,17 @@ func TestCommandOutputKept(t *testing.T) {
 			})
 		})
 	}
+}
+
+// 上面那个 1 MiB 只管飞轮自己记的输出，检查命令往盘上写多大的文件都不归它管。
+func TestCommandWritesBigFiles(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.book("check", rule{"when": "", "bulk": 5 << 19})
+		l.open()
+		l.untilLog("文件写全了", 1, func(e entry) bool { return e.Ev == "bulk" && e.Size == 5<<19 })
+		l.merge(expect{})
+	})
 }
 
 // find 在数据目录里找一句话，返回在哪个文件。

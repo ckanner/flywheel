@@ -52,7 +52,7 @@ func TestR1ClientDiesBetweenTwoLooks(t *testing.T) {
 		release := l.flock(l.tree + "/.fw/dev.lock")
 		time.Sleep(500 * time.Millisecond) // 五十毫秒看一轮，够它走到这把锁跟前等着
 		l.kill(c.Pid, c.Born)
-		l.poll("守着它的那个也收完了", func() bool { return len(inGroup(c.Pgid, c.Leader)) == 0 })
+		l.poll("守着它的那个也收完了", func() bool { return len(remains(c)) == 0 })
 		l.flock(l.home + "/tasks/" + l.task + "/dev.group.lock")()
 		release()
 		l.poll("重开了一个", func() bool { n := l.client("dev"); return n.Pid != 0 && n.Pid != c.Pid })
@@ -126,19 +126,20 @@ func TestR4LeftoversAfterEverythingKilled(t *testing.T) {
 		}
 		l.kill(client.Pid, client.Born)
 		l.poll("都没了", func() bool { p, j := l.runs(); return p == 0 && j == 0 })
-		if len(inGroup(client.Pgid, client.Leader)) == 0 || len(inGroup(check.Pgid, check.Leader)) == 0 {
+		if len(remains(client)) == 0 || len(remains(check)) == 0 {
 			l.fail("组里没剩下人，这次什么也没验到")
 		}
 		l.must("find")
 		for _, g := range []entry{client, check} {
-			l.poll(g.Ev+" 剩下的那一组收干净", func() bool { return len(inGroup(g.Pgid, g.Leader)) == 0 })
+			l.poll(g.Ev+" 剩下的那一组收干净", func() bool { return len(remains(g)) == 0 })
 		}
 		l.settled()
 	})
 }
 
 // 收不动的进程：别的用户起的（信号被拒），或者卡在挂死的盘上（信号收了，人不走）。自己起不出这样的进程，
-// 就把程序里发信号那一下换掉：FW_HOME/unkillable 里写着“refused 或 ignored、组号”，发给这一组的就不灵。
+// 就把程序里发信号那一下换掉：FW_HOME/unkillable 里写着“怎么不灵、组号”，发给这一组的就不灵。
+// refused 是被拒，ignored 是收了不走，late 是头三次都没赶上（组里正好有人在起子进程），第四次起才灵。
 var stubborn struct {
 	sync.Once
 	fw  string
@@ -150,10 +151,21 @@ func stubbornFw(t *testing.T) string {
 	stubborn.Do(func() {
 		dir := filepath.Join(built.dir, "stubborn")
 		replace := map[string]string{}
+		if path := os.Getenv("FW_OVERLAY"); path != "" { // 正在验改坏的那一版：在它的基础上换
+			var over struct{ Replace map[string]string }
+			if stubborn.err = json.Unmarshal([]byte(read(path)), &over); stubborn.err != nil {
+				return
+			}
+			replace = over.Replace
+		}
 		files, _ := filepath.Glob("../proc/*.go")
 		changed := 0
 		for i, path := range files {
+			abs, _ := filepath.Abs(path)
 			text := read(path)
+			if over := replace[abs]; over != "" {
+				text = read(over)
+			}
 			if strings.HasSuffix(path, "_test.go") || !strings.Contains(text, "unix.Kill(") {
 				continue
 			}
@@ -171,6 +183,15 @@ func stubborn(pid int, sig unix.Signal) error {
 		if how == "refused" {
 			return unix.EPERM
 		}
+		if how == "late" {
+			f, _ := os.OpenFile(task.Home+"/missed", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0600)
+			n, _ := f.Seek(0, 2)
+			f.Write([]byte("x"))
+			f.Close()
+			if n >= 3 {
+				return unix.Kill(pid, sig)
+			}
+		}
 		return nil
 	}
 	return unix.Kill(pid, sig)
@@ -180,7 +201,6 @@ func stubborn(pid int, sig unix.Signal) error {
 					text = strings.Replace(text, "import (", "import (\n\t\"fmt\"", 1)
 				}
 			}
-			abs, _ := filepath.Abs(path)
 			out := fmt.Sprintf("%s-%d.go", dir, i)
 			if stubborn.err = os.WriteFile(out, []byte(text), 0o600); stubborn.err != nil {
 				return
@@ -211,6 +231,52 @@ func stubborn(pid int, sig unix.Signal) error {
 	return stubborn.fw
 }
 
+// useStubborn 换上信号会不灵的那一版程序。返回的函数说清哪一组、怎么不灵。
+func (l *lab) useStubborn() (fail func(how string, g entry)) {
+	l.Helper()
+	b, err := os.ReadFile(stubbornFw(l.T))
+	l.ok(err)
+	l.ok(os.WriteFile(l.fw, b, 0o700))
+	l.Cleanup(func() { os.Remove(l.home + "/unkillable") })
+	return func(how string, g entry) { l.write(l.home+"/unkillable", fmt.Sprintf("%s %d", how, g.Pgid)) }
+}
+
+// 收到没人为止：头三次信号都没赶上，也得接着收。忙着起子进程的那几组（busy_test.go）要连着几次都没赶上
+// 才看得出只收一两遍的毛病，碰不碰得上看运气；这里把它钉死。检查的四种平常的结束，各来一次。
+func TestSignalsThatComeTooLate(t *testing.T) {
+	for _, how := range []string{"正常跑完", "暂停", "改代码", "额度用完"} {
+		t.Run(how, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				miss := l.useStubborn()
+				l.book("check", rule{"when": "", "times": 1, "busy": "child", "hold": "查着"})
+				l.open()
+				g := l.busyGroup("job", 1)
+				miss("late", g)
+				switch how {
+				case "正常跑完":
+					l.release("查着")
+				case "暂停":
+					l.must("pause")
+				case "改代码":
+					l.write(l.tree+"/code.txt", "你改的")
+				case "额度用完":
+					l.must("quota", "out")
+				}
+				l.poll("开始收了", func() bool { return len(read(l.home+"/missed")) > 0 })
+				for end := time.Now().Add(6 * time.Second); len(remains(g)) > 0; time.Sleep(20 * time.Millisecond) {
+					if time.Now().After(end) {
+						l.fail("没赶上就不收了，组里还剩 %v", remains(g))
+					}
+				}
+				if n := len(read(l.home + "/missed")); n < 4 {
+					l.fail("一共才发了 %d 次信号，组就空了，没摆成要验的样子", n)
+				}
+				l.settled()
+			})
+		})
+	}
+}
+
 // says 是现状里有没有写明这一组、还剩谁。
 func (l *lab) says(group int, pid int) bool {
 	text := read(l.home + "/tasks/" + l.task + "/state.json")
@@ -226,12 +292,9 @@ func TestR5GroupThatWillNotDie(t *testing.T) {
 	for _, how := range []string{"refused", "ignored"} {
 		t.Run(how, func(t *testing.T) {
 			doors(t, func(t *testing.T, l *lab) {
-				b, err := os.ReadFile(stubbornFw(t))
-				l.ok(err)
-				l.ok(os.WriteFile(l.fw, b, 0o700))
-				stuck := func(g entry) { l.write(l.home+"/unkillable", fmt.Sprintf("%s %d", how, g.Pgid)) }
+				unkillable := l.useStubborn()
+				stuck := func(g entry) { unkillable(how, g) }
 				free := func() { l.ok(os.Remove(l.home + "/unkillable")) }
-				t.Cleanup(func() { os.Remove(l.home + "/unkillable") })
 				jobs := func() int {
 					files, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/jobs/*.json")
 					return len(files)
@@ -300,7 +363,7 @@ func TestR5GroupThatWillNotDie(t *testing.T) {
 				}
 				free()
 				l.release("再查着")
-				l.poll("检查自己跑完了", func() bool { return len(inGroup(check.Pgid, check.Leader)) == 0 })
+				l.poll("检查自己跑完了", func() bool { return len(remains(check)) == 0 })
 				l.settled()
 			})
 		})

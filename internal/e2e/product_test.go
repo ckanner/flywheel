@@ -35,8 +35,11 @@ func TestP02ClientDiesAtStart(t *testing.T) {
 		s := l.until("停下来找你", func(s status) bool { return s.NeedsYou })
 		time.Sleep(3 * time.Second)
 		tries := l.count(ev("died"))
-		if tries > 4 {
-			l.fail("起不来的客户端，一共重开了 %d 次", tries)
+		if tries != 3 {
+			l.fail("该是第三次就停，一共重开了 %d 次", tries)
+		}
+		if !slices.Contains(s.Held, "startup") {
+			l.fail("停是停了，停成的却是 %v", s.Held)
 		}
 		time.Sleep(3 * time.Second)
 		if more := l.count(ev("died")); more != tries {
@@ -53,6 +56,7 @@ func TestP02ClientDiesAtStart(t *testing.T) {
 func TestP02SeatCannotRegister(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		l.ok(os.MkdirAll(l.tree+"/.fw/dev.json/占着", 0o700))
+		l.planned, l.plannedTimes = "panic: rename .fw/dev.json", 3 // 登记不了就是这样退的
 		l.open()
 		l.until("停下来找你", func(s status) bool { return slices.Contains(s.Held, "startup") })
 		l.ok(os.RemoveAll(l.tree + "/.fw/dev.json"))

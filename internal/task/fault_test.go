@@ -49,8 +49,8 @@ func TestNamedKill(t *testing.T) {
 // 正要记“杀的是谁”的时候，别人也可能来杀它：客户端退了，看守清空整个进程组，等着的钩子就在里面。
 // 那张记录要么没有，要么是完整的，不能留一张空的。
 func TestKillRecordIsWhole(t *testing.T) {
-	seen := 0
-	for range 200 {
+	run := func(kill bool) (whole bool) {
+		t.Helper()
 		home := t.TempDir()
 		path := home + "/killed"
 		Must(os.WriteFile(home+"/writes.log", nil, 0600))
@@ -59,15 +59,17 @@ func TestKillRecordIsWhole(t *testing.T) {
 		c.Env = append(os.Environ(), "FW_HOME="+home, "FW_POINT_HELPER=yes")
 		Must(c.Start())
 		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); {
-			if list, _ := os.ReadDir(home); len(list) > 3 { // writes.log、kill.json、instances.log 以外又多了一个：它正在记
+			if list, _ := os.ReadDir(home); !kill || len(list) > 3 { // writes.log、kill.json、instances.log 以外又多了一个：它正在记
 				break
 			}
 		}
-		c.Process.Kill()
+		if kill {
+			c.Process.Kill()
+		}
 		c.Wait()
 		b, err := os.ReadFile(path)
 		if os.IsNotExist(err) {
-			continue
+			return false
 		}
 		Must(err)
 		var k struct {
@@ -77,7 +79,18 @@ func TestKillRecordIsWhole(t *testing.T) {
 		if json.Unmarshal(b, &k) != nil || k.Pid != c.Process.Pid || k.Born == 0 {
 			t.Fatalf("留下一张不完整的记录：%q", b)
 		}
-		seen++
+		return true
+	}
+	for range 5 { // 没人从外面杀它：记录一定要挂得上、读得回来
+		if !run(false) {
+			t.Fatal("没人打扰，也没留下记录")
+		}
+	}
+	seen := 0
+	for range 200 {
+		if run(true) {
+			seen++
+		}
 	}
 	t.Logf("杀了 200 次，%d 次留下了记录，都完整", seen)
 }

@@ -3,9 +3,12 @@
 package task
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -74,6 +77,112 @@ func born(pid int) int64 {
 	return k.Proc.P_starttime.Nano()
 }
 
+// place 是这个落点的位置：动作叫什么、在代码里是从哪几行走到这里的，裁判的再加上最近记下的是哪一种事。
+// 光看“第几步”说不清杀的是什么：裁判每遍多看一眼少看一眼，同一个序号上就是另一个动作。
+//
+// 客户端活过三秒时裁判会记一笔 healthy，落在哪两步之间全看快慢。记它的那几步另做记号，不算路过了什么；
+// “最近记下的是哪一种事”也跳过它。
+func place(name string) string {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)]) // 跳过 Callers、place、Point
+	at, healthy := []string{name}, false
+	for {
+		f, more := frames.Next()
+		if f.Function == "main.main" || strings.HasPrefix(f.Function, "runtime.") || !more {
+			break
+		}
+		at = append(at, fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line))
+		healthy = healthy || strings.Contains(source(f.File, f.Line), `j.record("healthy"`)
+	}
+	if healthy {
+		return strings.Join(append(at, "healthy"), "<")
+	}
+	if Role == "judge" {
+		at = append(at, lastEvent())
+	}
+	return strings.Join(at, "<")
+}
+
+func lastEvent() string {
+	f, err := os.Open(Dir + "events.jsonl")
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	size, _ := f.Seek(0, 2)
+	b := make([]byte, min(size, 1<<16))
+	f.ReadAt(b, size-int64(len(b)))
+	lines := bytes.Split(bytes.TrimSpace(b), []byte("\n"))
+	for i := len(lines) - 1; i >= 0; i-- {
+		var e struct{ Kind string }
+		if json.Unmarshal(lines[i], &e); e.Kind != "healthy" {
+			return e.Kind
+		}
+	}
+	return ""
+}
+
+var sources = map[string][]string{}
+
+// source 是源文件里的那一行。测试版只在编出它的这台机器上跑，源文件就在旁边。
+func source(file string, line int) string {
+	if sources[file] == nil {
+		b, _ := os.ReadFile(file)
+		sources[file] = strings.Split(string(b), "\n")
+	}
+	if line < 1 || line > len(sources[file]) {
+		return ""
+	}
+	return sources[file][line-1]
+}
+
+// Polling 是裁判每一轮都要看一眼的动作：等的时候看多少遍，每次都不一样。记 healthy 的那几步也是，早晚不定。
+func Polling(name, at string) bool {
+	return name == "git" || name == "rex-ls" || name == "rex-block" || strings.HasSuffix(at, "<healthy")
+}
+
+// aim 是按位置瞄准的一次强杀：第 Times 次走过路标 Anchor 以后，第 N 次走到 Place。路标空着，从头数起。
+// 走过路标以后先碰上了别的、不是“看一眼”的动作，说明这一遍走的不是那一段，不杀。
+type aim struct {
+	Anchor, Place string
+	Times, N      int64
+	Loose         bool // 不管前面是哪个路标，数这个位置自己的第几次
+}
+
+var passed, steps int64 // 走过路标几次；在路标后面这一段里到过 Place 几次
+var inside, over bool   // 正在路标后面这一段里；这一段已经过去了
+
+func (a aim) hit(name, at string) bool {
+	if a.Loose {
+		if at == a.Place {
+			steps++
+		}
+		return at == a.Place && steps == a.N
+	}
+	if over {
+		return false
+	}
+	if a.Anchor == "" {
+		inside = true
+	}
+	if inside && at == a.Place {
+		steps++
+		return steps == a.N
+	}
+	if Polling(name, at) {
+		return false
+	}
+	if inside {
+		over = true
+		return false
+	}
+	if at == a.Anchor {
+		passed++
+		inside = passed == a.Times
+	}
+	return false
+}
+
 func Point(name string) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -81,19 +190,27 @@ func Point(name string) {
 	var k struct {
 		Role, Inst, Name, Who, Do, After string
 		N                                int64
+		Aim                              *aim
 	}
 	armed := Read(Home+"/kill.json", &k)
 	if logging != nil && !armed {
 		return
 	}
-	me := instance()
-	counts[""]++
-	counts[name]++
+	me, at := instance(), place(name)
 	if f, e := os.OpenFile(Home+"/writes.log", os.O_WRONLY|os.O_APPEND, 0); e == nil {
-		fmt.Fprintln(f, Role, me, os.Getpid(), name)
+		fmt.Fprintln(f, Role, me, os.Getpid(), name, at)
 		f.Close()
 	}
 	hit := k.Role == Role && k.Inst == "" || k.Inst != "" && k.Inst == me
+	if k.Aim != nil {
+		if !hit || !k.Aim.hit(name, at) {
+			return
+		}
+		k.Name, k.N, k.After = "", 1, ""
+		counts[""] = 0
+	}
+	counts[""]++
+	counts[name]++
 	if k.After != "" && hit { // 不从头数，从 after 那一步之后数：前面走多少步每遍会浮动，后面这一段是定的
 		if since < 0 {
 			if name == k.After {
@@ -123,7 +240,7 @@ func Point(name string) {
 	// 先写下杀的是谁（号和出生时间），由测试在外面确认它真的死了。只杀一次
 	// 先在一边写好，再一下子挂上名字：写到一半自己也可能被别人杀掉，那就当没杀到，不留一张空的
 	was := born(target)
-	b, _ := json.Marshal(map[string]any{"pid": target, "born": was, "inst": me, "name": name})
+	b, _ := json.Marshal(map[string]any{"pid": target, "born": was, "inst": me, "name": name, "place": at})
 	draft := fmt.Sprintf("%s/killed.%d", Home, os.Getpid())
 	if os.WriteFile(draft, b, 0600) == nil && os.Link(draft, Home+"/killed") == nil {
 		os.Remove(draft)
