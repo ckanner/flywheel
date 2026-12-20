@@ -49,6 +49,17 @@ func TestP02ClientDiesAtStart(t *testing.T) {
 	})
 }
 
+// P2 的另一半：还没来得及登记自己就退了（登记的地方写不进去），也是起不来，一样要停，不能一直重开。
+func TestP02SeatCannotRegister(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.ok(os.MkdirAll(l.tree+"/.fw/dev.json/占着", 0o700))
+		l.open()
+		l.until("停下来找你", func(s status) bool { return slices.Contains(s.Held, "startup") })
+		l.ok(os.RemoveAll(l.tree + "/.fw/dev.json"))
+		l.settled()
+	})
+}
+
 // P3 同一项检查，错法变了，是往前走了：不升档，也不算卡住。
 func TestP03SameCheckNewError(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {

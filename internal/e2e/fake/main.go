@@ -50,6 +50,7 @@ type Rule struct {
 	Garbage string            `json:"garbage"` // 写不合格的结果：half 是半截，empty 是格式对、该有的没有
 	Child   bool              `json:"child"`
 	Busy    string            `json:"busy"`  // 一直不停地起子进程，真的测试程序就是这样。self 是检查自己起，child 是它留下的后台程序在起
+	Noise   int               `json:"noise"` // 往标准输出打这么多字节
 	Texts   map[string]string `json:"texts"` // 检查、评审每一条的说明，没写就是“<编号>的说明”
 	// 客户端：这一轮顺手起一个后台的，一直活着（MCP、开着的服务、跑着的测试都是这样）
 	Spawn bool `json:"spawn"`
@@ -252,6 +253,7 @@ func job(kind string) {
 	r := rule(kind, text)
 	if r.Child { // 检查自己又起了一个，收的时候也要收掉
 		c := exec.Command("sleep", "600")
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr // 真的后台服务会一直拿着检查的输出，不能因此等不到检查结束
 		check(c.Start())
 		pgid, _ := syscall.Getpgid(c.Process.Pid) // 取证：它该和起它的检查在同一个进程组
 		note("child", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid), "pgid": pgid, "parent_pgid": syscall.Getpgrp()})
@@ -262,6 +264,15 @@ func job(kind string) {
 	case "child":
 		busyChild()
 		time.Sleep(time.Duration(time.Now().UnixNano()/1000%10000) * time.Microsecond) // 不要老赶在同一个时候收工
+	}
+	if r.Noise > 0 { // 真的测试程序话很多，错误通常在最后
+		w := bufio.NewWriter(os.Stdout)
+		fmt.Fprintln(w, "第一行")
+		for line := strings.Repeat("吵", 333) + "\n"; r.Noise > 0; r.Noise -= len(line) {
+			w.WriteString(line)
+		}
+		fmt.Fprintln(w, "最后一行")
+		check(w.Flush())
 	}
 	hold(r.Hold)
 	if read("code.txt") != code || read(os.Getenv("FW_CASES")) != cases {

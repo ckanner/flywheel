@@ -308,3 +308,33 @@ func TestSweepSparesStrangers(t *testing.T) {
 		t.Error("登记未清理")
 	}
 }
+
+// 登记是这次开机之前写的：那一组早没了，号要是给别人用过、那一组的组长又先走了，光看“组长不在”分不出来。
+// 一个也不许碰，登记照删。
+func TestSweepSparesGroupsAfterReboot(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	task.Init("run", "T1")
+	task.Mk(task.Dir + "jobs")
+	c, leader := ownGroup(t, "sleep 60 & echo $! > child; wait")
+	var child Record
+	waitFor(t, func() bool {
+		b, _ := os.ReadFile(task.Dir + "child")
+		pid, _ := strconv.Atoi(string(bytes.TrimSpace(b)))
+		child = Lookup(pid)
+		return child.Alive()
+	})
+	defer child.Kill(false)
+	leader.Kill(false)
+	c.Wait()
+	boot, err := unix.SysctlTimeval("kern.boottime")
+	task.Must(err)
+	old := Record{PID: leader.PID, Born: time.Unix(boot.Sec, 0).Add(-time.Hour).UnixNano()}
+	task.Save(task.Dir+"jobs/x.json", old)
+	Sweep()
+	if !child.Alive() {
+		t.Error("开机之前的登记，杀了现在别人的进程")
+	}
+	if len(task.Files("jobs")) != 0 {
+		t.Error("登记未清理")
+	}
+}

@@ -20,7 +20,7 @@ var runtimeMutants = []struct {
 }{
 	{"letter_version：问题按交出来的时候算，不按信上写的版本算", "cmd/fw/events.go", `Question{Contract: q.Contract}`, `Question{Contract: g.Contract}`, "Test10QuestionFromOldContract", [2]string{}, "拿旧约定下的问题来问你了"},
 	{"会话正忙就拿半截代码去问裁判", "cmd/fw/judge.go", `if s.Turn == "" {`, `if true {`, "Test02FirstKnockArrivesWhileSecondOnTheWay",
-		[2]string{"if s.Turn != \"\" {\n\t\t\treturn\n\t\t}", ""}, "早就办过了"},
+		[2]string{"if s.Turn != \"\" {\n\t\t\treturn\n\t\t}", ""}, "会话还忙着就收了回执"},
 	{"一轮开始时不先核对信过没过期", "cmd/fw/turn.go", `if m.PID != 0 {`, `if false {`, "Test04QueuedKnockRightAfterEdit", [2]string{}, "还是有效的"},
 	{"停下的钩子不看是哪一轮的", "cmd/fw/turn.go", `if m.Op == "stop" && j.Turn == m.Turn {`, `if m.Op == "stop" {`, "Test06LateStopDuringNextTurn", [2]string{}, "一共该办两封信"},
 	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env)`, `proc.Start(s.Stage, cmd, c.Tree, out, env)`, "Test07CodeChangesWhileChecking", [2]string{}, "查到一半，副本被改了"},
@@ -34,6 +34,18 @@ var runtimeMutants = []struct {
 	{"客户端起不来就一直重开", "cmd/fw/judge.go", `if s.Starts[role] >= 3 {`, `if false {`, "TestP02ClientDiesAtStart", [2]string{}, "一共重开了"},
 	{"接过上一件事留下的信箱", "cmd/fw/mailbox.go", `for _, name := range []string{"inbox", "done", "question.json", "dispute.json"} {`, `for _, name := range []string{} {`, "TestP01LeftoverReceipt", [2]string{}, "start 该办 1 件，办了 0 件"},
 	{"环境不清就交给检查和客户端", "internal/hook/seat.go", `if strings.HasPrefix(k, "FW_") ||`, `if true ||`, "TestP06JobEnvironment", [2]string{}, "拿到了"},
+	// 第二轮返工改的
+	{"整组只杀一次，不看收没收干净", "internal/proc/proc.go", "\t\t\tquiet = 0\n\t\t\tbreak\n", "\t\t\treturn\n", "TestBusyStop", [2]string{}, "结束以后组里还有活着的"},
+	{"组长死了，组里剩下的就不收了", "internal/proc/proc.go", "\tif group {\n\t\tr.drain()\n", "\tif group {\n\t\tif r.Alive() {\n\t\t\tr.drain()\n\t\t}\n", "TestBusyClientKilled", [2]string{}, "结束以后组里还有活着的"},
+	{"裁判没了，检查没人管", "internal/proc/job.go", "\t\t\tos.Stdin.Read(make([]byte, 1))\n\t\t\tdone <- false\n", "", "TestBusyBothKilled", [2]string{}, "结束以后组里还有活着的"},
+	{"“起不来”不看活了多久", "internal/proc/guard.go", `const startupWindow = 3 * time.Second`, `const startupWindow = time.Hour`, "TestHealthyClientReopened", [2]string{}, "被停成了 [startup]"},
+	{"没登记就退的不算起不来", "cmd/fw/judge.go", `if opened != 0 {`, `if opened != 0 && r.Born != 0 {`, "TestP02SeatCannotRegister", [2]string{}, "等不到：停下来找你"},
+	{"三种进程的输出丢掉", "internal/proc/output.go", "\tcmd.Stdout, cmd.Stderr = f, f\n", "", "TestCrashOutputKept", [2]string{}, "报错哪儿都找不到"},
+	{"检查命令的输出没有上限", "internal/proc/output.go", `const logLimit = 1 << 20`, `const logLimit = 1 << 24`, "TestCommandOutputKept", [2]string{}, "没有截住"},
+	{"检查命令的输出留了开头、丢了最后", "internal/proc/output.go", `buf = append(buf[n:], buf[:n]...)`, `_ = n`, "TestCommandOutputKept", [2]string{}, "最后一行没留住"},
+	{"叫醒到一半被杀，当成你自己关的", "internal/host/rex.go", `!pending && !visible`, `(!pending || true) && !visible`, "TestKilledWhileWaking", [2]string{}, "等不到：裁判又起来了"},
+	{"组号给别人用了也照杀", "internal/proc/proc.go", `now.Born != 0 && now.Born != r.Born`, `now.Born < 0`, "TestSweepSparesStrangers", [2]string{}, "杀了别人的进程"},
+	{"开机之前的登记也照杀", "internal/proc/proc.go", `r.Born <= bootTime()+int64(time.Second)`, `false`, "TestSweepSparesGroupsAfterReboot", [2]string{}, "杀了现在别人的进程"},
 }
 
 func TestRuntimeMutants(t *testing.T) {
@@ -55,8 +67,19 @@ func TestRuntimeMutants(t *testing.T) {
 		t.Skip("只核对了改法还对得上原文，没有真的改坏再跑。要跑：FW_MUTANTS=1")
 	}
 	run := func(test, overlay string) (string, error) {
-		c := exec.Command("go", "test", "-count=1", "-run", "^"+test+"$", ".")
-		c.Env = append(os.Environ(), "FW_OVERLAY="+overlay, "FW_E2E_HOST=none", "FW_MUTANTS=")
+		where, host := ".", "none"
+		if test == "TestKilledWhileWaking" { // 只有 Rex 里才有格子
+			host = "rex"
+		}
+		args := []string{"test", "-count=1"}
+		if strings.HasPrefix(test, "TestSweep") { // 在 internal/proc，改坏的直接编进测试
+			where = "../proc"
+			if overlay != "" {
+				args = append(args, "-overlay="+overlay)
+			}
+		}
+		c := exec.Command("go", append(args, "-run", "^"+test+"$", where)...)
+		c.Env = append(os.Environ(), "FW_OVERLAY="+overlay, "FW_E2E_HOST="+host, "FW_BUSY=60", "FW_MUTANTS=")
 		out, err := c.CombinedOutput()
 		return string(out), err
 	}

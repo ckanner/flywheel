@@ -191,6 +191,21 @@ func TestBusyCheck(t *testing.T) {
 	})
 }
 
+// 裁判父子都没了，也没人去叫：Rex 被强杀时就是这样。检查不能没人管地一直跑下去、占着端口。
+func TestBusyBothKilled(t *testing.T) {
+	spread(t, "none", func(l *lab, n int, c *tally) {
+		l.book("check", rule{"when": "", "busy": "self", "hold": "一直不放"})
+		l.open()
+		for i := range n {
+			g := l.busyGroup("job", i+1)
+			l.killBoth()
+			c.empty(g)
+			l.must("find")
+		}
+		l.settled()
+	})
+}
+
 // 停掉整件事：检查和客户端都正忙着起子进程。每次是新的一件事。
 // 不开 Rex 跑：停掉的格子都留着给你看，几百件事会把系统的终端用光，还会挤到你正在用的。
 func TestBusyStop(t *testing.T) {
@@ -284,6 +299,11 @@ func TestKilledWhileWaking(t *testing.T) {
 		l.wasKilled()
 		l.say(rule{"text": "还在吗"})
 		l.poll("裁判又起来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
+		l.poll("裁判看到这句话聊完了", func() bool { // 还没聊完就按合并，本来就该退回来
+			events := read(l.home + "/tasks/" + l.task + "/events.jsonl")
+			i := strings.LastIndex(events, "还在吗")
+			return i >= 0 && strings.Contains(events[i:], `"kind":"hook.stop"`)
+		})
 		l.merge(expect{hookDies: true})
 	})
 }
@@ -303,6 +323,39 @@ func TestCrashOutputKept(t *testing.T) {
 				}
 				if where := l.find("故意崩一次 " + inst); where == "" {
 					l.fail("%s 崩了，报错哪儿都找不到", inst)
+				}
+				l.settled()
+			})
+		})
+	}
+}
+
+// 检查命令自己的输出留在 command.out。真的测试程序一次能打几百兆：最多留 1 MiB，
+// 留最后那一段（错误通常在最后），开头写明截过。话多不能把检查卡住，命令留下的后台程序还拿着输出也不能。
+func TestCommandOutputKept(t *testing.T) {
+	for _, c := range []struct {
+		what  string
+		bytes int
+	}{{"话不多", 4000}, {"八兆", 8 << 20}} {
+		t.Run(c.what, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				l.book("check", rule{"when": "", "noise": c.bytes, "child": true})
+				l.open()
+				l.untilWait("deliver")
+				outs, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/rounds/*/check-*/out/command.out")
+				if len(outs) != 1 {
+					l.fail("该有一份检查的输出，有 %d 份", len(outs))
+				}
+				text := read(outs[0])
+				if len(text) > 1<<20 {
+					l.fail("没有截住：留了 %d 字节", len(text))
+				}
+				if !strings.HasSuffix(text, "最后一行\n") {
+					l.fail("最后一行没留住，结尾是 %q", text[max(0, len(text)-60):])
+				}
+				cut := c.bytes > 1<<20
+				if strings.HasPrefix(text, "[输出已截断") != cut || strings.HasPrefix(text, "第一行\n") == cut {
+					l.fail("截没截过写得不对，开头是 %q", text[:min(60, len(text))])
 				}
 				l.settled()
 			})

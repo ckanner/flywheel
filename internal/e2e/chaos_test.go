@@ -119,11 +119,40 @@ func Test02FirstKnockArrivesWhileSecondOnTheWay(t *testing.T) {
 		l.untilLog("办完了", 1, did(strconv.Itoa(first.ID)))
 		l.release("第二次")
 		l.untilLog("后一次也到了", 1, began(second.Knock))
+		l.untilWait("deliver")
+		l.noReceiptWhileBusy()
 		l.merge(expect{})
 		if n := l.count(did(strconv.Itoa(first.ID))); n != 1 {
 			l.fail("第 %d 封信办了 %d 次", first.ID, n)
 		}
 	})
+}
+
+// noReceiptWhileBusy 一轮从开始到停下之间，裁判不能收回执、不能往下推进。收早了多半看不出来，
+// 碰上下一次敲门紧跟着到，才会让同一件事再办一遍，所以直接看它记下的先后。
+func (l *lab) noReceiptWhileBusy() {
+	l.Helper()
+	busy := false
+	for _, line := range strings.Split(read(l.home+"/tasks/"+l.task+"/events.jsonl"), "\n") {
+		var e struct {
+			Seq  int
+			Kind string
+			Data struct{ Receipt int }
+		}
+		if json.Unmarshal([]byte(line), &e) != nil {
+			continue
+		}
+		switch e.Kind {
+		case "transcript.start", "hook.start":
+			busy = true
+		case "hook.stop", "timeout":
+			busy = false
+		default:
+			if busy && e.Data.Receipt != 0 {
+				l.fail("会话还忙着就收了回执：第 %d 条 %s", e.Seq, line)
+			}
+		}
+	}
 }
 
 // began 是会话里真的开始了一轮，原文带着这一次敲门的暗号。
