@@ -26,8 +26,6 @@ type runner struct {
 	// blocking 是还挡着客户端的钩子。Sent 记本次敲门后的空闲起点，
 	// 钩子退出或上一轮结束时重置，避免把客户端忙碌的时间算成丢信。
 	blocking proc.Record
-	// Opening 从带信启动到首次钩子或超时。Stage 记录该跑哪道检查，
-	// 收到结果时推进，取消或做完时清空。job 只代表本进程实际启动的那一次。
 	shown    string
 	failed   int64
 	retire   bool
@@ -40,17 +38,14 @@ func judge(parent int) {
 	j.lastOpen = j.h.Opened
 	defer j.cancel()
 	task.Save(task.Dir+"judge.json", proc.Self())
-	cleanTrees()
 	j.bindMailbox()
 	j.publish()
 	j.record("restart", facts{})
+	j.recoverGroups()
 	var next int64
 	for os.Getppid() == parent {
 		j.input(task.Files("in"))
 		if j.retire || j.Stopped {
-			if j.Stopped {
-				j.sweep(true)
-			}
 			return
 		}
 		if j.Mailbox == "" && task.Now() >= next {
@@ -92,7 +87,8 @@ func (j *runner) input(paths []string) {
 			if j.Mailbox == "" && m.Launch == launch && m.PID == j.seat(role, launch).PID &&
 				(m.Op != "start" || r.Alive()) {
 				// 排队的信可能紧跟着另一次改动，趁客户端还没读信先验版本。
-				if m.Op == "start" && !j.Turns[m.Turn] && hook.Pending(j.State) {
+				if l := j.Gate.Letter; m.Op == "start" && !j.Turns[m.Turn] &&
+					l != nil && l.Launch == launch && (l.State == "new" || l.State == "knocked") {
 					t = j.snapshot()
 					if t.Code == "" || !r.Alive() {
 						continue
@@ -109,6 +105,7 @@ func (j *runner) input(paths []string) {
 				j.record("hook."+m.Op, d)
 			}
 		} else {
+			stopped, retry := j.Stopped, j.Cleanup && m.Op == "resume"
 			why := ""
 			d := facts{ID: name, Message: &m}
 			if j.Used["ctl/"+name] {
@@ -118,11 +115,10 @@ func (j *runner) input(paths []string) {
 			} else if j.record("ctl."+m.Op, d) == "reject" {
 				why = "未收下，请核对当前状态、编号和版本"
 			}
-			if j.Gate.Paused || j.Gate.Quota {
+			if !stopped && (j.Stopped || retry && why == "") {
+				j.recoverGroups()
+			} else if j.Gate.Paused || j.Gate.Quota {
 				j.cancel()
-			}
-			if j.Stopped {
-				j.sweep(true)
 			}
 			task.Save(task.Dir+"out/"+name, why)
 		}
@@ -169,11 +165,7 @@ func (j *runner) panes() map[string]bool {
 	v := j.h.Visible(false)
 	for role, id := range j.h.Blocks {
 		if v != nil && role != s.Reopen && slices.Contains(s.Held, role) == v[id] {
-			kind := "hold"
-			if v[id] {
-				kind = "resume"
-			}
-			j.record(kind, facts{ID: role})
+			j.record(map[bool]string{true: "resume", false: "hold"}[v[id]], facts{ID: role})
 		}
 	}
 	return v
@@ -181,7 +173,7 @@ func (j *runner) panes() map[string]bool {
 func (j *runner) tick() {
 	s, g := j.State, j.Gate
 	v := j.panes()
-	if g.Done {
+	if g.Done || s.Cleanup {
 		return
 	}
 	j.transcript(j.view)
@@ -217,6 +209,9 @@ func (j *runner) tick() {
 	} else if j.job != nil && j.job.Done() {
 		out := j.job.Out
 		j.cancel()
+		if s.Cleanup {
+			return
+		}
 		var r result
 		d := facts{}
 		if _, e := os.Stat(out + "/ok"); e == nil && task.Read(out+"/result.json", &r) && r.valid(s.Stage) {
@@ -248,9 +243,11 @@ func (j *runner) tick() {
 	if j.job != nil && (j.job.Kind != s.Stage || !j.active(t)) {
 		j.cancel()
 	}
-	if v != nil {
+	if v != nil && !s.Cleanup {
 		j.clients(v)
-		if !g.Paused && !g.Quota && s.Session == "idle" && j.job == nil && j.active(t) {
+		if s.Cleanup {
+			j.cancel()
+		} else if !g.Paused && !g.Quota && s.Session == "idle" && j.job == nil && j.active(t) {
 			j.start(t)
 		}
 	}
@@ -269,48 +266,55 @@ func (j *runner) seat(role string, n int) proc.Record {
 func (j *runner) sweep(all bool) {
 	task.Mk(task.Config.Tree + "/.fw")
 	for _, role := range []string{"dev", "plan"} {
-		if !all && role != j.Reopen && role == "plan" {
+		clearRole := all || role == j.Reopen
+		if !clearRole && role == "plan" {
 			continue
 		}
 		lock := proc.Lock(task.Config.Tree+"/.fw/"+role+".lock", true)
+		if lock == nil {
+			j.report("seat", fmt.Errorf("等待 %s 座位锁超时", role))
+			continue
+		}
 		for _, p := range task.Files("seats") {
-			if !strings.HasPrefix(filepath.Base(p), role+"-") {
-				continue
-			}
-			if !all && role != j.Reopen && p == hook.Path(role, j.Gate.Launch) {
-				continue
-			}
 			var r proc.Record
-			if task.Read(p, &r) && r.Alive() {
-				r.Terminate()
+			if !strings.HasPrefix(filepath.Base(p), role+"-") || !clearRole && p == hook.Path(role, j.Gate.Launch) ||
+				!task.Read(p, &r) || !r.Alive() {
+				continue
+			}
+			if err := r.Terminate(); err != nil {
+				j.report("seat", err)
+				clearRole = false
 			}
 		}
-		if !all {
-			var owner proc.Record
-			ownerFile := task.Config.Tree + "/.fw/" + role + ".json"
-			if task.Read(ownerFile, &owner) && owner.Alive() && owner != j.seat(role, j.Gate.Launch) {
-				j.record("hold", facts{ID: "seat"})
-			}
+		var owner proc.Record
+		if !all && task.Read(task.Config.Tree+"/.fw/"+role+".json", &owner) && owner.Alive() && owner != j.seat(role, j.Gate.Launch) {
+			j.record("hold", facts{ID: "seat"})
 		}
-		if all || role == j.Reopen {
-			proc.GroupLock(role, true).Close()
+		if clearRole {
+			_, err := proc.GroupFree(role, true)
+			j.report("seat", err)
 		}
 		lock.Close()
 	}
-	if all {
-		mailbox(true)
-	}
-	if j.Reopen == "dev" && j.Turn != "" {
-		j.record("timeout", j.observe(j.view))
-	}
-	if j.Reopen != "" {
+	if all && !j.Cleanup {
+		if why := mailbox(true); why != "" {
+			j.record("cleanup", facts{ID: "seat", Problem: why})
+		}
+	} else if !j.Cleanup && j.Reopen != "" {
+		if j.Reopen == "dev" && j.Turn != "" {
+			j.record("timeout", j.observe(j.view))
+		}
 		j.h.Close(j.Reopen)
 		j.record("reopened", facts{})
 	}
 }
 func (j *runner) clients(visible map[string]bool) {
 	s, g := j.State, j.Gate
+	turn := s.Turn
 	j.sweep(false)
+	if s.Cleanup || turn != s.Turn {
+		return
+	}
 	for _, role := range []string{"dev", "plan"} {
 		if role == "plan" && len(task.Config.Plan.Command) == 0 {
 			continue
@@ -319,13 +323,17 @@ func (j *runner) clients(visible map[string]bool) {
 		r := j.seat(role, n)
 		alive := r.Alive()
 		if !alive {
-			lock := proc.GroupLock(role, false)
-			if lock == nil {
+			// 等座位锁时客户端也可能退出。先结旧轮，下一次按新状态重算。
+			if role == "dev" && s.Turn != "" {
+				j.record("timeout", j.observe(j.view))
+				return
+			}
+			if free, err := proc.GroupFree(role, false); !free {
+				j.report("seat", err)
 				continue
 			}
-			lock.Close()
 		}
-		if r.Born != 0 && s.Attempts[role] != 0 && s.ObservedBorn[role] != r.Born && r.Healthy(role, alive) {
+		if r.Born != 0 && s.ObservedBorn[role] != r.Born && r.Healthy(role, alive) {
 			j.record("healthy", facts{ID: role, Born: r.Born})
 		}
 		if !alive {
@@ -355,7 +363,9 @@ func (j *runner) clients(visible map[string]bool) {
 			j.h.Blocks[role] = r.Block
 			j.h.Save()
 		} else if j.job == nil && !g.Paused && role == "dev" && hook.Pending(s) && s.Session == "idle" && s.Knock != g.Letter.Knock {
-			if hook.Knock(s, r) {
+			if ok, err := hook.Send(s, r); err != nil {
+				j.report("jobs", err)
+			} else if ok {
 				j.record("sent", facts{})
 			} else {
 				j.record("missing", facts{})

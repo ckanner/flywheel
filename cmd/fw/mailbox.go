@@ -12,7 +12,11 @@ import (
 func mailbox(release bool) string {
 	dir := task.Config.Tree + "/.fw/"
 	task.Mk(dir)
-	defer proc.Lock(dir+"mailbox.lock", true).Close()
+	lock := proc.Lock(dir+"mailbox.lock", true)
+	if lock == nil {
+		return "等待信箱锁超时"
+	}
+	defer lock.Close()
 	var ours, owner string
 	key, path := task.Dir+"mailbox.json", dir+"mailbox.json"
 	task.Read(key, &ours)
@@ -66,8 +70,7 @@ func mailbox(release bool) string {
 }
 
 func (j *runner) bindMailbox() {
-	if j.Stopped {
-		return
+	if !j.Stopped {
+		j.record("mailbox", facts{ID: mailbox(false)})
 	}
-	j.record("mailbox", facts{ID: mailbox(false)})
 }

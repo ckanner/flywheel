@@ -139,7 +139,7 @@ type State struct {
 	End, Sent, GraceUntil                int64
 	Question, Dispute                    Request
 	Problem, Proof, Stage, Reopen        string
-	Stopped                              bool
+	Stopped, Cleanup                     bool
 	Mailbox                              string
 	// Starts 数未登记或短命的启动，Attempts 保留从上一轮以来的启动次数，供敲门计时。
 	Starts, Attempts map[string]int
@@ -147,15 +147,14 @@ type State struct {
 	AwaitingSeat     map[string]int64
 }
 
-// 登记晚到，已经活过启动期或开始一轮，只解除本角色造成的启动暂停。
-func (s *State) Started(role string) {
-	delete(s.AwaitingSeat, role)
-	if s.Starts[role] >= 3 {
-		s.Hold("startup", false)
+func (s *State) RetryCleanup() {
+	if s.Cleanup {
+		s.Problem, s.Cleanup = "", false
+		if s.Stopped {
+			s.Held = slices.DeleteFunc(s.Held, func(why string) bool { return why == "jobs" || why == "seat" })
+		}
 	}
-	s.Starts[role] = 0
 }
-
 func (s *State) Hold(why string, on bool) {
 	if on == slices.Contains(s.Held, why) {
 		return

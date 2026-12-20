@@ -24,6 +24,8 @@ func (j *runner) panel() {
 	a := g.Wait
 	s.Needs = false
 	switch {
+	case s.Cleanup:
+		s.Line, s.Needs = "进程组未收完，请检查", true
 	case s.Stopped:
 		s.Line = "已停止"
 	case g.Done:
@@ -57,6 +59,9 @@ func (j *runner) draw() {
 	}
 	j.shown = key
 	fmt.Println(id, task.Config.Name, "·", j.Line)
+	if j.Problem != "" {
+		fmt.Println(j.Problem)
+	}
 	if j.Stopped || g.Done {
 		return
 	}
@@ -70,8 +75,6 @@ func (j *runner) draw() {
 		}
 		if why == "mailbox" {
 			fmt.Println("处理后执行 fw ctl", cmd)
-		} else if why == "jobs" && j.Problem != "" {
-			fmt.Println(j.Problem, "· 修好后执行 fw ctl", cmd)
 		} else {
 			fmt.Println(reasons[why], "· fw ctl", cmd)
 		}

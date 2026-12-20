@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/ckanner/flywheel/internal/gate"
@@ -67,8 +68,11 @@ func (j *runner) start(t task.Snapshot) {
 }
 func (j *runner) cancel() {
 	if j.job != nil {
-		j.job.Stop()
-		removeTree(filepath.Join(filepath.Dir(j.job.Out), "tree"))
+		if err := j.job.Stop(); err != nil {
+			j.report("jobs", err)
+		} else {
+			removeTree(filepath.Join(filepath.Dir(j.job.Out), "tree"))
+		}
 		j.job = nil
 	}
 }
@@ -111,10 +115,7 @@ func (j *runner) finish(r *result, w gate.Seen) {
 		}
 		g.CheckDone(g.Check.N, "checks", ids(r.Fails), nil)
 	case "review":
-		stage := "pass"
-		if len(r.Open) > 0 {
-			stage = "review"
-		}
+		stage := map[bool]string{true: "pass", false: "review"}[len(r.Open) == 0]
 		g.CheckDone(g.Check.N, stage, nil, ids(r.Open))
 	}
 	s.Stage = ""
@@ -132,12 +133,34 @@ func (j *runner) active(t task.Snapshot) bool {
 	return false
 }
 
-// 每次检查独占的目录，保留结果，丢弃可由 git 重建的副本。
 func removeTree(path string) {
 	task.Point("remove")
 	task.Must(os.RemoveAll(path))
 }
-func cleanTrees() {
+func (j *runner) report(kind string, err error) {
+	if err != nil {
+		msg := err.Error()
+		if j.Cleanup {
+			msg = j.Problem + "\n" + msg
+		}
+		j.record("cleanup", facts{ID: kind, Problem: msg})
+	}
+}
+func (j *runner) recoverGroups() {
+	if j.Stopped {
+		proc.StopBy = time.Now().Add(8 * time.Second)
+		defer j.sweep(true)
+	}
+	if j.job != nil {
+		j.cancel()
+		return
+	}
+	jobs, seat := proc.Sweep()
+	j.report("seat", seat)
+	j.report("jobs", jobs)
+	if jobs != nil {
+		return
+	}
 	paths, err := fs.Glob(os.DirFS(task.Dir), "rounds/*/*/tree")
 	task.Must(err)
 	for _, p := range paths {

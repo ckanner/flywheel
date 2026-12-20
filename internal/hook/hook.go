@@ -36,6 +36,7 @@ func Mail(s *task.State, l *gate.Letter) {
 	text := fmt.Sprintf("# 第 %d 封信\n状态：%s\n约定：第 %d 版\n", l.ID, status, l.Key.Contract)
 	if status == "有效" {
 		text += "\n要办的：\n"
+		multiline := false
 		for _, i := range l.Items {
 			desc := s.Texts[i.Kind+" "+i.ID]
 			if i.Kind == "start" {
@@ -51,7 +52,11 @@ func Mail(s *task.State, l *gate.Letter) {
 			if i.Kind == "ruled" {
 				desc += "（用户定了听评审的，不能再申诉）"
 			}
-			text += fmt.Sprintf("- %s %s：%s\n", i.Kind, i.ID, strings.Join(strings.Fields(desc), " "))
+			multiline = multiline || strings.Contains(desc, "\n")
+			text += fmt.Sprintf("- %s %s：%s\n", i.Kind, i.ID, strings.ReplaceAll(desc, "\n", "\n  "))
+		}
+		if multiline {
+			text += "\n多行说明从第二行起，行首加了两个空格用于对齐，其余一字未改。\n"
 		}
 		text += fmt.Sprintf("\n办完以后写 .fw/done/%[1]d.json：{\"letter\": %[1]d, \"how\": \"changed 或 explained\", \"note\": \"一句话\"}。\n.fw/done/%[1]d.json 已经在了，就是办过了，什么都不用做。\n", l.ID)
 	}
@@ -137,26 +142,30 @@ func Hook(kind string) {
 		}
 	}
 }
+func Send(s *task.State, r proc.Record) (bool, error) {
+	if task.Config.Dev.Door != "codex" {
+		return Knock(s, r), nil
+	}
+	msg := Note(s.Gate.Letter)
+	if s.Thread == "" {
+		return false, nil
+	}
+	args := task.Config.Dev.Command
+	out := task.Dir + "queue/" + task.Token()
+	task.Mk(out)
+	cmd := append(args, "queue", "--thread", s.Thread, "--message", msg)
+	vars := append(env("dev", s.Gate.Launch), "FW_OUT="+out)
+	task.Point("knock")
+	job := proc.Start("queue", cmd, task.Config.Tree, out, vars)
+	for end := task.Now() + int64(task.Config.MS.Hook); !job.Done() && task.Now() < end; {
+		time.Sleep(10 * time.Millisecond)
+	}
+	err := job.Stop()
+	_, stat := os.Stat(out + "/ok")
+	return stat == nil, err
+}
 func Knock(s *task.State, r proc.Record) bool {
 	msg := Note(s.Gate.Letter)
-	if task.Config.Dev.Door == "codex" {
-		if s.Thread == "" {
-			return false
-		}
-		args := task.Config.Dev.Command
-		out := task.Dir + "queue/" + task.Token()
-		task.Mk(out)
-		cmd := append(args, "queue", "--thread", s.Thread, "--message", msg)
-		vars := append(env("dev", s.Gate.Launch), "FW_OUT="+out)
-		task.Point("knock")
-		job := proc.Start("queue", cmd, task.Config.Tree, out, vars)
-		for end := task.Now() + int64(task.Config.MS.Hook); !job.Done() && task.Now() < end; {
-			time.Sleep(10 * time.Millisecond)
-		}
-		job.Stop()
-		_, err := os.Stat(out + "/ok")
-		return err == nil
-	}
 	defer proc.Lock(task.Dir+"wait.lock", true).Close()
 	newest := latestWaiter(r)
 	if newest == "" {

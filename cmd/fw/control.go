@@ -23,6 +23,7 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	switch m.Op {
 	case "stop":
 		s.Stopped = true
+		s.RetryCleanup()
 		g.Pause()
 		s.LaunchOpen = false
 	case "retire":
@@ -37,15 +38,12 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 			s.Hold(why, false)
 		}
 		s.Failures = 0
-		s.Problem = ""
+		s.Problem, s.Cleanup = "", false
 	case "quota":
-		if len(a) != 1 {
-			return false
-		}
-		switch a[0] {
-		case "out":
+		switch {
+		case len(a) == 1 && a[0] == "out":
 			g.QuotaOut()
-		case "back":
+		case len(a) == 1 && a[0] == "back":
 			g.QuotaBack()
 		default:
 			return false

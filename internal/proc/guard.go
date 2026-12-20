@@ -44,49 +44,55 @@ func Guard(role string) {
 	ready.Close()
 	// 即使裁判一直不在，也留下活过启动期的凭据。
 	deadline := time.Unix(0, leader.Born).Add(startupWindow)
-	for leader.Alive() {
-		delay := 20 * time.Millisecond
-		if !deadline.IsZero() {
-			if left := time.Until(deadline); left > 0 {
-				delay = min(delay, left)
-			} else {
-				task.Save(task.Dir+role+"-healthy.json", leader)
-				deadline = time.Time{}
-			}
-		}
-		time.Sleep(delay)
+	for time.Now().Before(deadline) && leader.Alive() {
+		time.Sleep(min(20*time.Millisecond, time.Until(deadline)))
 	}
-	leader.Kill(true)
-	task.Remove(path)
+	if leader.Alive() {
+		task.Save(task.Dir+role+"-healthy.json", leader)
+	}
+	for leader.Alive() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	leader.clean(path)
 }
 
 // guard 在清组中途退出，下一位持锁者先接手它的登记。
-func GroupLock(role string, wait bool) *os.File {
+func groupLock(role string, wait bool) (*os.File, error) {
 	lock := Lock(task.Dir+role+".group.lock", wait)
-	if lock == nil {
-		return nil
-	}
 	path := task.Dir + role + "-guard.json"
 	var g guardRecord
-	if task.Read(path, &g) && g.Leader.PID != 0 {
-		if g.Leader.Alive() {
-			lock.Close()
-			if wait {
-				panic("旧客户端还在运行")
-			}
-			return nil
-		}
-		g.Leader.Kill(true)
-		task.Remove(path)
+	if lock == nil || !task.Read(path, &g) || g.Leader.PID == 0 {
+		return lock, nil
 	}
-	return lock
+	if g.Leader.Alive() {
+		lock.Close()
+		if wait {
+			panic("旧客户端还在运行")
+		}
+		return nil, nil
+	}
+	if err := g.Leader.clean(path); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+func GroupFree(role string, wait bool) (bool, error) {
+	lock, err := groupLock(role, wait)
+	if lock != nil {
+		lock.Close()
+	} else if wait && err == nil {
+		err = os.ErrDeadlineExceeded
+	}
+	return lock != nil, err
 }
 
 func GuardClient(role string) {
 	if unix.Getpgrp() != os.Getpid() {
 		panic("客户端需要独立进程组")
 	}
-	lock := GroupLock(role, true)
+	lock, err := groupLock(role, true)
+	task.Must(err)
 	defer lock.Close()
 	cmd := exec.Command(task.Self, "guard", task.ID, role)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

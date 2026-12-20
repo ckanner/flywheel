@@ -26,6 +26,7 @@ type facts struct {
 	Receipt  int           `json:",omitempty"`
 	Lost     bool          `json:",omitempty"`
 	ID       string        `json:",omitempty"`
+	Problem  string        `json:",omitempty"`
 	Message  *task.Message `json:",omitempty"`
 	Result   *result       `json:",omitempty"`
 	Question *task.Request `json:",omitempty"`
@@ -85,9 +86,14 @@ func (j *runner) apply(e event) string {
 		s.Starts[d.ID]++
 	case "healthy":
 		s.ObservedBorn[d.ID] = d.Born
-		s.Started(d.ID)
+		delete(s.AwaitingSeat, d.ID)
+		if s.Starts[d.ID] >= 3 {
+			s.Hold("startup", false)
+		}
+		s.Starts[d.ID] = 0
 	case "restart":
 		g.Restart()
+		s.RetryCleanup()
 		s.LaunchOpen = !s.Stopped && !g.Done
 		s.Stage = ""
 		if s.Dispute.ID != "" && !s.Used[s.Dispute.ID] && s.Proof == "" {
@@ -100,8 +106,13 @@ func (j *runner) apply(e event) string {
 		s.Hold(d.ID, e.Kind == "hold")
 	case "reopened":
 		s.Reopen = ""
+	case "cleanup":
+		s.Hold(d.ID, true)
+		s.Problem, s.Cleanup = d.Problem, true
 	case "unreadable":
-		s.Problem = d.ID
+		if !s.Cleanup {
+			s.Problem = d.ID
+		}
 		s.Hold("jobs", true)
 	case "cancel":
 		g.Check = nil

@@ -123,12 +123,14 @@ func (h *Host) list(session string) map[string]bool {
 }
 
 func (h *Host) missing(visible map[string]bool) bool {
-	for _, id := range h.Blocks {
-		if id != "" && !visible[id] {
-			return true
+	for _, panes := range []map[string]string{h.Blocks, h.Pending} {
+		for _, id := range panes {
+			if id != "" && !visible[id] {
+				return true
+			}
 		}
 	}
-	return false
+	return h.OwnedRun != "" && !visible[h.OwnedRun]
 }
 
 // nil 表示无法确认。只有服务明确列出了会话且旧会话已消失，才丢弃编号。
@@ -152,7 +154,7 @@ func (h *Host) Visible(required bool) map[string]bool {
 		return nil
 	}
 	original := h.Session
-	unknown := visible == nil && sessions[original]
+	listed, unknown := visible != nil, false
 	if visible == nil {
 		visible = map[string]bool{}
 	}
@@ -161,21 +163,22 @@ func (h *Host) Visible(required bool) map[string]bool {
 		next = original
 	}
 	for session := range sessions {
-		if session == original || len(h.Blocks) == 0 {
+		if session == original && listed || !h.missing(visible) {
 			continue
 		}
 		blocks := h.list(session)
+		unknown = unknown || blocks == nil
 		if blocks[h.Blocks["run"]] || next == "" && blocks[h.Blocks["dev"]] {
 			next = session
 		}
 		maps.Copy(visible, blocks)
 	}
-	if unknown && h.missing(visible) {
+	if unknown && h.missing(visible) && (sessions[original] || h.OwnedRun != "" || h.Pending["run"] != "") {
 		return nil
 	}
 	h.Session = cmp.Or(next, original)
 	if !sessions[h.Session] {
-		h.Session, h.OwnedRun = "", ""
+		h.Session = ""
 		for role, id := range h.Blocks {
 			if !visible[id] {
 				h.Blocks[role] = ""
@@ -322,15 +325,15 @@ func (h *Host) Wake(force bool) bool {
 		_, pending := h.Pending["run"]
 		v := h.Visible(force)
 		visible := v[h.Blocks["run"]]
+		if v == nil && force && (h.OwnedRun != "" || h.Pending["run"] != "") {
+			panic("暂时无法核对旧窗格")
+		}
 		if !force && (v == nil || !pending && !visible) {
 			return false
 		}
-		// 找回时，登记过期的旧格可能还开着，不能替用户把它关了。
-		var last proc.Record
-		owned := visible && h.OwnedRun == h.Blocks["run"]
 		// 开窗已落盘但 run 可能还没有拿锁，先等它报到。
-		known := task.Read(task.Dir+"run.json", &last)
-		if owned && (!known || last.Block != h.OwnedRun) {
+		var last proc.Record
+		if v[h.OwnedRun] && (!task.Read(task.Dir+"run.json", &last) || last.Block != h.OwnedRun) {
 			for task.Now()-h.Opened["run"] < 3000 && !proc.Running() {
 				time.Sleep(20 * time.Millisecond)
 			}
@@ -338,8 +341,9 @@ func (h *Host) Wake(force bool) bool {
 		if proc.Running() {
 			return true
 		}
-		older := last.Born > 0 && time.Unix(0, last.Born).UnixMilli() < h.Opened["run"]
-		if v[h.Pending["run"]] || owned && (!known || last.Block == h.OwnedRun || older) {
+		// 手动运行会改写 Blocks 和 run.json，只有开窗回执能证明归属。
+		if old := cmp.Or(h.Pending["run"], h.OwnedRun); v[old] {
+			h.begin("run", old)
 			h.Close("run")
 		}
 	}
