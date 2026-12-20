@@ -334,7 +334,7 @@ func TestP10HooksDoNotWaitForAbsentJudge(t *testing.T) {
 		l.untilWait("deliver")
 		run := l.pane("run")
 		l.rex("block", "close", run.ID) // 真的关，不留撤销
-		l.poll("飞轮退了", func() bool { p, j := l.runs(); return p == 0 && j == 0 })
+		l.poll("飞轮退了", l.noRun)
 		for i := range 3 {
 			l.say(rule{"text": fmt.Sprintf("关着聊 %d", i)})
 		}

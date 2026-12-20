@@ -694,6 +694,15 @@ func (l *lab) runs() (parent, judge int) {
 	return parent, 0
 }
 
+// noRun 是父子都没了。父的一死就按名找不到它的裁判了，可父的刚起的那个裁判还在、还拿着锁：
+// 这时去叫 find，find 看锁有人拿着就不起新的，那个裁判转眼看见父的没了自己退掉，就没人了。所以按名再找一遍。
+func (l *lab) noRun() bool {
+	if p, j := l.runs(); p != 0 || j != 0 {
+		return false
+	}
+	return !slices.ContainsFunc(l.procs(), func(q proc) bool { return strings.HasPrefix(q.Args, l.fw+" judge "+l.task+" ") })
+}
+
 // kill 强杀一个进程：号要是正的、出生时间要对得上，不然不动手，测试失败。
 // 号是 0 的信号会发给整组，连测试自己一起杀掉。
 func (l *lab) kill(pid int, wasBorn int64) {

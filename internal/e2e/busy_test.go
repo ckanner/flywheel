@@ -183,7 +183,7 @@ func TestBusyCheck(t *testing.T) {
 				c.empty(g) // 父的还在：它该来收
 				// 裁判老死，父的会越等越久才重开。连父的一起换掉，每次都从头来
 				l.kill(parent, pb)
-				l.poll("裁判也没了", func() bool { p, j := l.runs(); return p == 0 && j == 0 })
+				l.poll("裁判也没了", l.noRun)
 				l.must("find")
 			}
 			l.settled()

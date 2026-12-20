@@ -619,7 +619,7 @@ func Test15EverythingClosed(t *testing.T) {
 					l.rex("block", "close", dev.ID)
 					l.rex("block", "close", run.ID)
 				}
-				l.poll("都收干净了", func() bool { p, j := l.runs(); return p == 0 && j == 0 && l.clientPid() == 0 })
+				l.poll("都收干净了", func() bool { return l.noRun() && l.clientPid() == 0 })
 				l.jobsGone()
 				if code, out := l.ctl("find"); code != 0 {
 					l.fail("找不回来：%d %s", code, out)

@@ -125,7 +125,7 @@ func TestR4LeftoversAfterEverythingKilled(t *testing.T) {
 			}
 		}
 		l.kill(client.Pid, client.Born)
-		l.poll("都没了", func() bool { p, j := l.runs(); return p == 0 && j == 0 })
+		l.poll("都没了", l.noRun)
 		if len(remains(client)) == 0 || len(remains(check)) == 0 {
 			l.fail("组里没剩下人，这次什么也没验到")
 		}
@@ -357,7 +357,7 @@ func TestR5GroupThatWillNotDie(t *testing.T) {
 				check = l.find1(func(e entry) bool { return e.Ev == "job" && e.Code == "你改的" })
 				stuck(check)
 				l.ctl("stop")
-				l.poll("飞轮退了", func() bool { p, j := l.runs(); return p == 0 && j == 0 })
+				l.poll("飞轮退了", l.noRun)
 				if !l.says(check.Pgid, check.Pid) || jobs() != 1 {
 					l.fail("停的时候没收干净，既没说清楚，登记也没留（%d 份）", jobs())
 				}

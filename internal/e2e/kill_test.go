@@ -199,7 +199,7 @@ func (l *lab) persist(long bool) {
 	l.ctl("open", spec)
 	var gone time.Time
 	nudge := func() {
-		if parent, judge := l.runs(); parent != 0 || judge != 0 {
+		if !l.noRun() {
 			gone = time.Time{}
 			return
 		}
@@ -311,7 +311,7 @@ func (l *lab) persist(long bool) {
 				l.fail("按了三次停止都没有收到答复，最后一次退出 %d：%s", code, out)
 			}
 		}
-		l.poll("飞轮退了", func() bool { p, j := l.runs(); return p == 0 && j == 0 }) // 回完话以后还有几步收尾，也在数里
+		l.poll("飞轮退了", l.noRun) // 回完话以后还有几步收尾，也在数里
 	}
 }
 
