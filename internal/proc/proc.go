@@ -52,13 +52,13 @@ func (r Record) Terminate() {
 	}
 }
 func (r Record) Kill(group bool) {
-	pid := r.PID
-	if group {
-		pid = -pid
-	}
 	task.Point("kill")
+	if group {
+		r.drain()
+		return
+	}
 	if r.Alive() {
-		if e := unix.Kill(pid, unix.SIGKILL); e != nil && e != unix.ESRCH {
+		if e := unix.Kill(r.PID, unix.SIGKILL); e != nil && e != unix.ESRCH {
 			// 组长可能已经在自行退出。复核后仍是同一进程才报告错误。
 			time.Sleep(50 * time.Millisecond)
 			if r.Alive() {
@@ -70,6 +70,51 @@ func (r Record) Kill(group bool) {
 		}
 	}
 }
+
+func bootTime() int64 {
+	if boot, err := unix.SysctlTimeval("kern.boottime"); err == nil {
+		return boot.Nano()
+	}
+	// 沙箱可能不允许读开机时间。先取运行时长再取当前时间，估计值宁晚勿早。
+	var uptime unix.Timespec
+	task.Must(unix.ClockGettime(unix.CLOCK_MONOTONIC, &uptime))
+	return time.Now().UnixNano() - uptime.Nano()
+}
+
+// 组长退出后组号仍保留。每次发信号前复核，防止空组的号码已被复用。
+func (r Record) drain() {
+	if r.PID <= 1 || r.Born == 0 {
+		panic("无法核对进程组")
+	}
+	// 开机前的组号可能已经复用。校时会挪动开机时间，边界留一秒不发信号。
+	if r.Born <= bootTime()+int64(time.Second) {
+		return
+	}
+	for quiet := 0; quiet < 3; time.Sleep(5 * time.Millisecond) {
+		group, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", r.PID)
+		task.Must(err)
+		if now := Lookup(r.PID); now.Born != 0 && now.Born != r.Born {
+			return
+		}
+		if r.PID == unix.Getpgrp() {
+			panic("不能从组内清理进程组")
+		}
+		quiet++
+		for _, k := range group {
+			if k.Proc.P_stat == 5 {
+				continue
+			}
+			// 列完到发信号之间可能只剩僵尸，下一遍再看。
+			err = unix.Kill(-r.PID, unix.SIGKILL)
+			if err != unix.ESRCH && err != unix.EPERM {
+				task.Must(err)
+			}
+			quiet = 0
+			break
+		}
+	}
+}
+
 func Lock(path string, wait bool) *os.File {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		task.Point("lock")
@@ -96,14 +141,21 @@ func Running() bool {
 	return false
 }
 func Sweep() {
+	for _, role := range []string{"dev", "plan"} {
+		var g guardRecord
+		if task.Read(task.Dir+role+"-guard.json", &g) && !g.Leader.Alive() {
+			if lock := GroupLock(role, false); lock != nil {
+				lock.Close()
+			}
+		}
+	}
 	for _, p := range task.Files("jobs") {
 		var r Record
 		if !task.Read(p, &r) {
+			if _, err := os.Stat(p); os.IsNotExist(err) {
+				continue // worker 刚收完这一组。
+			}
 			panic("无法读取进程登记")
-		}
-		// 裁判消失时管道也会断，先让组长自行收尾。
-		for until := task.Now() + 1500; r.Alive() && task.Now() < until; {
-			time.Sleep(10 * time.Millisecond)
 		}
 		r.Kill(true)
 		task.Remove(p)
@@ -148,138 +200,4 @@ func Run() {
 		time.Sleep(delay)
 		delay = min(30*time.Second, delay*2)
 	}
-}
-
-// 组长一直留在组内。管道关闭或命令结束时，连同命令留下的子进程一起收掉。
-func Job(args []string) {
-	r := Self()
-	if len(args) > 2 && args[0] == "worker" {
-		// 组长自身也可能被杀。由同组成员保住组号，直到整组退出。
-		var leader Record
-		group := unix.Getpgrp()
-		if !task.Read(args[1], &leader) || leader.PID != group || os.Getppid() != group || !leader.Alive() {
-			return
-		}
-		finish := func() {
-			task.Point("finish")
-			if r.Alive() && unix.Getpgrp() == group {
-				unix.Kill(-group, unix.SIGKILL)
-			}
-		}
-		go func() { os.Stdin.Read(make([]byte, 1)); finish() }()
-		cmd := exec.Command(args[2], args[3:]...)
-		task.Point("command")
-		if cmd.Run() == nil {
-			task.Put(os.Getenv("FW_OUT")+"/ok", nil, 0600)
-		}
-		finish()
-		return
-	}
-	if unix.Getpgrp() != r.PID || len(args) == 0 {
-		panic("检查没有独立进程组")
-	}
-	task.Save(args[0], r)
-	if _, e := os.Stdin.Read(make([]byte, 1)); e != nil || len(args) < 2 {
-		return
-	}
-	go func() { os.Stdin.Read(make([]byte, 1)); r.Kill(true) }()
-	read, write, e := os.Pipe()
-	task.Must(e)
-	defer write.Close()
-	c := exec.Command(task.Self, append([]string{"job", task.ID, "worker"}, args...)...)
-	c.Stdin = read
-	task.Point("worker")
-	if c.Start() == nil {
-		read.Close()
-		c.Wait()
-	}
-	r.Kill(true)
-}
-
-type JobRun struct {
-	Out, Kind string
-	done      chan struct{}
-	pipe      *os.File
-}
-
-func Start(kind string, cmd []string, dir, out string, env []string) *JobRun {
-	r, w, e := os.Pipe()
-	task.Must(e)
-	j := &JobRun{out, kind, make(chan struct{}), w}
-	path := task.Dir + "jobs/" + task.Token() + ".json"
-	c := exec.Command(task.Self, append([]string{"job", task.ID, path}, cmd...)...)
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	c.Stdin, c.Dir, c.Env = r, dir, env
-	task.Point("job")
-	task.Must(c.Start())
-	r.Close()
-	go func() { c.Wait(); close(j.done) }()
-	var rec Record
-	for !task.Read(path, &rec) {
-		if j.Done() {
-			return j
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	task.Point("release")
-	w.Write([]byte{1})
-	return j
-}
-func (j *JobRun) Done() bool {
-	select {
-	case <-j.done:
-		return true
-	default:
-		return false
-	}
-}
-func (j *JobRun) Stop() {
-	j.pipe.Close()
-	<-j.done
-	Sweep()
-}
-
-// 客户端直接占前台。另留一个同组成员，组长退出后由它收掉后台服务。
-// 锁随守护进程退出才释放，下一位写入者在那以后才能启动。
-func Guard(role string) {
-	if role != "dev" && role != "plan" {
-		return
-	}
-	r := Self()
-	group := unix.Getpgrp()
-	var leader Record
-	if !task.Read(".fw/"+role+".json", &leader) || leader.PID != group || os.Getppid() != group || !leader.Alive() {
-		return
-	}
-	signal.Ignore(syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT)
-	path := task.Dir + role + "-guard.json"
-	task.Save(path, r)
-	if _, err := os.Stdout.Write([]byte{1}); err != nil {
-		return
-	}
-	for leader.Alive() {
-		time.Sleep(25 * time.Millisecond)
-	}
-	var registered Record
-	task.Point("kill")
-	if task.Read(path, &registered) && registered == r && r.Alive() && unix.Getpgrp() == group {
-		unix.Kill(-group, unix.SIGKILL)
-	}
-}
-
-func GuardClient(role string) {
-	if unix.Getpgrp() != os.Getpid() {
-		panic("客户端需要独立进程组")
-	}
-	lock := Lock(task.Dir+role+".group.lock", true)
-	defer lock.Close()
-	cmd := exec.Command(task.Self, "guard", task.ID, role)
-	cmd.ExtraFiles = []*os.File{lock}
-	ready, err := cmd.StdoutPipe()
-	task.Must(err)
-	defer ready.Close()
-	task.Point("guard")
-	task.Must(cmd.Start())
-	_, err = ready.Read(make([]byte, 1))
-	task.Must(err)
 }

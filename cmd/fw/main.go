@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/hook"
@@ -19,7 +20,11 @@ func number(s string) int { n, _ := strconv.Atoi(s); return n }
 func main() {
 	defer func() {
 		if e := recover(); e != nil {
-			fmt.Fprintln(os.Stderr, e)
+			msg := fmt.Sprint(e)
+			if len(os.Args) > 1 && os.Args[1] != "ctl" && !strings.HasPrefix(msg, "panic: ") {
+				msg = "panic: " + msg
+			}
+			fmt.Fprintln(os.Stderr, msg)
 			os.Exit(1)
 		}
 	}()

@@ -31,6 +31,8 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 		s.Hold("user", true)
 	case "resume":
 		clear(s.Starts)
+		clear(s.Attempts)
+		clear(s.AwaitingSeat)
 		for _, why := range []string{"user", "jobs", "seat", "startup"} {
 			s.Hold(why, false)
 		}

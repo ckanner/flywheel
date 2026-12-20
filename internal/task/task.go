@@ -141,7 +141,19 @@ type State struct {
 	Problem, Proof, Stage, Reopen        string
 	Stopped                              bool
 	Mailbox                              string
-	Starts                               map[string]int
+	// Starts 数未登记或短命的启动，Attempts 保留从上一轮以来的启动次数，供敲门计时。
+	Starts, Attempts map[string]int
+	ObservedBorn     map[string]int64
+	AwaitingSeat     map[string]int64
+}
+
+// 登记晚到，已经活过启动期或开始一轮，只解除本角色造成的启动暂停。
+func (s *State) Started(role string) {
+	delete(s.AwaitingSeat, role)
+	if s.Starts[role] >= 3 {
+		s.Hold("startup", false)
+	}
+	s.Starts[role] = 0
 }
 
 func (s *State) Hold(why string, on bool) {
@@ -177,7 +189,19 @@ func New() *State {
 	if segments == 1 {
 		segments = 0
 	}
-	return &State{Starts: make(map[string]int), Gate: gate.New(segments), Session: "idle", Held: []string{}, Texts: map[string]string{}, Mail: map[int]string{}, Used: map[string]bool{}, Turns: map[string]bool{}}
+	return &State{
+		Starts:       make(map[string]int),
+		Attempts:     make(map[string]int),
+		ObservedBorn: make(map[string]int64),
+		AwaitingSeat: make(map[string]int64),
+		Gate:         gate.New(segments),
+		Session:      "idle",
+		Held:         []string{},
+		Texts:        map[string]string{},
+		Mail:         map[int]string{},
+		Used:         map[string]bool{},
+		Turns:        map[string]bool{},
+	}
 }
 func Append(data []byte) {
 	Point("event")

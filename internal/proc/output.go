@@ -1,0 +1,67 @@
+package proc
+
+import (
+	"io"
+	"os"
+	"os/exec"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/task"
+	"golang.org/x/sys/unix"
+)
+
+const logLimit = 1 << 20
+
+func logOutput(cmd *exec.Cmd, path string) *os.File {
+	task.Point("output")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	task.Must(err)
+	cmd.Stdout, cmd.Stderr = f, f
+	return f
+}
+
+// 崩溃和竞态报告直接写文件描述符。只限制飞轮自己，不能限制检查命令写文件。
+func limitOutput() unix.Rlimit {
+	var old unix.Rlimit
+	task.Must(unix.Getrlimit(unix.RLIMIT_FSIZE, &old))
+	limit := old
+	limit.Cur = min(old.Cur, logLimit)
+	task.Must(unix.Setrlimit(unix.RLIMIT_FSIZE, &limit))
+	return old
+}
+
+func startChild(cmd *exec.Cmd, old unix.Rlimit) error {
+	task.Must(unix.Setrlimit(unix.RLIMIT_FSIZE, &old))
+	defer limitOutput()
+	return cmd.Start()
+}
+
+// 只保留最后一段。读满一圈后从头覆盖，清组后再按时间顺序一次落盘。
+func capture(reader *os.File, path string) func() {
+	const marker = "[输出已截断，仅保留末尾]\n"
+	done := make(chan []byte, 1)
+	go func() {
+		defer reader.Close()
+		buf := make([]byte, logLimit)
+		total := int64(0)
+		for {
+			n, err := io.ReadFull(reader, buf)
+			total += int64(n)
+			if err == nil {
+				continue
+			}
+			if total > logLimit {
+				buf = append(buf[n:], buf[:n]...)
+				copy(buf, marker)
+			} else {
+				buf = buf[:total]
+			}
+			done <- buf
+			return
+		}
+	}()
+	return func() {
+		reader.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		task.Put(path, <-done, 0600)
+	}
+}

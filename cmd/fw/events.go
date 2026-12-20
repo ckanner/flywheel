@@ -17,6 +17,7 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
+	Born     int64         `json:",omitempty"`
 	Letter   int           `json:",omitempty"`
 	Knock    int           `json:",omitempty"`
 	Items    []gate.Item   `json:",omitempty"`
@@ -75,7 +76,16 @@ func (j *runner) apply(e event) string {
 		s.Mailbox = d.ID
 		s.Hold("mailbox", d.ID != "")
 	case "launch":
+		s.Attempts[d.ID]++
+		s.AwaitingSeat[d.ID] = e.At
+		s.ObservedBorn[d.ID] = d.Born
+	case "early.exit":
+		delete(s.AwaitingSeat, d.ID)
+		s.ObservedBorn[d.ID] = d.Born
 		s.Starts[d.ID]++
+	case "healthy":
+		s.ObservedBorn[d.ID] = d.Born
+		s.Started(d.ID)
 	case "restart":
 		g.Restart()
 		s.LaunchOpen = !s.Stopped && !g.Done
@@ -164,7 +174,8 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 	}
 	action := g.Step(w)
 	if s.Launch != g.Launch {
-		s.Starts["dev"] = 0
+		delete(s.AwaitingSeat, "dev")
+		s.Starts["dev"], s.Attempts["dev"] = 0, 0
 		s.Launch, s.Thread, s.Transcript, s.Turn, s.Session = g.Launch, "", "", "", "idle"
 	}
 	switch action {

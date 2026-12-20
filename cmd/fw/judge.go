@@ -36,7 +36,8 @@ type runner struct {
 
 func judge(parent int) {
 	j := replay(true)
-	j.h, j.lastOpen = host.Claim(), map[string]int64{}
+	j.h = host.Claim()
+	j.lastOpen = j.h.Opened
 	defer j.cancel()
 	task.Save(task.Dir+"judge.json", proc.Self())
 	cleanTrees()
@@ -225,7 +226,7 @@ func (j *runner) tick() {
 	}
 	if j.blocking.PID != 0 && !j.blocking.Alive() {
 		j.blocking = proc.Record{}
-		if hook.Pending(s) && s.Knock == g.Letter.Knock && s.Starts["dev"] <= 1 {
+		if hook.Pending(s) && s.Knock == g.Letter.Knock && s.Attempts["dev"] <= 1 {
 			j.record("idle", facts{})
 		}
 	}
@@ -292,7 +293,7 @@ func (j *runner) sweep(all bool) {
 			}
 		}
 		if all || role == j.Reopen {
-			proc.Lock(task.Dir+role+".group.lock", true).Close()
+			proc.GroupLock(role, true).Close()
 		}
 		lock.Close()
 	}
@@ -316,24 +317,41 @@ func (j *runner) clients(visible map[string]bool) {
 		}
 		n := map[string]int{"dev": g.Launch, "plan": 1}[role]
 		r := j.seat(role, n)
-		if !r.Alive() {
-			if g.Paused || task.Now()-j.lastOpen[role] < 1000 {
+		alive := r.Alive()
+		if !alive {
+			lock := proc.GroupLock(role, false)
+			if lock == nil {
 				continue
+			}
+			lock.Close()
+		}
+		if r.Born != 0 && s.Attempts[role] != 0 && s.ObservedBorn[role] != r.Born && r.Healthy(role, alive) {
+			j.record("healthy", facts{ID: role, Born: r.Born})
+		}
+		if !alive {
+			opened := s.AwaitingSeat[role]
+			if g.Paused || task.Now()-max(j.lastOpen[role], opened) < 1000 {
+				continue
+			}
+			// 到重开时仍没有活客户端，哪怕登记没变，这次启动也只记一次。
+			if opened != 0 {
+				j.record("early.exit", facts{ID: role, Born: r.Born})
 			}
 			if s.Starts[role] >= 3 {
 				j.record("hold", facts{ID: "startup"})
 				return
 			}
 			j.h.Close(role)
-			j.record("launch", facts{ID: role})
 			if role == "dev" && hook.Pending(s) {
 				j.record("opening", facts{})
 				task.Point("knock-open")
 			}
 			j.h.Open(role, n)
+			j.record("launch", facts{ID: role, Born: r.Born})
 			j.lastOpen[role] = task.Now()
 		} else if visible[r.Block] && j.h.Blocks[role] != r.Block {
 			// 开格时可能没存下返回值，只认本会话内的格号。
+			delete(j.h.Pending, role)
 			j.h.Blocks[role] = r.Block
 			j.h.Save()
 		} else if j.job == nil && !g.Paused && role == "dev" && hook.Pending(s) && s.Session == "idle" && s.Knock != g.Letter.Knock {

@@ -17,6 +17,8 @@ type Host struct {
 	Home, Server, Mode, Rex, Session string
 	Blocks                           map[string]string
 	OwnedRun                         string
+	Pending                          map[string]string
+	Opened                           map[string]int64
 }
 
 func Load(open bool) *Host {
@@ -38,6 +40,12 @@ func Load(open bool) *Host {
 		}
 		h = &saved
 	}
+	if h.Pending == nil {
+		h.Pending = map[string]string{}
+	}
+	if h.Opened == nil {
+		h.Opened = map[string]int64{}
+	}
 	return h
 }
 
@@ -46,6 +54,7 @@ func Load(open bool) *Host {
 func Claim() *Host {
 	defer proc.Lock(task.Dir+"host.lock", true).Close()
 	h := Load(false)
+	h.recoverOpen()
 	block := os.Getenv("REX_BLOCK")
 	if h.Mode == "none" || block == "" || h.Session != "" && h.Blocks["run"] == block {
 		return h
@@ -62,6 +71,7 @@ func Claim() *Host {
 			panic("暂时找不到飞轮所在的会话")
 		}
 	}
+	delete(h.Pending, "run")
 	h.Blocks["run"] = block
 	h.Save()
 	return h
@@ -73,6 +83,11 @@ func (h *Host) rex(v any, args ...string) bool {
 	}
 	c := exec.Command(h.Rex, append([]string{"--autostart=false"}, args...)...)
 	c.Env = append(os.Environ(), "REX_SERVER="+h.Server)
+	if f, ok := v.(*os.File); ok {
+		c.Stdout = f
+		task.Point("rex-" + args[0])
+		return c.Run() == nil
+	}
 	task.Point("rex-" + args[0])
 	b, e := c.Output()
 	return e == nil && (v == nil || json.Unmarshal(b, v) == nil)
@@ -172,15 +187,71 @@ func (h *Host) Visible(required bool) map[string]bool {
 	}
 	return visible
 }
+func receipt(role string) string { return task.Dir + role + "-open.json" }
+
+// 旧格号和重开意图一起保存。Pending 里的格由飞轮关，不触发用户关格的暂停。
+func (h *Host) begin(role, old string) {
+	task.Put(receipt(role), nil, 0600)
+	h.Pending[role] = old
+	delete(h.Blocks, role)
+	h.Save()
+}
+
 func (h *Host) Close(role string) {
+	if h.Mode == "none" {
+		return
+	}
 	if id, known := h.Blocks[role]; known {
-		delete(h.Blocks, role)
-		h.Save()
-		if id != "" {
-			h.rex(nil, "block", "close", id)
+		h.begin(role, id)
+	}
+	if id := h.Pending[role]; id != "" {
+		if !h.rex(nil, "block", "close", id) {
+			if v := h.Visible(true); v == nil || v[id] {
+				panic("Rex 无法关闭旧窗格")
+			}
 		}
+		h.Pending[role] = ""
 	}
 }
+
+// Rex 自己把开窗回执写到持锁的文件。调用者中途消失，接手者等命令退出再读。
+func (h *Host) recoverOpen() {
+	for role := range h.Pending {
+		f := proc.Lock(receipt(role), true)
+		h.acceptOpen(role)
+		f.Close()
+	}
+}
+
+func (h *Host) acceptOpen(role string) bool {
+	type window struct {
+		IDs []string `json:"block_ids"`
+	}
+	var out struct {
+		window
+		Session string   `json:"session_id"`
+		Windows []window `json:"initial_windows"`
+	}
+	if !task.Read(receipt(role), &out) {
+		return false
+	}
+	if len(out.Windows) > 0 {
+		out.window = out.Windows[0]
+	}
+	if len(out.IDs) == 0 || out.IDs[0] == "" {
+		return false
+	}
+	h.Session = cmp.Or(out.Session, h.Session)
+	h.Blocks[role] = out.IDs[0]
+	h.Opened[role] = task.Now()
+	if role == "run" {
+		h.OwnedRun = h.Blocks[role]
+	}
+	delete(h.Pending, role)
+	h.Save()
+	return true
+}
+
 func (h *Host) Open(role string, n int) {
 	args := []string{"run", task.ID}
 	if role != "run" {
@@ -204,17 +275,17 @@ func (h *Host) Open(role string, n int) {
 		go c.Wait()
 		return
 	}
-	type window struct {
-		IDs []string `json:"block_ids"`
-	}
-	var out struct {
-		window
-		Session string   `json:"session_id"`
-		Windows []window `json:"initial_windows"`
+	if _, pending := h.Pending[role]; !pending {
+		h.begin(role, "")
 	}
 	open := func(cmd ...string) bool {
 		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none", "--env", "FW_HOME="+h.Home, "--env", "REX_SERVER="+h.Server, "--env", "FW_HOST="+h.Mode, "--json", "--", task.Self)
-		return h.rex(&out, append(cmd, args...)...)
+		f := proc.Lock(receipt(role), true)
+		defer f.Close()
+		task.Point("truncate")
+		task.Must(f.Truncate(0))
+		h.rex(f, append(cmd, args...)...)
+		return h.acceptOpen(role)
 	}
 	v := h.Visible(true)
 	ok := false
@@ -230,20 +301,13 @@ func (h *Host) Open(role string, n int) {
 			h.Visible(true) // 开窗前会话可能刚被关掉。
 		}
 	}
-	if h.Session == "" {
+	if !ok && h.Session == "" {
 		if !open("new", task.ID+" "+task.Config.Name, "--window", title) {
 			panic("Rex 无法新建会话")
 		}
-		h.Session = out.Session
-		out.window = out.Windows[0]
 	} else if !ok {
 		panic("Rex 无法打开窗格")
 	}
-	h.Blocks[role] = out.IDs[0]
-	if role == "run" {
-		h.OwnedRun = h.Blocks[role]
-	}
-	h.Save()
 }
 
 // 只允许找回动作重新打开用户关掉的裁判格。
@@ -254,13 +318,28 @@ func (h *Host) Wake(force bool) bool {
 	}
 	h = Load(false)
 	if h.Mode != "none" {
-		visible := h.Visible(force)[h.Blocks["run"]]
-		if !force && !visible {
+		h.recoverOpen()
+		_, pending := h.Pending["run"]
+		v := h.Visible(force)
+		visible := v[h.Blocks["run"]]
+		if !force && (v == nil || !pending && !visible) {
 			return false
 		}
 		// 找回时，登记过期的旧格可能还开着，不能替用户把它关了。
 		var last proc.Record
-		if visible && h.OwnedRun == h.Blocks["run"] && (!task.Read(task.Dir+"run.json", &last) || last.Block == h.Blocks["run"]) {
+		owned := visible && h.OwnedRun == h.Blocks["run"]
+		// 开窗已落盘但 run 可能还没有拿锁，先等它报到。
+		known := task.Read(task.Dir+"run.json", &last)
+		if owned && (!known || last.Block != h.OwnedRun) {
+			for task.Now()-h.Opened["run"] < 3000 && !proc.Running() {
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		if proc.Running() {
+			return true
+		}
+		older := last.Born > 0 && time.Unix(0, last.Born).UnixMilli() < h.Opened["run"]
+		if v[h.Pending["run"]] || owned && (!known || last.Block == h.OwnedRun || older) {
 			h.Close("run")
 		}
 	}
