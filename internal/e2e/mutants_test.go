@@ -62,16 +62,16 @@ var runtimeMutants = []mutant{
 	{"规划报了开始就算启动成功", "cmd/fw/turn.go", "\t\t\tj.Attempts[\"plan\"] = 0\n", "\t\t\tj.Attempts[\"plan\"], j.Starts[\"plan\"] = 0, 0\n\t\t\tdelete(j.AwaitingSeat, \"plan\")\n", "TestR2DiesRightAfterStart/plan", [2]string{}, "还没停"},
 	{"迟到的敲门不看现在的代码", "cmd/fw/judge.go", `(l.State == "new" || l.State == "knocked")`, `l.State == "knocked"`, "TestLateKnockAfterCodeChanged", [2]string{}, "照旧代码写的那封信却是"},
 	{"组长不在就当是自己的组", "internal/proc/proc.go", `err == nil && sid != r.PID`, `err == nil && sid < 0`, "TestSweepSparesLeaderlessStrangers", [2]string{}, "被当成自己的杀了"},
-	{"组长不在就当是别人的组", "internal/proc/proc.go", `err == nil && sid != r.PID`, `err == nil`, "TestR4LeftoversAfterEverythingKilled", [2]string{}, "剩下的那一组收干净"},
+	{"组长不在就当是别人的组", "internal/proc/proc.go", `err == nil && sid != r.PID`, `err == nil && sid > 0`, "TestR4LeftoversAfterEverythingKilled", [2]string{}, "剩下的那一组收干净"},
 	{"没放行过的登记留着", "internal/proc/job.go", "\t\ttask.Remove(args[0])\n", "", "TestUnreleasedJobLeavesNoRecord", [2]string{}, "没放行过的登记还留着"},
 	{"收不动也一直收", "internal/proc/proc.go", `if time.Now().After(end) {
-			return fmt.Errorf("组`, `if false {
+			return fmt.Errorf("组`, `if end.IsZero() {
 			return fmt.Errorf("组`, "TestR5GroupThatWillNotDie", [2]string{}, "还没收到裁判的答复"},
 	{"收不动，照样删了登记", "internal/proc/proc.go", "\tif err := r.Kill(true); err != nil {\n\t\treturn err\n\t}\n\ttask.Remove(path)\n\treturn nil\n", "\terr := r.Kill(true)\n\ttask.Remove(path)\n\treturn err\n", "TestR5GroupThatWillNotDie", [2]string{}, "没收干净，登记却有 0 份"},
 	{"信里多行的原话压成一行", "internal/hook/hook.go", `strings.ReplaceAll(desc, "\n", "\n  ")`, `strings.ReplaceAll(desc, "\n", " ")`, "TestR6ExactWords", [2]string{}, "信里送到的是"},
 	{"没点头的返工，合并时替你点了", "cmd/fw/control.go", "\tcase \"merge\":\n", "\tcase \"merge\":\n\t\tfor r := range g.Rework {\n\t\t\tg.Ack(id, r, w)\n\t\t}\n", "TestKillLongWay", [2]string{}, "还没点头，合并就收下了"},
-	{"待关的旧格不算", "internal/host/rex.go", `{h.Blocks, h.Pending}`, `{h.Blocks}`, "TestWakeLeavesNoSecondPane/moved", [2]string{}, "旧格没关就开了新的"},
-	{"只认登记着的那一格", "internal/host/rex.go", `cmp.Or(h.Pending["run"], h.OwnedRun)`, `cmp.Or(h.Pending["run"], h.Blocks["run"])`, "TestWakeLeavesNoSecondPane/manual", [2]string{}, "旧格没关就开了新的"},
+	{"待关的旧格不算", "internal/host/rex.go", `{h.Blocks, h.Pending}`, `{h.Blocks}`, "TestWakeLeavesNoSecondPane/moved", [2]string{`return h.OwnedRun != "" && !visible[h.OwnedRun]`, `return false`}, "旧格没关就开了新的"},
+	{"只认登记着的那一格", "internal/host/rex.go", `cmp.Or(h.Pending["run"], h.OwnedRun)`, `cmp.Or(h.Pending["run"], h.Blocks["run"])`, "TestWakeLeavesNoSecondPane/claimed", [2]string{}, "关了你自己开的格"},
 }
 
 func TestRuntimeMutants(t *testing.T) {
