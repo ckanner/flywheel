@@ -137,9 +137,9 @@ func (l *lab) wasKilled() {
 		Pid  int
 		Born int64
 	}
-	l.poll("记下了杀的是谁", func() bool { // 文件先建好，才往里写
-		return json.Unmarshal([]byte(read(l.home+"/killed")), &k) == nil && k.Pid > 0 && k.Born != 0
-	})
+	if json.Unmarshal([]byte(read(l.home+"/killed")), &k) != nil || k.Pid <= 0 || k.Born == 0 { // 这张记录有就是完整的
+		l.fail("杀的是谁没记全：%q", read(l.home+"/killed"))
+	}
 	l.poll("被杀的那个真的死了", func() bool { return born(k.Pid) != k.Born }) // 在外面确认，不信它自己说的
 }
 

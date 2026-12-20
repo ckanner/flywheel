@@ -121,11 +121,12 @@ func Point(name string) {
 		target = os.Getppid()
 	}
 	// 先写下杀的是谁（号和出生时间），由测试在外面确认它真的死了。只杀一次
-	if f, e := os.OpenFile(Home+"/killed", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); e == nil {
-		b, _ := json.Marshal(map[string]any{"pid": target, "born": born(target), "inst": me, "name": name})
-		f.Write(b)
-		f.Close()
-		was := born(target)
+	// 先在一边写好，再一下子挂上名字：写到一半自己也可能被别人杀掉，那就当没杀到，不留一张空的
+	was := born(target)
+	b, _ := json.Marshal(map[string]any{"pid": target, "born": was, "inst": me, "name": name})
+	draft := fmt.Sprintf("%s/killed.%d", Home, os.Getpid())
+	if os.WriteFile(draft, b, 0600) == nil && os.Link(draft, Home+"/killed") == nil {
+		os.Remove(draft)
 		syscall.Kill(target, syscall.SIGKILL)
 		for target != os.Getpid() && born(target) == was { // 杀的是上级：等它真的死了再往下走，不然它还能抢着做完下一步
 			time.Sleep(time.Millisecond)
