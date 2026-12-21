@@ -301,7 +301,7 @@ func TestP15ManyWakeAtOnce(t *testing.T) {
 		}
 		wg.Wait()
 		l.poll("裁判回来了", func() bool { _, j := l.runs(); return j != 0 })
-		time.Sleep(8 * time.Second) // 多开出来的那一格，里面的 fw run 要等 7 秒才走
+		time.Sleep(8 * time.Second) // 多开出来的那一格，里面的 fw run 要等满 ms.run（5 秒）才走
 		if after := len(l.blocks()); after > before {
 			l.fail("格子从 %d 个变成 %d 个", before, after)
 		}

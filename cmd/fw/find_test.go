@@ -184,7 +184,6 @@ func TestFindMissingPanes(t *testing.T) {
 				return
 			}
 			task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
-			j.lastOpen = map[string]int64{}
 			j.tick()
 			if !slices.Equal(j.Held, []string{"dev"}) || !j.Gate.Paused {
 				t.Fatal("应当只等用户重开开发格", j.Held)
@@ -248,7 +247,7 @@ func TestAbsentPaneDoesNotWake(t *testing.T) {
 func TestWakeManualPaneOnce(t *testing.T) {
 	j := rexFixture(t, "split")
 	j.h.Blocks = map[string]string{"run": "editor"}
-	j.h.OwnedRun = "wheel"
+	j.h.Panes["run"] = host.Pane{Gen: "r1", Phase: "ready", Block: "wheel"}
 	j.h.Save()
 	task.Save(task.Dir+"run.json", proc.Record{Block: "editor"})
 	ready := make(chan bool, 8)

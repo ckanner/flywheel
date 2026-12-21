@@ -111,7 +111,7 @@ func TestFailedStopReplySurvivesRecovery(t *testing.T) {
 	}
 	task.Remove(task.Dir + "out/s.json")
 	task.Remove(bad)
-	again := &runner{State: replay(false).State, h: j.h, lastOpen: map[string]int64{}}
+	again := &runner{State: replay(false).State, h: j.h}
 	again.record("restart", facts{})
 	again.recoverGroups()
 	if again.Cleanup {

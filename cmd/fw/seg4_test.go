@@ -26,7 +26,6 @@ func s4Judge(t *testing.T) *runner {
 	task.Self = "/usr/bin/true" // 查完一轮会去开座位：别把测试程序自己当成 fw 再跑一遍
 	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
 	j.h = host.Load(true)
-	j.lastOpen = map[string]int64{}
 	j.bindMailbox()
 	j.record("restart", facts{})
 	return j

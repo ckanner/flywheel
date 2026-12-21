@@ -64,9 +64,12 @@ func TestIncompletePaneLists(t *testing.T) {
 // 开窗回执坏了：格子可能已经开出来了。不能截断它、不能再开一个。
 func TestOpenKeepsMalformedReceipt(t *testing.T) {
 	h := s4Rex(t, `echo '{"blocks":[]}'`)
-	h.begin("run", "")
+	p := Pane{Gen: "r1", Phase: "opening"}
+	h.Panes["run"] = p
+	delete(h.Blocks, "run")
+	h.Save()
 	bad := []byte(`{"block_ids":["wh`)
-	task.Put(receipt("run"), bad, 0o600)
+	task.Put(p.Receipt(), bad, 0o600)
 	for range 2 {
 		var failed error
 		err := task.Try(func() { failed = Load(false).Open("run", 0) })
@@ -74,7 +77,7 @@ func TestOpenKeepsMalformedReceipt(t *testing.T) {
 			t.Error("回执坏了，还说开好了")
 		}
 	}
-	if b, _ := os.ReadFile(receipt("run")); string(b) != string(bad) || s4Actions() != "" {
+	if b, _ := os.ReadFile(p.Receipt()); string(b) != string(bad) || s4Actions() != "" {
 		t.Errorf("回执成了 %q，又去 Rex 那边：%s", b, s4Actions())
 	}
 }
@@ -89,7 +92,7 @@ func TestRexHangAndFloodAreBounded(t *testing.T) {
 			task.Config.MS.Rex = 300
 		}
 		start := time.Now()
-		err := task.Try(func() { h.Visible(false) })
+		err := task.Try(func() { h.Visible() })
 		if took := time.Since(start); err == nil || took > 4*time.Second {
 			t.Errorf("%s：%s 才回来，报错 %.80v", how[:10], took, err)
 		} else if !strings.Contains(err.Error(), "Rex") {

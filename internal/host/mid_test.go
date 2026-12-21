@@ -72,6 +72,8 @@ func TestInterruptedCloseIsNotKilled(t *testing.T) {
 	sim := task.Home + "/simulator"
 	b, _ := os.ReadFile(sim)
 	task.Put(sim, []byte(strings.Replace(string(b), `>> actions;`, `>> actions; sleep 1; touch finished;`, 1)), 0o700)
+	h.Panes["dev"] = Pane{Gen: "d1", Phase: "ready", Block: "editor", Launch: 1} // 飞轮自己开的，才许关
+	h.Save()
 	role := task.Role
 	defer func() { task.Role = role }()
 	task.Role = "judge"

@@ -170,8 +170,8 @@ esac
 			h := Load(true)
 			h.Session = "orig"
 			h.Blocks["run"], h.Blocks["dev"] = "wheel", "editor"
-			h.OwnedRun = "wheel"
-			h.Opened["run"] = task.Now() - 60000
+			h.Panes["run"] = Pane{Gen: "r1", Phase: "ready", Block: "wheel"}
+			task.Save(h.Panes["run"].Starting(), proc.Record{PID: os.Getpid(), Born: 1, Block: "wheel"}) // 它早退了
 			h.Save()
 			last := proc.Record{PID: 1, Born: (task.Now() - 30000) * 1e6, Block: "wheel"}
 			if scenario == "manual" || scenario == "claimed" {
@@ -183,7 +183,9 @@ esac
 			}
 			task.Save(task.Dir+"run.json", last)
 			if scenario == "moved" {
-				h.begin("run", "wheel")
+				h.Panes["run"] = Pane{Gen: "r1", Phase: "closing", Block: "wheel"}
+				delete(h.Blocks, "run")
+				h.Save()
 			}
 			h.Wake(scenario != "moved")
 			b, _ := os.ReadFile(task.Home + "/calls")

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -173,7 +174,6 @@ func TestUnrecordedThirdStartStillCounts(t *testing.T) {
 	task.Config.Segments = 1
 	task.Save(task.Dir+"spec.json", task.Config)
 	j.h = host.Load(true)
-	j.lastOpen = map[string]int64{}
 	j.record("restart", facts{})
 	me := proc.Self()
 	dead := func(n int64) proc.Record { return proc.Record{PID: me.PID, Born: me.Born - n} } // 号对得上、出生时间对不上：已经没了
@@ -189,7 +189,6 @@ func TestUnrecordedThirdStartStillCounts(t *testing.T) {
 	task.Save(hook.Path("dev", j.Gate.Launch), dead(3))
 	j = replay(true)
 	j.h = host.Load(false)
-	j.lastOpen = map[string]int64{}
 	before := len(task.Events(false))
 	j.clients(map[string]bool{})
 	log := string(task.Events(false)[before:])
@@ -217,6 +216,7 @@ func TestLateSeatDoesNotAdoptOldTurn(t *testing.T) {
 	t.Setenv("MY_BIN", fw)
 	task.Put(task.Self, []byte(`#!/bin/sh
 if mkdir "$FW_HOME/firstattempt" 2>/dev/null; then
+    echo $$ > "$FW_HOME/firstpid"
     for i in $(seq 1 1500); do
         if test -f "$FW_HOME/permit"; then exec "$MY_BIN" "$@"; fi
         sleep 0.02
@@ -234,7 +234,6 @@ exec "$MY_BIN" "$@"
 	t.Cleanup(func() { task.Config.MS.Seat = 0 })
 	task.Save(task.Dir+"spec.json", task.Config)
 	j.h = host.Load(true)
-	j.lastOpen = j.h.Opened
 	j.bindMailbox()
 	j.record("restart", facts{})
 	j.tick() // 起第一个座位：它卡在拿锁之前
@@ -268,20 +267,29 @@ exec "$MY_BIN" "$@"
 	}
 	proc.MustLock(task.Dir+"dev.group.lock", soon()).Close()
 	task.Put(task.Home+"/permit", nil, 0600) // 第一个这时才醒，拿到锁，登记自己
-	starts(2)
-	n := j.seat("dev", 1)
-	for range 4 {
-		j.tick()
-		time.Sleep(40 * time.Millisecond)
+	b, _ := os.ReadFile(task.Home + "/firstpid")
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	first := proc.Lookup(pid)
+	if !first.Alive() {
+		t.Fatal("没摆成要验的样子：先开的那个座位不在了")
 	}
-	wrong := n.Alive() && n != r && j.Turn == "busy1"
-	state := j.Gate.Letter.State
-	for n.Alive() {
-		time.Sleep(10 * time.Millisecond)
+	// 它要么认出自己是旧一代、自己退了，要么（毛病还在）登记上去、起了客户端
+	for end := time.Now().Add(10 * time.Second); first.Alive() && j.seat("dev", 1) != first; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("先开的那个座位一直没动静")
+		}
+	}
+	late := j.seat("dev", 1) == first // 当场就看：过一会儿它退了、换了人，就看不出来了
+	for end := time.Now().Add(5 * time.Second); j.Turn == "busy1" && time.Now().Before(end); time.Sleep(40 * time.Millisecond) {
+		j.tick()
+	}
+	turn, state := j.Turn, j.Gate.Letter.State
+	j.record("ctl.pause", facts{ID: "收场", Message: &task.Message{Op: "pause"}})
+	for n := j.seat("dev", 1); n.Alive(); time.Sleep(10 * time.Millisecond) {
 	}
 	proc.MustLock(task.Dir+"dev.group.lock", soon()).Close()
-	if wrong {
-		t.Fatalf("迟到的座位盖掉了登记，手里没信；崩掉的那个客户端开的一轮（busy1）还算在它头上：会话 %s，信 %s", j.Session, state)
+	if late || turn == "busy1" {
+		t.Fatalf("迟到的座位盖掉了登记=%v；崩掉的那个客户端开的一轮（%s）还没结：会话 %s，信 %s", late, turn, j.Session, state)
 	}
 }
 

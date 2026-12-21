@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ckanner/flywheel/internal/hook"
+	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -73,12 +74,12 @@ func TestResumeSkipsBrokenTranscriptLine(t *testing.T) {
 func TestReopenPastBrokenReceipt(t *testing.T) {
 	j := rexFixture(t, "empty")
 	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
-	j.lastOpen = map[string]int64{}
 	j.h.Blocks = map[string]string{"run": "wheel"}
-	j.h.Pending = map[string]string{"dev": ""}
+	p := host.Pane{Gen: "d1", Phase: "opening", Launch: 1}
+	j.h.Panes["dev"] = p
 	j.h.Save()
 	bad := []byte(`{"block_ids":["wh`)
-	task.Put(task.Dir+"dev-open.json", bad, 0o600)
+	task.Put(p.Receipt(), bad, 0o600)
 	j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}}})
 	for range 3 {
 		j.tick()

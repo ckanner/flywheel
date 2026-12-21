@@ -147,7 +147,7 @@ func TestStopWaitsForTheWorker(t *testing.T) {
 func TestSeatMustLeadItsSession(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, "codex", "none")
-	l.w4Use(w4Fw(t, "no-setsid", "internal/host/rex.go",
+	l.w4Use(w4Fw(t, "no-setsid", "internal/host/open.go",
 		"\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n",
 		"\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n\t\tif _, e := os.Stat(h.Home + \"/w4-no-setsid\"); e == nil && role != \"run\" {\n\t\t\tc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}\n\t\t}\n"))
 	l.write(l.home+"/w4-no-setsid", "")
@@ -210,7 +210,8 @@ func w4FindHome(t *testing.T, sim string) (home string, env []string) {
 	write("run.json", b)
 	write("spec.json", []byte("{}"))
 	b, _ = json.Marshal(map[string]any{"Home": home, "Server": "private-test", "Mode": "rex", "Rex": rex, "Session": "orig",
-		"Blocks": map[string]string{"run": "wheel", "dev": "editor"}, "OwnedRun": "wheel"})
+		"Blocks": map[string]string{"run": "wheel", "dev": "editor"},
+		"Panes":  map[string]any{"run": map[string]any{"Gen": "r1", "Phase": "ready", "Block": "wheel"}}})
 	write("host.json", b)
 	lock, err := os.OpenFile(dir+"run.lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {

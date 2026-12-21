@@ -42,8 +42,8 @@ esac
 	h := Load(true)
 	h.Session = "orig"
 	h.Blocks["run"], h.Blocks["dev"] = "wheel", "editor"
-	h.OwnedRun = "wheel"
-	h.Opened["run"] = task.Now() - 60000
+	h.Panes["run"] = Pane{Gen: "r1", Phase: "ready", Block: "wheel"}
+	task.Save(h.Panes["run"].Starting(), proc.Record{PID: os.Getpid(), Born: 1, Block: "wheel"}) // 它早退了
 	h.Save()
 	task.Save(task.Dir+"run.json", proc.Record{PID: 1, Born: (task.Now() - 30000) * 1e6, Block: "wheel"})
 	h.Wake(true)
@@ -62,7 +62,7 @@ esac
 	}
 }
 
-// 第四轮 1g：飞轮自己开的那一格（OwnedRun）被关了，你在自己的终端里跑着飞轮。这个号一直不清，
+// 第四轮 1g：飞轮自己开的那一格被关了，你在自己的终端里跑着飞轮。这个号一直不清，
 // 平常的每一眼都因为“它不见了”去把所有会话列一遍；哪个会话偶尔列不出，这一眼就整个作废（返回 nil），
 // 明明飞轮和开发那两格都在原来的会话里看得清清楚楚。
 // 规则四：读不出、查不清不等于没有，可也不能因为一个不相干的会话列不出，把看清了的也一起丢掉。
@@ -87,13 +87,13 @@ esac
 `), 0700)
 	h := Load(true)
 	h.Session = "orig"
-	h.Blocks["run"], h.Blocks["dev"] = "user", "editor" // 飞轮在你的终端 user 里跑着
-	h.OwnedRun = "wheel"                                // 飞轮自己开过的那一格，早就关了
+	h.Blocks["run"], h.Blocks["dev"] = "user", "editor"              // 飞轮在你的终端 user 里跑着
+	h.Panes["run"] = Pane{Gen: "r1", Phase: "ready", Block: "wheel"} // 飞轮自己开过的那一格，早就关了
 	h.Save()
-	v := h.Visible(false)
+	v := h.Visible()
 	calls, _ := os.ReadFile(task.Home + "/calls")
 	if v == nil {
-		t.Fatalf("飞轮那一格 user、开发那一格 editor 在原来的会话里都看得见，只因为早关掉的 OwnedRun 还记着、另一个会话列不出，这一眼整个作废：\n%s", calls)
+		t.Fatalf("飞轮那一格 user、开发那一格 editor 在原来的会话里都看得见，只因为早关掉的那一格还记着、另一个会话列不出，这一眼整个作废：\n%s", calls)
 	}
 	if !v["user"] || !v["editor"] {
 		t.Fatalf("看得见的格子丢了：%v\n%s", v, calls)
