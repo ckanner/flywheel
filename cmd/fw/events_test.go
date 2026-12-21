@@ -36,7 +36,7 @@ func TestReplayInputsOnly(t *testing.T) {
 	j.record("step", facts{Code: "next"})
 	j.record("ctl.pause", facts{ID: "a", Message: &task.Message{Op: "pause"}})
 	want := task.JSON(j.State)
-	if len(j.Mail) != 2 || j.Texts["x"] == "" || !j.Gate.Paused {
+	if len(j.Mail) != 2 || j.Texts["check x"] != "检查失败" || !j.Gate.Paused {
 		t.Fatal(string(want))
 	}
 	log := task.Events(false)

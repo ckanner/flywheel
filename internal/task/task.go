@@ -130,8 +130,11 @@ type State struct {
 	Line       string            `json:"line"`
 	Needs      bool              `json:"needs_you"`
 
+	// 即使状态没变也要记住决定。空串表示收下，非空是当时的拒绝原因。
+	Decisions                   map[string]string
+	UsedQuestions, UsedDisputes map[string]bool
+
 	Mail                                 map[int]string
-	Used                                 map[string]bool
 	Turns                                map[string]bool
 	Turn, Transcript, Thread, PlanThread string
 	Launch, Knock, Rounds, Failures      int
@@ -189,17 +192,19 @@ func New() *State {
 		segments = 0
 	}
 	return &State{
-		Starts:       make(map[string]int),
-		Attempts:     make(map[string]int),
-		ObservedBorn: make(map[string]int64),
-		AwaitingSeat: make(map[string]int64),
-		Gate:         gate.New(segments),
-		Session:      "idle",
-		Held:         []string{},
-		Texts:        map[string]string{},
-		Mail:         map[int]string{},
-		Used:         map[string]bool{},
-		Turns:        map[string]bool{},
+		Starts:        make(map[string]int),
+		Attempts:      make(map[string]int),
+		ObservedBorn:  make(map[string]int64),
+		AwaitingSeat:  make(map[string]int64),
+		Gate:          gate.New(segments),
+		Session:       "idle",
+		Held:          []string{},
+		Texts:         map[string]string{},
+		Mail:          map[int]string{},
+		Decisions:     map[string]string{},
+		UsedQuestions: map[string]bool{},
+		UsedDisputes:  map[string]bool{},
+		Turns:         map[string]bool{},
 	}
 }
 func Append(data []byte) {

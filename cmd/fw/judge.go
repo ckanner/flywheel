@@ -72,12 +72,8 @@ func (j *runner) input(paths []string) {
 		if !task.Read(p, &m) {
 			continue
 		}
-		t := j.view
-		name := filepath.Base(p)
-		if j.Mailbox != "" && m.Op == "resume" && m.Launch == 0 {
-			j.bindMailbox()
-		}
 		if m.Launch != 0 {
+			t := j.view
 			role, launch := "dev", j.Gate.Launch
 			if m.Op == "plan" {
 				role, launch = "plan", 1
@@ -105,21 +101,8 @@ func (j *runner) input(paths []string) {
 				j.record("hook."+m.Op, d)
 			}
 		} else {
-			stopped, retry := j.Stopped, j.Cleanup && m.Op == "resume"
-			why := ""
-			d := facts{ID: name, Message: &m}
-			if j.Used["ctl/"+name] {
-				j.retire = m.Op == "retire"
-			} else if slices.Contains([]string{"merge", "ack", "rework"}, m.Op) && !j.page(&d) {
-				why = "交付页暂不可用，请等会话空闲并确认窗格已打开"
-			} else if j.record("ctl."+m.Op, d) == "reject" {
-				why = "未收下，请核对当前状态、编号和版本"
-			}
-			if !stopped && (j.Stopped || retry && why == "") {
-				j.recoverGroups()
-			} else if j.Gate.Paused || j.Gate.Quota {
-				j.cancel()
-			}
+			name := filepath.Base(p)
+			why := j.decide(name, m)
 			task.Save(task.Dir+"out/"+name, why)
 		}
 		task.Remove(p)
@@ -128,6 +111,31 @@ func (j *runner) input(paths []string) {
 		}
 	}
 }
+
+func (j *runner) decide(name string, m task.Message) string {
+	// 决定落盘后，写答复和删原件之间也可能断线。重收时只补答复。
+	if why, decided := j.Decisions[name]; decided {
+		return why
+	}
+	if j.Mailbox != "" && m.Op == "resume" {
+		j.bindMailbox()
+	}
+	d := facts{ID: name, Message: &m}
+	if slices.Contains([]string{"merge", "ack", "rework"}, m.Op) && !j.page(&d) {
+		d.Refusal = "交付页暂不可用，请等会话空闲并确认窗格已打开"
+	}
+	stopped := j.Stopped
+	retry := j.Cleanup && m.Op == "resume"
+	j.record("ctl."+m.Op, d)
+	why := j.Decisions[name]
+	if !stopped && why == "" && (j.Stopped || retry) {
+		j.recoverGroups()
+	} else if j.Gate.Paused || j.Gate.Quota {
+		j.cancel()
+	}
+	return why
+}
+
 func (j *runner) snapshot() (t task.Snapshot) {
 	defer func() {
 		if e := recover(); e != nil {

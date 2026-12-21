@@ -27,6 +27,7 @@ type facts struct {
 	Lost     bool          `json:",omitempty"`
 	ID       string        `json:",omitempty"`
 	Problem  string        `json:",omitempty"`
+	Refusal  string        `json:",omitempty"`
 	Message  *task.Message `json:",omitempty"`
 	Result   *result       `json:",omitempty"`
 	Question *task.Request `json:",omitempty"`
@@ -41,7 +42,7 @@ func replay(repair bool) *runner {
 		if e.Kind == "" || e.Seq != j.Seq+1 {
 			panic("事件类型缺失或编号不连续")
 		}
-		j.apply(e)
+		j.apply(&e)
 		j.Seq = e.Seq
 	}
 	j.retire = false
@@ -52,7 +53,7 @@ func replay(repair bool) *runner {
 func (j *runner) record(kind string, d facts) string {
 	e := event{j.Seq + 1, task.Now(), kind, d}
 	before := task.JSON(j.State)
-	action := j.apply(e)
+	action := j.apply(&e)
 	if !bytes.Equal(before, task.JSON(j.State)) {
 		if kind == "step" && action != "" {
 			e.Kind = "gate." + action
@@ -67,7 +68,7 @@ func (j *runner) record(kind string, d facts) string {
 	}
 	return action
 }
-func (j *runner) apply(e event) string {
+func (j *runner) apply(e *event) string {
 	s, g, d := j.State, j.Gate, e.Data
 	w := gate.Seen{Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
 	old := g.Letter
@@ -96,7 +97,7 @@ func (j *runner) apply(e event) string {
 		s.RetryCleanup()
 		s.LaunchOpen = !s.Stopped && !g.Done
 		s.Stage = ""
-		if s.Dispute.ID != "" && !s.Used[s.Dispute.ID] && s.Proof == "" {
+		if j.pendingDispute() && s.Proof == "" {
 			s.Stage = "verify"
 		}
 		if g.Wait != nil && g.Wait.Kind == "appeal" {
@@ -140,17 +141,12 @@ func (j *runner) apply(e event) string {
 	case "check.result", "review.result", "verify.result", "appeal.result":
 		j.finish(d.Result, w)
 	default:
-		if m := d.Message; m != nil {
-			if m.Launch == 0 {
-				if !j.control(*m, w) {
-					return "reject"
-				}
-				s.Used["ctl/"+d.ID] = true
-			} else {
-				j.accept(*m, e.At, d, w)
-			}
-		} else {
+		if m := d.Message; m == nil {
 			action = j.step(d, w, e.At)
+		} else if m.Launch != 0 {
+			j.accept(*m, e.At, d, w)
+		} else if !j.applyControl(&e.Data, w) {
+			return "reject"
 		}
 	}
 	hook.Mail(s, old)
@@ -165,7 +161,7 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 	if q := d.Question; q != nil {
 		s.Question = *q
 		w.Question = &gate.Question{Contract: q.Contract}
-		s.Used[q.ID] = true
+		s.UsedQuestions[q.ID] = true
 	} else if r := d.Dispute; r != nil {
 		if r.ID != s.Dispute.ID {
 			s.Dispute, s.Proof = *r, ""
@@ -178,7 +174,7 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 			return "verify"
 		}
 		w.Dispute = &gate.Dispute{Issue: r.Issue, Proof: s.Proof, Contract: r.Contract}
-		s.Used[r.ID] = true
+		s.UsedDisputes[r.ID] = true
 	}
 	if s.Opening && at-s.Sent >= int64(task.Config.MS.Hook) {
 		s.Opening = false

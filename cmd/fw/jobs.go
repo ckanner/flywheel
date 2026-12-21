@@ -29,7 +29,10 @@ func (r result) valid(stage string) bool {
 	case "appeal":
 		return r.Kept != nil
 	}
-	if stage == "check" && r.Fails == nil || stage == "review" && r.Open == nil {
+	if stage == "check" && r.Fails == nil {
+		return false
+	}
+	if stage == "review" && r.Open == nil {
 		return false
 	}
 	for _, i := range slices.Concat(r.Fails, r.Open) {
@@ -94,7 +97,7 @@ func (j *runner) finish(r *result, w gate.Seen) {
 	ids := func(list []issue) []string {
 		var v []string
 		for _, i := range list {
-			s.Texts[i.ID] = i.Text
+			s.Texts[s.Stage+" "+i.ID] = i.Text
 			// 检查程序提供稳定的错误描述，显示时仍用原编号。
 			if s.Stage == "check" {
 				i.ID += "\x00" + i.Text
@@ -115,7 +118,10 @@ func (j *runner) finish(r *result, w gate.Seen) {
 		}
 		g.CheckDone(g.Check.N, "checks", ids(r.Fails), nil)
 	case "review":
-		stage := map[bool]string{true: "pass", false: "review"}[len(r.Open) == 0]
+		stage := "review"
+		if len(r.Open) == 0 {
+			stage = "pass"
+		}
 		g.CheckDone(g.Check.N, stage, nil, ids(r.Open))
 	}
 	s.Stage = ""
@@ -128,11 +134,12 @@ func (j *runner) active(t task.Snapshot) bool {
 	case "appeal":
 		return g.Wait != nil && g.Wait.Kind == "appeal"
 	case "verify":
-		return j.Dispute.Contract == g.Contract && !j.Used[j.Dispute.ID] && g.Wait == nil
+		return j.pendingDispute() && j.Dispute.Contract == g.Contract && g.Wait == nil
 	}
 	return false
 }
 
+// 每次检查独占一个目录。保留结果和日志，只删能用 Git 重建的副本。
 func removeTree(path string) {
 	task.Point("remove")
 	task.Must(os.RemoveAll(path))

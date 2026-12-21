@@ -8,6 +8,18 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
+func (j *runner) applyControl(d *facts, w gate.Seen) bool {
+	if why, decided := j.Decisions[d.ID]; decided {
+		return why == ""
+	}
+	// 交付页当时可能不可用。重放时若再验一次，本来拒绝的命令就可能生效。
+	if d.Refusal == "" && !j.control(*d.Message, w) {
+		d.Refusal = "未收下，请核对当前状态、编号和版本"
+	}
+	j.Decisions[d.ID] = d.Refusal
+	return d.Refusal == ""
+}
+
 func (j *runner) control(m task.Message, w gate.Seen) bool {
 	s, g, a := j.State, j.Gate, m.Args
 	if s.Stopped {
@@ -105,7 +117,10 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 			s.Texts["word "+word] = strings.Join(a[2:], " ")
 		}
 	case "contract":
-		if id != g.Contract+1 || len(a) != 2 && (len(a) != 4 || a[2] != "--drop") {
+		if len(a) != 2 && (len(a) != 4 || a[2] != "--drop") {
+			return false
+		}
+		if id != g.Contract+1 {
 			return false
 		}
 		var drop []string

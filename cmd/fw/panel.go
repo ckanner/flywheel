@@ -94,7 +94,7 @@ func (j *runner) draw() {
 		}
 		fmt.Println("fw ctl answer", page, "<选项>")
 	case "dispute":
-		fmt.Println(a.Arg, j.Texts[a.Arg])
+		fmt.Println(a.Arg, j.Texts["review "+a.Arg])
 		fmt.Println("听开发 · fw ctl decide", page, "dev")
 		fmt.Println("听评审 · fw ctl decide", page, "review")
 	case "stuck":

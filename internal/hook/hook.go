@@ -44,9 +44,12 @@ func Mail(s *task.State, l *gate.Letter) {
 			}
 			if i.Kind == "fix" || i.Kind == "ruled" {
 				id, detail, check := strings.Cut(i.ID, "\x00")
-				i.ID, desc = id, s.Texts[id]
+				i.ID = id
 				if check {
+					// 同一检查前后可能报不同的错，信上要用这一回的原话。
 					desc = detail
+				} else {
+					desc = s.Texts["review "+id]
 				}
 			}
 			if i.Kind == "ruled" {
