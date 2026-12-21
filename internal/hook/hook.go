@@ -81,15 +81,14 @@ func Flush(s *task.State) error {
 
 // 投递时还拿着锁的裁判可能正在退出，等回话期间也要复查。
 func Wake() bool {
-	return proc.Running() || host.Load(false).Wake(false)
+	return host.Load(false).Wake(false)
 }
 func Post(m task.Message) string {
-	name := task.Token() + ".json"
-	task.Save(task.Dir+"in/"+name, m)
+	path := task.Post("in/", m)
 	if m.Launch != 0 {
-		return task.Dir + "in/" + name
+		return path
 	}
-	return task.ReplyPath(name)
+	return task.ReplyPath(path)
 }
 
 type waiter struct {
@@ -156,7 +155,7 @@ func Hook(kind string) {
 			task.Save(task.Dir+"wake-error.json", map[string]any{"At": task.Now(), "Reason": err.Error()})
 			task.Check(err)
 		}
-		if !awake {
+		if !awake && !proc.Registration().Alive() {
 			return
 		}
 	}

@@ -8,12 +8,14 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	defaultJudgeMS = 600000
 	defaultRunMS   = 5000
+	defaultReadyMS = 10000
 	defaultSeatMS  = 30000
 	defaultGitMS   = 30000
 	defaultRexMS   = 8000
@@ -28,6 +30,7 @@ func commandWait(ms, fallback int) time.Duration {
 
 func (s Spec) JudgeWait() time.Duration { return commandWait(s.MS.Judge, defaultJudgeMS) }
 func RunWait() time.Duration            { return commandWait(Config.MS.Run, defaultRunMS) }
+func ReadyWait() time.Duration          { return commandWait(Config.MS.Ready, defaultReadyMS) }
 func SeatWait() time.Duration           { return commandWait(Config.MS.Seat, defaultSeatMS) }
 func RexWait() time.Duration            { return commandWait(Config.MS.Rex, defaultRexMS) }
 
@@ -47,14 +50,33 @@ func (w *boundedOutput) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-// 只在慢命令期间旁听控制请求。原件由裁判按原顺序收取，这里不作决定。
-// 以后询问裁判是否在场，只在这里答话，不能像停止、暂停那样取消查询。
+var ParentGone <-chan struct{}
+var command atomic.Value
+
+func Orphaned() bool {
+	select {
+	case <-ParentGone:
+		return true
+	default:
+		return false
+	}
+}
+
+func WaitingFor() string {
+	name, _ := command.Load().(string)
+	return name
+}
+
+// 就绪询问由裁判单独答复。这里只中断等待，控制请求仍归主循环处理。
 func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-ParentGone:
+			cancel()
 			return
 		case <-ticker.C:
 			files, err := os.ReadDir(inbox)
@@ -72,17 +94,25 @@ func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string) {
 	}
 }
 
-func waiting(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc) {
+func waiting(ctx context.Context, wait time.Duration, name string) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	if Role == "judge" {
+		command.Store(name)
 		go interrupt(ctx, cancel, Dir+"in/")
+		return ctx, func() {
+			cancel()
+			command.Store("")
+		}
 	}
 	return ctx, cancel
 }
 
 // 命令可能已经生效，等待者离开后仍要让它写完回执。
 func Change(ctx context.Context, wait time.Duration, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
-	ctx, cancel := waiting(ctx, wait)
+	if Orphaned() {
+		return nil, context.Canceled
+	}
+	ctx, cancel := waiting(ctx, wait, "Rex")
 	defer cancel()
 	start := time.Now()
 	cmd, err := Launch(context.Background(), name, args, setup, (*exec.Cmd).Start)
@@ -99,7 +129,7 @@ func Change(ctx context.Context, wait time.Duration, name string, args []string,
 
 func Sync(ctx context.Context, wait time.Duration, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
 	start := time.Now()
-	ctx, cancel := waiting(ctx, wait)
+	ctx, cancel := waiting(ctx, wait, name)
 	defer cancel()
 	b, err := Run(ctx, name, args, setup)
 	if errors.Is(err, context.DeadlineExceeded) {

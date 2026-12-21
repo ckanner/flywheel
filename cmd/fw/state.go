@@ -20,16 +20,6 @@ func rebuild() (s *task.State, err error) {
 	return replay(false).State, nil
 }
 
-func liveJudge() bool {
-	var run proc.RunRecord
-	var j proc.Judge
-	if !task.Read(task.Dir+"run.json", &run) || !task.Read(task.Dir+"judge.json", &j) {
-		return false
-	}
-	return run.Attempt != "" && run.Attempt == j.Attempt && j.Reason == "" && j.Recovered != 0 &&
-		j.Parent.PID == run.PID && j.Parent.Born == run.Born && run.Alive() && j.Alive()
-}
-
 func printState() {
 	var result struct {
 		published
@@ -66,14 +56,24 @@ func printState() {
 		}
 	}
 	if active {
-		result.Snapshot = true
 		result.Line, result.Needs = f.String(), f.Held
 	} else if fault != nil && !os.IsNotExist(fault) {
 		result.Snapshot = true
 		result.Line, result.Needs = fault.Error(), true
-	} else if err := task.Try(func() { result.Snapshot = result.Snapshot || !liveJudge() }); err != nil {
-		result.Snapshot, result.Needs = true, true
-		result.Problem = strings.TrimSpace(result.Problem + "\n" + err.Error())
+	}
+	if !result.Snapshot {
+		err := task.Try(func() {
+			present, warning := proc.Registration().Presence()
+			if warning != "" {
+				result.Warning = strings.TrimSpace(result.Warning + "\n" + warning)
+			} else {
+				result.Snapshot = !present
+			}
+		})
+		if err != nil {
+			result.Snapshot, result.Needs = true, true
+			result.Problem = strings.TrimSpace(result.Problem + "\n" + err.Error())
+		}
 	}
 	_, err = fmt.Println(string(task.JSON(result)))
 	task.Must(err)

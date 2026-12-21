@@ -2,6 +2,7 @@ package proc
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -214,7 +215,12 @@ func Lock(path string, end time.Time) (*os.File, error) {
 			f.Close()
 			return nil, &os.PathError{Op: "等待锁超时", Path: path, Err: os.ErrDeadlineExceeded}
 		}
-		time.Sleep(min(10*time.Millisecond, time.Until(end)))
+		select {
+		case <-task.ParentGone:
+			f.Close()
+			return nil, context.Canceled
+		case <-time.After(min(10*time.Millisecond, time.Until(end))):
+		}
 	}
 }
 
@@ -224,15 +230,6 @@ func MustLock(path string, end time.Time) *os.File {
 	return f
 }
 
-func Running() bool {
-	f, err := Lock(task.Dir+"run.lock", time.Time{})
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return true
-	}
-	task.Must(err)
-	f.Close()
-	return false
-}
 func Sweep(end time.Time) (jobs, seat error) {
 	for _, role := range []string{"dev", "plan"} {
 		seat = errors.Join(seat, GroupFree(role, false, end))
@@ -252,12 +249,21 @@ func Starting(role string, launch int) bool {
 	return true
 }
 
+type LostRun struct {
+	Record
+	Winner task.Generation
+}
+
 func reportOtherRun() {
-	var run Record
+	var run RunRecord
 	var alive bool
 	err := protect(func() {
-		task.Must(run.Load(task.Dir + "run.json"))
+		run = Registration()
 		alive = run.Alive()
+		g := task.Generation(os.Getenv("FW_PANE_GEN"))
+		if alive && g.Valid() && os.Getenv("REX_BLOCK") != "" && task.CurrentPane("run", 0) {
+			task.Save(g.Lost(), LostRun{Self(), run.Gen})
+		}
 	})
 	switch {
 	case err != nil && !os.IsNotExist(err):
@@ -265,14 +271,15 @@ func reportOtherRun() {
 	case !alive:
 		fmt.Fprintln(os.Stderr, "已有一份在运行或交接中，尚未确认当前进程")
 	case run.Block != "":
-		fmt.Fprintf(os.Stderr, "已有一份在运行（窗格 %s，进程号 %d）\n", run.Block, run.PID)
+		fmt.Fprintf(os.Stderr, "已有一份在运行或交接中（窗格 %s，进程号 %d）\n", run.Block, run.PID)
 	default:
-		fmt.Fprintf(os.Stderr, "已有一份在运行（进程号 %d）\n", run.PID)
+		fmt.Fprintf(os.Stderr, "已有一份在运行或交接中（进程号 %d）\n", run.PID)
 	}
 }
 
 func Run() {
-	if !task.CurrentPane("run", 0) {
+	phase, current := task.PanePhase("run", 0)
+	if !current {
 		return
 	}
 	// 终端消失时交还锁。撤销期内的关格没有挂断信号。
@@ -282,13 +289,7 @@ func Run() {
 		<-hup
 		os.Exit(0)
 	}()
-	// 恢复的窗格可能先于旧裁判清理完毕，等交接和等父进程报到用同一项配置。
-	var end time.Time
-	if os.Getenv("REX_BLOCK") != "" {
-		task.Config.MS.Run = task.OptionalSpec().MS.Run
-		end = time.Now().Add(task.RunWait())
-	}
-	lock, err := Lock(task.Dir+"run.lock", end)
+	lock, err := takeRun(phase == "local" || os.Getenv("REX_BLOCK") != "")
 	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, os.ErrDeadlineExceeded) {
 		reportOtherRun()
 		return

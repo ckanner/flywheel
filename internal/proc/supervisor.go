@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/task"
@@ -14,8 +15,8 @@ import (
 
 type RunRecord struct {
 	Record
-	Attempt string
-	Since   int64
+	Gen, JudgeGen task.Generation
+	Since         int64
 }
 
 type Failure struct {
@@ -34,7 +35,8 @@ func (f Failure) String() string {
 type Judge struct {
 	Record
 	Parent           Record
-	Attempt          string
+	Gen, RunGen      task.Generation
+	probe            *responder
 	Phase, Reason    string
 	Since, Recovered int64
 	reported         time.Time
@@ -52,6 +54,9 @@ func protect(fn func()) (err error) {
 }
 
 func (j *Judge) Enter(phase string) {
+	if j.probe != nil {
+		j.probe.phase.Store(phase)
+	}
 	now := time.Now()
 	if phase == j.Phase && now.Sub(j.reported) < min(time.Second, task.Config.JudgeWait()/4) {
 		return
@@ -74,16 +79,13 @@ func (j *Judge) TakeInbox() *os.File {
 	return lock
 }
 
-func Recovered() int64 {
-	var j Judge
-	path := task.Dir + "judge.json"
-	task.Must(task.ReadJSON(path, &j))
+func (j *Judge) Recover() {
 	j.Recovered = task.Now()
-	task.Save(path, j)
-	return j.Recovered
+	task.Save(task.Dir+"judge.json", j)
 }
 
 type supervisor struct {
+	reg  RunRecord
 	lock *os.File
 	show func(string)
 	f    Failure
@@ -167,7 +169,7 @@ func supervise(lock *os.File) {
 		s.f = Failure{Held: true, At: task.Now(), Role: "run", Phase: "读取故障记录", Reason: err.Error(), Count: 1}
 	}
 	if s.f.Held {
-		if err := protect(func() { task.Save(task.Dir+"run.json", Self()) }); err != nil {
+		if err := protect(s.register); err != nil {
 			s.show(err.Error() + "\n")
 		}
 	}
@@ -208,30 +210,58 @@ func supervise(lock *os.File) {
 	}
 }
 
+func (s *supervisor) register() {
+	if s.reg.Gen == "" {
+		s.reg.Gen.Next(nil, func(gen task.Generation) {
+			reg := RunRecord{Record: Self(), Gen: gen, Since: task.Now()}
+			task.Save(task.Dir+"run.json", reg)
+			s.reg = reg
+		})
+	}
+}
+
 func (s *supervisor) run() bool {
-	attempt := task.Token()
-	cmd := exec.Command(task.Self, "judge", task.ID, task.Num(os.Getpid()), attempt)
-	cmd.ExtraFiles = []*os.File{s.lock}
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	var cmd *exec.Cmd
+	var writer *os.File
 	phase := "登记父进程"
 	if err := protect(func() {
-		s.f.Run = Self()
+		s.register()
+		s.f.Run = s.reg.Record
 		s.f.Judge = Record{}
-		task.Save(task.Dir+"run.json", RunRecord{s.f.Run, attempt, task.Now()})
+		// 上一位已经 Wait 完才到这里。先撤掉它的登记，再发布下一位的代号。
+		s.reg.JudgeGen.Next(func() {
+			task.Remove(task.Dir + "judge.json")
+		}, func(gen task.Generation) {
+			s.reg.JudgeGen, s.reg.Since = gen, task.Now()
+			task.Save(task.Dir+"run.json", s.reg)
+		})
 		phase = "启动裁判"
+		reader, w, err := os.Pipe()
+		task.Must(err)
+		defer reader.Close()
+		writer = w
+		cmd = exec.Command(task.Self, "judge", task.ID, task.Num(os.Getpid()), string(s.reg.JudgeGen), string(s.reg.Gen))
+		cmd.ExtraFiles = []*os.File{s.lock, reader}
+		// 终端挂断由父进程处理，裁判从管道得知后还要收尾。
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		task.Point("judge")
 		task.Must(cmd.Start())
 	}); err != nil {
+		if writer != nil {
+			writer.Close()
+		}
 		s.fail("run", phase, err, task.Now())
 		return false
 	}
+	defer writer.Close()
 	if err := protect(func() { s.f.Judge = Lookup(cmd.Process.Pid) }); err != nil {
 		s.show(fmt.Sprintf("无法核对裁判 %d：%v\n", cmd.Process.Pid, err))
 	}
-	return s.wait(cmd, attempt)
+	return s.wait(cmd)
 }
 
-func (s *supervisor) wait(cmd *exec.Cmd, attempt string) bool {
+func (s *supervisor) wait(cmd *exec.Cmd) bool {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	limit := task.OptionalSpec().JudgeWait()
@@ -250,7 +280,7 @@ func (s *supervisor) wait(cmd *exec.Cmd, attempt string) bool {
 		}
 		var j Judge
 		readErr := task.ReadJSON(task.Dir+"judge.json", &j)
-		if readErr == nil && j.Attempt == attempt && j.PID == cmd.Process.Pid && j.Since > 0 &&
+		if readErr == nil && s.reg.Matches(j) && j.PID == cmd.Process.Pid && j.Since > 0 &&
 			(s.f.Judge.Born == 0 || s.f.Judge.Born == j.Born) {
 			if j.Phase != stage.Phase || j.Since != stage.Since {
 				progress = time.Now()

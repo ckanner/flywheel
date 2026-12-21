@@ -20,19 +20,19 @@ type JobRun struct {
 	failure, cleanup error
 }
 
-func judgeAttempt() string {
+func currentJudgeGen() string {
 	var judge Judge
 	path := task.Dir + "judge.json"
 	task.Check(task.ReadJSON(path, &judge))
-	if judge.Attempt == "" || judge.Record != Self() {
+	if !judge.Gen.Valid() || judge.Record != Self() {
 		task.Check(fmt.Errorf("%s：裁判身份已变", path))
 	}
-	return judge.Attempt
+	return string(judge.Gen)
 }
 
 // 先留下启动意图，再把等待和收尾交给同一个后台执行者。
 func Start(kind string, cmd []string, dir, out string, env []string, key ...string) *JobRun {
-	r := JobRecord{Gen: task.Token(), JudgeGen: judgeAttempt(), Kind: kind, Key: strings.Join(key, "/"), Out: out, Phase: "planned"}
+	r := JobRecord{Gen: task.Token(), JudgeGen: currentJudgeGen(), Kind: kind, Key: strings.Join(key, "/"), Out: out, Phase: "planned"}
 	task.Save(r.path(), r)
 	j := &JobRun{
 		Kind: kind, Key: r.Key, Out: out, judgeGen: r.JudgeGen, path: r.path(),
@@ -181,7 +181,7 @@ func (j *JobRun) Result() (bool, error) {
 	if !j.Done() {
 		return false, errors.New("任务还没有结束")
 	}
-	if j.judgeGen != judgeAttempt() {
+	if j.judgeGen != currentJudgeGen() {
 		task.Check(fmt.Errorf("%sjudge.json：执行结果属于旧裁判", task.Dir))
 	}
 	return j.success, j.failure

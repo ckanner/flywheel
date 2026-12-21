@@ -76,7 +76,7 @@ func main() {
 		task.Must(e)
 		lock, e := os.Stat(task.Dir + "run.lock")
 		task.Must(e)
-		if !os.SameFile(info, lock) || unix.Flock(3, unix.LOCK_EX|unix.LOCK_NB) != nil {
+		if !os.SameFile(info, lock) {
 			panic("裁判锁无效")
 		}
 		unix.CloseOnExec(3)
@@ -84,7 +84,13 @@ func main() {
 		if os.Getppid() != parent {
 			return
 		}
-		status := proc.Judge{Record: proc.Self(), Parent: proc.Lookup(parent), Attempt: a[3]}
+		proc.WatchParent()
+		r := proc.Registration()
+		if r.PID != parent || !r.Gen.Matches(task.Generation(a[4])) || !r.JudgeGen.Matches(task.Generation(a[3])) || !r.Alive() {
+			return
+		}
+		status := proc.Judge{Record: proc.Self(), Parent: r.Record, Gen: r.JudgeGen, RunGen: r.Gen}
+		defer status.Listen()()
 		defer status.Report()
 		status.Enter("读取规格")
 		task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
@@ -109,6 +115,11 @@ func main() {
 	}
 }
 func open(path string) {
+	create(path)
+	proc.WaitReady()
+}
+
+func create(path string) {
 	b, e := task.ReadFile(path, 16<<20)
 	task.Must(e)
 	if json.Unmarshal(b, &task.Config) != nil || !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
@@ -127,6 +138,9 @@ func open(path string) {
 	h := host.Load(true)
 	task.Put(task.Dir+"spec.json", b, 0600)
 	task.Must(h.Open("run", 0))
+	if !proc.WaitParent() {
+		task.Check(fmt.Errorf("开窗后等待 %s 仍未确认父进程报到，请查看 %srun.json", task.RunWait(), task.Dir))
+	}
 }
 func ctl(op string, args []string) {
 	if _, err := os.Stat(task.Dir); err != nil {
@@ -137,62 +151,23 @@ func ctl(op string, args []string) {
 		return
 	}
 	if op == "stop" || op == "resume" {
-		var run proc.Record
-		err := run.Load(task.Dir + "run.json")
-		if err != nil && !os.IsNotExist(err) {
+		if err := task.Try(func() { proc.Registration() }); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
-		if err != nil || !run.Alive() {
-			ms := task.OptionalSpec().MS
-			task.Config.MS.Rex, task.Config.MS.Run = ms.Rex, ms.Run
-		}
+		ms := task.OptionalSpec().MS
+		task.Config.MS.Rex, task.Config.MS.Run = ms.Rex, ms.Run
 		await(hook.Post(task.Message{Op: op}))
 		return
 	}
 	h := host.Load(false)
 	var failure proc.Failure
-	if task.Read(task.Dir+"failure.json", &failure) && failure.Held {
-		if op == "find" {
-			if !h.Wake(true) {
-				panic("找回时父进程没有报到：" + failure.String())
-			}
-			await(hook.Post(task.Message{Op: "find"}))
-			if !liveJudge() {
-				panic("找回后裁判已退出")
-			}
-			return
-		}
-		panic(failure.String() + "，修复后执行 fw ctl find " + task.ID)
-	}
+	held := task.Read(task.Dir+"failure.json", &failure) && failure.Held
 	if op == "find" {
-		// 交接时 host.json 还可能指向旧格。只认持锁进程自己报的格号。
-		var retiring proc.Record
-		for end := time.Now().Add(3 * time.Second); h.Mode != "none" && proc.Running(); time.Sleep(20 * time.Millisecond) {
-			if time.Now().After(end) {
-				panic("旧裁判未退出")
-			}
-			var run proc.Record
-			if !run.Read(task.Dir+"run.json") || !run.Alive() || run == retiring {
-				continue
-			}
-			current := host.Load(false)
-			if current.HasBlock(run.Block) {
-				if current.Unsettled() {
-					await(hook.Post(task.Message{Op: "find"}))
-				}
-				return
-			}
-			await(hook.Post(task.Message{Op: "retire"}))
-			retiring = run
-		}
-		if !h.Wake(true) {
-			task.Check(fmt.Errorf("找回已发起，等待 %s 仍未确认父进程报到，请查看 %srun.json", task.RunWait(), task.Dir))
-		}
-		if h.Unsettled() {
-			// 回执在外面修好后，还要让重放出来的裁判撤销这一次暂停。
-			await(hook.Post(task.Message{Op: "find"}))
-		}
+		find(h, held)
 		return
+	}
+	if held {
+		panic(failure.String() + "，修复后执行 fw ctl find " + task.ID)
 	}
 	await(hook.Post(task.Message{Op: op, Args: args}))
 	// 暂停或用完额度可以已经生效，而这次取消的检查还没有收干净。
@@ -211,6 +186,24 @@ func ctl(op string, args []string) {
 		fmt.Fprintln(os.Stderr, "请求已收下，读取现状失败：", err)
 	}
 }
+func find(h *host.Host, held bool) {
+	if !held && h.Mode != "none" {
+		// 手动接手时 Blocks 可能还是旧位置。只问父进程自己登记的格号。
+		r := proc.Registration()
+		if r.Alive() && r.JudgeGen != "" && !h.HasBlock(r.Block) && r == proc.Registration() && r.Alive() {
+			await(hook.Post(task.Message{Op: "retire", JudgeGen: r.JudgeGen}))
+			r.WaitExit()
+		}
+	}
+	if !h.StartRun(true) {
+		task.Check(fmt.Errorf("找回已发起，等待 %s 仍未确认父进程报到，请查看 %srun.json", task.RunWait(), task.Dir))
+	}
+	if held || h.Unsettled() || host.Load(false).Unsettled() {
+		await(hook.Post(task.Message{Op: "find"}))
+	}
+	proc.WaitReady()
+}
+
 func await(path string) {
 	// 离线叫醒可能要等 Rex。等待答复的十秒包括这段时间。
 	var waking chan error
@@ -259,7 +252,7 @@ func await(path string) {
 		return err == nil
 	}
 	if read("run.json", &run) && run.Alive() {
-		if read("judge.json", &j) && j.Attempt == run.Attempt && j.Alive() {
+		if read("judge.json", &j) && run.Matches(j) && j.Alive() {
 			fmt.Fprintf(os.Stderr, "尚未收到答复，裁判在%s，已等待 %s\n", j.Phase, time.Since(time.UnixMilli(j.Since)).Round(time.Millisecond))
 			os.Exit(5)
 		}

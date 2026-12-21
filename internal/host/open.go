@@ -116,16 +116,35 @@ func (h *Host) Open(role string, n int) error {
 	return nil
 }
 
-// 只允许找回动作重新打开用户关掉的裁判格。
+// 叫醒者不能拿着 host.lock 等裁判认领。钩子只需知道有人接手，找回还要等主循环。
 func (h *Host) Wake(force bool) bool {
+	if !h.StartRun(force) {
+		return false
+	}
+	if force {
+		proc.WaitReady()
+		return true
+	}
+	a := proc.Registration().Ask()
+	return a.JudgeGen != "" && a.Phase != proc.Closing
+}
+
+// 此处只等父进程登记，退避中或还未接管收件的父进程也不能重复起。
+func (h *Host) StartRun(force bool) bool {
+	r := proc.Registration()
+	if r.Alive() {
+		if !force || (r.Ask().Phase != proc.Closing && r.Alive()) {
+			return true
+		}
+	}
+	r.WaitExit()
 	end := time.Now().Add(3 * time.Second)
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
-	if proc.Running() {
+	if proc.Registration().Alive() {
 		return true
 	}
 	h = Load(false)
 	if h.Mode != "none" {
-		// 别的格子回执坏了，仍要能叫醒裁判来接停止和重开。
 		h.Panes["run"].reconcile(h, "run", end, force)
 		p := h.Panes["run"]
 		id := h.Blocks["run"]
@@ -136,38 +155,17 @@ func (h *Host) Wake(force bool) bool {
 			var starter proc.Record
 			if starter.Read(p.Starting()) {
 				if starter.Alive() {
-					return waitRun()
+					return proc.WaitParent()
 				}
-			} else if p.Block != "" && h.HasBlock(p.Block) && waitRun() {
+			} else if p.Block != "" && h.HasBlock(p.Block) && proc.WaitParent() {
 				return true
 			}
 		}
-		if proc.Running() {
+		if proc.Registration().Alive() {
 			return true
 		}
 		h.Close("run")
 	}
 	task.Must(h.Open("run", 0))
-	return waitRun()
-}
-
-func waitRun() bool {
-	// run 先拿锁、登记，裁判才等这里的 host.lock。只看锁可能碰上另一位查询者。
-	var registration error
-	for end := time.Now().Add(task.RunWait()); ; time.Sleep(20 * time.Millisecond) {
-		if proc.Running() {
-			var run proc.Record
-			registration = run.Load(task.Dir + "run.json")
-			if registration == nil && run.Alive() {
-				return true
-			}
-		}
-		if !time.Now().Before(end) {
-			break
-		}
-	}
-	if !os.IsNotExist(registration) {
-		task.Check(registration)
-	}
-	return false
+	return proc.WaitParent()
 }

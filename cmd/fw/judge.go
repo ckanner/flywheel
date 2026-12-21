@@ -39,6 +39,7 @@ type seatWait struct {
 }
 
 type runner struct {
+	status *proc.Judge
 	*task.State
 	h *host.Host
 	// 只有裁判主循环决定是否收结果，后台只负责执行和收尾。
@@ -69,8 +70,10 @@ type runner struct {
 func judge(parent int, status *proc.Judge) {
 	status.Enter("重放 events.jsonl")
 	j := replay(true)
+	j.status = status
 	j.display = proc.Display(os.Stdout)
 	defer j.cancel()
+	defer status.Leaving()
 	status.Enter("认领信箱")
 	j.bindMailbox()
 	status.Enter("发布现状")
@@ -81,7 +84,10 @@ func judge(parent int, status *proc.Judge) {
 	lock := status.TakeInbox()
 	defer lock.Close()
 	var next int64
-	for os.Getppid() == parent {
+	if os.Getppid() != parent {
+		return
+	}
+	for !task.Orphaned() {
 		paths := task.Files("in")
 		if len(paths) > 0 {
 			status.Enter(cmp.Or(j.requestWait, "处理请求"))
@@ -94,8 +100,11 @@ func judge(parent int, status *proc.Judge) {
 		if j.failed > 0 && task.Now() >= j.nextRetry {
 			j.nextRetry = j.nextLook()
 		}
+		if task.Orphaned() {
+			return
+		}
 		if j.retire || j.Stopped {
-			proc.Recovered()
+			status.Recover()
 			return
 		}
 		if j.Mailbox == "" && j.Problem == "" && task.Now() >= next {
@@ -106,16 +115,22 @@ func judge(parent int, status *proc.Judge) {
 				status.Enter("认领窗格")
 				j.claim()
 			}
-			if j.h != nil {
+			if j.h != nil && !task.Orphaned() {
+				status.Answer(proc.Answer{Ready: true}, time.Millisecond)
 				status.Enter("轮询")
 				j.tick()
 			}
 			next = j.nextLook()
 		}
-		if status.Recovered == 0 && (j.h != nil || j.Problem != "" || j.Mailbox != "") {
-			status.Recovered = proc.Recovered()
+		// 明确停下来等人处理时仍能收件。认领未决时只能报告进度。
+		why := cmp.Or(j.Mailbox, j.Problem)
+		ready := j.h != nil || why != ""
+		if !ready {
+			why = cmp.Or(j.Warning, "等待认领窗格")
+		} else if status.Recovered == 0 {
+			status.Recover()
 		}
-		time.Sleep(15 * time.Millisecond)
+		status.Answer(proc.Answer{Ready: ready, Phase: why}, 15*time.Millisecond)
 	}
 }
 
@@ -156,6 +171,9 @@ func (j *runner) input(paths []string) {
 		}
 	}
 	for _, p := range paths {
+		if task.Orphaned() {
+			return
+		}
 		if j.issues[p].count > 0 && task.Now() < j.nextRetry {
 			continue
 		}
@@ -317,6 +335,9 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 		return why, true
 	}
 	d := facts{ID: name, Message: &m}
+	if m.Op == "retire" && (j.status == nil || !j.status.Gen.Matches(m.JudgeGen)) {
+		d.Refusal = "退场请求不属于这一代裁判"
+	}
 	if m.Op == "resume" && !j.Stopped && !j.Gate.Done && !j.prepareResume(&d) {
 		return "", false
 	}
@@ -355,6 +376,9 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	}
 	stopped := j.Stopped
 	j.record("ctl."+m.Op, d)
+	if (j.retire || j.Stopped) && j.status != nil {
+		j.status.Leaving()
+	}
 	if !stopped && j.Stopped {
 		j.recoverGroups()
 	} else if j.retire || j.Gate.Paused || j.Gate.Quota {
@@ -532,9 +556,12 @@ func (j *runner) warnings() string {
 }
 
 func (j *runner) look(source string, fn func()) bool {
+	if task.Orphaned() {
+		return false
+	}
 	err := task.Try(fn)
 	j.result(source, err)
-	return err == nil
+	return err == nil && !task.Orphaned()
 }
 
 func (j *runner) tick() {
@@ -543,6 +570,9 @@ func (j *runner) tick() {
 	var v map[string]bool
 	if !j.look("开窗回执", func() {
 		task.Check(j.h.Reconcile(time.Now().Add(time.Second), j.Reopen))
+		if j.status != nil {
+			j.h.CloseLost(j.status)
+		}
 	}) || !j.look("列格", func() { v = j.panes() }) {
 		return
 	}
@@ -686,6 +716,9 @@ func (j *runner) sweepRole(role string, all bool, end time.Time) error {
 }
 
 func (j *runner) checked(source, kind string, err error) bool {
+	if task.Orphaned() {
+		return false
+	}
 	var lock *os.PathError
 	if err != nil && (!errors.As(err, &lock) || lock.Err != os.ErrDeadlineExceeded) {
 		j.report(kind, err)

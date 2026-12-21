@@ -28,7 +28,7 @@ type Spec struct {
 	Segments                      int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
-	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run int }
+	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready int }
 }
 
 func Init(role, id string) {
@@ -45,7 +45,7 @@ func Init(role, id string) {
 	Config.MS.Poll, Config.MS.Grace, Config.MS.Lost, Config.MS.Hook = 1000, 60000, 60000, 10000
 	Config.MS.Git, Config.MS.Rex = defaultGitMS, defaultRexMS
 	Config.MS.Judge, Config.MS.Seat = defaultJudgeMS, defaultSeatMS
-	Config.MS.Run = defaultRunMS
+	Config.MS.Run, Config.MS.Ready = defaultRunMS, defaultReadyMS
 }
 
 // 监管和投递停止不能依赖规格完好。由裁判正式读规格时报告错误。
@@ -97,14 +97,26 @@ func Try(fn func()) (err error) {
 	return nil
 }
 
-func ReadFile(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			if _, e := os.Lstat(path); !os.IsNotExist(e) {
-				return nil, fmt.Errorf("无法读取 %s：%v", path, err)
-			}
+// 读不到却能看到目录项，可能是刚刚改名到位，也可能是断链。
+// 只重试一次。仍有目录项时不能把找不到目标当成路径不存在。
+func readPath[T any](path string, read func(string) (T, error)) (T, error) {
+	var value T
+	var err error
+	for range 2 {
+		value, err = read(path)
+		if !os.IsNotExist(err) {
+			return value, err
 		}
+		if _, check := os.Lstat(path); check != nil {
+			return value, check
+		}
+	}
+	return value, fmt.Errorf("无法读取 %s：%v", path, err)
+}
+
+func ReadFile(path string, limit int64) ([]byte, error) {
+	f, err := readPath(path, os.Open)
+	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
@@ -172,11 +184,9 @@ func Files(dir string) []string {
 
 // 清理时即使只列出一部分，也要收掉其中能核实的组，保留列举错误。
 func List(dir string) ([]string, error) {
-	entries, err := os.ReadDir(Dir + dir)
+	entries, err := readPath(Dir+dir, os.ReadDir)
 	if os.IsNotExist(err) {
-		if _, e := os.Lstat(Dir + dir); os.IsNotExist(e) {
-			return nil, nil
-		}
+		return nil, nil
 	}
 	var names []string
 	for _, entry := range entries {
@@ -187,7 +197,18 @@ func List(dir string) ([]string, error) {
 	return names, err
 }
 
-func ReplyPath(request string) string { return Dir + "out/" + filepath.Base(request) }
+func Post(dir string, m Message) string {
+	path := Dir + dir + Token() + ".json"
+	Save(path, m)
+	return path
+}
+
+func ReplyPath(request string) string {
+	if filepath.Dir(request) == Dir+"in/probe" {
+		return Dir + "out/probe/" + filepath.Base(request)
+	}
+	return Dir + "out/" + filepath.Base(request)
+}
 
 // 父子交接时可能只差删原件。读不清原答复就保留两边，不能另判一次。
 func Replied(request string) (bool, error) {
@@ -203,12 +224,14 @@ func Replied(request string) (bool, error) {
 	return true, nil
 }
 
-func Reply(request, why string) {
-	Save(ReplyPath(request), why)
+func Reply(request string, result any) {
+	Save(ReplyPath(request), result)
 	Remove(request)
 }
 
 type Message struct {
+	JudgeGen Generation `json:",omitempty"`
+
 	HookPID  int      `json:",omitempty"`
 	HookBorn int64    `json:",omitempty"`
 	Op       string   `json:",omitempty"`

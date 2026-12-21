@@ -1,0 +1,315 @@
+package proc
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"sync/atomic"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/task"
+	"golang.org/x/sys/unix"
+)
+
+func Registration() RunRecord {
+	var r RunRecord
+	path := task.Dir + "run.json"
+	if task.Read(path, &r) && (!r.Gen.Valid() || (r.JudgeGen != "" && !r.JudgeGen.Valid()) || r.PID <= 1 || r.Born <= 0) {
+		task.Check(fmt.Errorf("%s：父进程登记不完整", path))
+	}
+	return r
+}
+
+func (r RunRecord) Matches(j Judge) bool {
+	return r.Gen.Matches(j.RunGen) && r.JudgeGen.Matches(j.Gen) && r.Record == j.Parent
+}
+
+func (r RunRecord) child() (Judge, bool) {
+	var j Judge
+	ok := r.JudgeGen != "" && task.Read(task.Dir+"judge.json", &j) && r.Matches(j) && j.Alive()
+	return j, ok
+}
+
+const Closing = "收尾"
+const probeWait = 300 * time.Millisecond
+
+type Answer struct {
+	JudgeGen task.Generation
+	Ready    bool
+	Phase    string
+}
+
+// 登记只用来选收件人。每次询问都有新名字，收到答复还要核实父子身份没换。
+func (r RunRecord) Ask() Answer {
+	j, ok := r.child()
+	if !ok {
+		return Answer{Phase: "等待裁判启动或重启"}
+	}
+	var path string
+	task.Check(protect(func() {
+		path = task.Post("in/probe/", task.Message{Op: "probe", JudgeGen: j.Gen})
+	}))
+	reply := task.ReplyPath(path)
+	defer os.Remove(reply)
+	defer os.Remove(path)
+	for end := time.Now().Add(probeWait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		var a Answer
+		if !task.Read(reply, &a) {
+			continue
+		}
+		if current, ok := r.child(); !ok || !j.Gen.Matches(a.JudgeGen) || current.Record != j.Record || Registration() != r {
+			return Answer{Phase: "裁判已换代或退出"}
+		}
+		if !r.Alive() {
+			return Answer{JudgeGen: j.Gen, Phase: Closing}
+		}
+		return a
+	}
+	return Answer{Phase: j.Phase + "，未收到裁判答话"}
+}
+
+// 旁听者能证明在场。没收到答话时，只有登记或进程已经失效才判离场。
+func (r RunRecord) Presence() (present bool, warning string) {
+	a := r.Ask()
+	if a.JudgeGen != "" {
+		return a.Phase != Closing, ""
+	}
+	if _, ok := r.child(); ok && r.Alive() && Registration() == r {
+		return false, "尚未确认裁判是否在场：" + a.Phase
+	}
+	return false, ""
+}
+
+type responder struct {
+	offer   chan chan Answer
+	done    chan struct{}
+	phase   atomic.Value
+	closing atomic.Bool
+}
+
+func WatchParent() {
+	unix.CloseOnExec(4)
+	reader := os.NewFile(4, "父进程存活管道")
+	gone := make(chan struct{})
+	task.ParentGone = gone
+	go func() {
+		defer reader.Close()
+		reader.Read(make([]byte, 1))
+		close(gone)
+	}()
+}
+
+// 旁听者只报告进度。只有主循环在可收件处接过询问，才能给出就绪答复。
+func (j *Judge) Listen() func() {
+	s := &responder{offer: make(chan chan Answer), done: make(chan struct{})}
+	j.probe = s
+	gen := j.Gen
+	s.phase.Store("启动裁判")
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		t := time.NewTicker(20 * time.Millisecond)
+		defer t.Stop()
+		var previous []string
+		clean := time.After(2 * probeWait)
+		for {
+			select {
+			case <-s.done:
+				return
+			case <-clean:
+				previous = sweepProbes(previous)
+				clean = time.After(2 * probeWait)
+			case <-t.C:
+				s.respond(gen)
+			}
+		}
+	}()
+	return func() {
+		close(s.done)
+		<-stopped
+	}
+}
+
+// 询问者可能在答复落盘前就退出。隔一个完整的等待期再删，既不看文件时间，
+// 也不依赖上一代裁判留下的内存记录。答复的临时文件只有本协程会写。
+func sweepProbes(previous []string) []string {
+	for _, path := range previous {
+		os.Remove(path)
+	}
+	paths, _ := task.List("in/probe")
+	dir := task.Dir + "out/probe/"
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			paths = append(paths, dir+entry.Name())
+		}
+	}
+	return paths
+}
+
+func (s *responder) respond(gen task.Generation) {
+	paths, err := task.List("in/probe")
+	if err != nil {
+		return // 不能让询问目录的故障打断普通收件，询问方有自己的答复期限。
+	}
+	var batch []string
+	for _, p := range paths {
+		var m task.Message
+		if task.ReadJSON(p, &m) != nil || m.Op != "probe" {
+			continue
+		}
+		if !gen.Matches(m.JudgeGen) {
+			os.Remove(p)
+			continue
+		}
+		batch = append(batch, p)
+	}
+	if len(batch) == 0 {
+		return
+	}
+	// 同一批询问共用一次主循环确认，后来才投进来的必须重新问。
+	a := s.answer()
+	a.JudgeGen = gen
+	for _, p := range batch {
+		if _, err := os.Stat(p); err == nil {
+			if task.Orphaned() || s.closing.Load() {
+				a.Ready, a.Phase = false, Closing
+			}
+			protect(func() { task.Reply(p, a) })
+		}
+	}
+}
+
+func (s *responder) answer() Answer {
+	if task.Orphaned() || s.closing.Load() {
+		return Answer{Phase: Closing}
+	}
+	result := make(chan Answer, 1)
+	select {
+	case <-s.done:
+		return Answer{Phase: Closing}
+	case s.offer <- result:
+		return <-result
+	case <-time.After(60 * time.Millisecond):
+		if name := task.WaitingFor(); name != "" {
+			return Answer{Phase: "等待 " + name}
+		}
+		return Answer{Phase: s.phase.Load().(string)}
+	}
+}
+
+func (j *Judge) Leaving() {
+	if j.probe != nil {
+		j.probe.closing.Store(true)
+	}
+}
+
+func (j *Judge) Answer(a Answer, wait time.Duration) {
+	select {
+	case c := <-j.probe.offer:
+		if task.Orphaned() || j.probe.closing.Load() {
+			a = Answer{Phase: Closing}
+		}
+		c <- a
+	case <-task.ParentGone:
+	case <-time.After(wait):
+	}
+}
+
+// 交接期限从最后一次确认仍在收尾算起，不从磁盘上的启动时间算。
+type handover struct {
+	next, end time.Time
+}
+
+func newHandover() handover {
+	now := time.Now()
+	return handover{now.Add(task.RunWait() / 2), now.Add(task.RunWait())}
+}
+
+func (w *handover) waiting(r RunRecord) bool {
+	if time.Now().Before(w.next) {
+		return true
+	}
+	if a := r.Ask(); a.JudgeGen != "" && a.Phase == Closing {
+		*w = newHandover()
+		return true
+	}
+	w.next = w.end
+	return time.Now().Before(w.end)
+}
+
+// 只有真正要接手的父进程才等锁。手动从终端再跑一次时直接报告互斥结果。
+func takeRun(wait bool) (*os.File, error) {
+	path := task.Dir + "run.lock"
+	if !wait {
+		return Lock(path, time.Time{})
+	}
+	task.Config.MS.Run = task.OptionalSpec().MS.Run
+	w := newHandover()
+	for {
+		lock, err := Lock(path, w.next)
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			return lock, err
+		}
+		var again bool
+		if protect(func() { again = w.waiting(Registration()) }) != nil {
+			// 登记有误也不能放弃原本的交接时间。
+			return Lock(path, w.end)
+		}
+		if !again {
+			return Lock(path, time.Time{})
+		}
+	}
+}
+
+// 这里只确认已经有人取得互斥权并登记。不能把它当成裁判可以办事的证明。
+func WaitParent() bool {
+	w := newHandover()
+	for {
+		r := Registration()
+		if r.Alive() {
+			return true
+		}
+		if !w.waiting(r) {
+			return Registration().Alive()
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// 旧裁判可能还在改 host.json。等它交还现场后才能关格或换代。
+func (r RunRecord) WaitExit() {
+	w := newHandover()
+	for Registration() == r {
+		waiting := w.waiting(r)
+		if _, ok := r.child(); !ok && !r.Alive() {
+			return
+		}
+		if !waiting && Registration() == r {
+			task.Check(fmt.Errorf("旧父进程 %d 或裁判 %s 尚未退出，未确认仍在收尾", r.PID, r.JudgeGen))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func WaitReady() {
+	var why string
+	start := time.Now()
+	for time.Since(start) < task.ReadyWait() {
+		r := Registration()
+		a := r.Ask()
+		if a.Ready {
+			if a.Phase != "" {
+				fmt.Fprintln(os.Stderr, "裁判已接管收件，任务暂停："+a.Phase)
+			}
+			return
+		}
+		why = a.Phase
+		var f Failure
+		if task.Read(task.Dir+"failure.json", &f) && f.Held {
+			task.Check(errors.New(f.String()))
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	task.Check(fmt.Errorf("等待 %s，裁判仍未就绪：%s", time.Since(start).Round(time.Millisecond), why))
+}

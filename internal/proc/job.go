@@ -182,7 +182,7 @@ func Job(args []string) {
 
 func (r JobRecord) judgeAlive() bool {
 	var j Judge
-	return task.Read(task.Dir+"judge.json", &j) && j.Attempt == r.JudgeGen && j.Alive()
+	return task.Read(task.Dir+"judge.json", &j) && j.Gen.Matches(task.Generation(r.JudgeGen)) && j.Alive()
 }
 
 func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.Cmd) error) {

@@ -238,20 +238,53 @@ func (h *Host) Close(role string) {
 	}
 }
 
+// 输掉互斥的进程只留凭据。由赢家收它的旧格，不能把赢家认领的位置一起撤掉。
+func (h *Host) CloseLost(j *proc.Judge) {
+	p := h.Panes["run"]
+	if p.Block == "" || p.Block == h.Blocks["run"] {
+		return
+	}
+	verified := func() bool {
+		var lost proc.LostRun
+		if !task.Read(p.Gen.Lost(), &lost) || !j.RunGen.Matches(lost.Winner) ||
+			lost.Block != p.Block || lost.PID <= 1 || lost.Born <= 0 || lost.Alive() {
+			return false
+		}
+		r := proc.Registration()
+		return r.Matches(*j) &&
+			r.Block == h.Blocks["run"] && r.Alive() && !task.Orphaned()
+	}
+	if verified() {
+		p.closeChecked(h, "run", verified)
+	}
+}
+
 func (p Pane) close(h *Host, role string) {
+	p.closeChecked(h, role, nil)
+}
+
+func (p Pane) closeChecked(h *Host, role string, winner func() bool) {
 	lock := p.lock(role, time.Now().Add(time.Second))
 	defer lock.Close()
 	// 上一条关格命令可能刚做完才放锁，锁前看到的格子已经不在了。
 	visible := h.HasBlock(p.Block)
 	p.check(role)
+	if winner != nil && !winner() {
+		return
+	}
 	if p.Phase == "ready" {
 		p.Phase = "closing"
 		h.Panes[role] = p
-		delete(h.Blocks, role)
+		if winner == nil {
+			delete(h.Blocks, role)
+		}
 		h.Save()
 	}
 	if !visible {
 		// 挪格时两次列格都可能漏看。保留旧代，换代前还要重新核对。
+		if winner != nil {
+			task.Remove(p.Gen.Lost())
+		}
 		return
 	}
 	_, err := h.rex(context.Background(), lock, "block", "close", p.Block)
@@ -262,7 +295,11 @@ func (p Pane) close(h *Host, role string) {
 		return
 	}
 	p.check(role)
-	p.Phase, p.Block = "closed", ""
-	h.Panes[role] = p
+	if winner == nil {
+		p.Phase, p.Block = "closed", ""
+		h.Panes[role] = p
+	} else {
+		delete(h.Panes, role)
+	}
 	h.Save()
 }
