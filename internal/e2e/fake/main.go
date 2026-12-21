@@ -495,6 +495,13 @@ func queue(args []string) {
 	}
 	pgid, leader := group()
 	note("queue", map[string]any{"pgid": pgid, "leader_born": leader}) // 它也在飞轮起的一组里，也要收干净
+	// 排队的命令自己卡住：消息还没进队列。测试放了 queue-hang 就停在这里，等它拿走
+	for {
+		if _, err := os.Stat(lab + "/queue-hang"); err != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	b, _ := json.Marshal(say{Text: message})
 	put(filepath.Join(lab, "queue-"+thread, fmt.Sprintf("%d.json", time.Now().UnixNano())), b)
 }

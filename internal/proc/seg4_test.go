@@ -18,7 +18,7 @@ func TestSweepContinuesPastBadRecord(t *testing.T) {
 	c, r := ownGroup(t, "sleep 60")
 	defer func() { c.Process.Kill(); c.Wait() }()
 	go c.Wait()
-	task.Save(good, r)
+	task.Save(good, s5Record("b", r))
 	err := SweepJobs(soon())
 	if err == nil || !strings.Contains(err.Error(), bad) {
 		t.Errorf("坏登记没报出来：%v", err)

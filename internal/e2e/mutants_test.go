@@ -27,7 +27,7 @@ var runtimeMutants = []mutant{
 		[2]string{"if s.Turn != \"\" {\n\t\t\treturn\n\t\t}", ""}, "忙时读了半截代码或作废信件"},
 	{"一轮开始时不先核对信过没过期", "cmd/fw/turn.go", `if m.PID != 0 {`, `if false {`, "Test04QueuedKnockRightAfterEdit", [2]string{}, "还是有效的"},
 	{"停下的钩子不看是哪一轮的", "cmd/fw/turn.go", `if m.Op == "stop" && j.Turn == m.Turn {`, `if m.Op == "stop" {`, "Test06LateStopDuringNextTurn", [2]string{}, "一共该办两封信"},
-	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env)`, `proc.Start(s.Stage, cmd, c.Tree, out, env)`, "Test07CodeChangesWhileChecking", [2]string{}, "查到一半，副本被改了"},
+	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env, j.jobKey()...)`, `proc.Start(s.Stage, cmd, c.Tree, out, env, j.jobKey()...)`, "Test07CodeChangesWhileChecking", [2]string{}, "查到一半，副本被改了"},
 	{"写不出合格的结果也收", "cmd/fw/jobs.go", "func (r result) valid(stage string) bool {\n", "func (r result) valid(stage string) bool {\n\tif stage != \"\" {\n\t\treturn true\n\t}\n", "Test36BrokenCheck", [2]string{}, "等不到：停下来找你"},
 	{"换会话时不关旧的", "cmd/fw/judge.go", `r.Terminate(end); err != nil`, `error(nil); err != nil`, "Test32NoProgress", [2]string{}, "等不到：在等 stuck"},
 	{"锁漏给了子进程", "cmd/fw/main.go", `unix.CloseOnExec(3)`, ``, "Test13BothKilled", [2]string{}, "等不到：在等 deliver"},
@@ -45,7 +45,7 @@ var runtimeMutants = []mutant{
 	{"整组只杀一次，改代码时", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/改代码", [2]string{}, "没赶上就不收了"},
 	{"整组只杀一次，额度用完时", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/额度用完", [2]string{}, "没赶上就不收了"},
 	{"组长死了，组里剩下的就不收了", "internal/proc/proc.go", "\tif group {\n", "\tif group && !r.Alive() {\n\t\treturn nil\n\t}\n\tif group {\n", "TestBusyClientKilled", [2]string{}, "结束以后组里还有活着的"},
-	{"裁判没了，检查没人管", "internal/proc/job.go", "\t\t\tos.Stdin.Read(make([]byte, 1))\n\t\t\tdone <- false\n", "", "TestBusyBothKilled", [2]string{}, "结束以后组里还有活着的"},
+	{"裁判没了，检查没人管", "internal/proc/job.go", "\t\tos.Stdin.Read(make([]byte, 1))\n\t\tclose(disconnected)\n", "", "TestBusyBothKilled", [2]string{}, "结束以后组里还有活着的"},
 	{"“起不来”不看活了多久", "internal/proc/guard.go", `const startupWindow = 3 * time.Second`, `const startupWindow = time.Hour`, "TestHealthyClientReopened", [2]string{}, "被停成了 [startup]"},
 	{"没登记就退的不算起不来", "cmd/fw/judge.go", `if opened != 0 {`, `if opened != 0 && r.Born != 0 {`, "TestP02SeatCannotRegister", [2]string{}, "等不到：停下来找你"},
 	{"三种进程的输出丢掉", "internal/proc/output.go", "\tcmd.Stdout, cmd.Stderr = f, f\n", "", "TestCrashOutputKept", [2]string{}, "报错哪儿都找不到"},
@@ -63,7 +63,7 @@ var runtimeMutants = []mutant{
 	{"迟到的敲门不看现在的代码", "cmd/fw/judge.go", `(l.State == "new" || l.State == "knocked")`, `l.State == "knocked"`, "TestLateKnockAfterCodeChanged", [2]string{}, "照旧代码写的那封信却是"},
 	{"组长不在就当是自己的组", "internal/proc/proc.go", `err == nil && sid != r.PID`, `err == nil && sid < 0`, "TestSweepSparesLeaderlessStrangers", [2]string{}, "被当成自己的杀了"},
 	{"组长不在就当是别人的组", "internal/proc/proc.go", `err == nil && sid != r.PID`, `err == nil && sid > 0`, "TestR4LeftoversAfterEverythingKilled", [2]string{}, "剩下的那一组收干净"},
-	{"没放行过的登记留着", "internal/proc/job.go", "\t\ttask.Remove(args[0])\n", "", "TestUnreleasedJobLeavesNoRecord", [2]string{}, "没放行过的登记还留着"},
+	{"没放行过的登记留着", "internal/proc/job.go", "\ttask.Remove(path)\n", "\tif r.Phase != \"ready\" {\n\t\ttask.Remove(path)\n\t}\n", "TestUnreleasedJobLeavesNoRecord", [2]string{}, "没放行过的登记还留着"},
 	{"收不动也一直收", "internal/proc/proc.go", `if (attempted || err != nil) && time.Now().After(end) {
 			return fmt.Errorf("组`, `if end.IsZero() {
 			return fmt.Errorf("组`, "TestR5GroupThatWillNotDie", [2]string{}, "还没收到裁判的答复"},

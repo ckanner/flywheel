@@ -99,8 +99,8 @@ func TestStopWaitsForTheWorker(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, "codex", "none")
 	l.w4Use(w4Fw(t, "worker-slow", "internal/proc/job.go",
-		"\t\t// 裁判没了也别长期留下空组的号码。中途被杀则由 Sweep 接手。\n",
-		"\t\tif _, e := os.Stat(task.Home + \"/w4-worker-slow\"); e == nil {\n\t\t\ttime.Sleep(1500 * time.Millisecond)\n\t\t}\n\t\t// 裁判没了也别长期留下空组的号码。中途被杀则由 Sweep 接手。\n"))
+		"\t// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。\n",
+		"\tif _, e := os.Stat(task.Home + \"/w4-worker-slow\"); e == nil {\n\t\ttime.Sleep(1500 * time.Millisecond)\n\t}\n\t// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。\n"))
 	l.book("check", rule{"when": "", "hold": "查着"})
 	l.open()
 	l.untilLog("正查着", 1, holding("查着"))

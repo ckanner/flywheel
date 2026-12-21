@@ -102,7 +102,7 @@ func TestExpiredSweepSignalsEveryGroup(t *testing.T) {
 	for _, name := range []string{"a", "b"} {
 		c, r := ownGroup(t, "sleep 60")
 		cmds, groups = append(cmds, c), append(groups, r)
-		task.Save(task.Dir+"jobs/"+name+".json", r)
+		task.Save(task.Dir+"jobs/"+name+".json", s5Record(name, r))
 	}
 	defer func() {
 		for _, c := range cmds {
@@ -135,7 +135,7 @@ func TestExpiredDeadlineSparesReusedPID(t *testing.T) {
 	}
 	old := r
 	old.Born -= int64(time.Second) // 登记的是早一秒用过这个号的那个
-	task.Save(task.Dir+"jobs/x.json", old)
+	task.Save(task.Dir+"jobs/x.json", s5Record("x", old))
 	SweepJobs(time.Now().Add(-time.Millisecond))
 	time.Sleep(300 * time.Millisecond)
 	if !r.Alive() {

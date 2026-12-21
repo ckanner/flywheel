@@ -956,12 +956,20 @@ func (l *lab) registered() map[int]int64 {
 	}
 	filepath.Walk(l.home, func(path string, i os.FileInfo, err error) error {
 		if err == nil && strings.HasSuffix(path, ".json") && i.Size() < 1<<16 {
-			var r struct {
+			type who struct {
 				Pid  int   `json:"pid"`
 				Born int64 `json:"born"`
 			}
-			if json.Unmarshal([]byte(read(path)), &r) == nil && r.Pid > 0 && r.Born != 0 {
-				all[r.Pid] = r.Born
+			var r struct {
+				who
+				Leader, Worker who // 检查的登记里有两个
+			}
+			if json.Unmarshal([]byte(read(path)), &r) == nil {
+				for _, w := range []who{r.who, r.Leader, r.Worker} {
+					if w.Pid > 0 && w.Born != 0 {
+						all[w.Pid] = w.Born
+					}
+				}
 			}
 		}
 		return nil

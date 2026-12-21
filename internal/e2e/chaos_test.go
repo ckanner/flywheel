@@ -811,7 +811,7 @@ func Test22StoppedCheckReportsLate(t *testing.T) {
 		}
 		l.do("pause")
 		l.jobsGone()
-		l.write(out+"/ok", "") // 当它是正常走完的
+		l.write(out+"/ok", "") // 以前靠它认“正常走完”，现在认登记：补上也不能当真
 		l.do("resume")
 		l.merge(expect{dropped: []string{"检查迟到"}})
 		if l.letterWith("fix 检查迟到") != "" {

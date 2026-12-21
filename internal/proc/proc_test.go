@@ -165,8 +165,9 @@ func checkJobGroup(t *testing.T, killLeader bool) {
 	t.Setenv("FW_PROC_TEST", "yes")
 	task.Init("judge", "T1")
 	task.Mk(task.Dir)
+	s5Judge()
 	env := append(os.Environ(), "FW_OUT="+task.Dir)
-	j := Start("check", []string{"sh", "-c", "sleep 90 & echo $$ $! > child; wait"}, task.Dir, task.Dir, env)
+	j := Start("check", []string{"sh", "-c", "sleep 90 & echo $$ $! > child; wait"}, task.Dir, task.Dir, env, "K1")
 	defer func() { j.Stop(soon()) }()
 	var command, child Record
 	waitFor(t, func() bool {
@@ -179,12 +180,12 @@ func checkJobGroup(t *testing.T, killLeader bool) {
 		return command.Alive() && child.Alive()
 	})
 	if killLeader {
-		var leader Record
+		var r JobRecord
 		paths := task.Files("jobs")
-		if len(paths) != 1 || !task.Read(paths[0], &leader) || !leader.Alive() {
-			t.Fatal("找不到组长")
+		if len(paths) != 1 || !task.Read(paths[0], &r) || !r.Leader.Alive() || !r.Worker.Alive() {
+			t.Fatalf("组长和 worker 没有都登记着：%+v", r)
 		}
-		leader.Kill(false, soon())
+		r.Leader.Kill(false, soon())
 		// 裁判还没收尾，命令及其子进程也应当跟着组长退出。
 		waitFor(t, func() bool { return !command.Alive() && !child.Alive() })
 	}
@@ -287,7 +288,7 @@ func TestSweepAfterLeaderDied(t *testing.T) {
 		return child.Alive()
 	})
 	defer func() { child.Kill(false, soon()) }()
-	task.Save(task.Dir+"jobs/x.json", leader)
+	task.Save(task.Dir+"jobs/x.json", s5Record("x", leader))
 	leader.Kill(false, soon()) // 只杀组长一个
 	c.Wait()
 	if !child.Alive() {
@@ -311,7 +312,7 @@ func TestSweepSparesStrangers(t *testing.T) {
 	defer func() { unix.Kill(-stranger.PID, unix.SIGKILL); c.Wait() }()
 	old := stranger
 	old.Born -= int64(time.Minute) // 登记的是一分钟前用过这个号的那个
-	task.Save(task.Dir+"jobs/x.json", old)
+	task.Save(task.Dir+"jobs/x.json", s5Record("x", old))
 	done := make(chan struct{})
 	go func() { Sweep(soon()); close(done) }()
 	select {
@@ -347,7 +348,7 @@ func TestSweepSparesGroupsAfterReboot(t *testing.T) {
 	boot, err := unix.SysctlTimeval("kern.boottime")
 	task.Must(err)
 	old := Record{PID: leader.PID, Born: time.Unix(boot.Sec, 0).Add(-time.Hour).UnixNano()}
-	task.Save(task.Dir+"jobs/x.json", old)
+	task.Save(task.Dir+"jobs/x.json", s5Record("x", old))
 	Sweep(soon())
 	if !child.Alive() {
 		t.Error("开机之前的登记，杀了现在别人的进程")
@@ -381,7 +382,7 @@ func TestSweepSparesLeaderlessStrangers(t *testing.T) {
 			}()
 			old := Record{PID: leader.PID, Born: leader.Born - int64(time.Second)} // 早一点用过这个号的，是飞轮起的
 			if kind == "job" {
-				task.Save(task.Dir+"jobs/x.json", old)
+				task.Save(task.Dir+"jobs/x.json", s5Record("x", old))
 			} else {
 				task.Save(task.Dir+"dev-guard.json", guardRecord{Record{PID: os.Getpid(), Born: 1}, old})
 			}
@@ -393,31 +394,36 @@ func TestSweepSparesLeaderlessStrangers(t *testing.T) {
 	}
 }
 
-// 组长登记完、裁判还没放行就断了线：什么也没起过，这份登记没有用，留着只会等到号被别人拿去。当场删掉。
+// 组长登记完、裁判还没放行就断了线：命令没起过。接手的把这份登记收掉，留着只会等到号被别人拿去。
 func TestUnreleasedJobLeavesNoRecord(t *testing.T) {
 	t.Setenv("FW_HOME", t.TempDir())
 	t.Setenv("FW_PROC_TEST", "yes")
-	t.Setenv("FW_OUT", t.TempDir())
 	task.Init("judge", "T1")
 	task.Mk(task.Dir + "jobs")
-	r, w, err := os.Pipe()
+	s5Judge()
+	ran := task.Dir + "ran"
+	r := s5Record("x", Record{})
+	r.Phase = "planned"
+	task.Save(r.path(), r)
+	input, release, err := os.Pipe()
 	task.Must(err)
-	defer w.Close()
-	path := task.Dir + "jobs/x.json"
-	c := exec.Command(task.Self, "job", "T1", path, "true")
-	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	c.Stdin = r
 	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	task.Must(err)
 	defer null.Close()
-	c.ExtraFiles = []*os.File{null}
-	task.Must(c.Start())
-	r.Close()
-	var leader Record
-	waitFor(t, func() bool { return task.Read(path, &leader) && leader.PID == c.Process.Pid })
-	w.Close() // 裁判没了
-	c.Wait()
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
+	lock := MustLock(task.Dir+"jobs.lock", soon())
+	c, err := r.spawn(lock, input, null, []string{r.Gen, r.JudgeGen, r.Kind, r.Key, "touch", ran}, task.Dir, append(os.Environ(), "FW_OUT="+task.Dir), (*exec.Cmd).Start)
+	task.Must(err)
+	input.Close()
+	waitFor(t, func() bool { got, err := r.current(); return err == nil && got.Phase == "ready" })
+	release.Close() // 裁判没了
+	<-c.Done
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("没放行，命令却跑了")
+	}
+	if err := SweepJobs(soon()); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(r.path()); !os.IsNotExist(err) {
 		t.Error("没放行过的登记还留着")
 	}
 }

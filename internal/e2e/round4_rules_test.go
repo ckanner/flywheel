@@ -243,8 +243,11 @@ func TestOrphanJudgeLetsGoWhileWaiting(t *testing.T) {
 			release := l.flock(l.tree + "/.fw/dev.lock")
 			l.r4Stuck("座位锁上")
 			parent, judge := l.runs()
+			jb := born(judge) // 杀父的之前记：开着 Rex 时终端一断，裁判当场就跟着退了，之后再记就是 0
+			if jb == 0 {
+				l.fail("没摆成要验的样子：裁判 %d 已经不在", judge)
+			}
 			l.kill(parent, born(parent))
-			jb := born(judge)
 			for end := time.Now().Add(5 * time.Second); born(judge) == jb; time.Sleep(50 * time.Millisecond) {
 				if time.Now().After(end) {
 					release()
@@ -405,8 +408,8 @@ func TestPauseAnsweredWhileSeatLockHeld(t *testing.T) {
 // 4e 检查的组长起来了、还没写下登记就挂住：裁判等它写登记不能没有期限，按暂停几秒内就得答话。
 // 测试版让组长在写登记之前停着，直到 FW_HOME/r4-job-hang 没了。
 func TestPauseAnsweredWhileJobHangsBeforeRecord(t *testing.T) {
-	fw := r4OverlayFw(t, "r4-job-hang", "../proc/job.go", "\ttask.Save(args[0], r)\n",
-		"\tfor end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {\n\t\tif _, e := os.Stat(task.Home + \"/r4-job-hang\"); e != nil {\n\t\t\tbreak\n\t\t}\n\t}\n\ttask.Save(args[0], r)\n")
+	fw := r4OverlayFw(t, "r4-job-hang", "../proc/job.go", "\ttask.Point(\"register\")\n",
+		"\tfor end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {\n\t\tif _, e := os.Stat(task.Home + \"/r4-job-hang\"); e != nil {\n\t\t\tbreak\n\t\t}\n\t}\n\ttask.Point(\"register\")\n")
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		l.r4Use(fw)
 		l.book("check", rule{"when": "", "times": 1, "hold": "查着"})
