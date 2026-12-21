@@ -119,13 +119,17 @@ func (h *Host) Open(role string, n int) error {
 // 只等父进程报到，确认用户关了窗格才返回 false。交回 host.lock 后再问裁判就绪。
 func (h *Host) Wake(force bool) bool {
 	r := proc.Registration()
-	if r.Alive() && r.Ask().Phase != proc.Closing && r.Alive() {
+	if r.Exit == "" && r.Alive() && r.Ask().Phase != proc.Closing && r.Alive() {
 		return true
 	}
 	r.WaitExit()
 	end := time.Now().Add(task.WakeWait())
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
-	if proc.Registration().Alive() {
+	r = proc.Registration()
+	if force && r.Exit == proc.Stopped {
+		task.Check(errors.New(proc.Stopped))
+	}
+	if r.Alive() {
 		return true
 	}
 	h = Load(false)

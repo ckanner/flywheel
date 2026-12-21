@@ -168,7 +168,7 @@ func ctl(op string, args []string) string {
 		}
 		ms := task.OptionalSpec().MS
 		task.Config.MS.Rex, task.Config.MS.Run = ms.Rex, ms.Run
-		await(task.Message{Op: op})
+		await(task.Message{Op: op}, nil)
 		return ""
 	}
 	h := host.Load(false)
@@ -180,7 +180,7 @@ func ctl(op string, args []string) string {
 	if held {
 		panic(failure.String() + "，修复后执行 fw ctl find " + task.ID)
 	}
-	await(task.Message{Op: op, Args: args})
+	await(task.Message{Op: op, Args: args}, nil)
 	// 暂停或用完额度可以已经生效，而这次取消的检查还没有收干净。
 	var state struct {
 		Cleanup          bool
@@ -211,19 +211,27 @@ func find(h *host.Host, held bool) string {
 		// 手动接手时 Blocks 可能还是旧位置。只问父进程自己登记的格号。
 		r := proc.Registration()
 		if r.Alive() && r.JudgeGen != "" && !h.HasBlock(r.Block) && r == proc.Registration() && r.Alive() {
-			await(task.Message{Op: "retire", JudgeGen: r.JudgeGen})
+			await(task.Message{Op: "retire", JudgeGen: r.JudgeGen}, nil)
 			r.WaitExit()
 		}
 	}
-	restart := func() { h.Wake(true) }
-	restart()
+	h.Wake(true)
+	// 等答复和前后两次等就绪共用一次接手机会。
+	tookOver := false
+	restart := func() {
+		if tookOver {
+			task.Check(fmt.Errorf("接手的父进程也已退出，找回未完成"))
+		}
+		tookOver = true
+		h.Wake(true)
+	}
 	retried := held || h.Unsettled() || host.Load(false).Unsettled()
 	if retried {
-		await(task.Message{Op: "find"})
+		await(task.Message{Op: "find"}, restart)
 	}
 	a := proc.WaitReady(restart)
 	if a.Cleanup && !retried {
-		await(task.Message{Op: "find"})
+		await(task.Message{Op: "find"}, restart)
 		a = proc.WaitReady(restart)
 	}
 	if a.Cleanup {
@@ -232,7 +240,7 @@ func find(h *host.Host, held bool) string {
 	return readyNote(a)
 }
 
-func await(m task.Message) {
+func await(m task.Message, restart func()) {
 	path := hook.Post(m)
 	// 离线叫醒可能要等 Rex。等待答复的十秒包括这段时间。
 	var delivery hook.Delivery
@@ -248,10 +256,10 @@ func await(m task.Message) {
 		if !time.Now().Before(end) {
 			break
 		}
-		if m.Op == "find" {
+		if restart != nil {
 			// 找回请求可能已经投给上一任。保留原请求号，不能再给三次机会。
-			if !proc.Registration().Alive() {
-				host.Load(false).Wake(true)
+			if proc.Registration().NeedsRestart() {
+				restart()
 			}
 		} else if m.Op != "retire" {
 			wait, err := delivery.Check()

@@ -104,6 +104,9 @@ func judge(parent int, status *proc.Judge) {
 			return
 		}
 		if j.retire || j.Stopped {
+			if j.Stopped && !j.Cleanup {
+				status.Phase = proc.Stopped
+			}
 			status.Recover()
 			return
 		}
@@ -247,7 +250,7 @@ func (j *runner) receive(p string) {
 
 func (j *runner) find() (string, bool) {
 	if j.Stopped {
-		return "任务已停止", true
+		return proc.Stopped, true
 	}
 	// 首轮轮询也可能崩。等恢复记录落盘再答复，不把找回记成业务指令。
 	var f proc.Failure

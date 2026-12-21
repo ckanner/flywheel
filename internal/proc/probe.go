@@ -280,6 +280,10 @@ func WaitParent() bool {
 
 func RequireParent() {
 	if !WaitParent() {
+		// 重放后立刻停止的父子可能在两次轮询之间就退完了。
+		if Registration().Exit == Stopped {
+			task.Check(errors.New(Stopped))
+		}
 		task.Check(fmt.Errorf("开窗后等待 %s 仍未确认父进程报到，请查看 %srun.json", task.RunWait(), task.Dir))
 	}
 }
@@ -287,33 +291,42 @@ func RequireParent() {
 // 旧裁判可能还在改 host.json。等它交还现场后才能关格或换代。
 func (r RunRecord) WaitExit() {
 	w := newHandover()
-	for Registration() == r {
+	// 留下退出结论时父进程还持有锁，不能把这次更新当成交接完成。
+	for current := Registration(); current.Gen == r.Gen && current.JudgeGen == r.JudgeGen; current = Registration() {
 		waiting := w.waiting(r)
 		if _, ok := r.child(); !ok && !r.Alive() {
 			return
 		}
-		if !waiting && Registration() == r {
+		if !waiting && Registration() == current {
 			task.Check(fmt.Errorf("旧父进程 %d 或裁判 %s 尚未退出，未确认仍在收尾", r.PID, r.JudgeGen))
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-// 找回可以原地重新开格。自动叫醒要先让投递者看原信是否已经办完，
-// 否则停止刚生效，等就绪的人又会把它叫起来。
+// 父进程可能在读登记和查存活之间写完退出结论，也可能已有新一代接手。
+func (r RunRecord) NeedsRestart() bool {
+	if r.Alive() || Registration() != r {
+		return false
+	}
+	if r.Exit != "" {
+		task.Check(errors.New(r.Exit))
+	}
+	return true
+}
+
+// 自动叫醒先让投递者看原信是否已经办完。找回最多接手一次。
 func WaitReady(restart func()) Answer {
 	var why string
 	start := time.Now()
 	for time.Since(start) < task.ReadyWait() {
 		r := Registration()
-		if !r.Alive() {
-			if Registration().Alive() {
-				continue
-			}
+		if r.NeedsRestart() {
 			if restart == nil {
 				task.Check(errors.New("等待裁判就绪时父进程已退出"))
 			}
 			restart()
+			restart = nil
 			why = "等待接手的裁判"
 			continue
 		}

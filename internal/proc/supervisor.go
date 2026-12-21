@@ -17,7 +17,10 @@ type RunRecord struct {
 	Record
 	Gen, JudgeGen task.Generation
 	Since         int64
+	Exit          string `json:",omitempty"`
 }
+
+const Stopped = "任务已停止"
 
 type Failure struct {
 	Run, Judge          Record
@@ -293,6 +296,15 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 		}
 		if exited {
 			if err == nil {
+				// 仍持有 run.lock。只有 Wait 确认正常退出，才给这一代留下结论。
+				var current RunRecord
+				if s.read(task.Dir+"run.json", &current) && current == s.reg {
+					current.Exit = "父进程已正常退出"
+					if stage.Phase == Stopped {
+						current.Exit = Stopped
+					}
+					task.Save(task.Dir+"run.json", current)
+				}
 				return true
 			}
 			phase := "运行裁判"
