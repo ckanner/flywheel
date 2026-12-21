@@ -240,19 +240,6 @@ func Sweep(end time.Time) (jobs, seat error) {
 	return SweepJobs(end), seat
 }
 
-func SweepJobs(end time.Time) (jobs error) {
-	for _, p := range task.Files("jobs") {
-		var r Record
-		if err := r.Load(p); err != nil {
-			if !os.IsNotExist(err) {
-				jobs = errors.Join(jobs, err)
-			}
-			continue
-		}
-		jobs = errors.Join(jobs, r.clean(p, end))
-	}
-	return
-}
 func Run() {
 	// 终端消失时交还锁。撤销期内的关格没有挂断信号。
 	hup := make(chan os.Signal, 1)

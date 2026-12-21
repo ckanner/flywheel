@@ -2,7 +2,6 @@ package hook
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -162,31 +161,20 @@ func Hook(kind string) {
 		}
 	}
 }
-func Send(s *task.State, r proc.Record) (bool, error) {
-	if task.Config.Dev.Door != "codex" {
-		return Knock(s, r)
-	}
-	msg := Note(s.Gate.Letter)
-	if s.Thread == "" {
-		return false, nil
-	}
-	args := task.Config.Dev.Command
+func QueueKey(s *task.State, r proc.Record) []string {
+	l := s.Gate.Letter
+	return []string{task.Num(l.ID), task.Num(l.Knock), task.Num(l.Launch), task.Num(r.PID), strconv.FormatInt(r.Born, 10), s.Thread}
+}
+
+func Queue(s *task.State, r proc.Record) *proc.JobRun {
 	out := task.Dir + "queue/" + task.Token()
 	task.Mk(out)
-	cmd := append(args, "queue", "--thread", s.Thread, "--message", msg)
+	cmd := append(task.Config.Dev.Command, "queue", "--thread", s.Thread, "--message", Note(s.Gate.Letter))
 	vars := append(env("dev", s.Gate.Launch), "FW_OUT="+out)
 	task.Point("knock")
-	job := proc.Start("queue", cmd, task.Config.Tree, out, vars)
-	for end := task.Now() + int64(task.Config.MS.Hook); !job.Done() && task.Now() < end; {
-		time.Sleep(10 * time.Millisecond)
-	}
-	err := job.Stop(time.Now().Add(proc.ExitWait))
-	_, stat := os.Stat(out + "/ok")
-	if stat != nil && !os.IsNotExist(stat) {
-		return false, errors.Join(err, stat)
-	}
-	return stat == nil, err
+	return proc.Start("queue", cmd, task.Config.Tree, out, vars, QueueKey(s, r)...)
 }
+
 func Knock(s *task.State, r proc.Record) (bool, error) {
 	msg := Note(s.Gate.Letter)
 	lock, err := proc.Lock(task.Dir+"wait.lock", time.Now().Add(time.Second))

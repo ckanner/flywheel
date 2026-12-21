@@ -25,7 +25,8 @@ type readStreak struct {
 
 type runner struct {
 	*task.State
-	h     *host.Host
+	h *host.Host
+	// 只有裁判主循环决定是否收结果，后台只负责执行和收尾。
 	job   *proc.JobRun
 	cache task.Cache
 	// 一轮内只用开头的版本。开始事件也记这份，重启时从事件还原。
@@ -388,24 +389,15 @@ func (j *runner) poll() {
 		j.record("cancel", facts{Code: t.Code, Table: t.Table})
 	} else if g.Paused || g.Quota {
 		j.cancel()
-	} else if j.job != nil && j.job.Done() {
-		out := j.job.Out
-		j.cancel()
-		if s.Cleanup {
-			return
+	} else if j.job != nil {
+		if !j.currentJob(t) {
+			j.cancel()
+		} else if j.job.Done() {
+			j.collect()
 		}
-		var r result
-		d := facts{}
-		_, err := os.Stat(out + "/ok")
-		if err == nil {
-			err = task.ReadJSON(out+"/result.json", &r)
-		}
-		if err == nil && r.valid(s.Stage) {
-			d.Result = &r
-		} else if err != nil && !os.IsNotExist(err) {
-			d.Problem = err.Error()
-		}
-		j.record(s.Stage+".result", d)
+	}
+	if s.Cleanup {
+		return
 	}
 	if j.blocking.PID != 0 && !j.blocking.Alive() {
 		j.blocking = proc.Record{}
@@ -428,7 +420,7 @@ func (j *runner) poll() {
 		}
 		break
 	}
-	if j.job != nil && (j.job.Kind != s.Stage || !j.active(t)) {
+	if j.job != nil && !j.currentJob(t) {
 		j.cancel()
 	}
 	if !s.Cleanup {
@@ -587,14 +579,20 @@ func (j *runner) clients(visible map[string]bool) {
 			j.h.Blocks[role] = r.Block
 			j.h.Save()
 		} else if j.job == nil && !g.Paused && role == "dev" && hook.Pending(s) && s.Session == "idle" && s.Knock != g.Letter.Knock {
-			if ok, err := hook.Send(s, r); err != nil {
+			if task.Config.Dev.Door == "codex" {
+				if s.Thread == "" {
+					j.knocked(false)
+				} else {
+					j.job = hook.Queue(s, r)
+				}
+				continue
+			}
+			ok, err := hook.Knock(s, r)
+			if err != nil {
 				j.lockResult("jobs", err)
 				return
-			} else if ok {
-				j.record("sent", facts{})
-			} else {
-				j.record("missing", facts{})
 			}
+			j.knocked(ok)
 		}
 	}
 	j.lockResult("seat", nil)

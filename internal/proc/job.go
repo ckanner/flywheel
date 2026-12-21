@@ -1,10 +1,12 @@
 package proc
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
-	"sync/atomic"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -12,124 +14,269 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// 第 3 号描述符把命令输出直接送给组外的裁判，组长和 worker 各有自己的日志。
+var JobRegistrationWait = 30 * time.Second
+
+type JobRecord struct {
+	Gen      string `json:"gen"`
+	JudgeGen string `json:"judgeGen"`
+	Kind     string `json:"kind"`
+	Key      string `json:"key"`
+	Out      string `json:"out"`
+	Phase    string `json:"phase"`
+	Leader   Record `json:"leader"`
+	Worker   Record `json:"worker"`
+}
+
+func (r JobRecord) path() string { return task.Dir + "jobs/" + r.Gen + ".json" }
+
+func readJob(path string) (JobRecord, error) {
+	var r JobRecord
+	if err := task.ReadJSON(path, &r); err != nil {
+		return r, err
+	}
+	valid := r.Gen != "" && r.path() == path && r.JudgeGen != "" && r.Key != "" && filepath.IsAbs(r.Out)
+	switch r.Kind {
+	case "check", "review", "verify", "appeal", "queue":
+	default:
+		valid = false
+	}
+	leader := r.Leader.PID > 1 && r.Leader.Born > 0
+	worker := r.Worker.PID > 1 && r.Worker.Born > 0 && r.Worker.PID != r.Leader.PID
+	switch r.Phase {
+	case "planned":
+		valid = valid && r.Leader == (Record{}) && r.Worker == (Record{})
+	case "leader", "ready":
+		valid = valid && leader && r.Worker == (Record{})
+	case "worker", "running", "success", "failed":
+		valid = valid && leader && worker
+	default:
+		valid = false
+	}
+	if !valid {
+		return r, fmt.Errorf("%s：任务登记不完整或阶段不符", path)
+	}
+	return r, nil
+}
+
+func (r JobRecord) current() (JobRecord, error) {
+	got, err := readJob(r.path())
+	if err == nil && (got.JudgeGen != r.JudgeGen || got.Kind != r.Kind || got.Key != r.Key || got.Out != r.Out ||
+		(r.Leader.PID != 0 && got.Leader != r.Leader) || (r.Worker.PID != 0 && got.Worker != r.Worker)) {
+		err = fmt.Errorf("%s：任务归属已变", r.path())
+	}
+	return got, err
+}
+
+// 启动方落盘后才发确认，中途退出则管道断开，子进程自行放弃。
+// 子进程不能继承登记锁，否则卡在进入 Job 之前就会挡住清理。
+func (r *JobRecord) spawn(lock, input, output *os.File, args []string, dir string, env []string, start func(*exec.Cmd) error) (task.Command, error) {
+	ready, release, err := os.Pipe()
+	if err != nil {
+		return task.Command{}, err
+	}
+	defer ready.Close()
+	defer release.Close()
+	role, group := "job", &syscall.SysProcAttr{Setsid: true}
+	if r.Phase == "ready" {
+		role, group = "worker", &syscall.SysProcAttr{Setpgid: true}
+		args = append([]string{"worker"}, args...)
+	}
+	var log *os.File
+	defer func() {
+		if log != nil {
+			log.Close()
+		}
+	}()
+	c, err := task.Launch(context.Background(), task.Self, append([]string{"job", task.ID}, args...), func(c *exec.Cmd) {
+		c.Stdin, c.Dir, c.Env = input, dir, env
+		c.SysProcAttr = group
+		c.ExtraFiles = []*os.File{output, ready}
+		log = logOutput(c, r.Out+"/"+role+".out")
+		task.Point(role)
+	}, start)
+	if err != nil {
+		return c, err
+	}
+	child := Lookup(c.PID)
+	if child.Born == 0 {
+		return c, fmt.Errorf("%s %d 在登记前退出", role, c.PID)
+	}
+	if role == "job" {
+		r.Phase, r.Leader = "leader", child
+	} else {
+		r.Phase, r.Worker = "worker", child
+	}
+	task.Save(r.path(), r)
+	lock.Close()
+	_, err = release.Write([]byte{1})
+	return c, err
+}
+
+func permitted(f *os.File) bool {
+	fds := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLIN}}
+	for end := time.Now().Add(JobRegistrationWait); time.Now().Before(end); {
+		n, err := unix.Poll(fds, max(0, int(time.Until(end).Milliseconds())))
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil || n == 0 {
+			return false
+		}
+		_, err = f.Read(make([]byte, 1))
+		return err == nil
+	}
+	return false
+}
+
 func Job(args []string) {
 	output := os.NewFile(3, "command")
 	defer output.Close()
 	unix.CloseOnExec(3)
-	limit := limitOutput()
-	if len(args) > 2 && args[0] == "worker" {
-		var leader Record
-		if !leader.Read(args[1]) || leader.PID != os.Getppid() || !leader.Alive() {
-			return
-		}
-		cmd := exec.Command(args[2], args[3:]...)
-		// worker 留在组外。命令回到组长那一组，裁判断线或命令结束都由 worker 收。
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: leader.PID}
-		cmd.Stdout, cmd.Stderr = output, output
-		task.Point("command")
-		if startChild(cmd, limit) != nil {
-			return
-		}
-		done := make(chan bool, 1)
-		go func() { done <- cmd.Wait() == nil }()
-		go func() {
-			os.Stdin.Read(make([]byte, 1))
-			done <- false
-		}()
-		if <-done {
-			task.Put(os.Getenv("FW_OUT")+"/ok", nil, 0600)
-		}
-		// 裁判没了也别长期留下空组的号码。中途被杀则由 Sweep 接手。
-		var judge Record
-		if leader.Kill(true, time.Now().Add(ExitWait)) == nil && judge.Read(task.Dir+"judge.json") && !judge.Alive() {
-			task.Remove(args[1])
-		}
+	ready := os.NewFile(4, "registered")
+	if len(args) < 5 || !permitted(ready) {
 		return
 	}
-	r := Self()
-	if unix.Getpgrp() != r.PID || len(args) == 0 {
+	ready.Close()
+	limit := limitOutput()
+	start := func(c *exec.Cmd) error { return startChild(c, limit) }
+	worker := args[0] == "worker"
+	if worker {
+		args = args[1:]
+	}
+	r := JobRecord{Gen: args[0], JudgeGen: args[1], Kind: args[2], Key: args[3], Out: os.Getenv("FW_OUT")}
+	me := Self()
+	if worker {
+		r.Worker = me
+		r.runCommand(args[4:], output, start)
+		return
+	}
+	if unix.Getpgrp() != me.PID {
 		panic("检查没有独立进程组")
 	}
-	task.Save(args[0], r)
-	if _, e := os.Stdin.Read(make([]byte, 1)); e != nil || len(args) < 2 {
-		task.Remove(args[0])
+	r.Leader = me
+	task.Point("register")
+	lock := MustLock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))
+	defer lock.Close()
+	r, err := r.current()
+	task.Must(err)
+	if r.Phase != "leader" {
 		return
 	}
-	c := exec.Command(task.Self, append([]string{"job", task.ID, "worker"}, args...)...)
-	c.Stdin = os.Stdin
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	c.ExtraFiles = []*os.File{output}
-	defer logOutput(c, os.Getenv("FW_OUT")+"/worker.out").Close()
-	task.Point("worker")
-	if startChild(c, limit) == nil {
-		c.Wait()
+	r.Phase = "ready"
+	task.Save(r.path(), r)
+	lock.Close()
+	if !permitted(os.Stdin) {
+		return
 	}
+	lock = MustLock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))
+	defer lock.Close()
+	current, err := r.current()
+	task.Must(err)
+	if current != r || !r.judgeAlive() {
+		return
+	}
+	c, err := r.spawn(lock, os.Stdin, output, args, "", nil, start)
+	task.Must(err)
+	<-c.Done
 }
 
-type JobRun struct {
-	Out, Kind, path string
-	leader          Record
-	done            atomic.Bool
-	stop            *os.File
+func (r JobRecord) judgeAlive() bool {
+	var j Judge
+	return task.Read(task.Dir+"judge.json", &j) && j.Attempt == r.JudgeGen && j.Alive()
 }
 
-func Start(kind string, cmd []string, dir, out string, env []string) *JobRun {
-	r, w, e := os.Pipe()
-	task.Must(e)
-	defer r.Close()
-	reader, output, e := os.Pipe()
-	task.Must(e)
-	defer output.Close()
-	path := task.Dir + "jobs/" + task.Token() + ".json"
-	j := &JobRun{Out: out, Kind: kind, path: path, stop: w}
-	c := exec.Command(task.Self, append([]string{"job", task.ID, path}, cmd...)...)
-	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	c.Stdin, c.Dir, c.Env = r, dir, env
-	c.ExtraFiles = []*os.File{output}
-	defer logOutput(c, out+"/job.out").Close()
-	task.Point("job")
-	task.Must(c.Start())
-	save := capture(reader, out+"/command.out")
+func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.Cmd) error) {
+	lock := MustLock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))
+	defer lock.Close()
+	r, err := r.current()
+	task.Must(err)
+	task.Point("command")
+	if r.Phase != "worker" || r.Leader.PID != os.Getppid() || !r.Leader.Alive() || !r.judgeAlive() {
+		return
+	}
+	c, err := task.Launch(context.Background(), args[0], args[1:], func(c *exec.Cmd) {
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: r.Leader.PID}
+		c.Stdout, c.Stderr = output, output
+	}, start)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+	r.Phase = "running"
+	task.Save(r.path(), r)
+	lock.Close()
+	disconnected := make(chan struct{})
 	go func() {
-		c.Wait()
-		w.Close()
-		save()
-		j.done.Store(true)
+		os.Stdin.Read(make([]byte, 1))
+		close(disconnected)
 	}()
-	for {
-		err := j.leader.Load(path)
-		if err == nil {
-			break
-		}
-		if !os.IsNotExist(err) {
-			w.Close()
-			task.Check(err)
-		}
-		if j.Done() {
-			return j
-		}
-		time.Sleep(5 * time.Millisecond)
+	var success bool
+	select {
+	case err := <-c.Done:
+		success = err == nil
+	case <-disconnected:
 	}
-	task.Point("release")
-	w.Write([]byte{1})
-	return j
+	// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。
+	lock = MustLock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))
+	defer lock.Close()
+	current, err := r.current()
+	if err != nil || current != r {
+		return
+	}
+	r.Phase = "failed"
+	if success {
+		r.Phase = "success"
+	}
+	task.Save(r.path(), r)
+	lock.Close()
+	if err := r.Leader.Kill(true, time.Now().Add(ExitWait)); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 }
-func (j *JobRun) Done() bool { return j.done.Load() }
-func (j *JobRun) Stop(end time.Time) error {
-	end = time.Now().Add(min(ExitWait, time.Until(end)))
-	if !j.Done() {
-		task.Point("cancel")
-		j.stop.Close()
+
+// 锁住交接再收，防止刚确认 worker 不在，组长又起了一个。
+func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
+	lock, err := Lock(task.Dir+"jobs.lock", end)
+	if err != nil {
+		return false, err
 	}
-	// 组长也可能收不到信号，不能先等它退出。
-	if j.leader.Born != 0 {
-		if err := j.leader.clean(j.path, end); err != nil {
-			return err
+	defer lock.Close()
+	var r JobRecord
+	if expected != nil {
+		r, err = expected.current()
+	} else {
+		r, err = readJob(path)
+	}
+	if err != nil {
+		if expected == nil && os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	var workerErr, groupErr error
+	if r.Worker.PID != 0 {
+		if err := r.Worker.Kill(false, end); err != nil {
+			workerErr = fmt.Errorf("worker：%w", err)
 		}
 	}
-	if err := waitForExit(end, func() bool { return !j.Done() }); err != nil {
-		return fmt.Errorf("等待 %s 组长 %d 退出和输出收尾：%w", j.Kind, j.leader.PID, err)
+	// 期限耗尽时组长那一组也要收到信号。任何一方还在都保留登记。
+	if r.Leader.PID != 0 {
+		groupErr = r.Leader.Kill(true, end)
+		if groupErr == nil && r.Leader.Alive() {
+			groupErr = fmt.Errorf("组长 %d 仍在运行", r.Leader.PID)
+		}
 	}
-	return nil
+	if err := errors.Join(workerErr, groupErr); err != nil {
+		return false, fmt.Errorf("%s：%w", path, err)
+	}
+	task.Remove(path)
+	return r.Phase == "success", nil
+}
+
+func SweepJobs(end time.Time) (jobs error) {
+	for _, path := range task.Files("jobs") {
+		_, err := cleanJob(path, nil, end)
+		jobs = errors.Join(jobs, err)
+	}
+	return jobs
 }

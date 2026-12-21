@@ -44,6 +44,20 @@ func (r result) valid(stage string) bool {
 	}
 	return true
 }
+func (j *runner) jobKey() []string {
+	g := j.Gate
+	key := []string{task.Num(g.Segment), task.Num(g.Contract)}
+	switch j.Stage {
+	case "check", "review":
+		return append(key, task.Num(g.Check.N), g.Check.Key.Code)
+	case "verify":
+		return append(key, j.Dispute.ID)
+	case "appeal":
+		return append(key, task.Num(g.Wait.ID))
+	}
+	return nil
+}
+
 func (j *runner) start(t task.Snapshot) {
 	s, g, c := j.State, j.Gate, task.Config
 	n, cmd := s.Seq, c.Verify
@@ -67,7 +81,7 @@ func (j *runner) start(t task.Snapshot) {
 	if s.Stage == "verify" || s.Stage == "appeal" {
 		env = append(env, "FW_ISSUE="+s.Dispute.Issue, "FW_EVIDENCE="+s.Dispute.Evidence)
 	}
-	j.job = proc.Start(s.Stage, cmd, tree, out, env)
+	j.job = proc.Start(s.Stage, cmd, tree, out, env, j.jobKey()...)
 }
 func (j *runner) cancel() {
 	if j.job == nil {
@@ -75,11 +89,56 @@ func (j *runner) cancel() {
 	}
 	if err := j.job.Stop(time.Now().Add(proc.ExitWait)); err != nil {
 		j.report("jobs", err)
-	} else {
+	} else if j.job.Kind != "queue" {
 		removeTree(filepath.Join(filepath.Dir(j.job.Out), "tree"))
 	}
 	j.job = nil
 }
+
+func (j *runner) collect() {
+	job := j.job
+	ok, err := job.Result()
+	j.cancel()
+	if j.Cleanup {
+		return
+	}
+	if job.Kind == "queue" {
+		j.knocked(ok)
+		return
+	}
+	var r result
+	d := facts{}
+	if ok {
+		err = task.ReadJSON(job.Out+"/result.json", &r)
+		if err == nil && r.valid(job.Kind) {
+			d.Result = &r
+		}
+	}
+	if err != nil && !os.IsNotExist(err) {
+		d.Problem = err.Error()
+	}
+	j.record(job.Kind+".result", d)
+}
+
+func (j *runner) currentJob(t task.Snapshot) bool {
+	if j.job.Kind != "queue" {
+		return j.job.Kind == j.Stage && j.active(t) && j.job.Matches(j.jobKey()...)
+	}
+	if !hook.Pending(j.State) {
+		return false
+	}
+	r := j.seat("dev", j.Gate.Launch)
+	return r.Alive() && j.job.Matches(hook.QueueKey(j.State, r)...)
+}
+
+func (j *runner) knocked(ok bool) {
+	if ok {
+		j.record("sent", facts{})
+	} else {
+		j.record("missing", facts{})
+	}
+}
+
 func (j *runner) finish(r *result, w gate.Seen) {
 	s, g := j.State, j.Gate
 	if r == nil {
@@ -160,7 +219,8 @@ func (j *runner) recoverGroups() {
 		if j.job != nil {
 			j.report("jobs", j.job.Stop(end))
 			j.job = nil
-		} else {
+		}
+		if !j.Cleanup {
 			j.report("jobs", proc.SweepJobs(end))
 		}
 		// 先把信号发完，删副本不能占掉后面座位的清理时间。

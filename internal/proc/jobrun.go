@@ -1,0 +1,206 @@
+package proc
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+type JobRun struct {
+	Kind, Key, Out   string
+	judgeGen         string
+	cancel           chan time.Time
+	done             chan struct{}
+	success          bool
+	failure, cleanup error
+}
+
+func judgeAttempt() string {
+	var judge Judge
+	path := task.Dir + "judge.json"
+	task.Check(task.ReadJSON(path, &judge))
+	if judge.Attempt == "" || judge.Record != Self() {
+		task.Check(fmt.Errorf("%s：裁判身份已变", path))
+	}
+	return judge.Attempt
+}
+
+// 先留下启动意图，再把等待和收尾交给同一个后台执行者。
+func Start(kind string, cmd []string, dir, out string, env []string, key ...string) *JobRun {
+	r := JobRecord{Gen: task.Token(), JudgeGen: judgeAttempt(), Kind: kind, Key: strings.Join(key, "/"), Out: out, Phase: "planned"}
+	task.Save(r.path(), r)
+	j := &JobRun{
+		Kind: kind, Key: r.Key, Out: out, judgeGen: r.JudgeGen,
+		cancel: make(chan time.Time, 1), done: make(chan struct{}),
+	}
+	wait := time.Duration(task.Config.MS.Hook) * time.Millisecond
+	go func() {
+		defer close(j.done)
+		if err := protect(func() { j.run(r, cmd, dir, env, wait) }); err != nil {
+			j.cleanup = fmt.Errorf("%s：%w", r.path(), err)
+		}
+	}()
+	return j
+}
+
+func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait time.Duration) {
+	input, stop, err := os.Pipe()
+	task.Must(err)
+	defer input.Close()
+	defer stop.Close()
+	reader, output, err := os.Pipe()
+	task.Must(err)
+	defer output.Close()
+	save := capture(reader, r.Out+"/command.out")
+	end := time.Now().Add(ExitWait)
+	var c task.Command
+	defer func() {
+		input.Close()
+		output.Close()
+		stop.Close()
+		if end.IsZero() {
+			end = time.Now().Add(ExitWait)
+		}
+		ok, err := cleanJob(r.path(), &r, end)
+		j.cleanup = err
+		if c.Done != nil {
+			select {
+			case <-c.Done:
+			case <-time.After(time.Until(end)):
+				j.cleanup = errors.Join(err, fmt.Errorf("等待 %s 组长 %d 退出超时", j.Kind, c.PID))
+			}
+		}
+		save()
+		j.success = ok && j.failure == nil && j.cleanup == nil
+	}()
+	select {
+	case end = <-j.cancel:
+		return
+	default:
+	}
+	lock, err := Lock(task.Dir+"jobs.lock", end)
+	if err != nil {
+		j.failure = err
+		return
+	}
+	defer lock.Close()
+	got, err := r.current()
+	if err != nil {
+		j.failure = err
+		return
+	}
+	if got != r {
+		j.failure = fmt.Errorf("%s：预登记失效", r.path())
+		return
+	}
+	select {
+	case end = <-j.cancel:
+		return
+	default:
+	}
+	args := append([]string{r.Gen, r.JudgeGen, r.Kind, r.Key}, cmd...)
+	registerBy := time.Now().Add(JobRegistrationWait)
+	c, err = r.spawn(lock, input, output, args, dir, env, (*exec.Cmd).Start)
+	output.Close()
+	input.Close()
+	if err != nil {
+		j.failure = err
+		return
+	}
+	end, j.failure = j.wait(&r, c, stop, registerBy, wait)
+}
+
+// 登记期限只管到启动完成。确认进入 running 后，仅排队命令保留执行期限。
+func (j *JobRun) wait(r *JobRecord, c task.Command, stop *os.File, end time.Time, wait time.Duration) (time.Time, error) {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	released := false
+	for {
+		select {
+		case cancel := <-j.cancel:
+			return cancel, nil
+		case <-c.Done:
+			return time.Time{}, nil
+		case <-ticker.C:
+		}
+		got, err := r.current()
+		if err != nil {
+			return time.Time{}, err
+		}
+		*r = got
+		switch r.Phase {
+		case "running", "success", "failed":
+			ticker.Stop()
+			var timeout <-chan time.Time
+			if r.Kind == "queue" {
+				timer := time.NewTimer(wait)
+				defer timer.Stop()
+				timeout = timer.C
+			}
+			select {
+			case cancel := <-j.cancel:
+				return cancel, nil
+			case <-c.Done:
+				return time.Time{}, nil
+			case <-timeout:
+				return time.Time{}, fmt.Errorf("queue 排队超时（%s）", wait)
+			}
+		}
+		if !time.Now().Before(end) {
+			return time.Time{}, fmt.Errorf("%s %s：等待组长 %d 或 worker 登记超时（%s）", r.Kind, r.path(), c.PID, r.Phase)
+		}
+		if r.Phase == "ready" && !released {
+			task.Point("release")
+			if _, err := stop.Write([]byte{1}); err != nil {
+				return time.Time{}, err
+			}
+			released = true
+		}
+	}
+}
+
+func (j *JobRun) Matches(key ...string) bool {
+	return j.Key == strings.Join(key, "/")
+}
+
+func (j *JobRun) Done() bool {
+	select {
+	case <-j.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (j *JobRun) Result() (bool, error) {
+	if !j.Done() {
+		return false, errors.New("任务还没有结束")
+	}
+	if j.judgeGen != judgeAttempt() {
+		task.Check(fmt.Errorf("%sjudge.json：执行结果属于旧裁判", task.Dir))
+	}
+	return j.success, j.failure
+}
+
+func (j *JobRun) Stop(end time.Time) error {
+	if !j.Done() {
+		task.Point("cancel")
+		// 清组用完期限也要留出回传具体错误和收尾输出的时间。
+		reserve := min(150*time.Millisecond, max(0, time.Until(end)/5))
+		select {
+		case j.cancel <- end.Add(-reserve):
+		default:
+		}
+		select {
+		case <-j.done:
+		case <-time.After(time.Until(end)):
+			return fmt.Errorf("等待 %s 组长、worker 和输出收尾超时：%w", j.Kind, os.ErrDeadlineExceeded)
+		}
+	}
+	return j.cleanup
+}

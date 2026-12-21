@@ -79,18 +79,41 @@ func Sync(ctx context.Context, wait time.Duration, name string, args []string, s
 	return b, err
 }
 
-// 执行期限由调用方决定。子进程退出后，后代仍可能握着管道的写端。
+type Command struct {
+	PID  int
+	Done <-chan error
+}
+
+// 进程只有一个等待者。调用方负责决定期限、输出去向和取消时该收哪一组。
+func Launch(ctx context.Context, name string, args []string, setup func(*exec.Cmd), start func(*exec.Cmd) error) (Command, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 150 * time.Millisecond
+	setup(cmd)
+	if err := start(cmd); err != nil {
+		return Command{}, err
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+		close(done)
+	}()
+	return Command{cmd.Process.Pid, done}, nil
+}
+
+// 子进程退出后，后代仍可能握着管道的写端。
 func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.WaitDelay = 150 * time.Millisecond
 	out, diag := boundedOutput{left: 32 << 20, cancel: cancel}, boundedOutput{left: 64 << 10, cancel: cancel}
-	cmd.Stdout, cmd.Stderr = &out, &diag
-	if setup != nil {
-		setup(cmd)
+	cmd, err := Launch(ctx, name, args, func(c *exec.Cmd) {
+		c.Stdout, c.Stderr = &out, &diag
+		if setup != nil {
+			setup(c)
+		}
+	}, (*exec.Cmd).Start)
+	if err == nil {
+		err = <-cmd.Done
 	}
-	err := cmd.Run()
 	switch {
 	case out.left < 0 || diag.left < 0:
 		err = errors.New("命令输出超限")
