@@ -32,7 +32,7 @@ func CleanEnv() []string {
 	var clean []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if slices.Contains([]string{"FW_TASK", "FW_PID", "FW_HOME", "FW_SEAT", "FW_LAUNCH"}, k) {
+		if slices.Contains([]string{"FW_TASK", "FW_PID", "FW_HOME", "FW_SEAT", "FW_LAUNCH", "FW_PANE_GEN"}, k) {
 			continue
 		}
 		if strings.HasPrefix(k, "FW_") || slices.Contains([]string{"HOME", "PATH", "TERM", "LANG", "USER", "SHELL", "TMPDIR"}, k) {
@@ -49,12 +49,14 @@ func Seat(role string, n int, load func() *task.State) {
 		return
 	}
 	// 还没拿到座位锁就退出，也能让裁判分清早退和仍在启动。
-	task.Save(task.Dir+role+"-starting.json", proc.Self())
+	if !proc.Starting(role, n) {
+		return
+	}
 	task.Must(os.Chdir(task.Config.Tree))
 	task.Mk(".fw")
 	defer proc.MustLock(".fw/"+role+".lock", time.Now().Add(3*time.Second)).Close()
 	s := load()
-	if s.Stopped || s.Gate.Done || !s.LaunchOpen || s.Gate.Paused {
+	if !task.CurrentPane(role, n) || s.Stopped || s.Gate.Done || !s.LaunchOpen || s.Gate.Paused {
 		return
 	}
 	client, id := task.Config.Dev, s.Thread

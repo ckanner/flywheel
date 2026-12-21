@@ -240,7 +240,41 @@ func Sweep(end time.Time) (jobs, seat error) {
 	return SweepJobs(end), seat
 }
 
+func Starting(role string, launch int) bool {
+	id := task.Generation(os.Getenv("FW_PANE_GEN"))
+	if id == "" {
+		return true
+	}
+	if !task.CurrentPane(role, launch) {
+		return false
+	}
+	task.Save(id.Starting(), Self())
+	return true
+}
+
+func reportOtherRun() {
+	var run Record
+	var alive bool
+	err := protect(func() {
+		task.Must(run.Load(task.Dir + "run.json"))
+		alive = run.Alive()
+	})
+	switch {
+	case err != nil && !os.IsNotExist(err):
+		fmt.Fprintf(os.Stderr, "已有一份在运行或交接中，无法核对登记：%v\n", err)
+	case !alive:
+		fmt.Fprintln(os.Stderr, "已有一份在运行或交接中，尚未确认当前进程")
+	case run.Block != "":
+		fmt.Fprintf(os.Stderr, "已有一份在运行（窗格 %s，进程号 %d）\n", run.Block, run.PID)
+	default:
+		fmt.Fprintf(os.Stderr, "已有一份在运行（进程号 %d）\n", run.PID)
+	}
+}
+
 func Run() {
+	if !task.CurrentPane("run", 0) {
+		return
+	}
 	// 终端消失时交还锁。撤销期内的关格没有挂断信号。
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -248,16 +282,20 @@ func Run() {
 		<-hup
 		os.Exit(0)
 	}()
-	// 恢复的窗格可能先于旧裁判清理完毕。手动运行的第二份仍直接退出。
+	// 恢复的窗格可能先于旧裁判清理完毕，等交接和等父进程报到用同一项配置。
 	var end time.Time
 	if os.Getenv("REX_BLOCK") != "" {
-		end = time.Now().Add(7 * time.Second)
+		task.Config.MS.Run = task.OptionalSpec().MS.Run
+		end = time.Now().Add(task.RunWait())
 	}
 	lock, err := Lock(task.Dir+"run.lock", end)
-	if errors.Is(err, unix.EWOULDBLOCK) {
+	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, os.ErrDeadlineExceeded) {
+		reportOtherRun()
 		return
 	}
 	task.Must(err)
 	defer lock.Close()
-	supervise(lock)
+	if Starting("run", 0) {
+		supervise(lock)
+	}
 }

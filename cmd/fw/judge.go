@@ -33,6 +33,11 @@ type published struct {
 	Warning string
 }
 
+type seatWait struct {
+	gen   task.Generation
+	since time.Time
+}
+
 type runner struct {
 	*task.State
 	h *host.Host
@@ -58,8 +63,7 @@ type runner struct {
 	skipped              map[badLine]bool
 	nextRetry            int64
 	retire, stopping     bool
-	lastOpen             map[string]int64
-	seatSince            map[string]time.Time
+	waitingSeat          map[string]seatWait
 }
 
 func judge(parent int, status *proc.Judge) {
@@ -233,7 +237,8 @@ func (j *runner) find() (string, bool) {
 		j.requestWait = "等待裁判恢复"
 		return "", false
 	}
-	if j.badReceipt != "" || j.issues["认领窗格"].receipt != "" || j.issues["开窗回执"].receipt != "" {
+	if j.badReceipt != "" || j.issues["认领窗格"].receipt != "" ||
+		j.issues["开窗回执"].receipt != "" || j.issues["轮询"].receipt != "" {
 		if err := j.retryReceipts(); err != nil {
 			if j.Problem == "" && j.Mailbox == "" {
 				task.Check(err)
@@ -261,7 +266,7 @@ func (j *runner) retryReceipts() error {
 			task.Check(err)
 			j.h = h
 		} else {
-			task.Check(j.h.RecoverOpen(time.Now().Add(2*time.Second), "find"))
+			task.Check(j.h.Reconcile(time.Now().Add(2*time.Second), "find"))
 		}
 		j.record("receipt.retry", facts{})
 		j.refresh()
@@ -319,7 +324,7 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 		role := m.Args[0]
 		pending := j.badReceipt == role || j.issues["认领窗格"].receipt == role
 		if j.h != nil {
-			_, pending = j.h.Pending[role]
+			pending = j.h.Panes[role].Unsettled()
 		}
 		if !j.Stopped && !j.Gate.Done && j.Mailbox == "" && j.Problem == "" {
 			// Reopen 只放得下一格，不能让后来的请求盖掉已经答应的那一格。
@@ -411,6 +416,9 @@ func (j *runner) checkPage(d *facts) (ready bool, wait string) {
 	if why := j.pageWait(); why != "" {
 		return false, why
 	}
+	if j.h.Unsettled() {
+		return false, "等待确认开关窗格的结果"
+	}
 	if j.pageError == nil {
 		j.pageError = task.Try(func() { ready = j.page(d) })
 	}
@@ -437,7 +445,7 @@ func (j *runner) page(d *facts) bool {
 
 func (j *runner) panes() map[string]bool {
 	s := j.State
-	v := j.h.Visible(false)
+	v := j.h.Visible()
 	for role, id := range j.h.Blocks {
 		if role != s.Reopen && slices.Contains(s.Held, role) == v[id] {
 			kind := "hold"
@@ -475,7 +483,7 @@ func (j *runner) result(source string, err error) {
 		var receipt *host.BadReceipt
 		var role string
 		if errors.As(err, &receipt) {
-			role = receipt.Role
+			role, path = receipt.Role, receipt.Path
 		}
 		if r.count == 0 || r.path != path || r.receipt != role {
 			r = observation{path: path, since: time.Now(), receipt: role}
@@ -486,7 +494,7 @@ func (j *runner) result(source string, err error) {
 		j.issues[source] = r
 		// CLI 持锁时还在开关格，至少给它完整的登记等待时间。
 		elapsed := time.Since(r.since)
-		pending := r.lock && strings.HasSuffix(path, "-open.json") && elapsed < max(task.SeatWait(), task.RexWait())
+		pending := r.lock && strings.HasSuffix(path, "/receipt.json") && elapsed < max(task.SeatWait(), task.RexWait())
 		if r.lock && path == task.Dir+"host.lock" {
 			// 叫醒者持锁等 Rex，还会等父进程报到。
 			pending = elapsed < task.RexWait()+task.RunWait()
@@ -534,7 +542,7 @@ func (j *runner) tick() {
 	j.pageError = nil
 	var v map[string]bool
 	if !j.look("开窗回执", func() {
-		task.Check(j.h.RecoverOpen(time.Now().Add(time.Second), j.Reopen))
+		task.Check(j.h.Reconcile(time.Now().Add(time.Second), j.Reopen))
 	}) || !j.look("列格", func() { v = j.panes() }) {
 		return
 	}
@@ -730,7 +738,7 @@ func (j *runner) clients(visible map[string]bool) {
 	end := time.Now().Add(2 * time.Second)
 	// 开窗回执坏了仍可能有座位登记。能核对到活着的客户端就认回这一格。
 	launch := map[string]int{"dev": g.Launch, "plan": 1}
-	if old, pending := j.h.Pending[reopen]; pending && old == "" {
+	if p := j.h.Panes[reopen]; p.Phase == "unknown" || p.Phase == "attached" {
 		r := j.seat(reopen, launch[reopen])
 		if r.Alive() && visible[r.Block] {
 			j.adopt(reopen, r.Block)
@@ -769,7 +777,7 @@ func (j *runner) clients(visible map[string]bool) {
 			if g.Paused && !(role == reopen && slices.Equal(j.Held, []string{"run"})) {
 				continue
 			}
-			if role != reopen && j.registering(role, r, opened) {
+			if role != reopen && j.registering(role) {
 				continue
 			}
 			// 到重开时仍没有活客户端，哪怕登记没变，这次启动也只记一次。
@@ -809,32 +817,30 @@ func (j *runner) clients(visible map[string]bool) {
 }
 
 func (j *runner) adopt(role, id string) {
-	delete(j.h.Pending, role)
 	j.h.Blocks[role] = id
 	j.h.Save()
 }
 
 func (j *runner) watchSeat(role string) {
-	if j.seatSince == nil {
-		j.seatSince = make(map[string]time.Time)
-		j.lastOpen = make(map[string]int64)
+	if j.waitingSeat == nil {
+		j.waitingSeat = make(map[string]seatWait)
 	}
-	j.lastOpen[role] = j.h.Opened[role]
-	j.seatSince[role] = time.Now()
+	j.waitingSeat[role] = seatWait{j.h.Panes[role].Gen, time.Now()}
 }
 
-func (j *runner) registering(role string, r proc.Record, opened int64) bool {
-	if opened == 0 && j.h.Opened[role] == 0 && j.seatSince[role].IsZero() {
+func (j *runner) registering(role string) bool {
+	p := j.h.Panes[role]
+	if p.Gen == "" || p.Unsettled() || (role == "dev" && p.Launch != j.Gate.Launch) {
 		return false
 	}
 	// 接手时不知道前一位实际等了多久，给尚未登记的座位完整的等待时间。
-	if j.seatSince[role].IsZero() || j.lastOpen[role] != j.h.Opened[role] {
+	if !p.Gen.Matches(j.waitingSeat[role].gen) {
 		j.watchSeat(role)
 	}
 	var seat proc.Record
 	wait := task.SeatWait()
-	elapsed := time.Since(j.seatSince[role])
-	if seat.Read(task.Dir + role + "-starting.json") {
+	elapsed := time.Since(j.waitingSeat[role].since)
+	if seat.Read(p.Starting()) {
 		if !seat.Alive() {
 			return false
 		}
@@ -842,9 +848,6 @@ func (j *runner) registering(role string, r proc.Record, opened int64) bool {
 			task.Check(fmt.Errorf("%s 座位 %d 超过 %s 仍未登记", role, seat.PID, wait))
 		}
 		return true
-	}
-	if r.Born != 0 && r.Born != j.ObservedBorn[role] && (opened != 0 || (r.Block != "" && r.Block == j.h.Blocks[role])) {
-		return false
 	}
 	return elapsed < wait
 }

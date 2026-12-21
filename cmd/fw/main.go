@@ -177,7 +177,7 @@ func ctl(op string, args []string) {
 			}
 			current := host.Load(false)
 			if current.HasBlock(run.Block) {
-				if len(current.Pending) > 0 {
+				if current.Unsettled() {
 					await(hook.Post(task.Message{Op: "find"}))
 				}
 				return
@@ -188,7 +188,7 @@ func ctl(op string, args []string) {
 		if !h.Wake(true) {
 			task.Check(fmt.Errorf("找回已发起，等待 %s 仍未确认父进程报到，请查看 %srun.json", task.RunWait(), task.Dir))
 		}
-		if len(h.Pending) > 0 {
+		if h.Unsettled() {
 			// 回执在外面修好后，还要让重放出来的裁判撤销这一次暂停。
 			await(hook.Post(task.Message{Op: "find"}))
 		}
