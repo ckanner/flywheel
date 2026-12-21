@@ -237,8 +237,8 @@ func TestMailboxHandover(t *testing.T) {
 	task.Mk(task.Dir)
 	other := &runner{State: task.New()}
 	other.bindMailbox()
-	mailbox(true)
-	if !other.Gate.Paused || !other.Needs || mailbox(false) == "" || !task.Receipt(1) {
+	mailbox(true, soon())
+	if !other.Gate.Paused || !other.Needs || mailbox(false, soon()) == "" || !task.Receipt(1) {
 		t.Fatal("另一件事占走了信箱")
 	}
 	task.Init("judge", "T1")
@@ -246,7 +246,7 @@ func TestMailboxHandover(t *testing.T) {
 	if !task.Receipt(1) {
 		t.Fatal("原任务重启丢失回执")
 	}
-	mailbox(true)
+	mailbox(true, soon())
 	task.Init("judge", "T2")
 	other.bindMailbox()
 	if _, err := os.Stat(inbox); !os.IsNotExist(err) || task.Receipt(1) || other.Gate.Paused {
@@ -262,7 +262,9 @@ func TestReopenEndsOldTurn(t *testing.T) {
 	j.record("hook.start", facts{Code: "A", Message: &task.Message{Op: "start", Launch: 1, Turn: "a", PID: 1, Prompt: hook.Note(j.Gate.Letter)}})
 	j.record("hold", facts{ID: "dev"})
 	j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}}})
-	j.sweep(false)
+	if !j.sweep(false, soon()) {
+		t.Fatal("座位锁空着，平常的一眼却没收完")
+	}
 	got := replay(true)
 	if got.Turn != "" || got.Session != "idle" || got.Gate.Letter.State != "new" || got.Reopen != "" {
 		t.Fatalf("旧轮仍在占用会话 %+v", got.State)

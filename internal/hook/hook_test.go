@@ -33,7 +33,7 @@ func TestOnlyLastHookWaits(t *testing.T) {
 			for _, p := range task.Files("wait") {
 				var w waiter
 				if task.Read(p, &w) && w.PID == c.Process.Pid {
-					t.Cleanup(func() { w.Kill(false) })
+					t.Cleanup(func() { w.Kill(false, time.Now().Add(3*time.Second)) })
 					return done
 				}
 			}
@@ -52,7 +52,7 @@ func TestOnlyLastHookWaits(t *testing.T) {
 	}
 	s := task.New()
 	s.Gate.Step(gate.Seen{Session: "idle"})
-	if !Knock(s, me) {
+	if ok, err := Knock(s, me); !ok || err != nil {
 		t.Fatal("没有找到最新的钩子")
 	}
 	select {

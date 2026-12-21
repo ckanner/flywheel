@@ -32,7 +32,7 @@ func bothHosts() []string {
 
 // 探测拿着锁的那一下本来只有几微秒，新起的 fw run 去拿锁本来也很快，碰上要看运气。
 // 就把程序里拿锁那一下换掉：FW_HOME/probe-slow 在的时候，
-//   - 不是 fw run、不是裁判，不等着拿 run.lock 的（就是探测），拿到以后多拿 600 毫秒再放；
+//   - 不是 fw run、不是裁判，只试一次去拿 run.lock 的（就是探测），拿到以后多拿 600 毫秒再放；
 //   - fw run 去拿 run.lock 之前先慢 150 毫秒，保证它去拿的时候探测正拿着。
 //
 // 两边各记一笔：probe-held 是探测拿着过，run-missed 是 fw run 拿锁没拿到。
@@ -67,28 +67,28 @@ func buildProbeSlow() (string, error) {
 	if over := replace[abs]; over != "" {
 		text = read(over)
 	}
-	const head = "func Lock(path string, wait bool) *os.File {"
+	const head = "func Lock(path string, end time.Time) (*os.File, error) {"
 	if strings.Count(text, head) != 1 {
 		return "", fmt.Errorf("internal/proc/proc.go 里找不到 %q，放慢拿锁的改法对不上原文", head)
 	}
-	text = strings.Replace(text, head, "func lockReal(path string, wait bool) *os.File {", 1)
+	text = strings.Replace(text, head, "func lockReal(path string, end time.Time) (*os.File, error) {", 1)
 	text += `
-func Lock(path string, wait bool) *os.File {
+func Lock(path string, end time.Time) (*os.File, error) {
 	if _, e := os.Stat(task.Home + "/probe-slow"); e != nil || !strings.HasSuffix(path, "/run.lock") {
-		return lockReal(path, wait)
+		return lockReal(path, end)
 	}
 	if task.Role == "run" {
 		time.Sleep(150 * time.Millisecond)
 	}
-	f := lockReal(path, wait)
+	f, err := lockReal(path, end)
 	switch {
 	case task.Role == "run" && f == nil:
 		probeNote("run-missed")
-	case task.Role != "run" && task.Role != "judge" && !wait && f != nil:
+	case task.Role != "run" && task.Role != "judge" && end.IsZero() && f != nil:
 		probeNote("probe-held")
 		time.Sleep(600 * time.Millisecond)
 	}
-	return f
+	return f, err
 }
 
 func probeNote(name string) {

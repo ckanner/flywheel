@@ -82,7 +82,10 @@ esac
 `), 0700)
 	Load(true)
 	task.Init("judge", "T1")
-	h := Claim()
+	h, err := Claim()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if h.Session != "ours" || h.Blocks["run"] != "restored" {
 		t.Fatal(h)
 	}
@@ -104,10 +107,16 @@ test "$REX_SERVER" = private-test && test "$1" = --autostart=false && test "$5" 
 echo '{"blocks":[{"block_id":"mine"}]}'
 `), 0700)
 	h := Load(true)
-	lock := proc.Lock(task.Dir+"host.lock", true)
+	lock := proc.MustLock(task.Dir+"host.lock", time.Now().Add(3*time.Second))
 	defer lock.Close()
 	claimed := make(chan *Host, 1)
-	go func() { claimed <- Claim() }()
+	go func() {
+		h, err := Claim()
+		if err != nil {
+			t.Error(err)
+		}
+		claimed <- h
+	}()
 	select {
 	case <-claimed:
 		t.Fatal("开窗还没完成就认领了")

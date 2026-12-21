@@ -37,10 +37,10 @@ esac
 	old := host.Load(true)
 	old.Session, old.Blocks["run"] = "session", "old"
 	old.Save()
-	lock := proc.Lock(task.Dir+"run.lock", true)
+	lock := proc.MustLock(task.Dir+"run.lock", soon())
 	defer lock.Close()
 	task.Save(task.Dir+"run.json", proc.Self())
-	j.h = host.Claim()
+	j.h = mustClaim(t)
 	j.tick()
 	if len(j.Held) != 0 || host.Load(false).Blocks["run"] != "current" {
 		t.Fatal("旧格关闭影响了新裁判")
@@ -72,7 +72,7 @@ esac
 	}
 	t.Setenv("REX_BLOCK", "found")
 	visible("found")
-	j.h = host.Claim()
+	j.h = mustClaim(t)
 	j.tick()
 	if len(j.Held) != 0 {
 		t.Fatal("找回后仍然停着")
@@ -234,7 +234,7 @@ func TestWakeManualPaneOnce(t *testing.T) {
 		}
 	}
 	time.Sleep(150 * time.Millisecond)
-	lock := proc.Lock(task.Dir+"run.lock", true)
+	lock := proc.MustLock(task.Dir+"run.lock", soon())
 	defer lock.Close()
 	task.Save(task.Dir+"run.json", proc.Self())
 	for range cap(ready) {

@@ -15,9 +15,7 @@ func TestExpiredStopDeadlineStillSignalsOnce(t *testing.T) {
 	task.Init("judge", "T1")
 	task.Mk(task.Dir)
 	c, r := ownGroup(t, "sleep 60")
-	saved := StopBy
 	defer func() {
-		StopBy = saved
 		if r.Alive() {
 			c.Process.Kill()
 		}
@@ -27,9 +25,11 @@ func TestExpiredStopDeadlineStillSignalsOnce(t *testing.T) {
 	for time.Since(time.Unix(0, r.Born)) < 1100*time.Millisecond {
 		time.Sleep(20 * time.Millisecond)
 	}
-	StopBy = time.Now().Add(-time.Millisecond) // 前面的组已经把这一次停止的时间用完了
-	err := r.Kill(true)
-	if err != nil && r.Alive() {
-		t.Fatalf("期限已过，一次信号都没发就报：%v；组长还活着，一个本来一下就能收掉的组留下了", err)
+	err := r.Kill(true, time.Now().Add(-time.Millisecond)) // 前面的组已经把这一次停止的时间用完了
+	// 信号发出去了，组长要一点时间才真的退；sleep 60 自己是不会退的，一秒内没了就说明发过
+	for end := time.Now().Add(time.Second); r.Alive() && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+	}
+	if r.Alive() {
+		t.Fatalf("期限已过，组长一秒后还活着（报的是：%v）：一次信号都没发，一个本来一下就能收掉的组留下了", err)
 	}
 }

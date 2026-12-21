@@ -125,8 +125,6 @@ func TestMergeRechecksCodeAfterListingPanes(t *testing.T) {
 // 规则：读不出不等于没有；答复就是结果，没放掉信箱就不能说好了。
 func TestStopWithUnreadableMailboxOwnerSaysSo(t *testing.T) {
 	j := newJudge(t)
-	saved := proc.StopBy
-	defer func() { proc.StopBy = saved }()
 	j.h = &host.Host{Mode: "none"}
 	j.bindMailbox()
 	j.record("restart", facts{})
@@ -138,7 +136,7 @@ func TestStopWithUnreadableMailboxOwnerSaysSo(t *testing.T) {
 	if !task.Read(task.Dir+"out/request.json", &why) {
 		t.Fatal("停止没有答复")
 	}
-	if left := mailbox(false); why == "" && left != "" {
+	if left := mailbox(false, soon()); why == "" && left != "" {
 		t.Fatalf("信箱的归属文件读不出，停止却答复成功；之后再领信箱：%s", left)
 	}
 }
@@ -147,8 +145,6 @@ func TestStopWithUnreadableMailboxOwnerSaysSo(t *testing.T) {
 // 规则：说“好了”就是真好了：停止 = 进程都收了、信箱放了；没做到就说哪一步没做到。
 func TestStopWithCleanupLeftSaysSo(t *testing.T) {
 	j := newJudge(t)
-	saved := proc.StopBy
-	defer func() { proc.StopBy = saved }()
 	j.h = &host.Host{Mode: "none"}
 	j.bindMailbox()
 	j.record("restart", facts{})
@@ -268,7 +264,7 @@ exec "$MY_BIN" "$@"
 	for r.Alive() {
 		time.Sleep(10 * time.Millisecond)
 	}
-	proc.Lock(task.Dir+"dev.group.lock", true).Close()
+	proc.MustLock(task.Dir+"dev.group.lock", soon()).Close()
 	task.Put(task.Home+"/permit", nil, 0600) // 第一个这时才醒，拿到锁，登记自己
 	starts(2)
 	n := j.seat("dev", 1)
@@ -281,19 +277,17 @@ exec "$MY_BIN" "$@"
 	for n.Alive() {
 		time.Sleep(10 * time.Millisecond)
 	}
-	proc.Lock(task.Dir+"dev.group.lock", true).Close()
+	proc.MustLock(task.Dir+"dev.group.lock", soon()).Close()
 	if wrong {
 		t.Fatalf("迟到的座位盖掉了登记，手里没信；崩掉的那个客户端开的一轮（busy1）还算在它头上：会话 %s，信 %s", j.Session, state)
 	}
 }
 
-// 4f 的后一半：停止时给所有清理设的期限，停完以后要清掉。不清，同一个进程里以后等锁会悄悄变成“拿不到就算了”，
-// 收组也一开始就超时。现在停止以后裁判就退了，看不出来；这里在同一个进程里直接看。
+// 4f 的后一半：停止时给所有清理设的期限只属于那一次停止。以前它是包里的一个变量，停完不清：
+// 期限一过，同一个进程里以后的“等锁”都悄悄变成只试一次，等不到就算了。
+// 这里停完以后在同一个进程里再等一把锁：锁 100 毫秒后才放，给 1 秒期限，要等到、拿到。
 func TestStopDeadlineClearedAfterStop(t *testing.T) {
 	j := newJudge(t)
-	saved := proc.StopBy
-	defer func() { proc.StopBy = saved }()
-	proc.StopBy = time.Time{}
 	j.h = &host.Host{Mode: "none"}
 	j.bindMailbox()
 	j.record("restart", facts{})
@@ -303,7 +297,17 @@ func TestStopDeadlineClearedAfterStop(t *testing.T) {
 	if !task.Read(task.Dir+"out/request.json", &why) || why != "" {
 		t.Fatalf("没摆成要验的样子：停止该顺利答复，答复是 %q", why)
 	}
-	if !proc.StopBy.IsZero() {
-		t.Fatalf("停完了，停止时设的清理期限（%s）还留着，没有清掉", proc.StopBy.Format("15:04:05.000"))
+	path := task.Dir + "later.lock"
+	held := proc.MustLock(path, time.Time{})
+	if f, err := proc.Lock(path, time.Time{}); err == nil {
+		f.Close()
+		t.Fatal("没摆成要验的样子：锁还拿着，只试一次却拿到了")
 	}
+	go func() { time.Sleep(100 * time.Millisecond); held.Close() }()
+	start := time.Now()
+	f, err := proc.Lock(path, time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatalf("停完以后再等一把锁（给了 1 秒，100 毫秒就放），却在 %v 后放弃了：%v。停止时的期限漏到了以后的等待里", time.Since(start), err)
+	}
+	f.Close()
 }

@@ -27,7 +27,7 @@ func TestBirthAndLock(t *testing.T) {
 	if me.Alive() {
 		t.Fatal("误认了同号进程")
 	}
-	f := Lock(task.Dir+"run.lock", false)
+	f := MustLock(task.Dir+"run.lock", time.Time{})
 	if !Running() {
 		t.Fatal("重复上锁")
 	}
@@ -92,8 +92,8 @@ func TestGuardAfterClientKilled(t *testing.T) {
 	task.Must(c.Start())
 	var client, service, guard Record
 	defer func() {
-		client.Kill(false)
-		service.Kill(false)
+		client.Kill(false, soon())
+		service.Kill(false, soon())
 		c.Wait()
 	}()
 	waitFor(t, func() bool {
@@ -101,10 +101,10 @@ func TestGuardAfterClientKilled(t *testing.T) {
 			task.Read(task.Dir+"service", &service) && service.Alive() &&
 			task.Read(task.Dir+"dev-guard.json", &guard) && guard.Alive()
 	})
-	client.Kill(false)
+	client.Kill(false, soon())
 	waitFor(t, func() bool { return !guard.Alive() && !service.Alive() })
-	if f := Lock(task.Dir+"dev.group.lock", false); f == nil {
-		t.Fatal("守护进程退出后锁仍被占用")
+	if f, err := Lock(task.Dir+"dev.group.lock", time.Time{}); err != nil {
+		t.Fatal("守护进程退出后锁仍被占用：", err)
 	} else {
 		f.Close()
 	}
@@ -132,22 +132,22 @@ func TestSupervisor(t *testing.T) {
 	var parent, child Record
 	defer func() {
 		if parent.Alive() {
-			parent.Kill(false)
+			parent.Kill(false, soon())
 		}
 		if child.Alive() {
-			child.Kill(false)
+			child.Kill(false, soon())
 		}
 	}()
 	waitFor(t, func() bool {
 		return task.Read(task.Dir+"parent", &parent) && task.Read(task.Dir+"child", &child) && child.Alive()
 	})
 	first := child
-	child.Kill(false)
+	child.Kill(false, soon())
 	waitFor(t, func() bool { return task.Read(task.Dir+"child", &child) && child != first && child.Alive() })
 	if !Running() {
 		t.Fatal("重启后锁丢了")
 	}
-	parent.Kill(false)
+	parent.Kill(false, soon())
 	<-done
 	waitFor(t, func() bool { return !child.Alive() && !Running() })
 }
@@ -164,7 +164,7 @@ func checkJobGroup(t *testing.T, killLeader bool) {
 	task.Mk(task.Dir)
 	env := append(os.Environ(), "FW_OUT="+task.Dir)
 	j := Start("check", []string{"sh", "-c", "sleep 90 & echo $$ $! > child; wait"}, task.Dir, task.Dir, env)
-	defer j.Stop()
+	defer func() { j.Stop(soon()) }()
 	var command, child Record
 	waitFor(t, func() bool {
 		b, _ := os.ReadFile(task.Dir + "child")
@@ -181,11 +181,13 @@ func checkJobGroup(t *testing.T, killLeader bool) {
 		if len(paths) != 1 || !task.Read(paths[0], &leader) || !leader.Alive() {
 			t.Fatal("找不到组长")
 		}
-		leader.Kill(false)
+		leader.Kill(false, soon())
 		// 裁判还没收尾，命令及其子进程也应当跟着组长退出。
 		waitFor(t, func() bool { return !command.Alive() && !child.Alive() })
 	}
-	j.Stop()
+	if err := j.Stop(soon()); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, func() bool { return !command.Alive() && !child.Alive() })
 	if len(task.Files("jobs")) != 0 {
 		t.Fatal("登记未清理")
@@ -232,7 +234,9 @@ func TestTerminateAllowsSaving(t *testing.T) {
 	task.Must(c.Start())
 	var client Record
 	waitFor(t, func() bool { return task.Read(task.Dir+"client", &client) && client.Alive() })
-	client.Terminate()
+	if err := client.Terminate(soon()); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Wait(); err != nil {
 		t.Fatal(err)
 	}
@@ -279,14 +283,14 @@ func TestSweepAfterLeaderDied(t *testing.T) {
 		child = Lookup(pid)
 		return child.Alive()
 	})
-	defer child.Kill(false)
+	defer func() { child.Kill(false, soon()) }()
 	task.Save(task.Dir+"jobs/x.json", leader)
-	leader.Kill(false) // 只杀组长一个
+	leader.Kill(false, soon()) // 只杀组长一个
 	c.Wait()
 	if !child.Alive() {
 		t.Fatal("子进程跟着没了，这次什么也没验到")
 	}
-	Sweep()
+	Sweep(soon())
 	if child.Alive() {
 		t.Error("组长死了以后，组里剩下的没人收")
 	}
@@ -306,7 +310,7 @@ func TestSweepSparesStrangers(t *testing.T) {
 	old.Born -= int64(time.Minute) // 登记的是一分钟前用过这个号的那个
 	task.Save(task.Dir+"jobs/x.json", old)
 	done := make(chan struct{})
-	go func() { Sweep(); close(done) }()
+	go func() { Sweep(soon()); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
@@ -334,14 +338,14 @@ func TestSweepSparesGroupsAfterReboot(t *testing.T) {
 		child = Lookup(pid)
 		return child.Alive()
 	})
-	defer child.Kill(false)
-	leader.Kill(false)
+	defer func() { child.Kill(false, soon()) }()
+	leader.Kill(false, soon())
 	c.Wait()
 	boot, err := unix.SysctlTimeval("kern.boottime")
 	task.Must(err)
 	old := Record{PID: leader.PID, Born: time.Unix(boot.Sec, 0).Add(-time.Hour).UnixNano()}
 	task.Save(task.Dir+"jobs/x.json", old)
-	Sweep()
+	Sweep(soon())
 	if !child.Alive() {
 		t.Error("开机之前的登记，杀了现在别人的进程")
 	}
@@ -378,7 +382,7 @@ func TestSweepSparesLeaderlessStrangers(t *testing.T) {
 			} else {
 				task.Save(task.Dir+"dev-guard.json", guardRecord{Record{PID: os.Getpid(), Born: 1}, old})
 			}
-			Sweep()
+			Sweep(soon())
 			if !child.Alive() {
 				t.Error("组长先退了的别人的组，被当成自己的杀了")
 			}
