@@ -75,9 +75,13 @@ func TestTransientReadError(t *testing.T) {
 		t.Fatal("文件恢复后没有自行继续")
 	}
 	task.Put(path, []byte("{"), 0600)
-	j.failed = task.Now() - 11000
-	if j.snapshot().Code != "" || !j.Gate.Paused || j.Problem == "" {
-		t.Fatal("持续读不全却没停")
+	for n := 1; n <= readLimit; n++ {
+		if j.snapshot().Code != "" || j.Gate.Paused != (n == readLimit) {
+			t.Fatalf("一直读不全，第 %d 次：停了 %v", n, j.Gate.Paused)
+		}
+	}
+	if !strings.Contains(j.Problem, path) {
+		t.Fatalf("停是停了，没说是哪个文件：%q", j.Problem)
 	}
 }
 

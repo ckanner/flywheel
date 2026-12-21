@@ -1,0 +1,81 @@
+package hook
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+// 钩子叫醒裁判：格子确实关了，是你关的，安静退出；列不出来是另一回事，要报错、留下原因。两种都不许开格。
+func TestWakeFailureIsNotClosedPane(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		t.Setenv("FW_HOME", t.TempDir())
+		t.Setenv("FW_HOST", "rex")
+		t.Setenv("REX_SERVER", "private-test")
+		t.Setenv("REX_BLOCK", "")
+		t.Setenv("FW_PID", "1")
+		t.Setenv("FW_LAUNCH", "1")
+		t.Setenv("FW_SEAT", "dev")
+		task.Init("hook", "T1")
+		t.Setenv("FW_REX", task.Home+"/simulator")
+		task.Mk(task.Dir + "in")
+		reply := `echo '{"blocks":[]}'`
+		if broken {
+			reply = "exit 1"
+		}
+		task.Put(os.Getenv("FW_REX"), []byte(`#!/bin/sh
+test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
+case "$2 $3" in
+  "ls --json") echo '[{"session_id":"s"}]' ;;
+  "block ls") `+reply+` ;;
+  *) echo "$2" >> "$FW_HOME/actions"; exit 1 ;;
+esac
+`), 0o700)
+		h := host.Load(true)
+		h.Session, h.Blocks["run"] = "s", "wheel"
+		h.Save()
+		task.Config.MS.Hook = 3000
+		in := task.Home + "/stdin"
+		task.Put(in, []byte(`{}`), 0o600)
+		f, err := os.Open(in)
+		task.Must(err)
+		stdin := os.Stdin
+		os.Stdin = f
+		err = task.Try(func() { Hook("stop") })
+		os.Stdin = stdin
+		f.Close()
+		var why struct{ Reason string }
+		noted := task.Read(task.Dir+"wake-error.json", &why)
+		if broken && (err == nil || !strings.Contains(why.Reason, "Rex 查询")) {
+			t.Errorf("列不出格子，钩子没说：报错 %v，留下的原因 %q", err, why.Reason)
+		}
+		if !broken && (err != nil || noted) {
+			t.Errorf("格子确实是关了的，钩子却当成出错：%v %q", err, why.Reason)
+		}
+		if b, _ := os.ReadFile(task.Home + "/actions"); len(b) != 0 {
+			t.Errorf("查不清=%v，钩子开关了格子：%s", broken, b)
+		}
+	}
+}
+
+// 等着的钩子登记坏了：敲门不能当它不存在，也不能顺手删掉，要报出来。
+func TestUnreadableWaiterIsPreserved(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	task.Init("judge", "T1")
+	task.Mk(task.Dir + "wait")
+	path := task.Dir + "wait/x.json"
+	for _, text := range []string{"{", `{"pid":0}`} {
+		task.Put(path, []byte(text), 0o600)
+		err := task.Try(func() { latestWaiter(proc.Self()) })
+		if err == nil || !strings.Contains(err.Error(), path) {
+			t.Errorf("登记是 %q，没报出来：%v", text, err)
+		}
+		if b, _ := os.ReadFile(path); string(b) != text {
+			t.Errorf("登记是 %q，被动过了：%q", text, b)
+		}
+	}
+}

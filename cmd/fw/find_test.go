@@ -92,9 +92,10 @@ cd "$FW_HOME" || exit 1
 case "$2 $3" in
   "block ls")
     test "$SCENARIO" != offline || exit 1
-    if test "$SCENARIO" = listed && test ! -e opened; then exit 1; fi
+    if test "$SCENARIO" = listed && test ! -e failed; then touch failed; exit 1; fi
     if test "$5" = old; then
       test "$SCENARIO" != gone && test ! -e gone || exit 1
+    elif test "$5" = other; then echo '{"blocks":[]}'; exit 0 # 别的会话列得出，里面确实没有
     elif test "$5" != fresh; then exit 1; fi
     if test -e opened; then cat opened
     elif test "$SCENARIO" = split || test "$SCENARIO" = lost-anchor; then
@@ -173,16 +174,14 @@ func TestFindOffline(t *testing.T) {
 	j := rexFixture(t, "offline")
 	j.Gate.Done = true
 	j.tick()
-	j.h.Wake(false)
-	defer func() {
-		if recover() != "暂时连不上服务" {
-			t.Fatal("没有报告服务断线")
+	for who, ask := range map[string]func(){"钩子叫醒": func() { j.h.Wake(false) }, "找回": func() { ctl("find", nil) }} {
+		if err := task.Try(ask); err == nil || !strings.Contains(err.Error(), "Rex 查询") {
+			t.Errorf("%s：连不上服务，没有说出来：%v", who, err)
 		}
-		if _, err := os.Stat(task.Home + "/actions"); !os.IsNotExist(err) || len(j.Held) != 0 || j.h.Session != "old" || j.h.Blocks["dev"] != "editor" {
-			t.Fatal("断线时错误地开关了窗格或清空登记")
-		}
-	}()
-	ctl("find", nil)
+	}
+	if _, err := os.Stat(task.Home + "/actions"); !os.IsNotExist(err) || len(j.Held) != 0 || j.h.Session != "old" || j.h.Blocks["dev"] != "editor" {
+		t.Fatal("断线时错误地开关了窗格或清空登记")
+	}
 }
 
 func TestClientPaneFallback(t *testing.T) {

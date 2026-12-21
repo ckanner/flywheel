@@ -53,16 +53,19 @@ func TestP02ClientDiesAtStart(t *testing.T) {
 	})
 }
 
-// P2 的另一半：还没来得及登记自己就退了（登记的地方写不进去），也是起不来，一样要停，不能一直重开。
+// P2 的另一半：还没来得及登记自己就退了（写登记那一下不行），也是起不来，一样要停，不能一直重开。
+// 换一版 fw：FW_HOME/no-register 在的时候，座位写登记那一下就崩，每次留一个 try-*。
 func TestP02SeatCannotRegister(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
-		l.ok(os.MkdirAll(l.tree+"/.fw/dev.json/占着", 0o700))
-		l.planned, l.plannedTimes = "panic: rename .fw/dev.json", 3 // 登记不了就是这样退的
+		l.r4Use(r4OverlayFw(t, "no-register", "../hook/seat.go", "	task.Save(owner, r)\n",
+			"	if _, e := os.Stat(task.Home + \"/no-register\"); e == nil {\n		task.Put(task.Home+\"/try-\"+task.Token(), nil, 0600)\n		panic(\"登记不了\")\n	}\n	task.Save(owner, r)\n"))
+		l.ok(os.MkdirAll(l.home, 0o700))
+		l.write(l.home+"/no-register", "")
+		l.planned, l.plannedTimes = "panic: 登记不了", 3
 		l.open()
 		l.until("停下来找你", func(s status) bool { return slices.Contains(s.Held, "startup") })
-		// 每起一次，座位自己写的那份登记改名失败，草稿留在旁边：数草稿，不数裁判自己记的启动。
-		// 第一、二次不许停，正好第三次停；停了以后不再起
-		tries := func() int { m, _ := filepath.Glob(l.tree + "/.fw/dev.json.*.tmp"); return len(m) }
+		// 数座位自己留下的，不数裁判自己记的启动。第一、二次不许停，正好第三次停；停了以后不再起
+		tries := func() int { m, _ := filepath.Glob(l.home + "/try-*"); return len(m) }
 		if n := tries(); n != 3 {
 			l.fail("登记不上的座位该是第三次就停，停的时候起了 %d 次", n)
 		}
@@ -70,10 +73,31 @@ func TestP02SeatCannotRegister(t *testing.T) {
 		if n := tries(); n != 3 {
 			l.fail("停下来以后还在起：一共起了 %d 次", n)
 		}
-		l.ok(os.RemoveAll(l.tree + "/.fw/dev.json"))
-		for _, m := range must(filepath.Glob(l.tree + "/.fw/dev.json.*.tmp")) {
-			l.ok(os.Remove(m))
+		l.settled()
+	})
+}
+
+// 工作树里那份“谁在用”读不出来（成了目录）：不知道有没有人在用，不能去试，也不能当没有。
+// 马上停下来说是哪个文件，一次都不开；修好以后按继续，照常干活。
+func TestP02UnreadableSeatOwnerStopsAtOnce(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		owner := l.tree + "/.fw/dev.json"
+		l.ok(os.MkdirAll(owner+"/占着", 0o700))
+		l.open()
+		s := l.until("停下来找你", func(s status) bool { return s.NeedsYou })
+		if !slices.Contains(s.Held, "mailbox") || !strings.Contains(s.Line, "dev.json") {
+			l.fail("停是停了，没说清是哪个文件：%v %s", s.Held, s.Line)
 		}
+		time.Sleep(1500 * time.Millisecond)
+		if n := l.count(ev("open")); n != 0 {
+			l.fail("不知道有没有人在用，还是开了 %d 次客户端", n)
+		}
+		if _, err := os.Stat(owner + "/占着"); err != nil {
+			l.fail("读不出来的那一份被动过了：%v", err)
+		}
+		l.ok(os.RemoveAll(owner))
+		l.must("resume")
+		l.untilLog("修好以后照常干活", 1, ev("did"))
 		l.settled()
 	})
 }

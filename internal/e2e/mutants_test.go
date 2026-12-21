@@ -70,7 +70,7 @@ var runtimeMutants = []mutant{
 	{"收不动，照样删了登记", "internal/proc/proc.go", "\tif err := r.Kill(true, end); err != nil {\n\t\treturn err\n\t}\n\ttask.Remove(path)\n\treturn nil\n", "\terr := r.Kill(true, end)\n\ttask.Remove(path)\n\treturn err\n", "TestR5GroupThatWillNotDie", [2]string{}, "没收干净，登记却有 0 份"},
 	{"信里多行的原话压成一行", "internal/hook/hook.go", `strings.ReplaceAll(desc, "\n", "\n  ")`, `strings.ReplaceAll(desc, "\n", " ")`, "TestR6ExactWords", [2]string{}, "信里送到的是"},
 	{"没点头的返工，合并时替你点了", "cmd/fw/control.go", "\tcase \"merge\":\n", "\tcase \"merge\":\n\t\tfor r := range g.Rework {\n\t\t\tg.Ack(id, r, w)\n\t\t}\n", "TestKillLongWay", [2]string{}, "还没点头，合并就收下了"},
-	{"待关的旧格不算", "internal/host/rex.go", `{h.Blocks, h.Pending}`, `{h.Blocks}`, "TestWakeLeavesNoSecondPane/moved", [2]string{`return h.OwnedRun != "" && !visible[h.OwnedRun]`, `return false`}, "旧格没关就开了新的"},
+	{"待关的旧格不算", "internal/host/rex.go", `{h.Blocks, h.Pending}`, `{h.Blocks}`, "TestWakeLeavesNoSecondPane/moved", [2]string{`return owned && h.OwnedRun != "" && !visible[h.OwnedRun]`, `return false`}, "旧格没关就开了新的"},
 	{"只认登记着的那一格", "internal/host/rex.go", `cmp.Or(h.Pending["run"], h.OwnedRun)`, `cmp.Or(h.Pending["run"], h.Blocks["run"])`, "TestWakeLeavesNoSecondPane/claimed", [2]string{}, "关了你自己开的格"},
 }
 
