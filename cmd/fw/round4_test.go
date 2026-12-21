@@ -1,0 +1,309 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/hook"
+	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+// 第四轮清单第四节的例子，每个一个测试，在第三轮交回的程序上因为该有的原因不过。
+// 复现大多来自两家评审（rework-4/），时序都由测试自己摆好，不靠睡。
+
+// 3b：第二声先到，客户端改了代码、没交回执、写了结束，停下的钩子迟到；第一声随后到。
+// 这时信还是 received，裁判跳过“先看现在的代码”，从对话记录把上一轮结掉、信回到 new，再拿旧版本验信。
+// 规则：新一轮的钩子还活着、同一代里有没结的信，就先把上一轮补完，再按现在的代码验，不管信当时是什么状态。
+func TestLateStopReceivedLetterUsesCurrentCode(t *testing.T) {
+	for _, changed := range []bool{true, false} {
+		j := newJudge(t)
+		task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+		path := task.Config.Tree + "/code"
+		task.Put(path, []byte("before"), 0600)
+		before := j.snapshot()
+		d := facts{Code: before.Code, Table: before.Table}
+		j.record("restart", facts{})
+		j.record("step", d)
+		id, first := j.Gate.Letter.ID, hook.Note(j.Gate.Letter)
+		d.Lost = true
+		j.record("step", d)
+		second := hook.Note(j.Gate.Letter)
+		me := proc.Self()
+		task.Save(hook.Path("dev", 1), me)
+		fire := func(op, turn, note string) {
+			task.Save(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
+			j.input(task.Files("in"))
+		}
+		j.Transcript = task.Dir + "chat"
+		start := func(turn, note string) string {
+			return string(task.JSON(map[string]string{"type": "start", "turn": turn, "prompt": note})) + "\n"
+		}
+		task.Put(j.Transcript, []byte(start("second", second)), 0600)
+		fire("start", "second", second)
+		if changed {
+			task.Put(path, []byte("after"), 0600)
+		}
+		if first == second || j.Gate.Letter.ID != id || j.Gate.Letter.State != "received" {
+			t.Fatalf("没摆成要验的样子：%+v", j.Gate.Letter)
+		}
+		// 第二轮写了结束，停下的钩子还没到；第一声敲门的那一轮这时开始
+		task.Put(j.Transcript, []byte(start("second", second)+`{"type":"end","turn":"second","how":"done"}`+"\n"+start("first", first)), 0600)
+		fire("start", "first", first)
+		b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(id) + ".md")
+		task.Must(err)
+		if valid := strings.Contains(string(b), "状态：有效"); valid == changed {
+			t.Errorf("代码改过没有：%v；信进门时是 received，裁判没按现在的代码验就把它当成：有效=%v（信 %s，会话 %s）", changed, valid, j.Gate.Letter.State, j.Session)
+		}
+	}
+}
+
+// 1h：检查和评审用了同一个编号，检查的正文盖掉评审的原话，换会话以后信里评审那段没了。
+// 规则：存东西按来源加编号，不同来源不共用一个键。
+func TestSameIDCheckDoesNotEraseReview(t *testing.T) {
+	j := newJudge(t)
+	j.record("restart", facts{})
+	step := func(code string, receipt int) string { return j.record("step", facts{Code: code, Receipt: receipt}) }
+	step("A", 0)
+	step("B", j.Gate.Letter.ID)
+	j.record("check.result", facts{Result: &result{Fails: []issue{}}})
+	j.record("review.result", facts{Result: &result{Open: []issue{{ID: "p", Text: "评审原文"}}}})
+	step("B", 0)
+	step("B", 0)
+	for _, code := range []string{"C", "D"} { // 两轮检查都在 p 上报同一个错，于是换会话，没关的全交给新会话
+		step(code, j.Gate.Letter.ID)
+		j.record("check.result", facts{Result: &result{Fails: []issue{{ID: "p", Text: "检查原文"}}}})
+		step(code, 0)
+		step(code, 0)
+	}
+	mail := j.Mail[j.Gate.Letter.ID]
+	if !strings.Contains(mail, "评审原文") || !strings.Contains(mail, "检查原文") {
+		t.Fatalf("评审和检查都用编号 p，正文存在同一个键下，检查的盖掉了评审的；换会话以后的信：\n%s", mail)
+	}
+}
+
+// 3a：交付页先取版本、再列格、然后放行。列格期间代码被改了、又没有新的对话，就用旧的检查结论放行了新代码。
+// 规则：放行之前的最后一步重新取它依据的代码版本；中间隔了慢动作（列格）就必须重取。
+func TestMergeRechecksCodeAfterListingPanes(t *testing.T) {
+	j := newJudge(t)
+	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+	path := task.Config.Tree + "/code"
+	task.Put(path, []byte("A"), 0600)
+	// 模拟的 Rex：每次列格都顺手把代码改成 B（使用者在编辑器里改的，没有新的对话）
+	t.Setenv("FW_HOST", "sim")
+	t.Setenv("FW_REX", task.Home+"/simulator")
+	t.Setenv("REX_SERVER", "fake-only")
+	t.Setenv("REVIEW_PATH", path)
+	task.Put(os.Getenv("FW_REX"), []byte("#!/bin/sh\nprintf B > \"$REVIEW_PATH\"\necho '{\"blocks\":[{\"block_id\":\"w\"},{\"block_id\":\"d\"}]}'\n"), 0700)
+	j.h = host.Load(true)
+	j.h.Session = "s"
+	j.h.Blocks["dev"] = "d"
+	j.h.Blocks["run"] = "w"
+	a := j.snapshot()
+	j.record("restart", facts{})
+	j.record("step", facts{Code: a.Code})
+	j.record("step", facts{Code: a.Code, Receipt: j.Gate.Letter.ID})
+	j.record("check.result", facts{Result: &result{Fails: []issue{}}})
+	j.record("review.result", facts{Result: &result{Open: []issue{}}})
+	j.record("step", facts{Code: a.Code})
+	if j.Gate.Wait == nil || j.Gate.Wait.Kind != "deliver" {
+		t.Fatalf("没摆出交付页：%+v", j.Gate.Wait)
+	}
+	task.Save(task.Dir+"in/merge.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+	j.input(task.Files("in"))
+	if now := j.snapshot().Code; j.Gate.Done && now != a.Code {
+		t.Fatalf("验过的是 %s，按合并时列格期间代码已经变成 %s，还是记成已交付", a.Code, now)
+	}
+}
+
+// 4b：信箱的归属文件读不出，停止照样说成功，之后信箱谁也领不了（“归属不明”）。
+// 规则：读不出不等于没有；答复就是结果，没放掉信箱就不能说好了。
+func TestStopWithUnreadableMailboxOwnerSaysSo(t *testing.T) {
+	j := newJudge(t)
+	saved := proc.StopBy
+	defer func() { proc.StopBy = saved }()
+	j.h = &host.Host{Mode: "none"}
+	j.bindMailbox()
+	j.record("restart", facts{})
+	path := task.Config.Tree + "/.fw/mailbox.json"
+	task.Put(path, []byte("{"), 0600)
+	task.Save(task.Dir+"in/request.json", task.Message{Op: "stop"})
+	j.input(task.Files("in"))
+	var why string
+	if !task.Read(task.Dir+"out/request.json", &why) {
+		t.Fatal("停止没有答复")
+	}
+	if left := mailbox(false); why == "" && left != "" {
+		t.Fatalf("信箱的归属文件读不出，停止却答复成功；之后再领信箱：%s", left)
+	}
+}
+
+// 4a（裁判这一层）：停止时清理没收完（检查的登记身份不全，收不了），答复照样是成功的空串，信箱也还占着。
+// 规则：说“好了”就是真好了：停止 = 进程都收了、信箱放了；没做到就说哪一步没做到。
+func TestStopWithCleanupLeftSaysSo(t *testing.T) {
+	j := newJudge(t)
+	saved := proc.StopBy
+	defer func() { proc.StopBy = saved }()
+	j.h = &host.Host{Mode: "none"}
+	j.bindMailbox()
+	j.record("restart", facts{})
+	task.Save(task.Dir+"jobs/unknown.json", proc.Record{})
+	task.Save(task.Dir+"in/request.json", task.Message{Op: "stop"})
+	j.input(task.Files("in"))
+	var why, owner string
+	if !task.Read(task.Dir+"out/request.json", &why) || !j.Cleanup || !task.Read(task.Config.Tree+"/.fw/mailbox.json", &owner) || owner == "" {
+		t.Fatalf("没摆成要验的样子：答复 %q，清理没完 %v，信箱归属 %q", why, j.Cleanup, owner)
+	}
+	if why == "" {
+		t.Fatalf("清理没收完（%s），信箱还归这件事，停止却答复成功（空串）", j.Problem)
+	}
+}
+
+// 1c：已经早退两次，第三次启动已经开出来、还没记下就断了（裁判在 Open 和记 launch 之间被杀）。
+// 第三个客户端也是一起来就崩。重放时这次启动没有记录，漏数一次早退，于是开第四次。
+// 规则：起之前先落盘一个独一的号，断在中间也认得出开过。
+func TestUnrecordedThirdStartStillCounts(t *testing.T) {
+	j := newJudge(t)
+	t.Setenv("FW_HOST", "none")
+	self := task.Self
+	t.Cleanup(func() { task.Self = self })
+	task.Self = "/usr/bin/true" // 开格只起这个，什么也不做
+	task.Config.Dev = task.Client{Door: "codex", Command: []string{"/usr/bin/true"}}
+	task.Config.Segments = 1
+	task.Save(task.Dir+"spec.json", task.Config)
+	j.h = host.Load(true)
+	j.lastOpen = map[string]int64{}
+	j.record("restart", facts{})
+	me := proc.Self()
+	dead := func(n int64) proc.Record { return proc.Record{PID: me.PID, Born: me.Born - n} } // 号对得上、出生时间对不上：已经没了
+	for i := range int64(2) {                                                                // 前两次：开了、登记了、一起来就崩
+		j.record("launch", facts{ID: "dev"})
+		task.Save(hook.Path("dev", j.Gate.Launch), dead(i+1))
+		j.record("early.exit", facts{ID: "dev", Born: dead(i + 1).Born})
+	}
+	if j.Starts["dev"] != 2 || len(j.AwaitingSeat) != 0 {
+		t.Fatalf("没摆成要验的样子：启动 %v，等登记 %v", j.Starts, j.AwaitingSeat)
+	}
+	// 第三次：开出来了，客户端登记了自己、又崩了；裁判在记 launch 之前被杀。重放一遍，像重启以后那样接着看
+	task.Save(hook.Path("dev", j.Gate.Launch), dead(3))
+	j = replay(true)
+	j.h = host.Load(false)
+	j.lastOpen = map[string]int64{}
+	before := len(task.Events(false))
+	j.clients(map[string]bool{})
+	log := string(task.Events(false)[before:])
+	if strings.Contains(log, `"kind":"launch"`) {
+		t.Fatalf("第三次启动开出来了（登记在、人已经没了），没记下就断了；重放后漏数这次早退（启动 %d 次），又开了第四次：\n%s", j.Starts["dev"], log)
+	}
+}
+
+// 1b：先开的那个座位在拿锁之前慢了，后开的已经接了信、办到一半崩了；先开的那个这时才醒，盖掉登记。
+// 它手里没信，旧的那一轮一直是在忙、已收到。
+// 规则：每次开座位先落一个独一的号；拿到锁以后复核仍是当前这一次，不是就退。一代结束时名下没结的那一轮当场结掉。
+func TestLateSeatDoesNotAdoptOldTurn(t *testing.T) {
+	j := newJudge(t)
+	t.Setenv("FW_HOST", "none")
+	t.Setenv("REX_SERVER", "")
+	t.Setenv("REX_BLOCK", "")
+	fw := filepath.Join(t.TempDir(), "fw")
+	if out, err := exec.Command("go", "build", "-tags", "fwtest", "-o", fw, ".").CombinedOutput(); err != nil {
+		t.Fatalf("编不出 fw：%v\n%s", err, out)
+	}
+	// 第一次起的座位卡在拿锁之前，等测试放行；之后起的照常
+	self := task.Self
+	t.Cleanup(func() { task.Self = self })
+	task.Self = task.Home + "/delay"
+	t.Setenv("MY_BIN", fw)
+	task.Put(task.Self, []byte(`#!/bin/sh
+if mkdir "$FW_HOME/firstattempt" 2>/dev/null; then
+    for i in $(seq 1 1500); do
+        if test -f "$FW_HOME/permit"; then exec "$MY_BIN" "$@"; fi
+        sleep 0.02
+    done
+    exit 1
+fi
+exec "$MY_BIN" "$@"
+`), 0700)
+	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+	exe := task.Home + "/client"
+	task.Put(exe, []byte("#!/bin/sh\necho \"$*\" >> \"$FW_HOME/starts\"\nexec sleep 1\n"), 0700)
+	task.Config.Dev = task.Client{Door: "codex", Command: []string{exe}}
+	task.Config.Segments = 1
+	task.Save(task.Dir+"spec.json", task.Config)
+	j.h = host.Load(true)
+	j.lastOpen = j.h.Opened
+	j.bindMailbox()
+	j.record("restart", facts{})
+	j.tick() // 起第一个座位：它卡在拿锁之前
+	starts := func(n int) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if b, _ := os.ReadFile(task.Home + "/starts"); strings.Count(string(b), "\n") >= n {
+				return
+			}
+		}
+		t.Fatalf("等不到第 %d 个客户端起来", n)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) { // 过了重开的间隔，裁判起第二个
+		if _, err := os.Stat(task.Home + "/starts"); err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("第二个座位没起来")
+		}
+		j.tick()
+	}
+	starts(1)
+	r := j.seat("dev", 1)
+	if !r.Alive() {
+		t.Fatal("第二个客户端没登记")
+	}
+	// 第二个接了信、开始一轮，办到一半崩了
+	j.record("hook.start", facts{Code: j.view.Code, Message: &task.Message{Op: "start", Turn: "busy1", PID: r.PID, Launch: 1, Prompt: hook.Note(j.Gate.Letter)}})
+	for r.Alive() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	proc.Lock(task.Dir+"dev.group.lock", true).Close()
+	task.Put(task.Home+"/permit", nil, 0600) // 第一个这时才醒，拿到锁，登记自己
+	starts(2)
+	n := j.seat("dev", 1)
+	for range 4 {
+		j.tick()
+		time.Sleep(40 * time.Millisecond)
+	}
+	wrong := n.Alive() && n != r && j.Turn == "busy1"
+	state := j.Gate.Letter.State
+	for n.Alive() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	proc.Lock(task.Dir+"dev.group.lock", true).Close()
+	if wrong {
+		t.Fatalf("迟到的座位盖掉了登记，手里没信；崩掉的那个客户端开的一轮（busy1）还算在它头上：会话 %s，信 %s", j.Session, state)
+	}
+}
+
+// 4f 的后一半：停止时给所有清理设的期限，停完以后要清掉。不清，同一个进程里以后等锁会悄悄变成“拿不到就算了”，
+// 收组也一开始就超时。现在停止以后裁判就退了，看不出来；这里在同一个进程里直接看。
+func TestStopDeadlineClearedAfterStop(t *testing.T) {
+	j := newJudge(t)
+	saved := proc.StopBy
+	defer func() { proc.StopBy = saved }()
+	proc.StopBy = time.Time{}
+	j.h = &host.Host{Mode: "none"}
+	j.bindMailbox()
+	j.record("restart", facts{})
+	task.Save(task.Dir+"in/request.json", task.Message{Op: "stop"})
+	j.input(task.Files("in"))
+	var why string
+	if !task.Read(task.Dir+"out/request.json", &why) || why != "" {
+		t.Fatalf("没摆成要验的样子：停止该顺利答复，答复是 %q", why)
+	}
+	if !proc.StopBy.IsZero() {
+		t.Fatalf("停完了，停止时设的清理期限（%s）还留着，没有清掉", proc.StopBy.Format("15:04:05.000"))
+	}
+}
