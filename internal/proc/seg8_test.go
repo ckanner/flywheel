@@ -224,3 +224,19 @@ func TestReadyTakesOverAtMostOnce(t *testing.T) {
 		t.Errorf("父的早就不在了，还等了 %v", took)
 	}
 }
+
+// N01：父的留下了“正常退了”的结论（任务已停止，或者正常退场），等就绪的人不接手，当场说原因。
+func TestReadyDoesNotRestartNormalExit(t *testing.T) {
+	for _, why := range []string{Stopped, "父进程已正常退出"} {
+		t.Setenv("FW_HOME", t.TempDir())
+		task.Init("ctl", "T1")
+		task.Mk(task.Dir + "in/probe")
+		task.Save(task.Dir+"run.json", RunRecord{Record: Record{PID: os.Getpid(), Born: 1}, Gen: "p1", JudgeGen: "j1", Since: task.Now(), Exit: why})
+		calls := 0
+		at := time.Now()
+		err := task.Try(func() { WaitReady(func() { calls++ }) })
+		if calls != 0 || err == nil || !strings.Contains(err.Error(), why) || time.Since(at) > time.Second {
+			t.Errorf("%s：接手了 %d 次，%v 后说的是 %v", why, calls, time.Since(at), err)
+		}
+	}
+}
