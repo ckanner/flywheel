@@ -70,14 +70,15 @@ func (j *runner) start(t task.Snapshot) {
 	j.job = proc.Start(s.Stage, cmd, tree, out, env)
 }
 func (j *runner) cancel() {
-	if j.job != nil {
-		if err := j.job.Stop(); err != nil {
-			j.report("jobs", err)
-		} else {
-			removeTree(filepath.Join(filepath.Dir(j.job.Out), "tree"))
-		}
-		j.job = nil
+	if j.job == nil {
+		return
 	}
+	if err := j.job.Stop(time.Now().Add(proc.ExitWait)); err != nil {
+		j.report("jobs", err)
+	} else {
+		removeTree(filepath.Join(filepath.Dir(j.job.Out), "tree"))
+	}
+	j.job = nil
 }
 func (j *runner) finish(r *result, w gate.Seen) {
 	s, g := j.State, j.Gate
@@ -155,17 +156,21 @@ func (j *runner) report(kind string, err error) {
 }
 func (j *runner) recoverGroups() {
 	if j.Stopped {
-		proc.StopBy = time.Now().Add(8 * time.Second)
-		defer j.sweep(true)
+		end := time.Now().Add(8 * time.Second)
+		if j.job != nil {
+			j.report("jobs", j.job.Stop(end))
+			j.job = nil
+		} else {
+			j.report("jobs", proc.SweepJobs(end))
+		}
+		// 先把信号发完，删副本不能占掉后面座位的清理时间。
+		j.sweep(true, end)
+	} else {
+		jobs, seat := proc.Sweep(time.Now().Add(proc.ExitWait))
+		j.report("seat", seat)
+		j.report("jobs", jobs)
 	}
-	if j.job != nil {
-		j.cancel()
-		return
-	}
-	jobs, seat := proc.Sweep()
-	j.report("seat", seat)
-	j.report("jobs", jobs)
-	if jobs != nil {
+	if j.Cleanup {
 		return
 	}
 	paths, err := fs.Glob(os.DirFS(task.Dir), "rounds/*/*/tree")

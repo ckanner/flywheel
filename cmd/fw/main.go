@@ -93,15 +93,16 @@ func open(path string) {
 		panic("规格不完整")
 	}
 	task.Mk(filepath.Dir(filepath.Clean(task.Dir)))
-	defer proc.Lock(task.Home+"/open.lock", true).Close()
+	end := time.Now().Add(3 * time.Second)
+	defer proc.MustLock(task.Home+"/open.lock", end).Close()
 	if _, e = os.Stat(task.Dir + "spec.json"); e == nil {
 		panic("任务已经存在")
 	}
 	task.Mk(task.Dir)
-	defer proc.Lock(task.Dir+"host.lock", true).Close()
+	defer proc.MustLock(task.Dir+"host.lock", end).Close()
 	h := host.Load(true)
 	task.Put(task.Dir+"spec.json", b, 0600)
-	h.Open("run", 0)
+	task.Must(h.Open("run", 0))
 }
 func ctl(op string, args []string) {
 	h := host.Load(false)

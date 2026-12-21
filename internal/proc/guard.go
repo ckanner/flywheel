@@ -1,6 +1,8 @@
 package proc
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"syscall"
@@ -53,45 +55,58 @@ func Guard(role string) {
 	for leader.Alive() {
 		time.Sleep(20 * time.Millisecond)
 	}
-	leader.clean(path)
+	leader.clean(path, time.Now().Add(ExitWait))
 }
 
 // guard 在清组中途退出，下一位持锁者先接手它的登记。
-func groupLock(role string, wait bool) (*os.File, error) {
-	lock := Lock(task.Dir+role+".group.lock", wait)
+func groupLock(role string, wait bool, end time.Time) (*os.File, error) {
+	lockEnd := time.Now().Add(min(ExitWait, time.Until(end)))
+	if !wait {
+		lockEnd = time.Time{}
+	}
+	lock, err := Lock(task.Dir+role+".group.lock", lockEnd)
+	if !wait && errors.Is(err, unix.EWOULDBLOCK) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	path := task.Dir + role + "-guard.json"
 	var g guardRecord
-	if lock == nil || !task.Read(path, &g) || g.Leader.PID == 0 {
-		return lock, nil
+	if !task.Read(path, &g) || g.Leader.PID <= 1 || g.Leader.Born == 0 {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return lock, nil
+		}
+		lock.Close()
+		return nil, fmt.Errorf("无法核对守护登记 %s", path)
 	}
 	if g.Leader.Alive() {
 		lock.Close()
 		if wait {
-			panic("旧客户端还在运行")
+			return nil, fmt.Errorf("%s：旧客户端 %d 还在运行", path, g.Leader.PID)
 		}
 		return nil, nil
 	}
-	if err := g.Leader.clean(path); err != nil {
+	if err := g.Leader.clean(path, end); err != nil {
 		lock.Close()
 		return nil, err
 	}
 	return lock, nil
 }
-func GroupFree(role string, wait bool) (bool, error) {
-	lock, err := groupLock(role, wait)
+
+func GroupFree(role string, wait bool, end time.Time) error {
+	lock, err := groupLock(role, wait, end)
 	if lock != nil {
 		lock.Close()
-	} else if wait && err == nil {
-		err = os.ErrDeadlineExceeded
 	}
-	return lock != nil, err
+	return err
 }
 
 func GuardClient(role string) {
 	if unix.Getpgrp() != os.Getpid() {
 		panic("客户端需要独立进程组")
 	}
-	lock, err := groupLock(role, true)
+	lock, err := groupLock(role, true, time.Now().Add(ExitWait))
 	task.Must(err)
 	defer lock.Close()
 	cmd := exec.Command(task.Self, "guard", task.ID, role)
@@ -104,7 +119,8 @@ func GuardClient(role string) {
 	task.Point("guard")
 	task.Must(cmd.Start())
 	write.Close()
+	task.Must(ready.SetReadDeadline(time.Now().Add(ExitWait)))
 	if _, err = ready.Read(make([]byte, 1)); err != nil {
-		os.Exit(1)
+		panic(fmt.Errorf("等待 %s 守护进程 %d 就绪：%w", role, cmd.Process.Pid, err))
 	}
 }

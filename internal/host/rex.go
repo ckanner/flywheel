@@ -49,16 +49,15 @@ func Load(open bool) *Host {
 	return h
 }
 
-// Claim 只由拿到 run.lock 的裁判调用。等开窗的 ctl 写完再读，
-// 从此到裁判退出，Wake 看到 run.lock 就不会再改登记。
-func Claim() *Host {
-	defer proc.Lock(task.Dir+"host.lock", true).Close()
-	h := Load(false)
-	h.recoverOpen()
+func (h *Host) claimBlock() {
 	block := os.Getenv("REX_BLOCK")
-	if h.Mode == "none" || block == "" || h.Session != "" && h.Blocks["run"] == block {
-		return h
+	if h.Mode == "none" || block == "" {
+		return
 	}
+	if h.Session != "" && h.Blocks["run"] == block {
+		return
+	}
+
 	// 开窗命令可能没来得及保存返回值。
 	if h.Session == "" || !h.Visible(false)[block] {
 		for id := range h.list("") {
@@ -71,11 +70,12 @@ func Claim() *Host {
 			panic("暂时找不到飞轮所在的会话")
 		}
 	}
+
 	delete(h.Pending, "run")
 	h.Blocks["run"] = block
 	h.Save()
-	return h
 }
+
 func (h *Host) Save() { task.Save(task.Dir+"host.json", h) }
 func (h *Host) rex(v any, args ...string) bool {
 	if h.Server == "" {
@@ -217,13 +217,33 @@ func (h *Host) Close(role string) {
 	}
 }
 
+// 只有拿到 run.lock 的裁判能认领。等开窗的 ctl 写完再读，免得盖掉刚到的回执。
+func Claim() (*Host, error) {
+	end := time.Now().Add(2 * time.Second)
+	lock, err := proc.Lock(task.Dir+"host.lock", end)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	h := Load(false)
+	if err := h.recoverOpen(end); err != nil {
+		return nil, err
+	}
+	h.claimBlock()
+	return h, nil
+}
+
 // Rex 自己把开窗回执写到持锁的文件。调用者中途消失，接手者等命令退出再读。
-func (h *Host) recoverOpen() {
+func (h *Host) recoverOpen(end time.Time) error {
 	for role := range h.Pending {
-		f := proc.Lock(receipt(role), true)
+		f, err := proc.Lock(receipt(role), end)
+		if err != nil {
+			return err
+		}
 		h.acceptOpen(role)
 		f.Close()
 	}
+	return nil
 }
 
 func (h *Host) acceptOpen(role string) bool {
@@ -255,7 +275,7 @@ func (h *Host) acceptOpen(role string) bool {
 	return true
 }
 
-func (h *Host) Open(role string, n int) {
+func (h *Host) Open(role string, n int) error {
 	args := []string{"run", task.ID}
 	if role != "run" {
 		args = []string{"seat", task.ID, role, task.Num(n)}
@@ -276,16 +296,21 @@ func (h *Host) Open(role string, n int) {
 		task.Point(role)
 		task.Must(c.Start())
 		go c.Wait()
-		return
+		return nil
 	}
 	if _, pending := h.Pending[role]; !pending {
 		h.begin(role, "")
 	}
+	f, err := proc.Lock(receipt(role), time.Now().Add(time.Second))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
 	open := func(cmd ...string) bool {
 		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none", "--env", "FW_HOME="+h.Home, "--env", "REX_SERVER="+h.Server, "--env", "FW_HOST="+h.Mode, "--json", "--", task.Self)
-		f := proc.Lock(receipt(role), true)
-		defer f.Close()
 		task.Point("truncate")
+		_, err := f.Seek(0, 0)
+		task.Must(err)
 		task.Must(f.Truncate(0))
 		h.rex(f, append(cmd, args...)...)
 		return h.acceptOpen(role)
@@ -311,17 +336,19 @@ func (h *Host) Open(role string, n int) {
 	} else if !ok {
 		panic("Rex 无法打开窗格")
 	}
+	return nil
 }
 
 // 只允许找回动作重新打开用户关掉的裁判格。
 func (h *Host) Wake(force bool) bool {
-	defer proc.Lock(task.Dir+"host.lock", true).Close()
+	end := time.Now().Add(3 * time.Second)
+	defer proc.MustLock(task.Dir+"host.lock", end).Close()
 	if proc.Running() {
 		return true
 	}
 	h = Load(false)
 	if h.Mode != "none" {
-		h.recoverOpen()
+		task.Must(h.recoverOpen(end))
 		_, pending := h.Pending["run"]
 		v := h.Visible(force)
 		visible := v[h.Blocks["run"]]
@@ -347,7 +374,7 @@ func (h *Host) Wake(force bool) bool {
 			h.Close("run")
 		}
 	}
-	h.Open("run", 0)
+	task.Must(h.Open("run", 0))
 	// run 先拿锁、登记，裁判才等这里的 host.lock。只看锁可能碰上另一位查询者。
 	for end := task.Now() + 5000; task.Now() < end; time.Sleep(20 * time.Millisecond) {
 		var run proc.Record

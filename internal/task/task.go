@@ -143,7 +143,7 @@ type State struct {
 	Question, Dispute                    Request
 	Problem, Proof, Stage, Reopen        string
 	Stopped, Cleanup                     bool
-	Mailbox                              string
+	Mailbox, WaitingLock                 string
 	// Starts 数未登记或短命的启动，Attempts 保留从上一轮以来的启动次数，供敲门计时。
 	Starts, Attempts map[string]int
 	ObservedBorn     map[string]int64

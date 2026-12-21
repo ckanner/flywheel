@@ -93,6 +93,7 @@ func (j *runner) apply(e *event) string {
 		}
 		s.Starts[d.ID] = 0
 	case "restart":
+		s.WaitingLock = ""
 		g.Restart()
 		s.RetryCleanup()
 		s.LaunchOpen = !s.Stopped && !g.Done
@@ -107,7 +108,10 @@ func (j *runner) apply(e *event) string {
 		s.Hold(d.ID, e.Kind == "hold")
 	case "reopened":
 		s.Reopen = ""
+	case "waiting":
+		s.WaitingLock = d.ID
 	case "cleanup":
+		s.WaitingLock = ""
 		s.Hold(d.ID, true)
 		s.Problem, s.Cleanup = d.Problem, true
 	case "unreadable":

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -9,12 +10,12 @@ import (
 
 // 任务目录和工作树各存一份相同的编号。裁判不在时也保留归属，
 // 直到 stop 已经收完客户端。换任务只归档通信文件，保留对应表。
-func mailbox(release bool) string {
+func mailbox(release bool, end time.Time) string {
 	dir := task.Config.Tree + "/.fw/"
 	task.Mk(dir)
-	lock := proc.Lock(dir+"mailbox.lock", true)
-	if lock == nil {
-		return "等待信箱锁超时"
+	lock, err := proc.Lock(dir+"mailbox.lock", end)
+	if err != nil {
+		return err.Error()
 	}
 	defer lock.Close()
 	var ours, owner string
@@ -71,6 +72,6 @@ func mailbox(release bool) string {
 
 func (j *runner) bindMailbox() {
 	if !j.Stopped {
-		j.record("mailbox", facts{ID: mailbox(false)})
+		j.record("mailbox", facts{ID: mailbox(false, time.Now().Add(time.Second))})
 	}
 }

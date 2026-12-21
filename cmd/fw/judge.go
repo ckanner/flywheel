@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,8 +35,6 @@ type runner struct {
 
 func judge(parent int) {
 	j := replay(true)
-	j.h = host.Claim()
-	j.lastOpen = j.h.Opened
 	defer j.cancel()
 	task.Save(task.Dir+"judge.json", proc.Self())
 	j.bindMailbox()
@@ -44,11 +43,20 @@ func judge(parent int) {
 	j.recoverGroups()
 	var next int64
 	for os.Getppid() == parent {
+		if j.h == nil && !j.Cleanup && !j.Stopped {
+			h, err := host.Claim()
+			if err != nil {
+				j.lockResult("seat", err)
+			} else {
+				j.h, j.lastOpen = h, h.Opened
+				j.lockResult("seat", nil)
+			}
+		}
 		j.input(task.Files("in"))
 		if j.retire || j.Stopped {
 			return
 		}
-		if j.Mailbox == "" && task.Now() >= next {
+		if j.h != nil && j.Mailbox == "" && task.Now() >= next {
 			if _, e := os.Stat(task.Dir); os.IsNotExist(e) {
 				return
 			}
@@ -152,7 +160,7 @@ func (j *runner) snapshot() (t task.Snapshot) {
 	return
 }
 func (j *runner) page(d *facts) bool {
-	if j.Mailbox != "" || j.Stopped || j.Gate.Done || j.Reopen != "" {
+	if j.h == nil || j.WaitingLock != "" || j.Mailbox != "" || j.Stopped || j.Gate.Done || j.Reopen != "" {
 		return false
 	}
 	j.transcript(j.view)
@@ -255,7 +263,7 @@ func (j *runner) tick() {
 		j.clients(v)
 		if s.Cleanup {
 			j.cancel()
-		} else if !g.Paused && !g.Quota && s.Session == "idle" && j.job == nil && j.active(t) {
+		} else if s.WaitingLock == "" && !g.Paused && !g.Quota && s.Session == "idle" && j.job == nil && j.active(t) {
 			j.start(t)
 		}
 	}
@@ -271,41 +279,72 @@ func (j *runner) seat(role string, n int) proc.Record {
 	}
 	return r
 }
-func (j *runner) sweep(all bool) {
+
+// 临时占锁只跳过这一眼。下一眼仍在等同一把锁才停下，期间照常收控制请求。
+func (j *runner) lockResult(kind string, err error) {
+	if err == nil {
+		if j.WaitingLock != "" {
+			j.record("waiting", facts{})
+		}
+		return
+	}
+	lock, ok := err.(*os.PathError)
+	if ok && lock.Err == os.ErrDeadlineExceeded && !j.Stopped && !j.Cleanup && j.WaitingLock != lock.Path {
+		j.record("waiting", facts{ID: lock.Path})
+	} else {
+		j.report(kind, err)
+	}
+}
+
+func (j *runner) sweepRole(role string, all bool, end time.Time) error {
+	clearRole := all || role == j.Reopen
+	if !clearRole && role == "plan" {
+		return nil
+	}
+	lockEnd := time.Now().Add(min(2*time.Second, time.Until(end)))
+	lock, err := proc.Lock(task.Config.Tree+"/.fw/"+role+".lock", lockEnd)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+
+	var failed error
+	for _, p := range task.Files("seats") {
+		if !strings.HasPrefix(filepath.Base(p), role+"-") {
+			continue
+		}
+		if !clearRole && p == hook.Path(role, j.Gate.Launch) {
+			continue
+		}
+		var r proc.Record
+		if task.Read(p, &r) && r.Alive() {
+			if err := r.Terminate(end); err != nil {
+				failed = errors.Join(failed, err)
+			}
+		}
+	}
+	var owner proc.Record
+	if !all && task.Read(task.Config.Tree+"/.fw/"+role+".json", &owner) && owner.Alive() && owner != j.seat(role, j.Gate.Launch) {
+		j.record("hold", facts{ID: "seat"})
+	}
+	if failed != nil || !clearRole {
+		return failed
+	}
+	return proc.GroupFree(role, true, end)
+}
+
+func (j *runner) sweep(all bool, end time.Time) bool {
 	task.Mk(task.Config.Tree + "/.fw")
 	for _, role := range []string{"dev", "plan"} {
-		clearRole := all || role == j.Reopen
-		if !clearRole && role == "plan" {
-			continue
-		}
-		lock := proc.Lock(task.Config.Tree+"/.fw/"+role+".lock", true)
-		if lock == nil {
-			j.report("seat", fmt.Errorf("等待 %s 座位锁超时", role))
-			continue
-		}
-		for _, p := range task.Files("seats") {
-			var r proc.Record
-			if !strings.HasPrefix(filepath.Base(p), role+"-") || !clearRole && p == hook.Path(role, j.Gate.Launch) ||
-				!task.Read(p, &r) || !r.Alive() {
-				continue
-			}
-			if err := r.Terminate(); err != nil {
-				j.report("seat", err)
-				clearRole = false
+		if err := j.sweepRole(role, all, end); err != nil {
+			j.lockResult("seat", err)
+			if !all {
+				return false
 			}
 		}
-		var owner proc.Record
-		if !all && task.Read(task.Config.Tree+"/.fw/"+role+".json", &owner) && owner.Alive() && owner != j.seat(role, j.Gate.Launch) {
-			j.record("hold", facts{ID: "seat"})
-		}
-		if clearRole {
-			_, err := proc.GroupFree(role, true)
-			j.report("seat", err)
-		}
-		lock.Close()
 	}
 	if all && !j.Cleanup {
-		if why := mailbox(true); why != "" {
+		if why := mailbox(true, end); why != "" {
 			j.record("cleanup", facts{ID: "seat", Problem: why})
 		}
 	} else if !j.Cleanup && j.Reopen != "" {
@@ -315,12 +354,13 @@ func (j *runner) sweep(all bool) {
 		j.h.Close(j.Reopen)
 		j.record("reopened", facts{})
 	}
+	return !j.Cleanup
 }
 func (j *runner) clients(visible map[string]bool) {
 	s, g := j.State, j.Gate
 	turn := s.Turn
-	j.sweep(false)
-	if s.Cleanup || turn != s.Turn {
+	end := time.Now().Add(2 * time.Second)
+	if !j.sweep(false, end) || turn != s.Turn {
 		return
 	}
 	for _, role := range []string{"dev", "plan"} {
@@ -336,9 +376,9 @@ func (j *runner) clients(visible map[string]bool) {
 				j.record("timeout", j.observe(j.view))
 				return
 			}
-			if free, err := proc.GroupFree(role, false); !free {
-				j.report("seat", err)
-				continue
+			if err := proc.GroupFree(role, true, end); err != nil {
+				j.lockResult("seat", err)
+				return
 			}
 		}
 		if r.Born != 0 && s.ObservedBorn[role] != r.Born && r.Healthy(role, alive) {
@@ -362,7 +402,10 @@ func (j *runner) clients(visible map[string]bool) {
 				j.record("opening", facts{})
 				task.Point("knock-open")
 			}
-			j.h.Open(role, n)
+			if err := j.h.Open(role, n); err != nil {
+				j.lockResult("seat", err)
+				return
+			}
 			j.record("launch", facts{ID: role, Born: r.Born})
 			j.lastOpen[role] = task.Now()
 		} else if visible[r.Block] && j.h.Blocks[role] != r.Block {
@@ -372,7 +415,8 @@ func (j *runner) clients(visible map[string]bool) {
 			j.h.Save()
 		} else if j.job == nil && !g.Paused && role == "dev" && hook.Pending(s) && s.Session == "idle" && s.Knock != g.Letter.Knock {
 			if ok, err := hook.Send(s, r); err != nil {
-				j.report("jobs", err)
+				j.lockResult("jobs", err)
+				return
 			} else if ok {
 				j.record("sent", facts{})
 			} else {
@@ -380,4 +424,5 @@ func (j *runner) clients(visible map[string]bool) {
 			}
 		}
 	}
+	j.lockResult("seat", nil)
 }

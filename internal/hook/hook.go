@@ -108,7 +108,7 @@ func Hook(kind string) {
 		m.Op = "plan"
 	}
 	if kind == "wait" {
-		lock := proc.Lock(task.Dir+"wait.lock", true)
+		lock := proc.MustLock(task.Dir+"wait.lock", time.Now().Add(time.Second))
 		var r proc.Record
 		if !task.Read(Path("dev", m.Launch), &r) || r.PID != m.PID || !r.Alive() {
 			lock.Close()
@@ -147,7 +147,7 @@ func Hook(kind string) {
 }
 func Send(s *task.State, r proc.Record) (bool, error) {
 	if task.Config.Dev.Door != "codex" {
-		return Knock(s, r), nil
+		return Knock(s, r)
 	}
 	msg := Note(s.Gate.Letter)
 	if s.Thread == "" {
@@ -163,20 +163,24 @@ func Send(s *task.State, r proc.Record) (bool, error) {
 	for end := task.Now() + int64(task.Config.MS.Hook); !job.Done() && task.Now() < end; {
 		time.Sleep(10 * time.Millisecond)
 	}
-	err := job.Stop()
+	err := job.Stop(time.Now().Add(proc.ExitWait))
 	_, stat := os.Stat(out + "/ok")
 	return stat == nil, err
 }
-func Knock(s *task.State, r proc.Record) bool {
+func Knock(s *task.State, r proc.Record) (bool, error) {
 	msg := Note(s.Gate.Letter)
-	defer proc.Lock(task.Dir+"wait.lock", true).Close()
+	lock, err := proc.Lock(task.Dir+"wait.lock", time.Now().Add(time.Second))
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
 	newest := latestWaiter(r)
 	if newest == "" {
-		return false
+		return false, nil
 	}
 	task.Point("knock")
 	task.Put(newest+".wake", []byte(msg), 0600)
-	return true
+	return true, nil
 }
 
 func latestWaiter(r proc.Record) string {

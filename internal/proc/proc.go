@@ -44,43 +44,46 @@ func Self() Record {
 }
 func (r Record) Alive() bool { return r.Born != 0 && Lookup(r.PID).Born == r.Born }
 
-// 每个裁判只管一件事。停止时所有清理共用一个期限，其他进程仍按每组计时。
-var StopBy time.Time
+const ExitWait = 3 * time.Second
 
-func deadline() time.Time {
-	end := time.Now().Add(3 * time.Second)
-	if !StopBy.IsZero() && StopBy.Before(end) {
-		return StopBy
-	}
-	return end
-}
-func waitForExit(alive func() bool) error {
-	for end := deadline(); alive(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
+func waitForExit(end time.Time, alive func() bool) error {
+	for alive() {
+		if !time.Now().Before(end) {
 			return os.ErrDeadlineExceeded
+		}
+		time.Sleep(min(10*time.Millisecond, time.Until(end)))
+	}
+	return nil
+}
+
+func (r Record) signal(sig unix.Signal, end time.Time) error {
+	if !r.Alive() {
+		return nil
+	}
+	if err := unix.Kill(r.PID, sig); err != nil && err != unix.ESRCH {
+		return fmt.Errorf("向进程 %d 发 %s：%w", r.PID, sig, err)
+	}
+	if err := waitForExit(end, r.Alive); err != nil {
+		return fmt.Errorf("等待进程 %d 退出：%w", r.PID, err)
+	}
+	return nil
+}
+func (r Record) Terminate(end time.Time) error {
+	task.Point("term")
+	grace := time.Now().Add(min(ExitWait, time.Until(end)))
+	if err := r.signal(unix.SIGTERM, grace); err != nil {
+		if killErr := r.Kill(true, end); killErr != nil {
+			return errors.Join(err, killErr)
 		}
 	}
 	return nil
 }
-func (r Record) signal(sig unix.Signal) error {
-	if r.Alive() {
-		unix.Kill(r.PID, sig)
-	}
-	return waitForExit(r.Alive)
-}
-func (r Record) Terminate() error {
-	task.Point("term")
-	if r.signal(unix.SIGTERM) != nil {
-		return r.Kill(true)
-	}
-	return nil
-}
-func (r Record) Kill(group bool) error {
+func (r Record) Kill(group bool, end time.Time) error {
 	task.Point("kill")
 	if group {
-		return r.drain()
+		return r.drain(end)
 	}
-	return r.signal(unix.SIGKILL)
+	return r.signal(unix.SIGKILL, end)
 }
 
 func bootTime() int64 {
@@ -109,7 +112,7 @@ func session(pids []int) (int, error) {
 	return sid, nil
 }
 
-func (r Record) drain() error {
+func (r Record) drain(end time.Time) error {
 	if r.PID <= 1 || r.Born == 0 || r.PID == unix.Getpgrp() {
 		return fmt.Errorf("无法核对进程组 %d", r.PID)
 	}
@@ -117,9 +120,10 @@ func (r Record) drain() error {
 	if r.Born <= bootTime()+int64(time.Second) {
 		return nil
 	}
-	end := deadline()
+	end = time.Now().Add(min(ExitWait, time.Until(end)))
+	attempted := false
 	var cause error
-	for quiet := 0; quiet < 3; time.Sleep(10 * time.Millisecond) {
+	for quiet := 0; quiet < 3; time.Sleep(min(10*time.Millisecond, time.Until(end))) {
 		group, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", r.PID)
 		if err != nil {
 			return fmt.Errorf("无法列出组 %d：%w", r.PID, err)
@@ -145,59 +149,79 @@ func (r Record) drain() error {
 				return nil
 			}
 		}
-		if time.Now().After(end) {
+		if (attempted || err != nil) && time.Now().After(end) {
 			return fmt.Errorf("组 %d 清理超时，剩余进程 %v：%w", r.PID, live, cmp.Or(err, cause, errors.New("已发信号，进程未退出")))
 		}
 		if err == nil {
 			err = unix.Kill(-r.PID, unix.SIGKILL)
+			// 期限已过也发一次。内核接收信号后进程未必已经退出，留一拍再核对。
+			if !attempted && err == nil && time.Until(end) < time.Millisecond {
+				time.Sleep(time.Millisecond)
+			}
+			attempted = true
 		}
 		cause = err
 	}
 	return nil
 }
 
-func (r Record) clean(path string) error {
-	if err := r.Kill(true); err != nil {
+func (r Record) clean(path string, end time.Time) error {
+	if err := r.Kill(true, end); err != nil {
 		return err
 	}
 	task.Remove(path)
 	return nil
 }
 
-func Lock(path string, wait bool) *os.File {
+// 零值只试一次，锁忙时返回 EWOULDBLOCK。给了期限就明确报告超时和锁的路径。
+func Lock(path string, end time.Time) (*os.File, error) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		task.Point("lock")
 	}
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	task.Must(e)
-	how := unix.LOCK_EX
-	if !wait || !StopBy.IsZero() {
-		how |= unix.LOCK_NB
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
 	}
-	for e = unix.Flock(int(f.Fd()), how); e == unix.EWOULDBLOCK; e = unix.Flock(int(f.Fd()), how) {
-		if !wait || time.Now().After(StopBy) {
-			f.Close()
-			return nil
+	for {
+		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			return f, nil
 		}
-		time.Sleep(10 * time.Millisecond)
+		if err != unix.EWOULDBLOCK || end.IsZero() {
+			f.Close()
+			return nil, &os.PathError{Op: "锁定", Path: path, Err: err}
+		}
+		if !time.Now().Before(end) {
+			f.Close()
+			return nil, &os.PathError{Op: "等待锁超时", Path: path, Err: os.ErrDeadlineExceeded}
+		}
+		time.Sleep(min(10*time.Millisecond, time.Until(end)))
 	}
-	task.Must(e)
+}
+
+func MustLock(path string, end time.Time) *os.File {
+	f, err := Lock(path, end)
+	task.Must(err)
 	return f
 }
+
 func Running() bool {
-	f := Lock(task.Dir+"run.lock", false)
-	if f != nil {
-		f.Close()
+	f, err := Lock(task.Dir+"run.lock", time.Time{})
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return true
 	}
-	return f == nil
+	task.Must(err)
+	f.Close()
+	return false
 }
-func Sweep() (jobs, seat error) {
-	if StopBy.IsZero() {
-		for _, role := range []string{"dev", "plan"} {
-			_, err := GroupFree(role, false)
-			seat = errors.Join(seat, err)
-		}
+func Sweep(end time.Time) (jobs, seat error) {
+	for _, role := range []string{"dev", "plan"} {
+		seat = errors.Join(seat, GroupFree(role, false, end))
 	}
+	return SweepJobs(end), seat
+}
+
+func SweepJobs(end time.Time) (jobs error) {
 	for _, p := range task.Files("jobs") {
 		var r Record
 		if !task.Read(p, &r) {
@@ -206,7 +230,7 @@ func Sweep() (jobs, seat error) {
 			}
 			panic("无法读取进程登记")
 		}
-		jobs = errors.Join(jobs, r.clean(p))
+		jobs = errors.Join(jobs, r.clean(p, end))
 	}
 	return
 }
@@ -218,15 +242,16 @@ func Run() {
 		<-hup
 		os.Exit(0)
 	}()
-	lock := Lock(task.Dir+"run.lock", false)
 	// 恢复的窗格可能先于旧裁判清理完毕。手动运行的第二份仍直接退出。
-	for end := task.Now() + 7000; lock == nil && os.Getenv("REX_BLOCK") != "" && task.Now() < end; {
-		time.Sleep(80 * time.Millisecond)
-		lock = Lock(task.Dir+"run.lock", false)
+	var end time.Time
+	if os.Getenv("REX_BLOCK") != "" {
+		end = time.Now().Add(7 * time.Second)
 	}
-	if lock == nil {
+	lock, err := Lock(task.Dir+"run.lock", end)
+	if errors.Is(err, unix.EWOULDBLOCK) {
 		return
 	}
+	task.Must(err)
 	defer lock.Close()
 	task.Save(task.Dir+"run.json", Self())
 	delay := time.Second
@@ -240,7 +265,7 @@ func Run() {
 		if _, e := os.Stat(task.Dir); err == nil || os.IsNotExist(e) {
 			return
 		}
-		Sweep()
+		Sweep(time.Now().Add(ExitWait))
 		if time.Since(start) > 10*time.Second {
 			delay = time.Second
 		}

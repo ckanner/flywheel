@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -49,7 +50,7 @@ func Seat(role string, n int, load func() *task.State) {
 	}
 	task.Must(os.Chdir(task.Config.Tree))
 	task.Mk(".fw")
-	defer proc.Lock(".fw/"+role+".lock", true).Close()
+	defer proc.MustLock(".fw/"+role+".lock", time.Now().Add(3*time.Second)).Close()
 	s := load()
 	if s.Stopped || s.Gate.Done || !s.LaunchOpen || s.Gate.Paused {
 		return

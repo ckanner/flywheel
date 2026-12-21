@@ -34,6 +34,7 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	}
 	switch m.Op {
 	case "stop":
+		s.WaitingLock = ""
 		s.Stopped = true
 		s.RetryCleanup()
 		g.Pause()
@@ -43,6 +44,7 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	case "pause":
 		s.Hold("user", true)
 	case "resume":
+		s.WaitingLock = ""
 		clear(s.Starts)
 		clear(s.Attempts)
 		clear(s.AwaitingSeat)

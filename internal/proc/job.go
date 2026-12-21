@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"sync/atomic"
@@ -41,7 +42,7 @@ func Job(args []string) {
 		}
 		// 裁判没了也别长期留下空组的号码。中途被杀则由 Sweep 接手。
 		var judge Record
-		if leader.Kill(true) == nil && task.Read(task.Dir+"judge.json", &judge) && !judge.Alive() {
+		if leader.Kill(true, time.Now().Add(ExitWait)) == nil && task.Read(task.Dir+"judge.json", &judge) && !judge.Alive() {
 			task.Remove(args[1])
 		}
 		return
@@ -107,16 +108,20 @@ func Start(kind string, cmd []string, dir, out string, env []string) *JobRun {
 	return j
 }
 func (j *JobRun) Done() bool { return j.done.Load() }
-func (j *JobRun) Stop() error {
+func (j *JobRun) Stop(end time.Time) error {
+	end = time.Now().Add(min(ExitWait, time.Until(end)))
 	if !j.Done() {
 		task.Point("cancel")
 		j.stop.Close()
 	}
 	// 组长也可能收不到信号，不能先等它退出。
 	if j.leader.Born != 0 {
-		if err := j.leader.clean(j.path); err != nil {
+		if err := j.leader.clean(j.path, end); err != nil {
 			return err
 		}
 	}
-	return waitForExit(func() bool { return !j.Done() })
+	if err := waitForExit(end, func() bool { return !j.Done() }); err != nil {
+		return fmt.Errorf("等待 %s 组长 %d 退出和输出收尾：%w", j.Kind, j.leader.PID, err)
+	}
+	return nil
 }
