@@ -36,6 +36,7 @@ const probeWait = 300 * time.Millisecond
 type Answer struct {
 	JudgeGen task.Generation
 	Ready    bool
+	Cleanup  bool
 	Phase    string
 }
 
@@ -277,6 +278,12 @@ func WaitParent() bool {
 	}
 }
 
+func RequireParent() {
+	if !WaitParent() {
+		task.Check(fmt.Errorf("开窗后等待 %s 仍未确认父进程报到，请查看 %srun.json", task.RunWait(), task.Dir))
+	}
+}
+
 // 旧裁判可能还在改 host.json。等它交还现场后才能关格或换代。
 func (r RunRecord) WaitExit() {
 	w := newHandover()
@@ -292,17 +299,27 @@ func (r RunRecord) WaitExit() {
 	}
 }
 
-func WaitReady() {
+// 找回可以原地重新开格。自动叫醒要先让投递者看原信是否已经办完，
+// 否则停止刚生效，等就绪的人又会把它叫起来。
+func WaitReady(restart func()) Answer {
 	var why string
 	start := time.Now()
 	for time.Since(start) < task.ReadyWait() {
 		r := Registration()
+		if !r.Alive() {
+			if Registration().Alive() {
+				continue
+			}
+			if restart == nil {
+				task.Check(errors.New("等待裁判就绪时父进程已退出"))
+			}
+			restart()
+			why = "等待接手的裁判"
+			continue
+		}
 		a := r.Ask()
 		if a.Ready {
-			if a.Phase != "" {
-				fmt.Fprintln(os.Stderr, "裁判已接管收件，任务暂停："+a.Phase)
-			}
-			return
+			return a
 		}
 		why = a.Phase
 		var f Failure
@@ -312,4 +329,5 @@ func WaitReady() {
 		time.Sleep(40 * time.Millisecond)
 	}
 	task.Check(fmt.Errorf("等待 %s，裁判仍未就绪：%s", time.Since(start).Round(time.Millisecond), why))
+	return Answer{}
 }

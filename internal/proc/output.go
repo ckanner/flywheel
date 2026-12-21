@@ -12,6 +12,21 @@ import (
 
 const logLimit = 1 << 20
 
+// 启动者随时可能退出，崩溃报告必须直写文件。持有 wake.lock 时才轮换，
+// 不给叫醒者设进程级的文件大小限制，以免传给它启动的裁判。
+func WakeLog() (*os.File, error) {
+	path := task.Dir + "wake.out"
+	task.Point("output")
+	if info, err := os.Stat(path); err == nil && info.Size() >= logLimit {
+		if err := os.Rename(path, path+".1"); err != nil {
+			return nil, err
+		}
+	} else if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+}
+
 func logOutput(cmd *exec.Cmd, path string) *os.File {
 	task.Point("output")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)

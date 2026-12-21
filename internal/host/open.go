@@ -116,29 +116,14 @@ func (h *Host) Open(role string, n int) error {
 	return nil
 }
 
-// 叫醒者不能拿着 host.lock 等裁判认领。钩子只需知道有人接手，找回还要等主循环。
+// 只等父进程报到，确认用户关了窗格才返回 false。交回 host.lock 后再问裁判就绪。
 func (h *Host) Wake(force bool) bool {
-	if !h.StartRun(force) {
-		return false
-	}
-	if force {
-		proc.WaitReady()
+	r := proc.Registration()
+	if r.Alive() && r.Ask().Phase != proc.Closing && r.Alive() {
 		return true
 	}
-	a := proc.Registration().Ask()
-	return a.JudgeGen != "" && a.Phase != proc.Closing
-}
-
-// 此处只等父进程登记，退避中或还未接管收件的父进程也不能重复起。
-func (h *Host) StartRun(force bool) bool {
-	r := proc.Registration()
-	if r.Alive() {
-		if !force || (r.Ask().Phase != proc.Closing && r.Alive()) {
-			return true
-		}
-	}
 	r.WaitExit()
-	end := time.Now().Add(3 * time.Second)
+	end := time.Now().Add(task.WakeWait())
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
 	if proc.Registration().Alive() {
 		return true
@@ -155,7 +140,8 @@ func (h *Host) StartRun(force bool) bool {
 			var starter proc.Record
 			if starter.Read(p.Starting()) {
 				if starter.Alive() {
-					return proc.WaitParent()
+					proc.RequireParent()
+					return true
 				}
 			} else if p.Block != "" && h.HasBlock(p.Block) && proc.WaitParent() {
 				return true
@@ -167,5 +153,6 @@ func (h *Host) StartRun(force bool) bool {
 		h.Close("run")
 	}
 	task.Must(h.Open("run", 0))
-	return proc.WaitParent()
+	proc.RequireParent()
+	return true
 }

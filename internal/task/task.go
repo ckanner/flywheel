@@ -28,7 +28,7 @@ type Spec struct {
 	Segments                      int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
-	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready int }
+	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake int }
 }
 
 func Init(role, id string) {
@@ -45,7 +45,7 @@ func Init(role, id string) {
 	Config.MS.Poll, Config.MS.Grace, Config.MS.Lost, Config.MS.Hook = 1000, 60000, 60000, 10000
 	Config.MS.Git, Config.MS.Rex = defaultGitMS, defaultRexMS
 	Config.MS.Judge, Config.MS.Seat = defaultJudgeMS, defaultSeatMS
-	Config.MS.Run, Config.MS.Ready = defaultRunMS, defaultReadyMS
+	Config.MS.Run, Config.MS.Ready, Config.MS.Wake = defaultRunMS, defaultReadyMS, defaultWakeMS
 }
 
 // 监管和投递停止不能依赖规格完好。由裁判正式读规格时报告错误。

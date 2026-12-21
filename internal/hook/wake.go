@@ -1,0 +1,224 @@
+package hook
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime/debug"
+	"syscall"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/task"
+	"golang.org/x/sys/unix"
+)
+
+type Exit struct {
+	Code   int
+	Reason string
+}
+
+func (e Exit) Error() string { return e.Reason }
+
+type wake struct {
+	Gen   task.Generation
+	Find  bool
+	Phase string
+	At    int64
+	Exit
+}
+
+func readWake() wake {
+	var w wake
+	task.Read(task.Dir+"wake.json", &w)
+	return w
+}
+
+func (w *wake) finish(phase string, result Exit) {
+	w.Phase, w.Exit, w.At = phase, result, task.Now()
+	task.Save(task.Dir+"wake.json", w)
+}
+
+func wakeCrash(reason string) Exit {
+	return Exit{1, reason + "，进程输出见 " + task.Dir + "wake.out"}
+}
+
+// 锁随子进程走，投信者退出也不会放开。自动叫醒只搭已有的这一趟，
+// 明确的找回还要办退场和重试，必须等上一趟交还现场。
+func startWake(find bool, previous task.Generation) wake {
+	var end time.Time
+	if find {
+		end = time.Now().Add(task.WakeWait())
+	}
+	lock, err := proc.Lock(task.Dir+"wake.lock", end)
+	if !find && errors.Is(err, unix.EWOULDBLOCK) {
+		// 持锁人可能还没发布新代号，不能拿上一趟的结论答这次投递。
+		if w := readWake(); previous.Matches(w.Gen) || (w.Phase == "starting" && !w.Find) {
+			return w
+		}
+		return wake{}
+	}
+	task.Check(err)
+	defer lock.Close()
+	if previous != "" {
+		// 拿得到锁，上一趟已经结束。只有它本人留下的结论才算，不能一直等死掉的进程。
+		if old := readWake(); previous.Matches(old.Gen) {
+			if old.Phase == "starting" {
+				old.finish("failed", wakeCrash("叫醒进程已退出，未确认结果"))
+			}
+			return old
+		}
+	}
+	if !find && proc.Registration().Alive() {
+		return wake{}
+	}
+	w := wake{Find: find}
+	w.Gen.Next(nil, func(gen task.Generation) {
+		w.Gen = gen
+		w.finish("starting", Exit{})
+	})
+	log, err := proc.WakeLog()
+	if err != nil {
+		w.finish("failed", Exit{1, err.Error()})
+		return w
+	}
+	defer log.Close()
+	task.Point("wake")
+	cmd, err := task.Launch(context.Background(), task.Self, []string{"--wake", task.ID, string(w.Gen)}, func(c *exec.Cmd) {
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		c.ExtraFiles = []*os.File{lock}
+		c.Stdout, c.Stderr = log, log
+	}, (*exec.Cmd).Start)
+	if err != nil {
+		w.finish("failed", Exit{1, err.Error()})
+		return w
+	}
+	if !find {
+		return w
+	}
+	select {
+	case err := <-cmd.Done:
+		if err != nil {
+			w.finish("failed", wakeCrash("找回进程退出："+err.Error()))
+			return w
+		}
+	case <-time.After(time.Until(end)):
+		task.Check(fmt.Errorf("等待找回超过 %s，尚未确认结果", task.WakeWait()))
+	}
+	result := readWake()
+	if !w.Gen.Matches(result.Gen) || (result.Phase != "ready" && result.Phase != "failed") || (result.Phase == "failed" && result.Code == 0) {
+		task.Check(errors.New("未收到本次找回结果"))
+	}
+	return result
+}
+
+func Find() {
+	w := startWake(true, "")
+	if w.Code != 0 {
+		panic(w.Exit)
+	}
+	if w.Reason != "" {
+		fmt.Fprintln(os.Stderr, w.Reason)
+	}
+}
+
+func RunWake(gen task.Generation, find func() string) {
+	lock := os.NewFile(3, "wake.lock")
+	defer lock.Close()
+	unix.CloseOnExec(3)
+	info, err := lock.Stat()
+	task.Must(err)
+	current, err := os.Stat(task.Dir + "wake.lock")
+	task.Must(err)
+	w := readWake()
+	if !os.SameFile(info, current) || !w.Gen.Matches(gen) || w.Phase != "starting" {
+		return
+	}
+	task.Config = task.OptionalSpec()
+	limit := task.WakeWait()
+	done := make(chan wake, 1)
+	go func(work wake) { done <- work.run(find) }(w)
+	select {
+	case result := <-done:
+		w.finish(result.Phase, result.Exit)
+	case <-time.After(limit):
+		// 只让这个短命进程退出。开关格命令仍持回执锁，不能杀，也不能判作没开。
+		w.finish("failed", Exit{1, fmt.Sprintf("叫醒等了 %s，尚未确认结果", limit)})
+	}
+}
+
+func (w wake) run(find func() string) (out wake) {
+	defer func() {
+		if e := recover(); e != nil {
+			out.Phase = "failed"
+			switch cause := e.(type) {
+			case Exit:
+				out.Exit = cause
+			case task.Unclear:
+				out.Exit = Exit{1, cause.Error()}
+			default:
+				fmt.Fprintf(os.Stderr, "叫醒 %s：%v\n%s", w.Gen, e, debug.Stack())
+				out.Exit = wakeCrash(fmt.Sprint(e))
+			}
+		}
+	}()
+	out.Phase = "ready"
+	if w.Find {
+		task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
+		out.Reason = find()
+		return out
+	}
+	if !host.Load(false).Wake(false) {
+		out.Phase = "closed"
+		return out
+	}
+	var failure proc.Failure
+	if task.Read(task.Dir+"failure.json", &failure) && failure.Held {
+		out.Phase, out.Reason = "held", failure.String()
+		return out
+	}
+	proc.WaitReady(nil)
+	return out
+}
+
+// 等的是原信被处理。父进程登记只能阻止重复启动，不能替收件人答复。
+type Delivery struct {
+	gen     task.Generation
+	next    time.Time
+	waiting string
+	last    error
+}
+
+func (d *Delivery) Check() (string, error) {
+	if d.waiting != "" || time.Now().Before(d.next) {
+		return d.waiting, d.last
+	}
+	d.next = time.Now().Add(100 * time.Millisecond)
+	err := task.Try(func() {
+		if d.gen == "" && proc.Registration().Alive() {
+			d.last = nil
+			return
+		}
+		w := startWake(false, d.gen)
+		d.gen = w.Gen
+		switch w.Phase {
+		case "ready":
+			d.gen, d.last = "", nil
+		case "held":
+			d.waiting, d.last = w.Reason, nil
+		case "closed":
+			d.waiting, d.last = "飞轮窗格已关闭，请执行 fw ctl find "+task.ID, nil
+		case "failed":
+			task.Check(w.Exit)
+		}
+	})
+	if err != nil {
+		// 只重试叫醒，不重投原信。下一趟有结论前保留最近一次失败的原因。
+		d.gen, d.last = "", err
+		d.next = time.Now().Add(time.Second)
+	}
+	return d.waiting, d.last
+}

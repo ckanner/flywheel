@@ -16,6 +16,7 @@ const (
 	defaultJudgeMS = 600000
 	defaultRunMS   = 5000
 	defaultReadyMS = 10000
+	defaultWakeMS  = 120000
 	defaultSeatMS  = 30000
 	defaultGitMS   = 30000
 	defaultRexMS   = 8000
@@ -31,6 +32,8 @@ func commandWait(ms, fallback int) time.Duration {
 func (s Spec) JudgeWait() time.Duration { return commandWait(s.MS.Judge, defaultJudgeMS) }
 func RunWait() time.Duration            { return commandWait(Config.MS.Run, defaultRunMS) }
 func ReadyWait() time.Duration          { return commandWait(Config.MS.Ready, defaultReadyMS) }
+func WakeWait() time.Duration           { return commandWait(Config.MS.Wake, defaultWakeMS) }
+func HookWait() time.Duration           { return commandWait(Config.MS.Hook, 10000) }
 func SeatWait() time.Duration           { return commandWait(Config.MS.Seat, defaultSeatMS) }
 func RexWait() time.Duration            { return commandWait(Config.MS.Rex, defaultRexMS) }
 

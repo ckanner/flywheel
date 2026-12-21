@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
-	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -79,10 +78,6 @@ func Flush(s *task.State) error {
 	return nil
 }
 
-// 投递时还拿着锁的裁判可能正在退出，等回话期间也要复查。
-func Wake() bool {
-	return host.Load(false).Wake(false)
-}
 func Post(m task.Message) string {
 	path := task.Post("in/", m)
 	if m.Launch != 0 {
@@ -144,18 +139,18 @@ func Hook(kind string) {
 	r := proc.Self()
 	m.HookPID, m.HookBorn = r.PID, r.Born
 	path := Post(m)
-	for end := task.Now() + int64(task.Config.MS.Hook); task.Now() < end; time.Sleep(15 * time.Millisecond) {
+	var delivery Delivery
+	for end := time.Now().Add(task.HookWait()); ; time.Sleep(15 * time.Millisecond) {
 		if _, e := os.Stat(path); os.IsNotExist(e) {
 			return
 		} else {
 			task.Check(e)
 		}
-		var awake bool
-		if err := task.Try(func() { awake = Wake() }); err != nil {
-			task.Save(task.Dir+"wake-error.json", map[string]any{"At": task.Now(), "Reason": err.Error()})
-			task.Check(err)
+		if !time.Now().Before(end) {
+			task.Check(delivery.last)
+			return
 		}
-		if !awake && !proc.Registration().Alive() {
+		if waiting, _ := delivery.Check(); waiting != "" {
 			return
 		}
 	}

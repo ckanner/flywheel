@@ -130,7 +130,7 @@ func judge(parent int, status *proc.Judge) {
 		} else if status.Recovered == 0 {
 			status.Recover()
 		}
-		status.Answer(proc.Answer{Ready: ready, Phase: why}, 15*time.Millisecond)
+		status.Answer(proc.Answer{Ready: ready, Phase: why, Cleanup: j.Cleanup}, 15*time.Millisecond)
 	}
 }
 
@@ -255,6 +255,16 @@ func (j *runner) find() (string, bool) {
 		j.requestWait = "等待裁判恢复"
 		return "", false
 	}
+	if j.Cleanup {
+		j.retryCleanup()
+		if j.Cleanup {
+			return "找回未能收完进程：" + j.Problem, true
+		}
+		// 连续两次检查失败也会暂停，找回只撤掉清理引起的那一项。
+		if j.Failures < 2 && slices.Contains(j.Held, "jobs") {
+			j.record("resume", facts{ID: "jobs"})
+		}
+	}
 	if j.badReceipt != "" || j.issues["认领窗格"].receipt != "" ||
 		j.issues["开窗回执"].receipt != "" || j.issues["轮询"].receipt != "" {
 		if err := j.retryReceipts(); err != nil {
@@ -269,6 +279,10 @@ func (j *runner) find() (string, bool) {
 	}
 	if j.Problem != "" {
 		return "找回后仍需处理：" + j.Problem, true
+	}
+	if why := j.seatIssue(); why != "" {
+		j.requestWait = "等待核对座位：" + why
+		return "", false
 	}
 	if why := j.pageWait(); why != "" {
 		j.requestWait = why
@@ -291,14 +305,29 @@ func (j *runner) retryReceipts() error {
 	})
 }
 
+func (j *runner) seatIssue() string {
+	if slices.Contains(j.Held, "seat") {
+		for _, role := range []string{"dev", "plan"} {
+			if r, ok := j.issues["清理座位 "+role]; ok {
+				return r.reason
+			}
+		}
+	}
+	return ""
+}
+
+func (j *runner) retryCleanup() {
+	j.record("cleanup.retry", facts{})
+	j.recoverGroups()
+}
+
 // 继续会解除暂停。先核实上次没办完的清理和信箱，失败时保留原来的暂停原因。
 func (j *runner) prepareResume(d *facts) bool {
 	if j.Mailbox != "" {
 		j.bindMailbox()
 	}
 	if j.Cleanup {
-		j.record("cleanup.retry", facts{})
-		j.recoverGroups()
+		j.retryCleanup()
 	} else if j.Problem != "" && j.Mailbox == "" && slices.Contains(j.Held, "seat") {
 		j.sweepRoles(false, time.Now().Add(proc.ExitWait))
 	}
@@ -311,17 +340,13 @@ func (j *runner) prepareResume(d *facts) bool {
 	if d.Refusal != "" {
 		return true
 	}
-	if slices.Contains(j.Held, "seat") {
-		for _, role := range []string{"dev", "plan"} {
-			if r, ok := j.issues["清理座位 "+role]; ok {
-				if j.Problem != "" {
-					d.Refusal = "继续未能核对座位：" + r.reason
-					return true
-				}
-				j.requestWait = "等待核对座位：" + r.reason
-				return false
-			}
+	if why := j.seatIssue(); why != "" {
+		if j.Problem != "" {
+			d.Refusal = "继续未能核对座位：" + why
+			return true
 		}
+		j.requestWait = "等待核对座位：" + why
+		return false
 	}
 	if j.broken != nil {
 		d.Problem = fmt.Sprintf("跳过 %s 第 %d 行，原文见读取失败记录", j.broken.Path, j.broken.Number)
