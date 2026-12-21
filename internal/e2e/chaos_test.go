@@ -97,6 +97,20 @@ func Test02FirstKnockArrivesAfterSecond(t *testing.T) {
 	})
 }
 
+// fullLook 拿到裁判整轮看过一遍的凭据：拿住座位锁，等裁判走到锁跟前（它每一轮最后收座位时都要这把锁），放开；
+// 再来一次。第二次走到锁跟前的那一轮，从头到尾都在这之后。每次放开以后看一眼 check。
+func (l *lab) fullLook(check func()) {
+	l.Helper()
+	lock := l.tree + "/.fw/dev.lock"
+	_, judge := l.runs()
+	for i := range 2 {
+		release := l.flock(lock)
+		l.poll(fmt.Sprintf("裁判第 %d 次走到座位锁跟前", i+1), func() bool { return judge != 0 && waitsAt(judge, lock) })
+		release()
+		check()
+	}
+}
+
 // 前一次先到、后一次还在路上：它照前一次办，改到一半的时候裁判不能把手上的信作废；回执写好了、这一轮还没停，
 // 也不能就当它办完了往下走。后一次到的时候，信已经办完了。
 // 两个时候都把它挡住，让裁判看上好几眼，只从会话那一头看：信箱里那封信写的还是不是“有效”。
@@ -119,11 +133,12 @@ func Test02FirstKnockArrivesWhileSecondOnTheWay(t *testing.T) {
 		for _, stop := range []string{"写到一半", "回执写好了"} {
 			l.untilLog("停在"+stop, 1, holding(stop))
 			inbox := fmt.Sprintf("%s/.fw/inbox/%d.md", l.tree, first.ID)
-			for end := time.Now().Add(600 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) { // 五十毫秒看一轮，够它看好几眼
+			// 要有凭据说明裁判在挡住的这会儿确实整轮看过：两次等它走到座位锁跟前，第二次走到的那一轮整轮都在挡住以后
+			l.fullLook(func() {
 				if text := read(inbox); !strings.Contains(text, "\n状态：有效\n") {
 					l.fail("会话还忙着（%s），信就变成了：\n%s", stop, text)
 				}
-			}
+			})
 			if l.count(ev("job")) != checked {
 				l.fail("会话还忙着（%s），就开始检查了", stop)
 			}

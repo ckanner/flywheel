@@ -112,6 +112,7 @@ type entry struct {
 	Of       int               `json:"of"`   // 退了的是哪一个挂着等的钩子
 	Size     int64             `json:"size"`
 	Ms       int               `json:"ms"`
+	Pairs    [][2]string       `json:"pairs"` // 信里每一项和它的说明，照先后，同种同号的也各算一条
 	Texts    map[string]string `json:"texts"`
 	Role     string            `json:"role"`
 	History  bool              `json:"history"`
@@ -799,13 +800,24 @@ func inGroup(pgid int, leaderBorn int64) (left []int, sure bool) {
 		}
 		return now, true
 	}
+	unknown := false
 	for _, pid := range now {
-		if sid, err := unix.Getsid(pid); err == nil && sid == pgid {
+		sid, err := getsid(pid)
+		switch {
+		case err == nil && sid == pgid:
+			left = append(left, pid)
+		case err == nil: // 会话号对不上：别人的
+		case born(pid) == 0: // 列完以后自己退了
+		default: // 人还在，会话号查不到：认不清，不能当成没有
+			unknown = true
 			left = append(left, pid)
 		}
 	}
-	return left, leaderBorn != 0
+	return left, leaderBorn != 0 && !unknown
 }
+
+// getsid 是查会话号的那一下。核对自己的测试换掉它，摆出“人还在、会话号查不到”的样子。
+var getsid = unix.Getsid
 
 // remains 是那一组里还剩谁，认不清的也算。
 func remains(g entry) []int { left, _ := inGroup(g.Pgid, g.Leader); return left }
@@ -833,41 +845,46 @@ func groupsLeft(log []entry) (left []string) {
 		if _, gone := emptied.Load(g.group()); gone {
 			continue
 		}
-		if pids, sure := inGroup(g.Pgid, g.Leader); len(pids) > 0 {
-			what := ""
-			if !sure {
-				what = "（组长的出生时间没记下，认不清是不是原来那一组）"
-			}
-			left = append(left, fmt.Sprintf("%s%s 那一组 %d：%v%s", g.Ev, g.Kind, g.Pgid, pids, what))
+		pids, sure := inGroup(g.Pgid, g.Leader)
+		if len(pids) == 0 { // 看清楚空了：号以后随时会被别人拿去，再也不按号去找
+			emptied.Store(g.group(), true)
+			continue
 		}
+		what := ""
+		if !sure {
+			what = "（认不清是不是原来那一组：组长的出生时间没记下，或者剩下的会话号查不到）"
+		}
+		left = append(left, fmt.Sprintf("%s%s 那一组 %d：%v%s", g.Ev, g.Kind, g.Pgid, pids, what))
 	}
 	return left
 }
 
 // clearGroup 收掉原来那个组里剩下的。只对自己起的、流水里记过组号和组长出生时间的组，一个一个按号加出生时间杀。
-// 已经空过的、认不清的，一个也不动。
-func clearGroup(g entry) {
+// 已经空过的、认不清的，一个也不动。返回动手杀了几个：核对完才收的，杀到一个就是核对时漏看了的。
+func clearGroup(g entry) (killed int) {
 	if _, gone := emptied.Load(g.group()); gone {
-		return
+		return 0
 	}
 	for quiet, tries := 0, 0; tries < 500; tries++ {
 		left, sure := inGroup(g.Pgid, g.Leader)
 		if !sure {
-			return
+			return killed
 		}
 		if quiet++; len(left) > 0 {
 			quiet = 0
 		} else if quiet == 3 {
 			emptied.Store(g.group(), true)
-			return
+			return killed
 		}
 		for _, pid := range left {
 			if b := born(pid); b != 0 && slices.Contains(remains(g), pid) && born(pid) == b {
 				unix.Kill(pid, unix.SIGKILL)
+				killed++
 			}
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+	return killed
 }
 
 // orphans 是起过的、登记在记录里、现在还活着的，加上进程表里还有的。
@@ -1340,12 +1357,17 @@ func (l *lab) tidy(bad func(string, ...any)) {
 
 var crash = regexp.MustCompile(`(?m)^\s*(WARNING: DATA RACE|panic: .*|fatal error: .*|goroutine \d+ .*)$`)
 
-// excuse 把安排好的那一种崩从文字里去掉，返回去掉了几次。崩在半路的，从那一句起到下一次报告之前都是它的现场。
+// stackLine 是 Go 打出来的栈里的一行：函数那一行、前头带制表符的文件那一行、“created by”、省略了几帧，
+// 还有 go 命令补的退出码。别的都不是，比如紧跟着的下一份竞态报告、另一句 panic、fatal error。
+const stackLine = `(?:[\w./*()\[\]{}\-]+\(.*\)|created by .*|\.\.\.additional frames elided\.\.\.|\t.*|exit status \d+)`
+
+// excuse 把安排好的那一种崩从文字里去掉，返回去掉了几次。去掉的只有那一句和它后面的栈：
+// 同一个文件接着往下写时，栈和下一份报告之间可能没有空行，下一份报告不能跟着一起放过。
 func (l *lab) excuse(text string) (rest string, times int) {
 	if l.planned == "" {
 		return text, 0
 	}
-	scene := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(l.planned) + `.*\n?(?:\s*\[recovered\].*\n?)?(?:\n?goroutine \d+ (?:.+\n?)*)*`)
+	scene := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(l.planned) + `.*\n?(?:\s*\[recovered\].*\n?)?(?:\n?goroutine \d+ \[[^\]\n]*\]:\n(?:` + stackLine + `(?:\n|$))*)*`)
 	return scene.ReplaceAllString(text, ""), len(scene.FindAllString(text, -1))
 }
 

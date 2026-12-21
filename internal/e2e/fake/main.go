@@ -587,12 +587,14 @@ func (s *session) turn(m say) {
 	receipt := filepath.Join(".fw", "done", letter+".json")
 	var items []string
 	texts := map[string]string{}
+	var pairs [][2]string // 每一项和它的说明，照信里的先后，同种同号的两项也各记一条：texts 按项去重，会把它们并成一条
 	contract := s.contract
 	if knock != nil {
 		text = read(path)
 		for _, i := range itemLine.FindAllStringSubmatch(text, -1) {
 			items = append(items, i[1]+" "+i[2])
 			texts[i[1]+" "+i[2]] = strings.ReplaceAll(i[3], "\n  ", "\n") // 占几行的，后面几行前头多加了两格，见 docs/files.md
+			pairs = append(pairs, [2]string{i[1] + " " + i[2], texts[i[1]+" "+i[2]]})
 		}
 		fmt.Sscanf(regexp.MustCompile(`约定：第 (\d+) 版`).FindString(text), "约定：第 %d 版", &contract)
 		s.contract = contract
@@ -603,7 +605,7 @@ func (s *session) turn(m say) {
 			}
 		}
 		_, err := os.Stat(receipt)
-		seen := map[string]any{"letter": letter, "status": status, "items": items, "texts": texts, "contract": contract, "code": read("code.txt"), "cases": read(".fw/cases.json"), "receipt": err == nil}
+		seen := map[string]any{"letter": letter, "status": status, "items": items, "texts": texts, "pairs": pairs, "contract": contract, "code": read("code.txt"), "cases": read(".fw/cases.json"), "receipt": err == nil}
 		note("read", seen)
 		switch {
 		case status == "读不懂":

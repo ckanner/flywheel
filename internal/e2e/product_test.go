@@ -3,6 +3,7 @@ package e2e
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,9 +60,29 @@ func TestP02SeatCannotRegister(t *testing.T) {
 		l.planned, l.plannedTimes = "panic: rename .fw/dev.json", 3 // 登记不了就是这样退的
 		l.open()
 		l.until("停下来找你", func(s status) bool { return slices.Contains(s.Held, "startup") })
+		// 每起一次，座位自己写的那份登记改名失败，草稿留在旁边：数草稿，不数裁判自己记的启动。
+		// 第一、二次不许停，正好第三次停；停了以后不再起
+		tries := func() int { m, _ := filepath.Glob(l.tree + "/.fw/dev.json.*.tmp"); return len(m) }
+		if n := tries(); n != 3 {
+			l.fail("登记不上的座位该是第三次就停，停的时候起了 %d 次", n)
+		}
+		time.Sleep(3 * time.Second)
+		if n := tries(); n != 3 {
+			l.fail("停下来以后还在起：一共起了 %d 次", n)
+		}
 		l.ok(os.RemoveAll(l.tree + "/.fw/dev.json"))
+		for _, m := range must(filepath.Glob(l.tree + "/.fw/dev.json.*.tmp")) {
+			l.ok(os.Remove(m))
+		}
 		l.settled()
 	})
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }
 
 // P3 同一项检查，错法变了，是往前走了：不升档，也不算卡住。

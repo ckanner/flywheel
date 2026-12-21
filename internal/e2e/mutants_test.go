@@ -129,6 +129,9 @@ func TestRuntimeMutants(t *testing.T) {
 	if len(chosen)+len(skipped) == 0 {
 		t.Fatalf("没有哪一处的名字里有 %q，一处也没跑", only)
 	}
+	if len(chosen) == 0 { // 选中的都是这次没法跑的：一处都没验，不能算过
+		t.Fatalf("名字里有 %q 的 %d 处都只能开着 Rex 跑，这次一处也没跑：%s", only, len(skipped), strings.Join(skipped, "、"))
+	}
 	// 先在同样的环境里跑原版：原版就不过，后面的“抓到”不算数
 	baseline := map[string]bool{}
 	for _, m := range chosen {

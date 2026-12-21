@@ -39,15 +39,22 @@ func (c *tally) empty(g entry) {
 			break
 		}
 	}
+	// 核对和收场分开：先记下这一次漏没漏，再收。收的时候还杀到了人，就是刚才那一眼漏看了的，也算漏
+	late := 0
+	if len(left) == 0 {
+		late = clearGroup(g) // 空了就记下来，以后不再按号去找
+	}
 	c.Lock()
 	defer c.Unlock()
 	c.times++
-	if len(left) > 0 {
+	if len(left) > 0 || late > 0 {
 		if c.leaks++; len(c.examples) < 3 {
-			c.examples = append(c.examples, fmt.Sprintf("%s 那一组 %d 里还有 %v", g.Ev+g.Kind, g.Pgid, left))
+			c.examples = append(c.examples, fmt.Sprintf("%s 那一组 %d 里还有 %v（看过以后又冒出来 %d 个）", g.Ev+g.Kind, g.Pgid, left, late))
 		}
 	}
-	clearGroup(g) // 空了就记下来，以后不再按号去找
+	if len(left) > 0 {
+		clearGroup(g)
+	}
 }
 
 func (c *tally) report(t *testing.T, want int) {

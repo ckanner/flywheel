@@ -50,23 +50,43 @@ func instance() string {
 			key = "worker" + strings.TrimPrefix(key, "job")
 		}
 	}
+	// 编号错了（两个实例叫同一个号），后面按实例排的落点就全乱了：每一步出错都记下来，由测试报
+	inst = key + "#?"
 	f, err := os.OpenFile(Home+"/instances.log", os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
 	if err != nil {
-		inst = key + "#?"
+		faultError("打开实例表", err)
 		return inst
 	}
 	defer f.Close()
-	unix.Flock(int(f.Fd()), unix.LOCK_EX)
-	b, _ := os.ReadFile(Home + "/instances.log")
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		faultError("锁实例表", err)
+		return inst
+	}
+	b, err := os.ReadFile(Home + "/instances.log")
+	if err != nil {
+		faultError("读实例表", err)
+		return inst
+	}
 	n := 1
 	for _, line := range strings.Split(string(b), "\n") {
 		if k, _, _ := strings.Cut(line, " "); k == key {
 			n++
 		}
 	}
-	fmt.Fprintln(f, key, os.Getpid())
+	if _, err := fmt.Fprintln(f, key, os.Getpid()); err != nil {
+		faultError("写实例表", err)
+		return inst
+	}
 	inst = fmt.Sprintf("%s#%d", key, n)
 	return inst
+}
+
+// faultError 记下落点记录自己出的错。记录少一行、半行，计划就悄悄变小，后面的数照样对得平；所以一样都不放过。
+func faultError(what string, err error) {
+	if f, e := os.OpenFile(Home+"/fault-errors", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); e == nil {
+		fmt.Fprintln(f, os.Getpid(), Role, what, err)
+		f.Close()
+	}
 }
 
 func born(pid int) int64 {
@@ -136,9 +156,18 @@ func source(file string, line int) string {
 	return sources[file][line-1]
 }
 
-// Polling 是裁判每一轮都要看一眼的动作：等的时候看多少遍，每次都不一样。记 healthy 的那几步也是，早晚不定。
+// Polling 是只看不写、看几遍每次都不一样的动作：列工作树里的文件（tree.go:54）、列会话、列格子（rex.go:103）。
+// 记 healthy 的那几步也是，早晚不定。写索引、写树、取一份副本、关格都会改东西，不算“看一眼”。
 func Polling(name, at string) bool {
-	return name == "git" || name == "rex-ls" || name == "rex-block" || strings.HasSuffix(at, "<healthy")
+	switch name {
+	case "git":
+		return strings.HasPrefix(at, "git<tree.go:33<tree.go:54<")
+	case "rex-ls":
+		return true
+	case "rex-block":
+		return strings.HasPrefix(at, "rex-block<rex.go:91<rex.go:103<")
+	}
+	return strings.HasSuffix(at, "<healthy")
 }
 
 // aim 是按位置瞄准的一次强杀：第 Times 次走过路标 Anchor 以后，第 N 次走到 Place。路标空着，从头数起。
@@ -147,6 +176,15 @@ type aim struct {
 	Anchor, Place string
 	Times, N      int64
 	Loose         bool // 不管前面是哪个路标，数这个位置自己的第几次
+	Stack         bool // 和 Loose 一起用：只比动作和代码里的那几行，不比裁判最近记下的是哪种事（它每遍先后会差一点）
+}
+
+// Code 是位置里动作和代码行的那一段：裁判的位置最后还挂着最近记下的是哪种事，去掉它。
+func Code(at string) string {
+	if !strings.Contains(at, "<") {
+		return at
+	}
+	return at[:strings.LastIndex(at, "<")]
 }
 
 var passed, steps int64 // 走过路标几次；在路标后面这一段里到过 Place 几次
@@ -154,10 +192,14 @@ var inside, over bool   // 正在路标后面这一段里；这一段已经过�
 
 func (a aim) hit(name, at string) bool {
 	if a.Loose {
-		if at == a.Place {
+		same := at == a.Place
+		if a.Stack && Role == "judge" {
+			same = Code(at) == Code(a.Place)
+		}
+		if same {
 			steps++
 		}
-		return at == a.Place && steps == a.N
+		return same && steps == a.N
 	}
 	if over {
 		return false
@@ -197,9 +239,17 @@ func Point(name string) {
 		return
 	}
 	me, at := instance(), place(name)
-	if f, e := os.OpenFile(Home+"/writes.log", os.O_WRONLY|os.O_APPEND, 0); e == nil {
-		fmt.Fprintln(f, Role, me, os.Getpid(), name, at)
-		f.Close()
+	if logging == nil { // 开着记录，就一行都不许丢：一次写完整的一行，写不成就记下来
+		if f, e := os.OpenFile(Home+"/writes.log", os.O_WRONLY|os.O_APPEND, 0); e != nil {
+			faultError("打开落点记录", e)
+		} else {
+			if _, e := fmt.Fprintf(f, "%s %s %d %s %s\n", Role, me, os.Getpid(), name, at); e != nil {
+				faultError("写落点记录", e)
+			}
+			if e := f.Close(); e != nil {
+				faultError("关落点记录", e)
+			}
+		}
 	}
 	hit := k.Role == Role && k.Inst == "" || k.Inst != "" && k.Inst == me
 	if k.Aim != nil {

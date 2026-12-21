@@ -33,6 +33,10 @@ func TestCrashScanCatches(t *testing.T) {
 		{"安排好的那一次，前头还有竞态", race + "panic: 故意崩一次 x" + trace, "panic: 故意崩一次 x", 1},
 		{"安排好的那一次，后头又有竞态", "panic: 故意崩一次 x" + trace + "\n" + race, "panic: 故意崩一次 x", 1},
 		{"安排了一次，崩了两次", "panic: 故意崩一次 x" + trace + "\npanic: 故意崩一次 x" + trace, "panic: 故意崩一次 x", 1},
+		// 同一个文件接着往下写，栈和下一份报告之间可能没有空行：放过的只能是那一份栈，不能把后面的一起吃掉
+		{"安排好的那一次，紧跟着竞态", "panic: 故意崩一次 x" + trace + race, "panic: 故意崩一次 x", 1},
+		{"安排好的那一次，紧跟着另一种崩", "panic: 故意崩一次 x" + trace + "fatal error: concurrent map writes (x)\n", "panic: 故意崩一次 x", 1},
+		{"安排了一次，紧跟着又崩一次", "panic: 故意崩一次 x" + trace + "panic: 故意崩一次 x" + trace, "panic: 故意崩一次 x", 1},
 	} {
 		l.planned = c.planned
 		l.write(out+"/worker.out", c.text)
@@ -47,6 +51,69 @@ func TestCrashScanCatches(t *testing.T) {
 		t.Error("读不了的文件，当成没事了")
 	}
 	l.ok(os.RemoveAll(l.home + "/tasks"))
+}
+
+// 没门可敲时放宽，要凭杀掉的就是这一次丢的那扇门。
+func TestDoorKilledIsTheLostDoor(t *testing.T) {
+	k := victim{Pid: 11, Born: 111}
+	at := func(n int64, e entry) entry { e.T = n; return e }
+	lost := []entry{at(1, entry{Ev: "open", Pid: 5}), at(2, entry{Ev: "waiter", Pid: 11, Born: 111}), at(3, entry{Ev: "waiter-exit", Of: 11})}
+	if !doorWasKilled(lost, k, 10) {
+		t.Error("杀的就是最后那扇门，没算成门被杀了")
+	}
+	// 先杀早的那个，后来另一扇门挂上、照常接了信：这时报没门是裁判错了，不能放宽
+	later := append(slices.Clone(lost), at(4, entry{Ev: "waiter", Pid: 12, Born: 122}), at(5, entry{Ev: "waiter-exit", Of: 12}), at(6, entry{Ev: "knocked"}))
+	if doorWasKilled(later, k, 10) {
+		t.Error("杀的是早先那扇门，后来另一扇门接过信，还是放宽了")
+	}
+	// 杀的是上一个客户端的门
+	if doorWasKilled(append(slices.Clone(lost), at(4, entry{Ev: "open", Pid: 6})), k, 10) {
+		t.Error("杀的是上一个客户端的门，也放宽了")
+	}
+}
+
+// 落点记录有一点不对就不能拿来排计划：半行、编号没定下来、同一个编号两个进程、记的时候出过错。
+func TestPointsRejectBadRecord(t *testing.T) {
+	good := "judge judge#1 10 write write<task.go:80<idle\nctl ctl:merge#1 11 rename rename<task.go:82\n"
+	for _, c := range []struct{ what, log, errs string }{
+		{"半行", good + "judge judge#1 10 wri", ""},
+		{"缺一段", good + "judge judge#1 10 write\n", ""},
+		{"编号没定下来", good + "ctl ctl:stop#? 12 write write<task.go:80\n", ""},
+		{"同一个编号两个进程", good + "ctl ctl:merge#1 13 write write<task.go:80\n", ""},
+		{"记的时候出过错", good, "12 ctl 写落点记录 short write\n"},
+	} {
+		home := t.TempDir()
+		os.WriteFile(home+"/writes.log", []byte(c.log), 0o600)
+		if c.errs != "" {
+			os.WriteFile(home+"/fault-errors", []byte(c.errs), 0o600)
+		}
+		if all, err := points(home); err == nil {
+			t.Errorf("%s：没报错，读出 %d 个落点", c.what, len(all))
+		}
+	}
+	home := t.TempDir()
+	os.WriteFile(home+"/writes.log", []byte(good), 0o600)
+	if all, err := points(home); err != nil || len(all) != 2 {
+		t.Errorf("好好的记录读成了 %d 个、%v", len(all), err)
+	}
+}
+
+// 按合并的账：被挡住要是因为没点头才算挡住；记一笔你合并过，要有一下真的按出去了。
+func TestMergeBookkeeping(t *testing.T) {
+	if mergeRefused(4, "交付页暂不可用，请等会话空闲并确认窗格已打开") {
+		t.Error("交付页暂不可用的那一下，被当成了“没点头被挡住”")
+	}
+	if !mergeRefused(4, "未收下，请核对当前状态、编号和版本") {
+		t.Error("明确没收下的那一下，没当成挡住")
+	}
+	for _, c := range []struct {
+		codes []int
+		want  bool
+	}{{nil, false}, {[]int{4, 4}, false}, {[]int{4, 0}, true}, {[]int{-1}, true}, {[]int{5}, true}} {
+		if got := mergeAnswered(c.codes); got != c.want {
+			t.Errorf("按合并的退出码 %v：该是 %v，算成了 %v", c.codes, c.want, got)
+		}
+	}
 }
 
 // 规划那一格改了候选，开发后来又盖掉：最后的代码看不出来，也要响。
@@ -115,6 +182,22 @@ func TestGroupsTellOursFromStrangers(t *testing.T) {
 	if clearGroup(g); alive(child) {
 		t.Error("自己的组没收掉")
 	}
+
+	// 组长先退了，剩下的人还在，可会话号这一下查不到：认不清，不能当成空组，也不许动手
+	g, child = group(true)
+	getsid = func(int) (int, error) { return 0, unix.EPERM }
+	left, sure := inGroup(g.Pgid, g.Leader)
+	getsid = unix.Getsid
+	if sure || !slices.Contains(left, child) {
+		t.Errorf("会话号查不到，算成了 %v（认得清=%v）：剩下的 %d 没算上", left, sure, child)
+	}
+	getsid = func(int) (int, error) { return 0, unix.EPERM }
+	cleared := clearGroup(g)
+	getsid = unix.Getsid
+	if !alive(child) || cleared != 0 {
+		t.Error("会话号查不到也动手了")
+	}
+	clearGroup(g)
 
 	g, child = group(false)
 	g.Leader -= int64(time.Second) // 早一点用过这个号的是我们

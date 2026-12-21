@@ -28,6 +28,18 @@ func (l *lab) flock(path string) (release func()) {
 	return func() { f.Close() }
 }
 
+// waitsAt 是这个进程这会儿开着这个文件。测试自己拿着这把锁的时候，别人开着它，只能是正等在拿锁上。
+func waitsAt(pid int, path string) bool {
+	real, _ := filepath.EvalSymlinks(path)
+	out, _ := exec.Command("lsof", "-a", "-p", strconv.Itoa(pid), "-Fn").Output()
+	for _, line := range strings.Split(string(out), "\n") {
+		if n, ok := strings.CutPrefix(line, "n"); ok && (n == path || n == real) {
+			return true
+		}
+	}
+	return false
+}
+
 // open 里最近还活着的那个客户端。
 func (l *lab) client(role string) (last entry) {
 	for _, e := range l.log() {
@@ -49,8 +61,12 @@ func TestR1ClientDiesBetweenTwoLooks(t *testing.T) {
 		l.until("裁判知道它在忙", func(s status) bool { return s.Session == "busy" })
 		c := l.client("dev")
 		l.poll("离开格过了一秒：不然这一轮本来就不重开", func() bool { return time.Since(time.Unix(0, c.Born)) > 2*time.Second })
-		release := l.flock(l.tree + "/.fw/dev.lock")
-		time.Sleep(500 * time.Millisecond) // 五十毫秒看一轮，够它走到这把锁跟前等着
+		lock := l.tree + "/.fw/dev.lock"
+		release := l.flock(lock)
+		// 屏障：测试拿着这把锁的时候，裁判开着它的文件，就是正卡在拿锁上（裁判只在一轮里收座位那一步开它）。
+		// 这一轮的第一眼已经看过客户端还活着。走不到这里就不过，不靠睡多久碰运气
+		_, judge := l.runs()
+		l.poll("裁判看过客户端还活着，走到座位锁跟前等着", func() bool { return judge != 0 && waitsAt(judge, lock) })
 		l.kill(c.Pid, c.Born)
 		l.poll("守着它的那个也收完了", func() bool { return len(remains(c)) == 0 })
 		l.flock(l.home + "/tasks/" + l.task + "/dev.group.lock")()
@@ -277,13 +293,24 @@ func TestSignalsThatComeTooLate(t *testing.T) {
 	}
 }
 
-// says 是现状里有没有写明这一组、还剩谁。
-func (l *lab) says(group int, pid int) bool {
-	text := read(l.home + "/tasks/" + l.task + "/state.json")
-	has := func(n int) bool { return regexp.MustCompile(fmt.Sprintf(`\b%d\b`, n)).MatchString(text) }
-	var s struct{ Problem string }
-	json.Unmarshal([]byte(text), &s)
-	return s.Problem != "" && has(group) && has(pid)
+// says 是现状里标着清理没完，而且“哪里有问题”那一句里写明了这一组收不动、还剩谁。只在那一句里找，不在整份现状里找数字。
+func (l *lab) says(group int, pid int) bool { return l.saysWhy(group, pid, "") }
+
+// saysWhy 同上，还要写明为什么：refused 是信号被拒，ignored 是发了信号人不走。
+func (l *lab) saysWhy(group, pid int, how string) bool {
+	var s struct {
+		Problem string
+		Cleanup bool
+	}
+	json.Unmarshal([]byte(read(l.home+"/tasks/"+l.task+"/state.json")), &s)
+	why := map[string]string{"refused": "operation not permitted", "ignored": "已发信号，进程未退出"}[how]
+	line := regexp.MustCompile(fmt.Sprintf(`组 %d 清理超时，剩余进程 \[[^\]]*\b%d\b[^\]]*\]：[^\n]*`, group, pid) + regexp.QuoteMeta(why))
+	return s.Cleanup && line.MatchString(s.Problem)
+}
+
+// cleanups 是事件里记过几次“收不动”。找回以后要看到新记的那一次，不能拿旧的那份报告当数。
+func (l *lab) cleanups() int {
+	return strings.Count(read(l.home+"/tasks/"+l.task+"/events.jsonl"), `"kind":"cleanup"`)
 }
 
 // R5 组里有收不动的进程：几秒里收不掉就停下来说清楚是哪一组、剩谁，裁判照样答话；登记留着，
@@ -299,14 +326,15 @@ func TestR5GroupThatWillNotDie(t *testing.T) {
 					files, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/jobs/*.json")
 					return len(files)
 				}
-				reported := func(what string, g entry, pid int) {
+				// reported 等裁判停下来说清楚：哪一组、剩谁、为什么，而且是 before 以后新记的一次
+				reported := func(what string, g entry, pid, before int) {
 					l.Helper()
 					for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-						if s, ok := l.tryState(); ok && s.NeedsYou && len(s.Held) > 0 && l.says(g.Pgid, pid) {
+						if s, ok := l.tryState(); ok && s.NeedsYou && len(s.Held) > 0 && l.cleanups() > before && l.saysWhy(g.Pgid, pid, how) {
 							return
 						}
 						if time.Now().After(end) {
-							l.fail("%s：二十秒了还没停下来说第 %d 组收不动、剩下 %d", what, g.Pgid, pid)
+							l.fail("%s：二十秒了还没停下来重新说第 %d 组收不动、剩下 %d、为什么（%s）", what, g.Pgid, pid, how)
 						}
 					}
 				}
@@ -317,17 +345,19 @@ func TestR5GroupThatWillNotDie(t *testing.T) {
 				check := l.find1(func(e entry) bool { return e.Ev == "job" })
 
 				// 一、暂停时检查收不动
+				before := l.cleanups()
 				stuck(check)
 				l.must("pause")
-				reported("暂停", check, check.Pid)
+				reported("暂停", check, check.Pid, before)
 				if jobs() != 1 {
 					l.fail("没收干净，登记却有 %d 份", jobs())
 				}
 				// 二、这时候裁判没了再找回：清理不能把它挡在外面
+				before = l.cleanups()
 				l.killBoth()
 				l.must("find")
 				l.poll("裁判又起来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
-				reported("找回", check, check.Pid)
+				reported("找回", check, check.Pid, before)
 				l.must("pause") // 还答话
 				free()
 				l.release("查着")
@@ -341,8 +371,9 @@ func TestR5GroupThatWillNotDie(t *testing.T) {
 				client := l.client("dev")
 				child := l.find1(func(e entry) bool { return e.Ev == "child" })
 				stuck(client)
+				before = l.cleanups()
 				l.kill(client.Pid, client.Born)
-				reported("客户端退了", client, child.Pid)
+				reported("客户端退了", client, child.Pid, before)
 				if n := l.client("dev"); n.Pid != 0 {
 					l.fail("旧的那一组还有人，就起了新的客户端 %d", n.Pid)
 				}
@@ -358,7 +389,7 @@ func TestR5GroupThatWillNotDie(t *testing.T) {
 				stuck(check)
 				l.ctl("stop")
 				l.poll("飞轮退了", l.noRun)
-				if !l.says(check.Pgid, check.Pid) || jobs() != 1 {
+				if !l.saysWhy(check.Pgid, check.Pid, how) || jobs() != 1 {
 					l.fail("停的时候没收干净，既没说清楚，登记也没留（%d 份）", jobs())
 				}
 				free()
@@ -391,8 +422,9 @@ func TestR6ExactWords(t *testing.T) {
 	for what, text := range map[string]string{"连着的空格": "隔  两格，前后也有 ", "制表符": "\t缩进\t一格", "换行": "第一行\n第二行\n", "一段代码": code} {
 		t.Run(what, func(t *testing.T) {
 			doors(t, func(t *testing.T, l *lab) {
-				l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "contract", "code": "乙"}, rule{"when": "fix 意见1", "code": "丙"}, rule{"when": "rework", "code": "丁"})
+				l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "contract", "code": "乙"}, rule{"when": "fix 意见1", "code": "丙"}, rule{"when": "fix build", "code": "丙二"}, rule{"when": "rework", "code": "丁"})
 				l.book("review", rule{"when": "乙|", "open": []string{"意见1"}, "texts": map[string]string{"意见1": text}})
+				l.book("check", rule{"when": "丙|", "fails": []string{"build"}, "texts": map[string]string{"build": "检查说：" + text}})
 				l.open()
 				l.untilWait("deliver")
 				l.do("contract", "2", text)
@@ -405,10 +437,29 @@ func TestR6ExactWords(t *testing.T) {
 					l.do("ack", strconv.Itoa(page), id)
 				}
 				l.merge(expect{})
+				// 评审写的、检查写的，各自一字不差；每封信里每一项只有一条，不多不少
+				saw := map[string]bool{}
 				for _, e := range l.log() {
-					if got, ok := e.Texts["fix 意见1"]; e.Ev == "read" && ok && got != text {
-						l.fail("评审写的是 %q，信里送到的是 %q", text, got)
+					if e.Ev != "read" {
+						continue
 					}
+					count := map[string]int{}
+					for _, p := range e.Pairs {
+						count[p[0]]++
+						want, ok := map[string]string{"fix 意见1": text, "fix build": "检查说：" + text}[p[0]]
+						if ok && p[1] != want {
+							l.fail("第 %s 封信里 %s 该是 %q，送到的是 %q", e.Letter, p[0], want, p[1])
+						}
+						saw[p[0]] = saw[p[0]] || ok
+					}
+					for item, n := range count {
+						if n > 1 {
+							l.fail("第 %s 封信里 %s 出现了 %d 次", e.Letter, item, n)
+						}
+					}
+				}
+				if !saw["fix 意见1"] || !saw["fix build"] {
+					l.fail("评审和检查的说明没有都送到过：%v", saw)
 				}
 			})
 		})
