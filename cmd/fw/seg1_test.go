@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -173,15 +172,10 @@ func TestDisputePageShowsReviewText(t *testing.T) {
 	j.Texts["check p"], j.Texts["review p"] = "检查原文", "评审原文"
 	j.Gate.Wait = &gate.Wait{Kind: "dispute", ID: 7, Arg: "p"}
 	j.Line = "有申诉"
-	r, w, err := os.Pipe()
-	task.Must(err)
-	stdout := os.Stdout
-	os.Stdout = w
+	var out string
+	j.display = func(page string) { out = page }
 	j.draw()
-	os.Stdout = stdout
-	w.Close()
-	out, _ := io.ReadAll(r)
-	if !strings.Contains(string(out), "p 评审原文") {
+	if !strings.Contains(out, "p 评审原文") {
 		t.Fatalf("申诉页上该是评审的原话，看到的是：\n%s", out)
 	}
 }

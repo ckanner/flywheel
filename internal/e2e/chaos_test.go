@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1165,7 +1166,20 @@ func Test37StateRebuilt(t *testing.T) {
 		f.WriteString(`{"seq": 99999, "kind": "merge", "da`)
 		f.Close()
 		l.ok(os.Remove(dir + "/state.json"))
-		if _, after := l.ctl("state"); strings.TrimSpace(after) != strings.TrimSpace(before) {
+		// 父子都死了：现状是重算出来的最后快照，要标明 snapshot；没出过故障，就不该有 failure。
+		// 其余照旧一项一项比，重放出的业务现状一样不差。
+		_, after := l.ctl("state")
+		var got, want map[string]any
+		l.ok(json.Unmarshal([]byte(after), &got))
+		l.ok(json.Unmarshal([]byte(before), &want))
+		if got["snapshot"] != true {
+			l.fail("裁判父子都没了，现状却没标成最后快照：\n%s", after)
+		}
+		if f, ok := got["failure"]; ok {
+			l.fail("没出过故障，现状里却有 failure：%v", f)
+		}
+		delete(got, "snapshot")
+		if !reflect.DeepEqual(got, want) {
 			l.fail("重算出来的不一样：\n%s\n原来：\n%s", after, before)
 		}
 		for i, line := range strings.Split(strings.TrimSpace(read(dir+"/events.jsonl")), "\n") {

@@ -48,6 +48,9 @@ func TestMain(m *testing.M) {
 			Run()
 		case "judge":
 			unix.CloseOnExec(3)
+			if s3Judge() { // 第 3 段的监管测试：按文件指定这一次怎么样
+				return
+			}
 			task.Save(task.Dir+"child", Self())
 			parent, _ := strconv.Atoi(os.Args[3])
 			for os.Getppid() == parent {
