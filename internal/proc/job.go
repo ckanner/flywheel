@@ -273,10 +273,23 @@ func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
 	return r.Phase == "success", nil
 }
 
-func SweepJobs(end time.Time) (jobs error) {
-	for _, path := range task.Files("jobs") {
+func SweepJobs(end time.Time) error {
+	return StopJobs(nil, end)
+}
+
+func StopJobs(active *JobRun, end time.Time) error {
+	var failed error
+	if active != nil {
+		failed = active.Stop(end)
+	}
+	paths, jobs := task.List("jobs")
+	for _, path := range paths {
+		// 后台已经收过的那一组不再花第二份期限。超时还没交回结果的仍要尝试。
+		if active != nil && path == active.path && active.Done() {
+			continue
+		}
 		_, err := cleanJob(path, nil, end)
 		jobs = errors.Join(jobs, err)
 	}
-	return jobs
+	return errors.Join(failed, jobs)
 }

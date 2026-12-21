@@ -28,7 +28,7 @@ type Spec struct {
 	Segments                      int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
-	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat int }
+	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run int }
 }
 
 func Init(role, id string) {
@@ -45,6 +45,7 @@ func Init(role, id string) {
 	Config.MS.Poll, Config.MS.Grace, Config.MS.Lost, Config.MS.Hook = 1000, 60000, 60000, 10000
 	Config.MS.Git, Config.MS.Rex = defaultGitMS, defaultRexMS
 	Config.MS.Judge, Config.MS.Seat = defaultJudgeMS, defaultSeatMS
+	Config.MS.Run = defaultRunMS
 }
 
 // 监管和投递停止不能依赖规格完好。由裁判正式读规格时报告错误。
@@ -164,9 +165,18 @@ func Put(path string, b []byte, mode os.FileMode) {
 	Must(d.Close())
 }
 func Files(dir string) []string {
-	entries, e := os.ReadDir(Dir + dir)
-	if e != nil && !os.IsNotExist(e) {
-		Must(e)
+	names, err := List(dir)
+	Must(err)
+	return names
+}
+
+// 清理时即使只列出一部分，也要收掉其中能核实的组，保留列举错误。
+func List(dir string) ([]string, error) {
+	entries, err := os.ReadDir(Dir + dir)
+	if os.IsNotExist(err) {
+		if _, e := os.Lstat(Dir + dir); os.IsNotExist(e) {
+			return nil, nil
+		}
 	}
 	var names []string
 	for _, entry := range entries {
@@ -174,7 +184,28 @@ func Files(dir string) []string {
 			names = append(names, Dir+dir+"/"+entry.Name())
 		}
 	}
-	return names
+	return names, err
+}
+
+func ReplyPath(request string) string { return Dir + "out/" + filepath.Base(request) }
+
+// 父子交接时可能只差删原件。读不清原答复就保留两边，不能另判一次。
+func Replied(request string) (bool, error) {
+	var reply string
+	err := ReadJSON(ReplyPath(request), &reply)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	Remove(request)
+	return true, nil
+}
+
+func Reply(request, why string) {
+	Save(ReplyPath(request), why)
+	Remove(request)
 }
 
 type Message struct {

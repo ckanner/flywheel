@@ -125,20 +125,16 @@ func (s *supervisor) requests(retry bool) (start bool) {
 				continue
 			}
 			name := filepath.Base(p)
-			out := task.Dir + "out/" + name
-			var reply string
-			if err := task.ReadJSON(out, &reply); err == nil {
-				task.Remove(p)
-				continue
-			} else if !os.IsNotExist(err) {
+			if replied, err := task.Replied(p); err != nil {
 				s.show(err.Error() + "\n")
 				continue
+			} else if replied {
+				continue
 			}
-			if retry && s.f.Held && name != s.f.Retry {
+			if retry && m.Op != "stop" && s.f.Held && name != s.f.Retry {
 				var saved Failure
 				if err := task.ReadJSON(task.Dir+"failure.json", &saved); err != nil && !os.IsNotExist(err) {
-					task.Save(out, "无法重试："+err.Error())
-					task.Remove(p)
+					task.Reply(p, "无法重试："+err.Error())
 					continue
 				}
 				s.f.Retry, s.f.Held, s.f.Count = name, false, 0
@@ -151,14 +147,11 @@ func (s *supervisor) requests(retry bool) (start bool) {
 					start = true
 					return
 				}
-				task.Save(out, "停止未能确认，清理可能未完成："+s.f.String())
-				task.Remove(p)
+				task.Reply(p, "停止未能确认，清理可能未完成："+s.f.String())
 			} else if s.f.Held && m.Op == "resume" {
-				task.Save(out, "继续未能确认："+s.f.String())
-				task.Remove(p)
+				task.Reply(p, "继续未能确认："+s.f.String())
 			} else if s.f.Held && name == s.f.Retry {
-				task.Save(out, "找回失败："+s.f.String())
-				task.Remove(p)
+				task.Reply(p, "找回失败："+s.f.String())
 			}
 		}
 	})
@@ -194,7 +187,7 @@ func supervise(lock *os.File) {
 		if _, err := os.Stat(task.Dir); os.IsNotExist(err) {
 			return
 		}
-		if s.requests(false) {
+		if !s.f.Held && s.requests(false) {
 			continue
 		}
 		if err := protect(func() {

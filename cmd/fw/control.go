@@ -35,6 +35,7 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	switch m.Op {
 	case "stop":
 		s.Stopped = true
+		j.stopping = true
 		s.RetryCleanup()
 		g.Pause()
 		s.LaunchOpen = false

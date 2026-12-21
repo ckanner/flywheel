@@ -143,7 +143,8 @@ func ctl(op string, args []string) {
 			fmt.Fprintln(os.Stderr, err)
 		}
 		if err != nil || !run.Alive() {
-			task.Config.MS.Rex = task.OptionalSpec().MS.Rex
+			ms := task.OptionalSpec().MS
+			task.Config.MS.Rex, task.Config.MS.Run = ms.Rex, ms.Run
 		}
 		await(hook.Post(task.Message{Op: op}))
 		return
@@ -166,8 +167,8 @@ func ctl(op string, args []string) {
 	if op == "find" {
 		// 交接时 host.json 还可能指向旧格。只认持锁进程自己报的格号。
 		var retiring proc.Record
-		for end := task.Now() + 3000; h.Mode != "none" && proc.Running(); time.Sleep(20 * time.Millisecond) {
-			if task.Now() > end {
+		for end := time.Now().Add(3 * time.Second); h.Mode != "none" && proc.Running(); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(end) {
 				panic("旧裁判未退出")
 			}
 			var run proc.Record
@@ -184,20 +185,38 @@ func ctl(op string, args []string) {
 			await(hook.Post(task.Message{Op: "retire"}))
 			retiring = run
 		}
-		if h.Wake(true) && len(h.Pending) > 0 {
+		if !h.Wake(true) {
+			task.Check(fmt.Errorf("找回已发起，等待 %s 仍未确认父进程报到，请查看 %srun.json", task.RunWait(), task.Dir))
+		}
+		if len(h.Pending) > 0 {
 			// 回执在外面修好后，还要让重放出来的裁判撤销这一次暂停。
 			await(hook.Post(task.Message{Op: "find"}))
 		}
 		return
 	}
 	await(hook.Post(task.Message{Op: op, Args: args}))
+	// 暂停或用完额度可以已经生效，而这次取消的检查还没有收干净。
+	var state struct {
+		Cleanup          bool
+		Problem, Mailbox string
+	}
+	if err := task.ReadJSON(task.Dir+"state.json", &state); err == nil {
+		if state.Cleanup {
+			fmt.Fprintln(os.Stderr, "请求已收下，进程仍未收完："+state.Problem)
+		}
+		if state.Mailbox != "" {
+			fmt.Fprintln(os.Stderr, "请求已收下，信箱仍不可用："+state.Mailbox)
+		}
+	} else if !os.IsNotExist(err) {
+		fmt.Fprintln(os.Stderr, "请求已收下，读取现状失败：", err)
+	}
 }
 func await(path string) {
 	// 离线叫醒可能要等 Rex。等待答复的十秒包括这段时间。
 	var waking chan error
 	var issue error
-	var next int64
-	for end := task.Now() + 10000; task.Now() < end; time.Sleep(20 * time.Millisecond) {
+	var next time.Time
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		var why string
 		if task.Read(path, &why) {
 			if why != "" {
@@ -206,7 +225,10 @@ func await(path string) {
 			}
 			return
 		}
-		if waking == nil && task.Now() >= next && !proc.Running() {
+		if !time.Now().Before(end) {
+			break
+		}
+		if waking == nil && !time.Now().Before(next) {
 			waking = make(chan error, 1)
 			go func(done chan error) {
 				defer func() {
@@ -220,7 +242,7 @@ func await(path string) {
 		}
 		select {
 		case issue = <-waking:
-			waking, next = nil, task.Now()+1000
+			waking, next = nil, time.Now().Add(time.Second)
 		default:
 		}
 	}
@@ -229,8 +251,15 @@ func await(path string) {
 	}
 	var run proc.RunRecord
 	var j proc.Judge
-	if task.ReadJSON(task.Dir+"run.json", &run) == nil && run.Alive() {
-		if task.ReadJSON(task.Dir+"judge.json", &j) == nil && j.Attempt == run.Attempt && j.Alive() {
+	read := func(name string, v any) bool {
+		err := task.ReadJSON(task.Dir+name, v)
+		if err != nil && !os.IsNotExist(err) {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		return err == nil
+	}
+	if read("run.json", &run) && run.Alive() {
+		if read("judge.json", &j) && j.Attempt == run.Attempt && j.Alive() {
 			fmt.Fprintf(os.Stderr, "尚未收到答复，裁判在%s，已等待 %s\n", j.Phase, time.Since(time.UnixMilli(j.Since)).Round(time.Millisecond))
 			os.Exit(5)
 		}
@@ -239,8 +268,8 @@ func await(path string) {
 		}
 	}
 	var f proc.Failure
-	if task.Read(task.Dir+"failure.json", &f) && f.Recovered == 0 {
-		panic("没有收到答复：" + f.String())
+	if read("failure.json", &f) && f.Recovered == 0 {
+		fmt.Fprintln(os.Stderr, f.String())
 	}
 	fmt.Fprintln(os.Stderr, "还没收到裁判的答复")
 	os.Exit(5)

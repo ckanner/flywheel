@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -42,19 +43,26 @@ func printState() {
 		result.Failure = &f
 	}
 	active := fault == nil && f.Recovered == 0
-	if err := task.ReadJSON(task.Dir+"state.json", &result.published); err != nil {
+	path := task.Dir + "state.json"
+	err := task.ReadJSON(path, &result.published)
+	if err == nil && result.Gate == nil {
+		err = fmt.Errorf("%s：缺少裁判状态", path)
+	}
+	if err != nil {
+		// 解码失败前可能已填了一部分字段，不能混进快照。
+		result.published = published{State: &task.State{}}
 		result.Snapshot = true
 		if !active {
 			if restored, why := rebuild(); why == nil {
 				result.State = restored
 				result.Warning = restored.JobWarning
-				if !os.IsNotExist(err) {
-					result.Warning = err.Error()
-				}
 			} else {
 				result.Problem = fmt.Sprintf("%v，%v", err, why)
 				result.Line, result.Needs = "无法重建现状", true
 			}
+		}
+		if !os.IsNotExist(err) {
+			result.Warning = strings.TrimSpace(result.Warning + "\n" + err.Error())
 		}
 	}
 	if active {
@@ -64,7 +72,9 @@ func printState() {
 		result.Snapshot = true
 		result.Line, result.Needs = fault.Error(), true
 	} else if err := task.Try(func() { result.Snapshot = result.Snapshot || !liveJudge() }); err != nil {
-		result.Snapshot, result.Needs, result.Problem = true, true, err.Error()
+		result.Snapshot, result.Needs = true, true
+		result.Problem = strings.TrimSpace(result.Problem + "\n" + err.Error())
 	}
-	fmt.Println(string(task.JSON(result)))
+	_, err = fmt.Println(string(task.JSON(result)))
+	task.Must(err)
 }

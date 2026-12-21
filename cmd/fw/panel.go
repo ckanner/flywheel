@@ -29,6 +29,8 @@ func (j *runner) panel() {
 	switch {
 	case s.Cleanup:
 		s.Line, s.Needs = "进程组未收完，请检查", true
+	case j.stopping:
+		s.Line = "正在停止"
 	case s.Stopped:
 		s.Line = "已停止"
 	case g.Done:

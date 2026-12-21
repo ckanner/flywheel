@@ -96,6 +96,7 @@ func (j *runner) apply(e *event) string {
 		s.Starts[d.ID] = 0
 	case "restart":
 		g.Restart()
+		j.stopping = s.Stopped
 		s.RetryCleanup()
 		s.LaunchOpen = !s.Stopped && !g.Done
 		s.Stage = ""
@@ -113,6 +114,12 @@ func (j *runner) apply(e *event) string {
 		}
 	case "reopened":
 		s.Reopen = ""
+	case "stopped":
+		j.stopping = false
+	case "stop.failed":
+		s.Decisions[d.ID] = d.Refusal
+	case "cleanup.retry":
+		s.RetryCleanup()
 	case "cleanup":
 		s.Hold(d.ID, true)
 		s.Problem, s.Cleanup = d.Problem, true

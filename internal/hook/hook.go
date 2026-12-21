@@ -89,7 +89,7 @@ func Post(m task.Message) string {
 	if m.Launch != 0 {
 		return task.Dir + "in/" + name
 	}
-	return task.Dir + "out/" + name
+	return task.ReplyPath(name)
 }
 
 type waiter struct {

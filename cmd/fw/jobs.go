@@ -216,19 +216,21 @@ func (j *runner) report(kind string, err error) {
 func (j *runner) recoverGroups() {
 	if j.Stopped {
 		end := time.Now().Add(8 * time.Second)
-		if j.job != nil {
-			j.report("jobs", j.job.Stop(end))
-			j.job = nil
-		}
-		if !j.Cleanup {
-			j.report("jobs", proc.SweepJobs(end))
-		}
+		j.report("jobs", proc.StopJobs(j.job, end))
+		j.job = nil
 		// 先把信号发完，删副本不能占掉后面座位的清理时间。
-		j.sweep(true, end)
+		if j.sweep(true, end) {
+			j.record("stopped", facts{})
+		}
 	} else {
-		jobs, seat := proc.Sweep(time.Now().Add(proc.ExitWait))
+		end := time.Now().Add(proc.ExitWait)
+		jobs, seat := proc.Sweep(end)
+		retrySeats := slices.Contains(j.Held, "seat") && j.Mailbox == ""
 		j.report("seat", seat)
 		j.report("jobs", jobs)
+		if retrySeats {
+			j.sweepRoles(false, end)
+		}
 	}
 	if j.Cleanup {
 		return

@@ -481,14 +481,16 @@ func (h *Host) Wake(force bool) bool {
 	task.Must(h.Open("run", 0))
 	// run 先拿锁、登记，裁判才等这里的 host.lock。只看锁可能碰上另一位查询者。
 	var registration error
-	for end := task.Now() + 5000; task.Now() < end; time.Sleep(20 * time.Millisecond) {
-		if !proc.Running() {
-			continue
+	for end := time.Now().Add(task.RunWait()); ; time.Sleep(20 * time.Millisecond) {
+		if proc.Running() {
+			var run proc.Record
+			registration = run.Load(task.Dir + "run.json")
+			if registration == nil && run.Alive() {
+				return true
+			}
 		}
-		var run proc.Record
-		registration = run.Load(task.Dir + "run.json")
-		if registration == nil && run.Alive() {
-			return true
+		if !time.Now().Before(end) {
+			break
 		}
 	}
 	if !os.IsNotExist(registration) {

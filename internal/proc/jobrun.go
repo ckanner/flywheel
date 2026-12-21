@@ -13,7 +13,7 @@ import (
 
 type JobRun struct {
 	Kind, Key, Out   string
-	judgeGen         string
+	judgeGen, path   string
 	cancel           chan time.Time
 	done             chan struct{}
 	success          bool
@@ -35,7 +35,7 @@ func Start(kind string, cmd []string, dir, out string, env []string, key ...stri
 	r := JobRecord{Gen: task.Token(), JudgeGen: judgeAttempt(), Kind: kind, Key: strings.Join(key, "/"), Out: out, Phase: "planned"}
 	task.Save(r.path(), r)
 	j := &JobRun{
-		Kind: kind, Key: r.Key, Out: out, judgeGen: r.JudgeGen,
+		Kind: kind, Key: r.Key, Out: out, judgeGen: r.JudgeGen, path: r.path(),
 		cancel: make(chan time.Time, 1), done: make(chan struct{}),
 	}
 	wait := time.Duration(task.Config.MS.Hook) * time.Millisecond
@@ -199,7 +199,7 @@ func (j *JobRun) Stop(end time.Time) error {
 		select {
 		case <-j.done:
 		case <-time.After(time.Until(end)):
-			return fmt.Errorf("等待 %s 组长、worker 和输出收尾超时：%w", j.Kind, os.ErrDeadlineExceeded)
+			return fmt.Errorf("%s：等待 %s 组长、worker 和输出收尾超时：%w", j.path, j.Kind, os.ErrDeadlineExceeded)
 		}
 	}
 	return j.cleanup
