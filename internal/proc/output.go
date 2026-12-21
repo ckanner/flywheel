@@ -65,3 +65,20 @@ func capture(reader *os.File, path string) func() {
 		task.Put(path, <-done, 0600)
 	}
 }
+
+// 每个终端只有一个写者。终端停读时只留最新一屏，裁判和父进程都不用等它。
+func Display(w io.Writer) func(string) {
+	pages := make(chan string, 1)
+	go func() {
+		for page := range pages {
+			io.WriteString(w, page)
+		}
+	}()
+	return func(page string) {
+		select {
+		case <-pages:
+		default:
+		}
+		pages <- page
+	}
+}

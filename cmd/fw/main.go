@@ -42,6 +42,14 @@ func main() {
 	if (role == "run" || role == "ctl") && os.Getenv("FW_HOST") != "none" && os.Getenv("REX_SERVER") == "" {
 		panic("请设置 REX_SERVER")
 	}
+	if role == "run" || (role == "ctl" && (a[1] == "stop" || a[1] == "state" || a[1] == "resume")) {
+		var saved host.Host
+		path := task.Dir + "host.json"
+		info, err := os.Stat(path)
+		if err == nil && info.Mode().IsRegular() && task.Read(path, &saved) && saved.Home != "" && !saved.Matches() {
+			panic("任务服务不匹配")
+		}
+	}
 	if role == "job" {
 		proc.Job(a[2:])
 		return
@@ -50,19 +58,14 @@ func main() {
 		open(a[3])
 		return
 	}
-	if !task.Read(task.Dir+"spec.json", &task.Config) {
-		panic("任务不存在")
-	}
 	switch role {
-	case "guard":
-		proc.Guard(a[2])
-	case "hook":
-		hook.Hook(a[2])
-	case "seat":
-		hook.Seat(a[2], number(a[3]), func() *task.State { return replay(false).State })
 	case "run":
-		host.Load(false)
 		proc.Run()
+	case "ctl":
+		if a[1] != "state" && a[1] != "stop" && a[1] != "resume" {
+			task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
+		}
+		ctl(a[1], a[3:])
 	case "judge":
 		fd := os.NewFile(3, "run.lock")
 		if fd == nil {
@@ -77,13 +80,31 @@ func main() {
 			panic("裁判锁无效")
 		}
 		unix.CloseOnExec(3)
-		if os.Getppid() == number(a[2]) {
-			judge(number(a[2]))
+		parent := number(a[2])
+		if os.Getppid() != parent {
+			return
 		}
-	case "ctl":
-		ctl(a[1], a[3:])
+		status := proc.Judge{Record: proc.Self(), Parent: proc.Lookup(parent), Attempt: a[3], Phase: "读取规格"}
+		defer status.Report()
+		task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
+		if !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
+			panic("规格不完整：" + task.Dir + "spec.json")
+		}
+		status.Phase = "核对 host.json"
+		host.Load(false)
+		judge(parent, &status)
 	default:
-		panic("未知命令")
+		task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
+		switch role {
+		case "guard":
+			proc.Guard(a[2])
+		case "hook":
+			hook.Hook(a[2])
+		case "seat":
+			hook.Seat(a[2], number(a[3]), func() *task.State { return replay(false).State })
+		default:
+			panic("未知命令")
+		}
 	}
 }
 func open(path string) {
@@ -105,14 +126,34 @@ func open(path string) {
 	task.Must(h.Open("run", 0))
 }
 func ctl(op string, args []string) {
-	h := host.Load(false)
+	if _, err := os.Stat(task.Dir); err != nil {
+		panic(err)
+	}
 	if op == "state" {
-		data, e := os.ReadFile(task.Dir + "state.json")
-		if e != nil {
-			data = task.JSON(replay(false).State)
-		}
-		fmt.Println(string(data))
+		printState()
 		return
+	}
+	if op == "stop" || op == "resume" {
+		var run proc.Record
+		if task.Read(task.Dir+"run.json", &run) && run.Alive() {
+			await(hook.Post(task.Message{Op: op}))
+			return
+		}
+	}
+	h := host.Load(false)
+	var failure proc.Failure
+	if task.Read(task.Dir+"failure.json", &failure) && failure.Held && op != "stop" && op != "resume" {
+		if op == "find" {
+			if !h.Wake(true) {
+				panic("找回时父进程没有报到：" + failure.String())
+			}
+			await(hook.Post(task.Message{Op: "find"}))
+			if !liveJudge() {
+				panic("找回后裁判已退出")
+			}
+			return
+		}
+		panic(failure.String() + "，请修复后继续")
 	}
 	if op == "find" {
 		// 交接时 host.json 还可能指向旧格。只认持锁进程自己报的格号。
@@ -147,6 +188,10 @@ func await(path string) {
 			return
 		}
 		hook.Wake()
+	}
+	var f proc.Failure
+	if task.Read(task.Dir+"failure.json", &f) && f.Recovered == 0 {
+		panic("没有收到答复：" + f.String())
 	}
 	fmt.Fprintln(os.Stderr, "还没收到裁判的答复")
 	os.Exit(5)

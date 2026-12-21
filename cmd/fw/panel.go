@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -54,13 +55,16 @@ func (j *runner) draw() {
 	g, id := j.Gate, task.ID
 	a := g.Wait
 	key := fmt.Sprint(j.Line, j.Held, g.Quota, a, g.Rework, j.Problem)
-	if key == j.shown || j.Line == "" {
+	if key == j.shown || j.Line == "" || j.display == nil {
 		return
 	}
 	j.shown = key
-	fmt.Println(id, task.Config.Name, "·", j.Line)
+	var screen strings.Builder
+	defer func() { j.display(screen.String()) }()
+	line := func(args ...any) { fmt.Fprintln(&screen, args...) }
+	line(id, task.Config.Name, "·", j.Line)
 	if j.Problem != "" {
-		fmt.Println(j.Problem)
+		line(j.Problem)
 	}
 	if j.Stopped || g.Done {
 		return
@@ -74,13 +78,13 @@ func (j *runner) draw() {
 			cmd = "reopen " + id + " " + why
 		}
 		if why == "mailbox" {
-			fmt.Println("处理后执行 fw ctl", cmd)
+			line("处理后执行 fw ctl", cmd)
 		} else {
-			fmt.Println(reasons[why], "· fw ctl", cmd)
+			line(reasons[why], "· fw ctl", cmd)
 		}
 	}
 	if g.Quota {
-		fmt.Println("额度恢复后执行 fw ctl quota", id, "back")
+		line("额度恢复后执行 fw ctl quota", id, "back")
 	}
 	if a == nil || g.Paused || g.Quota {
 		return
@@ -88,25 +92,25 @@ func (j *runner) draw() {
 	page := id + " " + task.Num(a.ID)
 	switch a.Kind {
 	case "question":
-		fmt.Println(j.Question.Question, j.Question.Why, "推荐", j.Question.Recommend)
+		line(j.Question.Question, j.Question.Why, "推荐", j.Question.Recommend)
 		for _, o := range j.Question.Options {
-			fmt.Println(o.Key, o.Text, o.Effect)
+			line(o.Key, o.Text, o.Effect)
 		}
-		fmt.Println("fw ctl answer", page, "<选项>")
+		line("fw ctl answer", page, "<选项>")
 	case "dispute":
-		fmt.Println(a.Arg, j.Texts["review "+a.Arg])
-		fmt.Println("听开发 · fw ctl decide", page, "dev")
-		fmt.Println("听评审 · fw ctl decide", page, "review")
+		line(a.Arg, j.Texts["review "+a.Arg])
+		line("听开发 · fw ctl decide", page, "dev")
+		line("听评审 · fw ctl decide", page, "review")
 	case "stuck":
-		fmt.Println("接着做 · fw ctl decide", page, "keep [一句话]")
-		fmt.Println("换会话 · fw ctl decide", page, "fresh [一句话]")
+		line("接着做 · fw ctl decide", page, "keep [一句话]")
+		line("换会话 · fw ctl decide", page, "fresh [一句话]")
 	case "deliver":
 		for _, n := range slices.Sorted(maps.Keys(g.Rework)) {
 			if k := g.Rework[n]; k == nil || *k != *a.Key {
-				fmt.Println(j.Texts["rework "+n], "· fw ctl ack", page, n)
+				line(j.Texts["rework "+n], "· fw ctl ack", page, n)
 			}
 		}
-		fmt.Println("合并 · fw ctl merge", page)
-		fmt.Println("返工 · fw ctl rework", page, "<要改什么>")
+		line("合并 · fw ctl merge", page)
+		line("返工 · fw ctl rework", page, "<要改什么>")
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/signal"
 	"syscall"
 	"time"
@@ -224,11 +223,11 @@ func Sweep(end time.Time) (jobs, seat error) {
 func SweepJobs(end time.Time) (jobs error) {
 	for _, p := range task.Files("jobs") {
 		var r Record
-		if !task.Read(p, &r) {
-			if _, err := os.Stat(p); os.IsNotExist(err) {
+		if err := task.ReadJSON(p, &r); err != nil {
+			if os.IsNotExist(err) {
 				continue // worker 刚收完这一组。
 			}
-			panic("无法读取进程登记")
+			panic(err)
 		}
 		jobs = errors.Join(jobs, r.clean(p, end))
 	}
@@ -253,24 +252,5 @@ func Run() {
 	}
 	task.Must(err)
 	defer lock.Close()
-	task.Save(task.Dir+"run.json", Self())
-	delay := time.Second
-	for {
-		c := exec.Command(task.Self, "judge", task.ID, task.Num(os.Getpid()))
-		c.ExtraFiles = []*os.File{lock}
-		c.Stdout, c.Stderr = os.Stdout, os.Stderr
-		task.Point("judge")
-		start := time.Now()
-		err := c.Run()
-		if _, e := os.Stat(task.Dir); err == nil || os.IsNotExist(e) {
-			return
-		}
-		Sweep(time.Now().Add(ExitWait))
-		if time.Since(start) > 10*time.Second {
-			delay = time.Second
-		}
-		fmt.Fprintf(os.Stderr, "裁判意外退出，%d 秒后重试\n", delay/time.Second)
-		time.Sleep(delay)
-		delay = min(30*time.Second, delay*2)
-	}
+	supervise(lock)
 }

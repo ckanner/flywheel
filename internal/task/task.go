@@ -57,8 +57,17 @@ func Token() string {
 }
 func JSON(v any) []byte { b, e := json.Marshal(v); Must(e); return b }
 func Read(path string, v any) bool {
-	b, e := os.ReadFile(path)
-	return e == nil && json.Unmarshal(b, v) == nil
+	return ReadJSON(path, v) == nil
+}
+func ReadJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("解析 %s：%w", path, err)
+	}
+	return nil
 }
 func Mk(dir string) {
 	if _, e := os.Stat(dir); os.IsNotExist(e) {

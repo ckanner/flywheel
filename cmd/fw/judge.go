@@ -27,23 +27,30 @@ type runner struct {
 	// blocking 是还挡着客户端的钩子。Sent 记本次敲门后的空闲起点，
 	// 钩子退出或上一轮结束时重置，避免把客户端忙碌的时间算成丢信。
 	blocking proc.Record
+	display  func(string)
 	shown    string
 	failed   int64
 	retire   bool
 	lastOpen map[string]int64
 }
 
-func judge(parent int) {
+func judge(parent int, status *proc.Judge) {
+	status.Phase = "重放 events.jsonl"
 	j := replay(true)
+	j.display = proc.Display(os.Stdout)
 	defer j.cancel()
-	task.Save(task.Dir+"judge.json", proc.Self())
+	status.Phase = "认领信箱"
 	j.bindMailbox()
+	status.Phase = "发布现状"
 	j.publish()
 	j.record("restart", facts{})
+	status.Phase = "清理旧进程"
 	j.recoverGroups()
 	var next int64
+	first := true
 	for os.Getppid() == parent {
 		if j.h == nil && !j.Cleanup && !j.Stopped {
+			status.Phase = "认领窗格"
 			h, err := host.Claim()
 			if err != nil {
 				j.lockResult("seat", err)
@@ -52,16 +59,30 @@ func judge(parent int) {
 				j.lockResult("seat", nil)
 			}
 		}
+		if first {
+			lock := status.TakeInbox()
+			if lock == nil {
+				return
+			}
+			defer lock.Close()
+		}
+		status.Phase = "处理请求"
 		j.input(task.Files("in"))
 		if j.retire || j.Stopped {
+			proc.Recovered()
 			return
 		}
 		if j.h != nil && j.Mailbox == "" && task.Now() >= next {
 			if _, e := os.Stat(task.Dir); os.IsNotExist(e) {
 				return
 			}
+			status.Phase = "轮询"
 			j.tick()
 			next = task.Now() + int64(task.Config.MS.Poll)
+		}
+		if first {
+			proc.Recovered()
+			first = false
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -110,8 +131,23 @@ func (j *runner) input(paths []string) {
 			}
 		} else {
 			name := filepath.Base(p)
-			why := j.decide(name, m)
-			task.Save(task.Dir+"out/"+name, why)
+			out := task.Dir + "out/" + name
+			var reply string
+			if err := task.ReadJSON(out, &reply); os.IsNotExist(err) {
+				if m.Op == "find" {
+					// 首轮轮询也可能崩。等恢复记录落盘再答复，不把找回记成业务指令。
+					var f proc.Failure
+					task.Must(task.ReadJSON(task.Dir+"failure.json", &f))
+					if f.Recovered == 0 {
+						continue
+					}
+				} else {
+					reply = j.decide(name, m)
+				}
+				task.Save(out, reply)
+			} else {
+				task.Must(err)
+			}
 		}
 		task.Remove(p)
 		if j.Stopped || j.retire {

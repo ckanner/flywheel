@@ -35,7 +35,7 @@ func Load(open bool) *Host {
 		h.Save()
 	} else {
 		var saved Host
-		if !task.Read(task.Dir+"host.json", &saved) || saved.Home != h.Home || h.Mode != "" && h.Mode != saved.Mode || h.Server != "" && h.Server != saved.Server {
+		if !task.Read(task.Dir+"host.json", &saved) || !saved.Matches() {
 			panic("任务不存在或服务不匹配")
 		}
 		h = &saved
@@ -383,4 +383,9 @@ func (h *Host) Wake(force bool) bool {
 		}
 	}
 	return false
+}
+
+func (h *Host) Matches() bool {
+	mode, server := os.Getenv("FW_HOST"), os.Getenv("REX_SERVER")
+	return h.Home == task.Home && (mode == "" || mode == h.Mode) && (server == "" || server == h.Server)
 }
