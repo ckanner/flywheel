@@ -154,7 +154,9 @@ func codeOf(inst, place string) string {
 }
 
 // polling 是只看不写、早晚和次数都不定的那些，和 fault.go 里的 Polling 一致：列工作树里的文件、列会话、列格子，
-// 还有记 healthy 的那几步。写索引、写树、取副本、关格都是真的动作，按原位置杀。
+// 还有记 healthy 的那几步，和问“在不在”、答话的那几步（probe.go）。写索引、写树、取副本、关格都是真的动作，按原位置杀。
+func (p point) probing() bool { return strings.Contains(p.place, "<probe.go:") }
+
 func (p point) polling() bool {
 	switch p.name {
 	case "git":
@@ -164,7 +166,7 @@ func (p point) polling() bool {
 	case "rex-block":
 		return strings.HasPrefix(p.place, "rex-block<rex.go:91<rex.go:103<")
 	}
-	return strings.HasSuffix(p.place, "<healthy")
+	return strings.HasSuffix(p.place, "<healthy") || p.probing()
 }
 
 // aimAt 说清第 n 个落点在哪：它前面最近的那个不是“看一眼”的动作是路标（第几次走过它），
@@ -407,9 +409,21 @@ func killAll(t *testing.T, long bool, step int, final string) {
 			inst string
 			n    int
 		}
-		var plan []target
+		var plan, probes []target
+		seen, left := map[string]int{}, 0
 		for _, inst := range slices.Sorted(maps.Keys(insts)) {
-			for n := range insts[inst] {
+			for n, p := range insts[inst] {
+				// 问在不在、答话的次数跟着测试自己看现状的次数变，每遍都不一样：每种进程的每一处代码只留头一次，单独排，都杀。
+				// 长的那条路走的是同样几处，不再排一遍。
+				if p.probing() {
+					key := strings.SplitN(inst, "#", 2)[0] + " " + codeOf(inst, p.place)
+					if seen[key]++; seen[key] == 1 && !long {
+						probes = append(probes, target{inst, n + 1})
+					} else {
+						left++
+					}
+					continue
+				}
 				plan = append(plan, target{inst, n + 1})
 			}
 		}
@@ -419,8 +433,8 @@ func killAll(t *testing.T, long bool, step int, final string) {
 			var missed []string
 			t.Cleanup(func() {
 				slices.Sort(missed)
-				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；这一处代码头一次走到就杀（不看裁判最近记的是哪种事）%d 次；没走到 %d 个：%s",
-					door, len(insts), len(plan), planned, step, exact, earlier, loosened, first, len(missed), strings.Join(missed, "、"))
+				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个，另加问在不在的 %d 次，同一处再来的 %d 次不排）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；这一处代码头一次走到就杀（不看裁判最近记的是哪种事）%d 次；没走到 %d 个：%s",
+					door, len(insts), len(plan)+len(probes)+left, planned, step, len(probes), left, exact, earlier, loosened, first, len(missed), strings.Join(missed, "、"))
 				if planned != exact+earlier+loosened+first+len(missed) && !t.Failed() {
 					t.Errorf("对不上：计划 %d，原位置 %d，靠前 %d，放宽 %d，头一次 %d，没走到 %d", planned, exact, earlier, loosened, first, len(missed))
 				}
@@ -428,8 +442,11 @@ func killAll(t *testing.T, long bool, step int, final string) {
 					t.Errorf("有 %d 个落点十二遍都没走到，计划和杀到的对不上", len(missed))
 				}
 			})
+			var picked []target
 			for i := 0; i < len(plan); i += step {
-				p := plan[i]
+				picked = append(picked, plan[i])
+			}
+			for _, p := range append(picked, probes...) {
 				steps := insts[p.inst]
 				name := steps[p.n-1].name
 				t.Run(fmt.Sprintf("%s-%d-%s", p.inst, p.n, strings.ReplaceAll(name, "/", "_")), func(t *testing.T) {

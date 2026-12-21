@@ -32,7 +32,7 @@ var runtimeMutants = []mutant{
 	{"换会话时不关旧的", "cmd/fw/judge.go", `r.Terminate(end); err != nil`, `error(nil); err != nil`, "Test32NoProgress", [2]string{}, "等不到：在等 stuck"},
 	{"锁漏给了子进程", "cmd/fw/main.go", `unix.CloseOnExec(3)`, ``, "Test13BothKilled", [2]string{}, "等不到：在等 deliver"},
 	{"挂着等的钩子越攒越多", "internal/hook/hook.go", "waiter{proc.Self(), m.PID})\n\t\tlatestWaiter(r)\n", "waiter{proc.Self(), m.PID})\n", "TestP05WaitersDoNotPileUp", [2]string{}, "挂着等的钩子还活着"},
-	{"父的没了，裁判接着跑", "cmd/fw/judge.go", `for os.Getppid() == parent {`, `for parent != 0 {`, "Test12OnlyParentKilled", [2]string{}, "等不到：裁判发现父的没了"},
+	{"父的没了，裁判接着跑", "cmd/fw/main.go", "\t\tproc.WatchParent()\n", "", "Test12OnlyParentKilled", [2]string{}, "等不到：裁判发现父的没了"},
 	// 第一轮返工改的
 	{"检查没过只比编号，不比错在哪", "cmd/fw/jobs.go", `i.ID += "\x00" + i.Text`, `_ = i.Text`, "TestP03SameCheckNewError", [2]string{}, "新开了 2 个会话"},
 	{"客户端起不来就一直重开", "cmd/fw/judge.go", `if s.Starts[role] >= 3 {`, `if false {`, "TestP02ClientDiesAtStart", [2]string{}, "一共重开了"},

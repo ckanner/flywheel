@@ -31,11 +31,21 @@ func s3State(t *testing.T) map[string]any {
 	return got
 }
 
-// s3Live 把父子登记都写成活着的、同一次启动的：这时现状才算“在跑的裁判写的”。
-func s3Live(attempt string) {
+// s3Live 把父子登记都写成活着的，子的那一份说自己是 gen 这一代。没有人答话。
+func s3Live(gen task.Generation) {
 	me := proc.Self()
-	task.Save(task.Dir+"run.json", proc.RunRecord{Record: me, Attempt: "a1"})
-	task.Save(task.Dir+"judge.json", proc.Judge{Record: me, Parent: me, Attempt: attempt, Since: task.Now(), Recovered: task.Now()})
+	task.Save(task.Dir+"run.json", proc.RunRecord{Record: me, Gen: "p1", JudgeGen: "j1"})
+	task.Save(task.Dir+"judge.json", proc.Judge{Record: me, Parent: me, RunGen: "p1", Gen: gen, Since: task.Now(), Recovered: task.Now()})
+}
+
+// s8Busy 是在场、可主循环正忙着（比如等一条很慢的 git）的裁判：旁听的答得出在哪一步。
+func s8Busy() func() {
+	s3Live("j1")
+	var j proc.Judge
+	task.Must(task.ReadJSON(task.Dir+"judge.json", &j))
+	stop := j.Listen()
+	j.Enter("轮询")
+	return stop
 }
 
 // 第 3 段：裁判已经不在了，fw ctl state 照样给最后写下的现状，但要标明这是最后快照，不是现在。
@@ -45,22 +55,25 @@ func TestStateMarksDeadJudgeSnapshot(t *testing.T) {
 	task.Save(task.Dir+"state.json", j.State)
 	cases := []struct {
 		name string
-		set  func()
+		set  func() func()
 		snap bool
 	}{
-		{"没有父子登记", func() {}, true},
-		{"父子不是同一次启动", func() { s3Live("另一次") }, true},
-		{"父进程已经没了", func() {
-			s3Live("a1")
-			task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Record{PID: 1, Born: 1}, Attempt: "a1"})
+		{"没有父子登记", func() func() { return func() {} }, true},
+		{"父子不是同一次启动", func() func() { s3Live("j0"); return func() {} }, true},
+		{"父进程已经没了", func() func() {
+			s3Live("j1")
+			task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Record{PID: os.Getpid(), Born: 1}, Gen: "p1", JudgeGen: "j1"})
+			return func() {}
 		}, true},
-		{"父子都在、同一次启动", func() { s3Live("a1") }, false},
+		{"在场，答得出能办事", func() func() { return fakeReady("") }, false},
+		{"在场，正等一条很慢的命令", s8Busy, false},
 	}
 	for _, c := range cases {
 		os.Remove(task.Dir + "run.json")
 		os.Remove(task.Dir + "judge.json")
-		c.set()
+		stop := c.set()
 		got := s3State(t)
+		stop()
 		if got["snapshot"] != c.snap || got["line"] != j.Line {
 			t.Errorf("%s：snapshot 该是 %v，看到 %v；现状该照旧是 %q，看到 %q", c.name, c.snap, got["snapshot"], j.Line, got["line"])
 		}
@@ -92,10 +105,23 @@ func TestStateKeepsRecoveredFailure(t *testing.T) {
 	j := newJudge(t)
 	j.Line = "在写 · 第 1 次"
 	task.Save(task.Dir+"state.json", j.State)
-	s3Live("a1")
+	defer fakeReady("")()
 	task.Save(task.Dir+"failure.json", proc.Failure{Role: "judge", Phase: "轮询", Reason: "崩过一次", Count: 1, At: task.Now() - 5000, Recovered: task.Now()})
 	got := s3State(t)
 	if got["snapshot"] != false || got["needs_you"] != false || got["line"] != j.Line || got["failure"] == nil {
 		t.Fatalf("恢复了的旧故障被当成了现在的：%v", got)
+	}
+}
+
+// 登记对、人活着，只是这一下没答上（机器忙）：不能说它不在，也不能当没事，要说一句还没确认；原来的提醒照留。
+func TestStateUnansweredJudgeIsUncertain(t *testing.T) {
+	j := newJudge(t)
+	j.Line = "在写 · 第 1 次"
+	task.Save(task.Dir+"state.json", published{j.State, "原来的提醒"})
+	s3Live("j1")
+	got := s3State(t)
+	warning, _ := got["Warning"].(string)
+	if got["snapshot"] != false || got["line"] != j.Line || !strings.Contains(warning, "尚未确认") || !strings.Contains(warning, "原来的提醒") {
+		t.Fatalf("没答上的裁判，现状说成了 %v", got)
 	}
 }

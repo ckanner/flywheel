@@ -173,7 +173,7 @@ esac
 			h.Panes["run"] = Pane{Gen: "r1", Phase: "ready", Block: "wheel"}
 			task.Save(h.Panes["run"].Starting(), proc.Record{PID: os.Getpid(), Born: 1, Block: "wheel"}) // 它早退了
 			h.Save()
-			last := proc.Record{PID: 1, Born: (task.Now() - 30000) * 1e6, Block: "wheel"}
+			last := proc.RunRecord{Record: proc.Record{PID: os.Getpid(), Born: 1, Block: "wheel"}, Gen: "p0", JudgeGen: "j0"}
 			if scenario == "manual" || scenario == "claimed" {
 				last.Block = "user"
 			}

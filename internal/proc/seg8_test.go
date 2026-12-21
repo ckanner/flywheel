@@ -1,0 +1,160 @@
+package proc
+
+import (
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/task"
+	"golang.org/x/sys/unix"
+)
+
+// 第 8 段：在不在、能不能办事，问了、答了才算；登记和进程活着都不能替它答。
+
+// s8Close 让扮裁判的那个进程慢慢收尾：s8-slow 在，就拿着锁不走，问它照样答“收尾”；
+// s8-mute 也在，就拿着锁、什么也不答。
+func s8Close(j *Judge) {
+	j.Leaving()
+	if _, err := os.Stat(task.Dir + "s8-mute"); err == nil {
+		time.Sleep(time.Minute) // 不走、也不答。测试自己收掉它
+	}
+	for _, err := os.Stat(task.Dir + "s8-slow"); err == nil; _, err = os.Stat(task.Dir + "s8-slow") {
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func s8Home(t *testing.T) (RunRecord, Judge) {
+	t.Helper()
+	t.Setenv("FW_HOME", t.TempDir())
+	task.Init("ctl", "T1")
+	task.Mk(task.Dir + "in/probe")
+	task.Mk(task.Dir + "out")
+	r := RunRecord{Record: Self(), Gen: "p1", JudgeGen: "j1", Since: task.Now()}
+	j := Judge{Record: Self(), Parent: Self(), Gen: "j1", RunGen: "p1", Phase: "收件", Since: task.Now()}
+	task.Save(task.Dir+"run.json", r)
+	task.Save(task.Dir+"judge.json", j)
+	return r, j
+}
+
+// 登记对、人活着，还不够：没人答话不算；只有旁听的在答、主循环没接，也只算在场，不算能办事。
+func TestProbeNeedsFreshAnswer(t *testing.T) {
+	r, j := s8Home(t)
+	if a := r.Ask(); a.Ready || a.JudgeGen != "" {
+		t.Errorf("没有人答话，却算 %+v", a)
+	}
+	stop := j.Listen()
+	a := r.Ask()
+	stop()
+	if a.Ready || a.JudgeGen != "j1" || a.Phase == "" {
+		t.Errorf("主循环没接，该是“在场、还不能办事、说得出在哪一步”，实际 %+v", a)
+	}
+	stop = j.Listen()
+	defer stop()
+	done := make(chan struct{})
+	go func() { defer close(done); j.Answer(Answer{Ready: true}, 5*time.Second) }()
+	if a := r.Ask(); !a.Ready {
+		t.Errorf("主循环接了，还是没算就绪：%+v", a)
+	}
+	<-done
+	if left, _ := os.ReadDir(task.Dir + "in/probe"); len(left) != 0 {
+		t.Errorf("问完留下了 %d 份询问", len(left))
+	}
+}
+
+// 问出去以后换了一代：旧的那一代答的“就绪”不能算在新的头上。
+func TestProbeRejectsReplacedJudge(t *testing.T) {
+	r, _ := s8Home(t)
+	got := make(chan Answer)
+	go func() { got <- r.Ask() }()
+	var asked []string
+	waitFor(t, func() bool { asked, _ = task.List("in/probe"); return len(asked) == 1 })
+	now := r
+	now.JudgeGen = "j2"
+	task.Save(task.Dir+"run.json", now)
+	task.Reply(asked[0], Answer{JudgeGen: "j1", Ready: true})
+	if a := <-got; a.Ready {
+		t.Errorf("旧的一代答的，算成了现在就绪：%+v", a)
+	}
+}
+
+// 连着问，也从不去碰 run.lock：真要接手的那一个随时拿得到。
+func TestProbeDoesNotTakeRunLock(t *testing.T) {
+	r, j := s8Home(t)
+	defer j.Listen()()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 6 {
+			r.Ask()
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			if _, err := os.Stat(task.Dir + "run.lock"); err == nil {
+				t.Error("只是问一问，却建了 run.lock")
+			}
+			return
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
+// 前一份收尾要很久：它还答得出“在收尾”，新来的就一直等，过了几个期限也不走，等它放手就接上；
+// 它拿着锁却不答话了，才按期限走。
+func TestHandoverRenewsWhileClosing(t *testing.T) {
+	for _, mute := range []bool{false, true} {
+		t.Setenv("FW_HOME", t.TempDir())
+		t.Setenv("FW_PROC_TEST", "yes")
+		t.Setenv("FW_HOST", "none")
+		t.Setenv("REX_BLOCK", "same")
+		task.Init("run", "T1")
+		task.Mk(task.Dir)
+		spec := task.Spec{}
+		spec.MS.Run = 600
+		task.Save(task.Dir+"spec.json", spec)
+		task.Put(task.Dir+"s8-slow", nil, 0o600)
+		if mute {
+			task.Put(task.Dir+"s8-mute", nil, 0o600)
+		}
+		start := func() (*exec.Cmd, chan struct{}) {
+			c := exec.Command(task.Self, "run", "T1")
+			task.Must(c.Start())
+			gone := make(chan struct{})
+			go func() { c.Wait(); close(gone) }()
+			return c, gone
+		}
+		old, oldGone := start()
+		var judge Record
+		waitFor(t, func() bool {
+			return task.Read(task.Dir+"child", &judge) && judge.Alive() && Registration().Ask().Ready
+		})
+		task.Must(unix.Kill(old.Process.Pid, unix.SIGKILL))
+		<-oldGone
+		next, nextGone := start()
+		select {
+		case <-nextGone:
+			if !mute {
+				t.Error("前一份还在收尾、也答得出来，新来的等不及先走了")
+			}
+		case <-time.After(4 * time.Second): // 六个期限多
+			if mute {
+				t.Error("前一份不答话了，新来的还一直等")
+			}
+		}
+		if !judge.Alive() {
+			t.Fatal("没摆成要验的样子：前一份的裁判早就走了")
+		}
+		if mute {
+			judge.Kill(false, soon())
+		} else {
+			task.Remove(task.Dir + "s8-slow")
+			waitFor(t, func() bool { r := Registration(); return r.PID == next.Process.Pid && r.Ask().Ready })
+			task.Put(task.Dir+"quit", nil, 0o600)
+			<-nextGone
+		}
+		waitFor(t, func() bool { return !judge.Alive() && lockFree() })
+	}
+}

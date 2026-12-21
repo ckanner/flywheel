@@ -28,8 +28,9 @@ func parentReports(t *testing.T, opened func() bool) {
 		}
 		for {
 			if lock, err := proc.Lock(task.Dir+"run.lock", time.Time{}); err == nil {
-				task.Save(task.Dir+"run.json", proc.Self())
+				stop := fakeReady("found")
 				<-done
+				stop()
 				lock.Close()
 				return
 			}
@@ -37,6 +38,31 @@ func parentReports(t *testing.T, opened func() bool) {
 		}
 	}()
 	t.Cleanup(func() { close(done); <-gone })
+}
+
+// fakeReady 让测试自己当一对在场的父子裁判，问它就答“能办事”。返回的函数停下答话。
+func fakeReady(block string) func() {
+	me := proc.Self()
+	me.Block = block
+	r := proc.RunRecord{Record: me, Gen: "p1", JudgeGen: "j1", Since: task.Now()}
+	j := proc.Judge{Record: me, Parent: me, RunGen: r.Gen, Gen: r.JudgeGen}
+	stop := j.Listen()
+	j.Enter("收件")
+	j.Recover()
+	task.Save(task.Dir+"run.json", r) // 最后写：别人看见父的，就得问得到子的
+	done, gone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(gone)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				j.Answer(proc.Answer{Ready: true}, 10*time.Millisecond)
+			}
+		}
+	}()
+	return func() { close(done); <-gone; stop() }
 }
 
 func TestFindUsesRunningPane(t *testing.T) {
@@ -65,7 +91,8 @@ esac
 	old.Save()
 	lock := proc.MustLock(task.Dir+"run.lock", soon())
 	defer lock.Close()
-	task.Save(task.Dir+"run.json", proc.Self())
+	j.status = &proc.Judge{Gen: "j0", RunGen: "p0"}
+	task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Self(), Gen: "p0", JudgeGen: "j0"})
 	j.h = mustClaim(t)
 	j.tick()
 	if len(j.Held) != 0 || host.Load(false).Blocks["run"] != "current" {
@@ -83,6 +110,7 @@ esac
 		for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 			j.input(task.Files("in"))
 			if j.retire {
+				os.Remove(task.Dir + "run.json") // 旧父也退了
 				lock.Close()
 				return
 			}
@@ -249,7 +277,6 @@ func TestWakeManualPaneOnce(t *testing.T) {
 	j.h.Blocks = map[string]string{"run": "editor"}
 	j.h.Panes["run"] = host.Pane{Gen: "r1", Phase: "ready", Block: "wheel"}
 	j.h.Save()
-	task.Save(task.Dir+"run.json", proc.Record{Block: "editor"})
 	ready := make(chan bool, 8)
 	for range cap(ready) {
 		go func() { ready <- j.h.Wake(false) }()
@@ -262,7 +289,7 @@ func TestWakeManualPaneOnce(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	lock := proc.MustLock(task.Dir+"run.lock", soon())
 	defer lock.Close()
-	task.Save(task.Dir+"run.json", proc.Self())
+	defer fakeReady("found")()
 	for range cap(ready) {
 		if !<-ready {
 			t.Error("未等到新的裁判")

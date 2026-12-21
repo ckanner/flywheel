@@ -157,7 +157,7 @@ func source(file string, line int) string {
 }
 
 // Polling 是只看不写、看几遍每次都不一样的动作：列工作树里的文件（tree.go:54）、列会话、列格子（rex.go:103）。
-// 记 healthy 的那几步也是，早晚不定。写索引、写树、取一份副本、关格都会改东西，不算“看一眼”。
+// 记 healthy 的那几步也是，早晚不定。问“在不在”和答话（probe.go）也是：有人来问才有，次数跟着问的人变。写索引、写树、取一份副本、关格都会改东西，不算“看一眼”。
 func Polling(name, at string) bool {
 	switch name {
 	case "git":
@@ -167,7 +167,7 @@ func Polling(name, at string) bool {
 	case "rex-block":
 		return strings.HasPrefix(at, "rex-block<rex.go:91<rex.go:103<")
 	}
-	return strings.HasSuffix(at, "<healthy")
+	return strings.HasSuffix(at, "<healthy") || strings.Contains(at, "<probe.go:")
 }
 
 // aim 是按位置瞄准的一次强杀：第 Times 次走过路标 Anchor 以后，第 N 次走到 Place。路标空着，从头数起。

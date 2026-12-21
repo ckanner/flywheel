@@ -45,7 +45,7 @@ esac
 	h.Panes["run"] = Pane{Gen: "r1", Phase: "ready", Block: "wheel"}
 	task.Save(h.Panes["run"].Starting(), proc.Record{PID: os.Getpid(), Born: 1, Block: "wheel"}) // 它早退了
 	h.Save()
-	task.Save(task.Dir+"run.json", proc.Record{PID: 1, Born: (task.Now() - 30000) * 1e6, Block: "wheel"})
+	task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Record{PID: os.Getpid(), Born: 1, Block: "wheel"}, Gen: "p0", JudgeGen: "j0"})
 	h.Wake(true)
 	b, _ := os.ReadFile(task.Home + "/calls")
 	calls := string(b)

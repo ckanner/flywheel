@@ -9,6 +9,7 @@ import (
 
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -115,17 +116,27 @@ func TestReplayKeepsRefusal(t *testing.T) {
 func TestDuplicateRetireLeavesSuccessorWorking(t *testing.T) {
 	j := newJudge(t)
 	j.record("restart", facts{})
-	task.Save(task.Dir+"in/1.json", task.Message{Op: "retire"})
+	j.status = &proc.Judge{Gen: "j1"}
+	task.Save(task.Dir+"in/1.json", task.Message{Op: "retire", JudgeGen: "j1"})
 	j.input(task.Files("in"))
 	if !j.retire {
 		t.Fatal("没摆成要验的样子：第一次退场请求该让这一代退")
 	}
 	j = replay(false) // 接班的裁判
-	task.Save(task.Dir+"in/1.json", task.Message{Op: "retire"})
+	j.status = &proc.Judge{Gen: "j2"}
+	task.Save(task.Dir+"in/0.json", task.Message{Op: "retire", JudgeGen: "j1"}) // 另一份，头一回到，点的却是上一代
+	task.Save(task.Dir+"in/1.json", task.Message{Op: "retire", JudgeGen: "j1"})
 	task.Save(task.Dir+"in/2.json", task.Message{Op: "pause"})
 	j.input(task.Files("in"))
 	if j.retire || !j.Gate.Paused {
 		t.Fatalf("旧的退场请求原件又来，接班的裁判也退了（retire=%v），后面的暂停没办（paused=%v）", j.retire, j.Gate.Paused)
+	}
+	var why string
+	if !task.Read(task.Dir+"out/0.json", &why) || why == "" {
+		t.Errorf("点错了人的退场请求，没有说不收：%q", why)
+	}
+	if replay(false).retire {
+		t.Error("重放以后又把接班的请走了")
 	}
 }
 

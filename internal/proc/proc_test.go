@@ -2,11 +2,13 @@ package proc
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -27,14 +29,31 @@ func TestBirthAndLock(t *testing.T) {
 	if me.Alive() {
 		t.Fatal("误认了同号进程")
 	}
-	f := MustLock(task.Dir+"run.lock", time.Time{})
-	if !Running() {
-		t.Fatal("重复上锁")
+	path := task.Dir + "run.lock"
+	f := MustLock(path, time.Time{})
+	if other, err := Lock(path, time.Time{}); !errors.Is(err, unix.EWOULDBLOCK) {
+		if other != nil {
+			other.Close()
+		}
+		t.Fatalf("重复上锁：%v", err)
 	}
 	f.Close()
-	if Running() {
-		t.Fatal("锁未放开")
+	MustLock(path, time.Time{}).Close()
+}
+
+// fakeJudge 是测试程序扮的那一代裁判，代号照父进程给的参数。
+func fakeJudge() Judge {
+	return Judge{Record: Self(), Parent: Registration().Record, Gen: task.Generation(os.Args[4]), RunGen: task.Generation(os.Args[5])}
+}
+
+// lockFree 真的去拿一次锁再放开：没人拿着才算空。
+func lockFree() bool {
+	f, err := Lock(task.Dir+"run.lock", time.Time{})
+	if err != nil {
+		return false
 	}
+	f.Close()
+	return true
 }
 
 // 用测试程序扮演 run 的子进程，所有强杀都复核它自己写的登记。
@@ -48,17 +67,25 @@ func TestMain(m *testing.M) {
 			Run()
 		case "judge":
 			unix.CloseOnExec(3)
+			WatchParent()
 			if s3Judge() { // 第 3 段的监管测试：按文件指定这一次怎么样
 				return
 			}
+			j := fakeJudge()
+			stop := sync.OnceFunc(j.Listen())
+			defer stop()
+			if _, err := os.Stat(task.Dir + "s8-mute"); err == nil { // 父的一没就不再答话
+				go func() { <-task.ParentGone; stop() }()
+			}
+			j.Enter("收件")
 			task.Save(task.Dir+"child", Self())
-			parent, _ := strconv.Atoi(os.Args[3])
-			for os.Getppid() == parent {
+			for !task.Orphaned() {
 				if _, err := os.Stat(task.Dir + "quit"); err == nil {
 					return
 				}
-				time.Sleep(10 * time.Millisecond)
+				j.Answer(Answer{Ready: true}, 10*time.Millisecond)
 			}
+			s8Close(&j) // 第 8 段：收尾可以很慢
 		case "client":
 			ch := make(chan os.Signal, 1)
 			signal.Notify(ch, unix.SIGTERM)
@@ -144,15 +171,16 @@ func TestSupervisor(t *testing.T) {
 	waitFor(t, func() bool {
 		return task.Read(task.Dir+"parent", &parent) && task.Read(task.Dir+"child", &child) && child.Alive()
 	})
-	first := child
+	first, was := child, Registration()
 	child.Kill(false, soon())
 	waitFor(t, func() bool { return task.Read(task.Dir+"child", &child) && child != first && child.Alive() })
-	if !Running() {
-		t.Fatal("重启后锁丢了")
+	waitFor(t, func() bool { return Registration().Ask().Ready })
+	if now := Registration(); lockFree() || now.Gen != was.Gen || now.JudgeGen == was.JudgeGen {
+		t.Fatalf("重启后锁丢了，或者代号不对：%+v 变成 %+v", was, now)
 	}
 	parent.Kill(false, soon())
 	<-done
-	waitFor(t, func() bool { return !child.Alive() && !Running() })
+	waitFor(t, func() bool { return !child.Alive() && lockFree() })
 }
 
 func TestJobGroup(t *testing.T) {
@@ -227,7 +255,7 @@ func TestRestoredRunWaitsForHandover(t *testing.T) {
 		return task.Read(task.Dir+"run.json", &current) && current == next && !first.Alive() && task.Read(task.Dir+"child", &current) && current != first && current.Alive()
 	})
 	task.Put(task.Dir+"quit", nil, 0600)
-	waitFor(t, func() bool { return !next.Alive() && !Running() })
+	waitFor(t, func() bool { return !next.Alive() && lockFree() })
 }
 func TestTerminateAllowsSaving(t *testing.T) {
 	t.Setenv("FW_HOME", t.TempDir())

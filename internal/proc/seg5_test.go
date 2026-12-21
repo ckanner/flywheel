@@ -16,7 +16,7 @@ import (
 // 第 5 段：检查、评审、排队敲门一套后台执行。起之前先落盘，组长和 worker 都登记，都退了才删登记。
 
 // s5Judge 让测试自己当在场的裁判：起检查、收结果都要核对是哪一代裁判。
-func s5Judge() { task.Save(task.Dir+"judge.json", Judge{Record: Self(), Attempt: "J1"}) }
+func s5Judge() { task.Save(task.Dir+"judge.json", Judge{Record: Self(), Gen: "J1"}) }
 
 // s5Record 是一份只有组长的登记，文件名要和编号一样。
 func s5Record(gen string, leader Record) JobRecord {
@@ -137,7 +137,7 @@ func TestJobResultOfOldJudgeRefused(t *testing.T) {
 	if ok, err := j.Result(); !ok || err != nil {
 		t.Fatalf("没摆成要验的样子：%v %v", ok, err)
 	}
-	task.Save(task.Dir+"judge.json", Judge{Record: Self(), Attempt: "J2"})
+	task.Save(task.Dir+"judge.json", Judge{Record: Self(), Gen: "J2"})
 	if err := task.Try(func() { j.Result() }); err == nil {
 		t.Error("裁判换了一代，旧的结果照收")
 	}

@@ -201,7 +201,7 @@ func w4FindHome(t *testing.T, sim string) (home string, env []string) {
 	t.Cleanup(func() { run.Process.Kill(); run.Wait() })
 	r := w4proc.Lookup(run.Process.Pid)
 	r.Block = "wheel"
-	b, _ := json.Marshal(r)
+	b, _ := json.Marshal(w4proc.RunRecord{Record: r, Gen: "p1", JudgeGen: "j1", Since: task.Now()})
 	write := func(name string, b []byte) {
 		if err := os.WriteFile(dir+name, b, 0o600); err != nil {
 			t.Fatal(err)
@@ -299,12 +299,8 @@ esac
 		t.Fatalf("飞轮那一格确实没了，find 没请旧裁判退场（自己退出了：%v；输出：%s）", exited, out)
 	}
 	for _, m := range retire {
-		b, _ := json.Marshal(m)
-		var fields map[string]any
-		json.Unmarshal(b, &fields)
-		delete(fields, "Op")
-		if len(fields) == 0 {
-			t.Fatalf("退场请求只有 %s，没说请哪一代裁判退：迟到或重放时会把接班的那一个也赶走", fmt.Sprint(string(b)))
+		if m.JudgeGen != "j1" {
+			t.Fatalf("退场请求是 %+v，没说请的是登记着的那一代裁判（j1）：迟到或重放时会把接班的那一个也赶走", m)
 		}
 	}
 }

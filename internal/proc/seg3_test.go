@@ -34,13 +34,13 @@ func s3Judge() bool {
 	if _, err := os.Stat(task.Dir + "s3-take"); err != nil {
 		return false
 	}
-	j := Judge{Record: Self(), Attempt: os.Args[4]}
+	j := fakeJudge()
 	lock := j.TakeInbox()
 	if lock == nil {
 		return true
 	}
 	defer lock.Close()
-	Recovered()
+	j.Recover()
 	task.Save(task.Dir+"child", Self())
 	parent, _ := strconv.Atoi(os.Args[3]) // 按起它的那个父进程认，不按现在的：父的可能已经先走了
 	for os.Getppid() == parent {
@@ -59,7 +59,8 @@ func s3Stall() {
 		task.Put(task.Dir+"s3-overlap", []byte("x"), 0o600)
 	}
 	task.Save(task.Dir+"child", Self())
-	j := Judge{Record: Self(), Attempt: os.Args[4], Phase: "卡住的那一步", Since: task.Now()}
+	j := fakeJudge()
+	j.Phase, j.Since = "卡住的那一步", task.Now()
 	if _, err := os.Stat(task.Dir + "s3-slept"); err == nil {
 		j.Since -= int64(time.Hour / time.Millisecond)
 	}
@@ -269,7 +270,7 @@ func TestSupervisorIgnoresHookStop(t *testing.T) {
 // 上一代裁判留下的登记写着旧的阶段和原因；这一代换了个原因退出，不能把旧的套给它。
 func TestSupervisorIgnoresPreviousJudgeFailure(t *testing.T) {
 	s3Home(t, "s3-fail-once")
-	task.Save(task.Dir+"judge.json", Judge{Record: Record{PID: 1, Born: 1}, Attempt: "old", Phase: "旧阶段", Reason: "旧原因"})
+	task.Save(task.Dir+"judge.json", Judge{Record: Record{PID: 1, Born: 1}, Gen: "old", RunGen: "old-parent", Phase: "旧阶段", Reason: "旧原因"})
 	s3Run(t)
 	waitFor(t, func() bool { return s3Failure(t).Count == 1 })
 	if f := s3Failure(t); f.Phase == "旧阶段" || strings.Contains(f.Reason, "旧原因") {

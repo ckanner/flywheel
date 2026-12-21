@@ -47,7 +47,7 @@ func TestSecondRunLeavesQuietly(t *testing.T) {
 	defer winner.Close()
 	me := Self()
 	me.Block = "winner"
-	task.Save(task.Dir+"run.json", me)
+	task.Save(task.Dir+"run.json", RunRecord{Record: me, Gen: "p1", JudgeGen: "j1"})
 	task.Save(task.Dir+"host.json", map[string]any{"Panes": map[string]any{"run": map[string]any{"Gen": "r2", "Phase": "ready", "Launch": 0}}})
 	for what, c := range map[string]struct {
 		block    string
@@ -61,8 +61,7 @@ func TestSecondRunLeavesQuietly(t *testing.T) {
 		if code != 0 || strings.Contains(out, "panic") || !strings.Contains(out, "winner") || !strings.Contains(out, strconv.Itoa(me.PID)) {
 			t.Errorf("%s：该说一句谁在跑再退，实际退出 %d：\n%s", what, code, out)
 		}
-		var now Record
-		if !task.Read(task.Dir+"run.json", &now) || now != me {
+		if now := Registration(); now.Record != me || now.Gen != "p1" {
 			t.Errorf("%s：没抢到，却改了赢家的登记：%+v", what, now)
 		}
 		if _, err := os.Stat(task.Generation("r2").Starting()); err == nil {
@@ -75,7 +74,7 @@ func TestSecondRunLeavesQuietly(t *testing.T) {
 func TestSecondRunDoesNotNameTheDead(t *testing.T) {
 	s7Home(t)
 	defer MustLock(task.Dir+"run.lock", time.Time{}).Close()
-	task.Save(task.Dir+"run.json", Record{PID: os.Getpid(), Born: 1, Block: "gone"})
+	task.Save(task.Dir+"run.json", RunRecord{Record: Record{PID: os.Getpid(), Born: 1, Block: "gone"}, Gen: "p1", JudgeGen: "j1"})
 	if code, out, _ := s7Run(t, "", 0); code != 0 || strings.Contains(out, "gone") || strings.TrimSpace(out) == "" {
 		t.Errorf("退出 %d，说的是：%s", code, out)
 	}
