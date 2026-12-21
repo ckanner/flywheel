@@ -201,3 +201,26 @@ func TestReadyNoticesParentGone(t *testing.T) {
 		}
 	}
 }
+
+// N01：等就绪的时候父的一次次正常退了（任务已经停了，起来的裁判一看就走）：一次等待最多接手一次，不能一圈圈地拉。
+func TestReadyTakesOverAtMostOnce(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	task.Init("ctl", "T1")
+	task.Mk(task.Dir + "in/probe")
+	start := func() {
+		c := exec.Command("sleep", "0.2")
+		task.Must(c.Start())
+		go c.Wait()
+		task.Save(task.Dir+"run.json", RunRecord{Record: Lookup(c.Process.Pid), Gen: task.Generation(task.Token()), Since: task.Now()})
+	}
+	start()
+	calls := 0
+	at := time.Now()
+	task.Try(func() { WaitReady(func() { calls++; start() }) })
+	if calls > 1 {
+		t.Errorf("父的每次都正常退了，一次等待里接手了 %d 次", calls)
+	}
+	if took := time.Since(at); took > 5*time.Second {
+		t.Errorf("父的早就不在了，还等了 %v", took)
+	}
+}
