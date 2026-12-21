@@ -13,6 +13,32 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
+// parentReports 扮新开的那一格里的 fw run：格子一开出来就拿锁、登记，直到测试完。模拟的 Rex 只会开格，不会真起它。
+func parentReports(t *testing.T, opened func() bool) {
+	t.Helper()
+	done, gone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(gone)
+		for !opened() {
+			select {
+			case <-done:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		for {
+			if lock, err := proc.Lock(task.Dir+"run.lock", time.Time{}); err == nil {
+				task.Save(task.Dir+"run.json", proc.Self())
+				<-done
+				lock.Close()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	t.Cleanup(func() { close(done); <-gone })
+}
+
 func TestFindUsesRunningPane(t *testing.T) {
 	j := newJudge(t)
 	j.Gate.Done = true // tick 只查窗格，不开客户端。
@@ -26,7 +52,7 @@ case "$2 $3" in
   "ls --json") echo '[{"session_id":"session"}]' ;;
   "block ls") cat "$FW_HOME/visible" ;;
   "block close") echo "$4" > "$FW_HOME/closed" ;;
-  "window new") echo '{"block_ids":["found"]}' ;;
+  "window new") touch "$FW_HOME/new"; echo '{"block_ids":["found"]}' ;;
   *) exit 1 ;;
 esac
 `), 0700)
@@ -62,6 +88,7 @@ esac
 			}
 		}
 	}()
+	parentReports(t, func() bool { _, err := os.Stat(task.Home + "/new"); return err == nil })
 	ctl("find", nil)
 	<-done
 	if !j.retire || host.Load(false).Blocks["run"] != "found" {
@@ -140,6 +167,7 @@ func TestFindMissingPanes(t *testing.T) {
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			j := rexFixture(t, scenario)
+			parentReports(t, func() bool { _, err := os.Stat(task.Home + "/opened"); return err == nil })
 			ctl("find", nil)
 			b, _ := os.ReadFile(task.Home + "/actions")
 			if strings.Join(strings.Fields(string(b)), " ") != commands {

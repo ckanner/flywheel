@@ -348,3 +348,25 @@ func TestFindRetryRequestIsConsumedOnce(t *testing.T) {
 		t.Fatalf("用过的找回请求又清零重试了：起了 %d 次，%+v", s3Starts(), f)
 	}
 }
+
+// 已经停了自动重启，这时按停止：父进程直接说没停成，不顺手又给三次机会。答复读不出来的，两份都留着，不另答一份。
+func TestStopDoesNotResetHeldFailure(t *testing.T) {
+	s3Home(t, "s3-fail")
+	s3Run(t)
+	f := s3Held(t)
+	task.Put(task.Dir+"out/bad.json", []byte("{"), 0o600)
+	task.Save(task.Dir+"in/bad.json", task.Message{Op: "stop"})
+	task.Save(task.Dir+"in/s.json", task.Message{Op: "stop"})
+	var why string
+	waitFor(t, func() bool { return task.Read(task.Dir+"out/s.json", &why) })
+	time.Sleep(1200 * time.Millisecond)
+	if now := s3Failure(t); why == "" || s3Starts() != 3 || now.Count != f.Count || !now.Held {
+		t.Errorf("按了停止：%q，起了 %d 次，%+v", why, s3Starts(), now)
+	}
+	if b, _ := os.ReadFile(task.Dir + "out/bad.json"); string(b) != "{" {
+		t.Errorf("读不出来的答复被盖掉了：%q", b)
+	}
+	if _, err := os.Stat(task.Dir + "in/bad.json"); err != nil {
+		t.Error("答复读不出来，请求的原件却没了")
+	}
+}
