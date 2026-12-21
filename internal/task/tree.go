@@ -11,9 +11,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
-
-type Snapshot struct{ Code, Table string }
 
 type Cache struct {
 	index string
@@ -25,6 +24,7 @@ func git(index, input string, args ...string) string {
 	flags := []string{"--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.filemode=true", "-c", "core.trustctime=true", "-c", "core.splitIndex=false"}
 	prepare := func(c *exec.Cmd) {
 		c.Dir, c.Stdin = Config.Tree, strings.NewReader(input)
+		// 启动飞轮时继承的 Git 环境可能指向别的仓库或索引。
 		c.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
 		if index != "" {
 			c.Env = append(c.Env, "GIT_INDEX_FILE="+index)
@@ -40,6 +40,7 @@ func git(index, input string, args ...string) string {
 }
 
 func (cache *Cache) Tree() Snapshot {
+	started := time.Now().Truncate(time.Second)
 	if cache.index == "" {
 		Mk(Dir + "indexes")
 		old, e := fs.Glob(os.DirFS(Dir), "indexes/fw-*")
@@ -49,12 +50,12 @@ func (cache *Cache) Tree() Snapshot {
 		}
 		cache.index = Dir + "indexes/fw-" + Token()
 	}
-	// 未跟踪的嵌套仓库以 / 结尾。已跟踪的路径即使被忽略也要看，
-	// 但索引里的文件可能已经在工作树中变成了目录。
+	// 已跟踪的文件即使被忽略也要看。
 	list := git("", "", "ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard", "--", ".", ":(exclude,icase).fw")
 	paths := map[string]bool{}
 	var names strings.Builder
 	for entry := range strings.SplitSeq(list, "\x00") {
+		// 未跟踪的嵌套仓库以 / 结尾，已跟踪的文件变成目录则要另查。
 		if entry == "" || strings.HasSuffix(entry, "/") {
 			continue
 		}
@@ -77,11 +78,18 @@ func (cache *Cache) Tree() Snapshot {
 		}
 	}
 	if gone.Len() > 0 {
-		git(cache.index, gone.String(), "update-index", "--force-remove", "-z", "--stdin")
+		// 删路径也可能重写索引。其余文件还没核对，先沿用上次扫描的时间。
+		if index, err := os.Stat(cache.index); !os.IsNotExist(err) {
+			Check(err)
+			git(cache.index, gone.String(), "update-index", "--force-remove", "-z", "--stdin")
+			Check(os.Chtimes(cache.index, index.ModTime(), index.ModTime()))
+		}
 	}
 	git(cache.index, names.String(), "update-index", "--add", "--replace", "-z", "--stdin")
-	cache.paths = paths
 	t := Snapshot{Code: strings.TrimSpace(git(cache.index, "", "write-tree"))}
+	// 有的 Git 只比整秒。让下次扫描对本次扫描开始那一秒及以后改过的文件再比内容。
+	Check(os.Chtimes(cache.index, started, started))
+	cache.paths = paths
 	var cases map[string]string
 	if Read(Config.Tree+"/.fw/cases.json", &cases) {
 		t.Table = string(JSON(cases))
@@ -102,6 +110,8 @@ func Receipt(n int) bool {
 	}
 	return true
 }
+
+type Snapshot struct{ Code, Table string }
 
 // 每次检查都有新目录。用树号重建索引，工作树和下一次扫描都不会影响它。
 func (t Snapshot) Freeze(dir string) error {
