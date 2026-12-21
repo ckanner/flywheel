@@ -20,7 +20,7 @@ func Job(args []string) {
 	limit := limitOutput()
 	if len(args) > 2 && args[0] == "worker" {
 		var leader Record
-		if !task.Read(args[1], &leader) || leader.PID != os.Getppid() || !leader.Alive() {
+		if !leader.Read(args[1]) || leader.PID != os.Getppid() || !leader.Alive() {
 			return
 		}
 		cmd := exec.Command(args[2], args[3:]...)
@@ -42,7 +42,7 @@ func Job(args []string) {
 		}
 		// 裁判没了也别长期留下空组的号码。中途被杀则由 Sweep 接手。
 		var judge Record
-		if leader.Kill(true, time.Now().Add(ExitWait)) == nil && task.Read(task.Dir+"judge.json", &judge) && !judge.Alive() {
+		if leader.Kill(true, time.Now().Add(ExitWait)) == nil && judge.Read(task.Dir+"judge.json") && !judge.Alive() {
 			task.Remove(args[1])
 		}
 		return
@@ -97,7 +97,15 @@ func Start(kind string, cmd []string, dir, out string, env []string) *JobRun {
 		save()
 		j.done.Store(true)
 	}()
-	for !task.Read(path, &j.leader) {
+	for {
+		err := j.leader.Load(path)
+		if err == nil {
+			break
+		}
+		if !os.IsNotExist(err) {
+			w.Close()
+			task.Check(err)
+		}
 		if j.Done() {
 			return j
 		}

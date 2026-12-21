@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 
 	"github.com/ckanner/flywheel/internal/gate"
@@ -12,8 +13,12 @@ import (
 
 func readRequest(name string, used map[string]bool) *task.Request {
 	var q task.Request
-	if !task.Read(task.Config.Tree+"/.fw/"+name+".json", &q) || q.ID == "" || used[q.ID] {
+	path := task.Config.Tree + "/.fw/" + name + ".json"
+	if !task.Read(path, &q) || used[q.ID] {
 		return nil
+	}
+	if q.ID == "" {
+		task.Check(fmt.Errorf("%s：缺少编号", path))
 	}
 	return &q
 }
@@ -110,11 +115,27 @@ func (j *runner) confirmStart() {
 }
 
 func (j *runner) transcript(t task.Snapshot) {
-	b, _ := os.ReadFile(j.Transcript)
+	if j.Transcript == "" {
+		return
+	}
+	b, err := task.ReadFile(j.Transcript, 64<<20)
+	if os.IsNotExist(err) {
+		return
+	}
+	task.Check(err)
 	for line := range bytes.Lines(b) {
 		var e struct{ Type, Turn, Prompt, How string }
-		if json.Unmarshal(line, &e) != nil {
-			continue
+		err := json.Unmarshal(line, &e)
+		missingTurn := (e.Type == "start" || e.Type == "end") && e.Turn == ""
+		if err == nil && (e.Type == "" || missingTurn) {
+			err = fmt.Errorf("对话记录缺少类型或轮次")
+		}
+		if err != nil {
+			// 客户端可能还在追加这一行，下次从头读时再认。
+			if line[len(line)-1] != '\n' {
+				return
+			}
+			task.Check(fmt.Errorf("解析 %s：%w", j.Transcript, err))
 		}
 		if e.Type == "start" && e.Turn != j.Turn && !j.Turns[e.Turn] {
 			d := j.observe(t)

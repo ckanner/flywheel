@@ -1,7 +1,7 @@
 package task
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -23,19 +23,19 @@ type Cache struct {
 // 只用用户的索引列出跟踪的路径。更新、写树、铺副本都用自己的索引。
 func git(index, input string, args ...string) string {
 	flags := []string{"--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.filemode=true", "-c", "core.trustctime=true", "-c", "core.splitIndex=false"}
-	c := exec.Command("git", append(flags, args...)...)
-	c.Dir = Config.Tree
-	c.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
-	if index != "" {
-		c.Env = append(c.Env, "GIT_INDEX_FILE="+index)
+	prepare := func(c *exec.Cmd) {
+		c.Dir, c.Stdin = Config.Tree, strings.NewReader(input)
+		c.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+		if index != "" {
+			c.Env = append(c.Env, "GIT_INDEX_FILE="+index)
+		}
 	}
-	c.Stdin = strings.NewReader(input)
 	Point("git")
-	b, e := c.Output()
-	if err, ok := e.(*exec.ExitError); ok {
-		panic(string(err.Stderr))
+	gitWait := commandWait(Config.MS.Git, defaultGitMS)
+	b, err := Sync(context.Background(), gitWait, "git", append(flags, args...), prepare)
+	if err != nil {
+		Check(fmt.Errorf("git %s %s：%w", args[0], Config.Tree, err))
 	}
-	Must(e)
 	return string(b)
 }
 
@@ -82,10 +82,8 @@ func (cache *Cache) Tree() Snapshot {
 	git(cache.index, names.String(), "update-index", "--add", "--replace", "-z", "--stdin")
 	cache.paths = paths
 	t := Snapshot{Code: strings.TrimSpace(git(cache.index, "", "write-tree"))}
-	if b, e := os.ReadFile(Config.Tree + "/.fw/cases.json"); !os.IsNotExist(e) {
-		Must(e)
-		cases := map[string]string{}
-		Must(json.Unmarshal(b, &cases))
+	var cases map[string]string
+	if Read(Config.Tree+"/.fw/cases.json", &cases) {
 		t.Table = string(JSON(cases))
 	}
 	return t
@@ -95,7 +93,14 @@ func Receipt(n int) bool {
 		Letter int
 		How    string
 	}
-	return Read(Config.Tree+"/.fw/done/"+Num(n)+".json", &r) && r.Letter == n && (r.How == "changed" || r.How == "explained")
+	path := Config.Tree + "/.fw/done/" + Num(n) + ".json"
+	if !Read(path, &r) {
+		return false
+	}
+	if r.Letter != n || (r.How != "changed" && r.How != "explained") {
+		Check(fmt.Errorf("%s：回执编号或处理方式无效", path))
+	}
+	return true
 }
 
 // 每次检查都有新目录。用树号重建索引，工作树和下一次扫描都不会影响它。

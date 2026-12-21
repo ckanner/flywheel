@@ -21,7 +21,7 @@ func main() {
 	defer func() {
 		if e := recover(); e != nil {
 			msg := fmt.Sprint(e)
-			if len(os.Args) > 1 && os.Args[1] != "ctl" && !strings.HasPrefix(msg, "panic: ") {
+			if _, expected := e.(task.Unclear); !expected && len(os.Args) > 1 && os.Args[1] != "ctl" && !strings.HasPrefix(msg, "panic: ") {
 				msg = "panic: " + msg
 			}
 			fmt.Fprintln(os.Stderr, msg)
@@ -46,7 +46,7 @@ func main() {
 		var saved host.Host
 		path := task.Dir + "host.json"
 		info, err := os.Stat(path)
-		if err == nil && info.Mode().IsRegular() && task.Read(path, &saved) && saved.Home != "" && !saved.Matches() {
+		if err == nil && info.Mode().IsRegular() && task.ReadJSON(path, &saved) == nil && saved.Home != "" && !saved.Matches() {
 			panic("任务服务不匹配")
 		}
 	}
@@ -108,7 +108,7 @@ func main() {
 	}
 }
 func open(path string) {
-	b, e := os.ReadFile(path)
+	b, e := task.ReadFile(path, 16<<20)
 	task.Must(e)
 	if json.Unmarshal(b, &task.Config) != nil || !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
 		panic("规格不完整")
@@ -116,8 +116,10 @@ func open(path string) {
 	task.Mk(filepath.Dir(filepath.Clean(task.Dir)))
 	end := time.Now().Add(3 * time.Second)
 	defer proc.MustLock(task.Home+"/open.lock", end).Close()
-	if _, e = os.Stat(task.Dir + "spec.json"); e == nil {
+	if _, e = os.Lstat(task.Dir + "spec.json"); e == nil {
 		panic("任务已经存在")
+	} else if !os.IsNotExist(e) {
+		task.Check(e)
 	}
 	task.Mk(task.Dir)
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
@@ -135,14 +137,20 @@ func ctl(op string, args []string) {
 	}
 	if op == "stop" || op == "resume" {
 		var run proc.Record
-		if task.Read(task.Dir+"run.json", &run) && run.Alive() {
+		if run.Read(task.Dir+"run.json") && run.Alive() {
 			await(hook.Post(task.Message{Op: op}))
 			return
+		}
+		// 离线叫醒也用任务的 Rex 期限，但规格损坏不能挡住故障恢复。
+		path := task.Dir + "spec.json"
+		var spec task.Spec
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && task.ReadJSON(path, &spec) == nil {
+			task.Config.MS.Rex = spec.MS.Rex
 		}
 	}
 	h := host.Load(false)
 	var failure proc.Failure
-	if task.Read(task.Dir+"failure.json", &failure) && failure.Held && op != "stop" && op != "resume" {
+	if op != "stop" && op != "resume" && task.Read(task.Dir+"failure.json", &failure) && failure.Held {
 		if op == "find" {
 			if !h.Wake(true) {
 				panic("找回时父进程没有报到：" + failure.String())
@@ -163,10 +171,10 @@ func ctl(op string, args []string) {
 				panic("旧裁判未退出")
 			}
 			var run proc.Record
-			if !task.Read(task.Dir+"run.json", &run) || !run.Alive() || run == retiring {
+			if !run.Read(task.Dir+"run.json") || !run.Alive() || run == retiring {
 				continue
 			}
-			if host.Load(false).Visible(true)[run.Block] {
+			if host.Load(false).HasBlock(run.Block) {
 				return
 			}
 			await(hook.Post(task.Message{Op: "retire"}))

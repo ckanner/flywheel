@@ -63,11 +63,11 @@ func Seat(role string, n int, load func() *task.State) {
 	}
 	var old proc.Record
 	owner := ".fw/" + role + ".json"
-	if task.Read(owner, &old) && old.Alive() {
+	if old.Read(owner) && old.Alive() {
 		return
 	}
 	path := Path(role, n)
-	if task.Read(path, &old) && old.Alive() {
+	if old.Read(path) && old.Alive() {
 		return
 	}
 	if len(client.Command) == 0 {

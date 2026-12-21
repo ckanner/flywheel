@@ -25,7 +25,7 @@ func (r Record) Healthy(role string, alive bool) bool {
 		return time.Since(time.Unix(0, r.Born)) >= startupWindow
 	}
 	var healthy Record
-	return task.Read(task.Dir+role+"-healthy.json", &healthy) && healthy == r
+	return healthy.Read(task.Dir+role+"-healthy.json") && healthy == r
 }
 
 // guard 独立于前台会话。第 3 号描述符持有组锁，第 4 号专用于报就绪。
@@ -35,7 +35,7 @@ func Guard(role string) {
 	}
 	limitOutput()
 	var leader Record
-	if !task.Read(".fw/"+role+".json", &leader) || leader.PID != os.Getppid() || !leader.Alive() {
+	if !leader.Read(".fw/"+role+".json") || leader.PID != os.Getppid() || !leader.Alive() {
 		return
 	}
 	path := task.Dir + role + "-guard.json"
@@ -73,12 +73,16 @@ func groupLock(role string, wait bool, end time.Time) (*os.File, error) {
 	}
 	path := task.Dir + role + "-guard.json"
 	var g guardRecord
-	if !task.Read(path, &g) || g.Leader.PID <= 1 || g.Leader.Born == 0 {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
+	if err := task.ReadJSON(path, &g); err != nil {
+		if os.IsNotExist(err) {
 			return lock, nil
 		}
 		lock.Close()
-		return nil, fmt.Errorf("无法核对守护登记 %s", path)
+		return nil, err
+	}
+	if g.Leader.PID <= 1 || g.Leader.Born <= 0 {
+		lock.Close()
+		return nil, fmt.Errorf("%s：守护登记缺少组长身份", path)
 	}
 	if g.Leader.Alive() {
 		lock.Close()

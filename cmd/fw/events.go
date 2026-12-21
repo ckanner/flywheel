@@ -27,6 +27,7 @@ type facts struct {
 	Lost     bool          `json:",omitempty"`
 	ID       string        `json:",omitempty"`
 	Problem  string        `json:",omitempty"`
+	Warning  *string       `json:",omitempty"`
 	Refusal  string        `json:",omitempty"`
 	Message  *task.Message `json:",omitempty"`
 	Result   *result       `json:",omitempty"`
@@ -94,6 +95,7 @@ func (j *runner) apply(e *event) string {
 		s.Starts[d.ID] = 0
 	case "restart":
 		s.WaitingLock = ""
+		s.Warning = ""
 		g.Restart()
 		s.RetryCleanup()
 		s.LaunchOpen = !s.Stopped && !g.Done
@@ -114,6 +116,8 @@ func (j *runner) apply(e *event) string {
 		s.WaitingLock = ""
 		s.Hold(d.ID, true)
 		s.Problem, s.Cleanup = d.Problem, true
+	case "warning":
+		s.Warning = d.ID
 	case "unreadable":
 		if !s.Cleanup {
 			s.Problem = d.ID
@@ -144,10 +148,17 @@ func (j *runner) apply(e *event) string {
 		j.stopped(false, e.At, d, w)
 	case "check.result", "review.result", "verify.result", "appeal.result":
 		j.finish(d.Result, w)
+		s.Warning = d.Problem
+		if s.Failures >= 2 && d.Problem != "" {
+			s.Problem = d.Problem
+		}
 	default:
 		if m := d.Message; m == nil {
 			action = j.step(d, w, e.At)
 		} else if m.Launch != 0 {
+			if d.Warning != nil {
+				s.Warning = *d.Warning
+			}
 			j.accept(*m, e.At, d, w)
 		} else if !j.applyControl(&e.Data, w) {
 			return "reject"

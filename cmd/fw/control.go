@@ -52,7 +52,9 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 			s.Hold(why, false)
 		}
 		s.Failures = 0
-		s.Problem, s.Cleanup = "", false
+		s.Problem, s.Warning, s.Cleanup = "", "", false
+		j.readStreak, j.pollReads = readStreak{}, readStreak{}
+		clear(j.inbox)
 	case "quota":
 		switch {
 		case len(a) == 1 && a[0] == "out":

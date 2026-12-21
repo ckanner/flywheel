@@ -34,7 +34,7 @@ func (j *runner) panel() {
 	case s.Mailbox != "":
 		s.Line, s.Needs = s.Mailbox, true
 	case s.Problem != "":
-		s.Line, s.Needs = "工作树一直读不全，请检查", true
+		s.Line, s.Needs = "持续读取失败，请检查", true
 	case len(s.Held) > 0:
 		s.Line, s.Needs = reasons[s.Held[0]], true
 	case g.Quota:
@@ -54,7 +54,7 @@ func (j *runner) panel() {
 func (j *runner) draw() {
 	g, id := j.Gate, task.ID
 	a := g.Wait
-	key := fmt.Sprint(j.Line, j.Held, g.Quota, a, g.Rework, j.Problem)
+	key := fmt.Sprint(j.Line, j.Held, g.Quota, a, g.Rework, j.Problem, j.Warning)
 	if key == j.shown || j.Line == "" || j.display == nil {
 		return
 	}
@@ -63,6 +63,9 @@ func (j *runner) draw() {
 	defer func() { j.display(screen.String()) }()
 	line := func(args ...any) { fmt.Fprintln(&screen, args...) }
 	line(id, task.Config.Name, "·", j.Line)
+	if j.Warning != "" {
+		line(j.Warning)
+	}
 	if j.Problem != "" {
 		line(j.Problem)
 	}

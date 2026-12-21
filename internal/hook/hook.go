@@ -2,6 +2,7 @@ package hook
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -65,13 +66,18 @@ func Mail(s *task.State, l *gate.Letter) {
 	}
 	s.Mail[l.ID] = text
 }
-func Flush(s *task.State) {
+func Flush(s *task.State) error {
 	for id, text := range s.Mail {
 		path := task.Config.Tree + "/.fw/inbox/" + task.Num(id) + ".md"
-		if b, _ := os.ReadFile(path); string(b) != text {
+		b, err := task.ReadFile(path, 32<<20)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if string(b) != text {
 			task.Put(path, []byte(text), 0600)
 		}
 	}
+	return nil
 }
 
 // 投递时还拿着锁的裁判可能正在退出，等回话期间也要复查。
@@ -110,7 +116,7 @@ func Hook(kind string) {
 	if kind == "wait" {
 		lock := proc.MustLock(task.Dir+"wait.lock", time.Now().Add(time.Second))
 		var r proc.Record
-		if !task.Read(Path("dev", m.Launch), &r) || r.PID != m.PID || !r.Alive() {
+		if !r.Read(Path("dev", m.Launch)) || r.PID != m.PID || !r.Alive() {
 			lock.Close()
 			return
 		}
@@ -120,15 +126,19 @@ func Hook(kind string) {
 		lock.Close()
 		defer task.Remove(p)
 		for end := time.Now().Add(7 * 24 * time.Hour); time.Now().Before(end) && r.Alive(); time.Sleep(50 * time.Millisecond) {
-			if b, e := os.ReadFile(p + ".wake"); e == nil {
+			if b, e := task.ReadFile(p+".wake", 1<<20); e == nil {
 				task.Point("knock")
 				fmt.Fprintln(os.Stderr, string(b))
 				task.Remove(p)
 				task.Remove(p + ".wake")
 				os.Exit(2)
+			} else if !os.IsNotExist(e) {
+				task.Check(e)
 			}
-			if _, e := os.Stat(p); e != nil {
+			if _, e := os.Stat(p); os.IsNotExist(e) {
 				return
+			} else {
+				task.Check(e)
 			}
 		}
 		return
@@ -139,8 +149,15 @@ func Hook(kind string) {
 	for end := task.Now() + int64(task.Config.MS.Hook); task.Now() < end; time.Sleep(15 * time.Millisecond) {
 		if _, e := os.Stat(path); os.IsNotExist(e) {
 			return
+		} else {
+			task.Check(e)
 		}
-		if !Wake() {
+		var awake bool
+		if err := task.Try(func() { awake = Wake() }); err != nil {
+			task.Save(task.Dir+"wake-error.json", map[string]any{"At": task.Now(), "Reason": err.Error()})
+			task.Check(err)
+		}
+		if !awake {
 			return
 		}
 	}
@@ -165,6 +182,9 @@ func Send(s *task.State, r proc.Record) (bool, error) {
 	}
 	err := job.Stop(time.Now().Add(proc.ExitWait))
 	_, stat := os.Stat(out + "/ok")
+	if stat != nil && !os.IsNotExist(stat) {
+		return false, errors.Join(err, stat)
+	}
 	return stat == nil, err
 }
 func Knock(s *task.State, r proc.Record) (bool, error) {
@@ -187,19 +207,29 @@ func latestWaiter(r proc.Record) string {
 	newest := ""
 	for _, path := range task.Files("wait") {
 		var w waiter
-		if task.Read(path, &w) && w.Client == r.PID && w.Alive() {
+		if !task.Read(path, &w) {
+			continue
+		}
+		if w.PID <= 1 || w.Born <= 0 || w.Client <= 1 {
+			task.Check(fmt.Errorf("%s：等待钩子登记不全", path))
+		}
+		if w.Client == r.PID && w.Alive() {
 			if _, e := os.Stat(path + ".wake"); e == nil {
 				continue
+			} else if !os.IsNotExist(e) {
+				task.Check(e)
 			}
 			if newest != "" {
 				task.Remove(newest)
 			}
 			newest = path
 		} else {
-			task.Remove(path)
 			if _, err := os.Stat(path + ".wake"); err == nil {
 				task.Remove(path + ".wake")
+			} else if !os.IsNotExist(err) {
+				task.Check(err)
 			}
+			task.Remove(path)
 		}
 	}
 	return newest

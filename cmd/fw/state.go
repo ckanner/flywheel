@@ -46,6 +46,9 @@ func printState() {
 		if !active {
 			if restored, why := rebuild(); why == nil {
 				result.State = *restored
+				if !os.IsNotExist(err) {
+					result.Warning = err.Error()
+				}
 			} else {
 				result.Problem = fmt.Sprintf("%v，%v", err, why)
 				result.Line, result.Needs = "无法重建现状", true
@@ -58,8 +61,8 @@ func printState() {
 	} else if fault != nil && !os.IsNotExist(fault) {
 		result.Snapshot = true
 		result.Line, result.Needs = fault.Error(), true
-	} else if !liveJudge() {
-		result.Snapshot = true
+	} else if err := task.Try(func() { result.Snapshot = result.Snapshot || !liveJudge() }); err != nil {
+		result.Snapshot, result.Needs, result.Problem = true, true, err.Error()
 	}
 	fmt.Println(string(task.JSON(result)))
 }

@@ -20,8 +20,15 @@ func mailbox(release bool, end time.Time) string {
 	defer lock.Close()
 	var ours, owner string
 	key, path := task.Dir+"mailbox.json", dir+"mailbox.json"
-	task.Read(key, &ours)
-	task.Read(path, &owner)
+	for file, id := range map[string]*string{key: &ours, path: &owner} {
+		if err := task.ReadJSON(file, id); err != nil {
+			if !os.IsNotExist(err) {
+				return err.Error()
+			}
+		} else if *id == "" {
+			return file + "：信箱归属编号为空"
+		}
+	}
 	if release {
 		if owner != "" && owner == ours {
 			task.Remove(path)
@@ -41,18 +48,28 @@ func mailbox(release bool, end time.Time) string {
 		}
 		task.Remove(tmp)
 	}
-	if b, err := os.ReadFile(ignore); err != nil || string(b) != "*\n" {
-		return "请检查 .fw/.gitignore"
+	if b, err := task.ReadFile(ignore, 1<<20); err != nil {
+		return err.Error()
+	} else if string(b) != "*\n" {
+		return "请检查 " + ignore
 	}
 	if owner != "" {
 		return ""
 	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		return "信箱归属不明"
+	if _, err := os.Lstat(path); err == nil {
+		return path + "：信箱归属已变"
+	} else if !os.IsNotExist(err) {
+		return err.Error()
 	}
 	for _, role := range []string{"dev", "plan"} {
 		var r proc.Record
-		if task.Read(dir+role+".json", &r) && r.Alive() {
+		if err := r.Load(dir + role + ".json"); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return err.Error()
+		}
+		if r.Alive() {
 			return "旧客户端仍在使用信箱"
 		}
 	}
@@ -61,9 +78,11 @@ func mailbox(release bool, end time.Time) string {
 		task.Save(key, ours)
 	}
 	for _, name := range []string{"inbox", "done", "question.json", "dispute.json"} {
-		if _, err := os.Lstat(dir + name); !os.IsNotExist(err) {
+		if _, err := os.Lstat(dir + name); err == nil {
 			task.Point("archive")
 			task.Must(os.Rename(dir+name, dir+"archive-"+ours+"-"+name))
+		} else if !os.IsNotExist(err) {
+			return err.Error()
 		}
 	}
 	task.Save(path, ours)

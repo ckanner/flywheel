@@ -2,7 +2,10 @@ package host
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -35,8 +38,9 @@ func Load(open bool) *Host {
 		h.Save()
 	} else {
 		var saved Host
-		if !task.Read(task.Dir+"host.json", &saved) || !saved.Matches() {
-			panic("任务不存在或服务不匹配")
+		task.Check(task.ReadJSON(task.Dir+"host.json", &saved))
+		if !saved.Matches() || saved.Blocks == nil || (saved.Mode != "none" && (saved.Rex == "" || saved.Server == "")) {
+			task.Check(fmt.Errorf("%shost.json：任务登记不全或服务不匹配", task.Dir))
 		}
 		h = &saved
 	}
@@ -59,16 +63,8 @@ func (h *Host) claimBlock() {
 	}
 
 	// 开窗命令可能没来得及保存返回值。
-	if h.Session == "" || !h.Visible(false)[block] {
-		for id := range h.list("") {
-			if h.list(id)[block] {
-				h.Session = id
-				break
-			}
-		}
-		if h.Session == "" {
-			panic("暂时找不到飞轮所在的会话")
-		}
+	if !h.HasBlock(block) {
+		task.Check(fmt.Errorf("暂时找不到飞轮所在的窗格 %s", block))
 	}
 
 	delete(h.Pending, "run")
@@ -77,104 +73,139 @@ func (h *Host) claimBlock() {
 }
 
 func (h *Host) Save() { task.Save(task.Dir+"host.json", h) }
-func (h *Host) rex(v any, args ...string) bool {
+func (h *Host) rex(ctx context.Context, f *os.File, args ...string) ([]byte, error) {
 	if h.Server == "" {
 		panic("REX_SERVER 未设置")
 	}
-	c := exec.Command(h.Rex, append([]string{"--autostart=false"}, args...)...)
-	c.Env = append(os.Environ(), "REX_SERVER="+h.Server)
-	if f, ok := v.(*os.File); ok {
-		c.Stdout = f
-		task.Point("rex-" + args[0])
-		return c.Run() == nil
+	name, argv := h.Rex, append([]string{"--autostart=false"}, args...)
+	if f != nil {
+		// 调用者死后仍要由 Rex 持锁写完回执，不能改成由调用者转抄管道。
+		name, argv = "/bin/sh", append([]string{"-c", `ulimit -f 4096 || exit 1; exec "$@"`, "fw", h.Rex}, argv...)
+	}
+	prepare := func(c *exec.Cmd) {
+		c.Env = append(os.Environ(), "REX_SERVER="+h.Server)
+		if f != nil {
+			c.Stdout = f
+		}
 	}
 	task.Point("rex-" + args[0])
-	b, e := c.Output()
-	return e == nil && (v == nil || json.Unmarshal(b, v) == nil)
+	return task.Sync(ctx, task.RexWait(), name, argv, prepare)
 }
 
 // 空参数列会话，给出会话编号则列其中的格子。
-func (h *Host) list(session string) map[string]bool {
+func (h *Host) list(ctx context.Context, session string) (map[string]bool, error) {
 	kind, cmd := "session", []string{"ls", "--json"}
 	if session != "" {
 		kind, cmd = "block", []string{"block", "ls", "-s", session, "--json"}
 	}
-	var reply json.RawMessage
-	if !h.rex(&reply, cmd...) {
-		return nil
+	// 空数组能证明没有，缺字段或 null 不能。
+	// Rex 既会直接返回数组，也会用 sessions 或 blocks 包起来。
+	reply, err := h.rex(ctx, nil, cmd...)
+	if err != nil {
+		return nil, fmt.Errorf("Rex 查询 %v：%w", cmd, err)
 	}
 	var envelope map[string]json.RawMessage
 	if json.Unmarshal(reply, &envelope) == nil {
 		reply = envelope[kind+"s"]
 	}
 	var rows []map[string]any
-	if json.Unmarshal(reply, &rows) != nil {
-		return nil
+	if err := json.Unmarshal(reply, &rows); err != nil || rows == nil {
+		return nil, fmt.Errorf("Rex %v 没有返回完整列表", cmd)
 	}
 	ids := map[string]bool{}
 	for _, row := range rows {
 		id, _ := row[kind+"_id"].(string)
-		if id == "" {
-			return nil
+		if id == "" || ids[id] {
+			return nil, fmt.Errorf("Rex %v 的 %s_id 缺失或重复", cmd, kind)
 		}
 		ids[id] = true
 	}
-	return ids
+	return ids, nil
 }
 
-func (h *Host) missing(visible map[string]bool) bool {
-	for _, panes := range []map[string]string{h.Blocks, h.Pending} {
-		for _, id := range panes {
-			if id != "" && !visible[id] {
-				return true
-			}
-		}
+// 认领和退场依据进程自己报的格号，host.json 里的格号可能还没更新。
+func (h *Host) HasBlock(id string) bool {
+	if id == "" {
+		task.Check(errors.New("run.json 缺少窗格编号"))
 	}
-	return h.OwnedRun != "" && !visible[h.OwnedRun]
+	return h.visible(false, id)[id]
 }
 
-// nil 表示无法确认。只有服务明确列出了会话且旧会话已消失，才丢弃编号。
-func (h *Host) Visible(required bool) map[string]bool {
+func interrupted(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func (h *Host) Visible(owned bool) map[string]bool {
+	return h.visible(owned, "")
+}
+
+func (h *Host) visible(owned bool, target string) map[string]bool {
 	if h.Mode == "none" {
 		return map[string]bool{}
 	}
-	var visible map[string]bool
-	if h.Session != "" {
-		visible = h.list(h.Session)
-		if visible != nil && !h.missing(visible) {
-			return visible
+	ctx, cancel := context.WithTimeout(context.Background(), task.RexWait())
+	defer cancel()
+	visible := map[string]bool{}
+	missing := func() bool {
+		if target != "" {
+			return !visible[target]
 		}
-	}
-	// 标签可以带着格号换会话。合并可见性，开新格时跟随飞轮。
-	sessions := h.list("")
-	if sessions == nil {
-		if required {
-			panic("暂时连不上服务")
+		for _, panes := range []map[string]string{h.Blocks, h.Pending} {
+			for _, id := range panes {
+				if id != "" && !visible[id] {
+					return true
+				}
+			}
 		}
-		return nil
+		return owned && h.OwnedRun != "" && !visible[h.OwnedRun]
 	}
 	original := h.Session
-	listed, unknown := visible != nil, false
-	if visible == nil {
-		visible = map[string]bool{}
+	listed := false
+	if original != "" {
+		blocks, err := h.list(ctx, original)
+		if interrupted(err) {
+			task.Check(err)
+		}
+		if err == nil {
+			visible, listed = blocks, true
+			if !missing() {
+				return visible
+			}
+		}
 	}
+	sessions, err := h.list(ctx, "")
+	task.Check(err)
 	next := ""
 	if visible[h.Blocks["run"]] || visible[h.Blocks["dev"]] {
 		next = original
 	}
+	var unknown error
 	for session := range sessions {
-		if session == original && listed || !h.missing(visible) {
+		if (session == original && listed) || !missing() {
 			continue
 		}
-		blocks := h.list(session)
-		unknown = unknown || blocks == nil
-		if blocks[h.Blocks["run"]] || next == "" && blocks[h.Blocks["dev"]] {
+		blocks, err := h.list(ctx, session)
+		if interrupted(err) {
+			task.Check(err)
+		}
+		if err != nil {
+			unknown = err
+			continue
+		}
+		if target != "" && blocks[target] {
+			h.Session = session
+			return blocks
+		}
+		if blocks[h.Blocks["run"]] || (next == "" && blocks[h.Blocks["dev"]]) {
 			next = session
 		}
 		maps.Copy(visible, blocks)
 	}
-	if unknown && h.missing(visible) && (sessions[original] || h.OwnedRun != "" || h.Pending["run"] != "") {
-		return nil
+	if missing() {
+		task.Check(unknown)
+	}
+	if target != "" {
+		return visible
 	}
 	h.Session = cmp.Or(next, original)
 	if !sessions[h.Session] {
@@ -208,9 +239,9 @@ func (h *Host) Close(role string) {
 		h.begin(role, id)
 	}
 	if id := h.Pending[role]; id != "" {
-		if !h.rex(nil, "block", "close", id) {
-			if v := h.Visible(true); v == nil || v[id] {
-				panic("Rex 无法关闭旧窗格")
+		if _, err := h.rex(context.Background(), nil, "block", "close", id); err != nil {
+			if interrupted(err) || h.HasBlock(id) {
+				task.Check(fmt.Errorf("Rex block close %s：%w", id, err))
 			}
 		}
 		h.Pending[role] = ""
@@ -240,8 +271,11 @@ func (h *Host) recoverOpen(end time.Time) error {
 		if err != nil {
 			return err
 		}
-		h.acceptOpen(role)
+		err = task.Try(func() { h.acceptOpen(role) })
 		f.Close()
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -255,14 +289,18 @@ func (h *Host) acceptOpen(role string) bool {
 		Session string   `json:"session_id"`
 		Windows []window `json:"initial_windows"`
 	}
-	if !task.Read(receipt(role), &out) {
+	path := receipt(role)
+	info, err := os.Stat(path)
+	task.Check(err)
+	if info.Size() == 0 {
 		return false
 	}
+	task.Check(task.ReadJSON(path, &out))
 	if len(out.Windows) > 0 {
 		out.window = out.Windows[0]
 	}
-	if len(out.IDs) == 0 || out.IDs[0] == "" {
-		return false
+	if len(out.IDs) == 0 || out.IDs[0] == "" || (out.Session == "" && h.Session == "") {
+		task.Check(fmt.Errorf("%s：开窗回执缺少格号或会话号", path))
 	}
 	h.Session = cmp.Or(out.Session, h.Session)
 	h.Blocks[role] = out.IDs[0]
@@ -298,6 +336,7 @@ func (h *Host) Open(role string, n int) error {
 		go c.Wait()
 		return nil
 	}
+	v := h.Visible(true)
 	if _, pending := h.Pending[role]; !pending {
 		h.begin(role, "")
 	}
@@ -306,16 +345,32 @@ func (h *Host) Open(role string, n int) error {
 		return err
 	}
 	defer f.Close()
+	if h.acceptOpen(role) {
+		return nil
+	}
+	var failed error
 	open := func(cmd ...string) bool {
 		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none", "--env", "FW_HOME="+h.Home, "--env", "REX_SERVER="+h.Server, "--env", "FW_HOST="+h.Mode, "--json", "--", task.Self)
 		task.Point("truncate")
 		_, err := f.Seek(0, 0)
 		task.Must(err)
 		task.Must(f.Truncate(0))
-		h.rex(f, append(cmd, args...)...)
-		return h.acceptOpen(role)
+		_, failed = h.rex(context.Background(), f, append(cmd, args...)...)
+		if interrupted(failed) {
+			task.Check(fmt.Errorf("%s：Rex %s：%w", f.Name(), cmd[0], failed))
+		}
+		if h.acceptOpen(role) {
+			return true
+		}
+		var exit *exec.ExitError
+		if failed == nil {
+			task.Check(fmt.Errorf("%s：Rex %s 未返回开窗回执", f.Name(), cmd[0]))
+		}
+		if !errors.As(failed, &exit) || exit.ExitCode() < 0 {
+			task.Check(fmt.Errorf("%s：Rex %s 未返回开窗回执：%w", f.Name(), cmd[0], failed))
+		}
+		return false
 	}
-	v := h.Visible(true)
 	ok := false
 	if role == "dev" && v[h.Blocks["run"]] {
 		ok = open("split", "-s", h.Session, "-b", h.Blocks["run"], "--split=left", "--ratio", "66", "--focus=false")
@@ -331,10 +386,10 @@ func (h *Host) Open(role string, n int) error {
 	}
 	if !ok && h.Session == "" {
 		if !open("new", task.ID+" "+task.Config.Name, "--window", title) {
-			panic("Rex 无法新建会话")
+			return fmt.Errorf("Rex 无法新建会话：%w", failed)
 		}
 	} else if !ok {
-		panic("Rex 无法打开窗格")
+		return fmt.Errorf("Rex 无法打开窗格：%w", failed)
 	}
 	return nil
 }
@@ -347,20 +402,18 @@ func (h *Host) Wake(force bool) bool {
 		return true
 	}
 	h = Load(false)
+	var last proc.Record
+	registered := task.Read(task.Dir+"run.json", &last)
 	if h.Mode != "none" {
-		task.Must(h.recoverOpen(end))
+		task.Check(h.recoverOpen(end))
 		_, pending := h.Pending["run"]
-		v := h.Visible(force)
+		v := h.Visible(true)
 		visible := v[h.Blocks["run"]]
-		if v == nil && force && (h.OwnedRun != "" || h.Pending["run"] != "") {
-			panic("暂时无法核对旧窗格")
-		}
-		if !force && (v == nil || !pending && !visible) {
+		if !force && !pending && !visible {
 			return false
 		}
 		// 开窗已落盘但 run 可能还没有拿锁，先等它报到。
-		var last proc.Record
-		if v[h.OwnedRun] && (!task.Read(task.Dir+"run.json", &last) || last.Block != h.OwnedRun) {
+		if v[h.OwnedRun] && (!registered || last.Block != h.OwnedRun) {
 			for task.Now()-h.Opened["run"] < 3000 && !proc.Running() {
 				time.Sleep(20 * time.Millisecond)
 			}
@@ -376,11 +429,19 @@ func (h *Host) Wake(force bool) bool {
 	}
 	task.Must(h.Open("run", 0))
 	// run 先拿锁、登记，裁判才等这里的 host.lock。只看锁可能碰上另一位查询者。
+	var registration error
 	for end := task.Now() + 5000; task.Now() < end; time.Sleep(20 * time.Millisecond) {
+		if !proc.Running() {
+			continue
+		}
 		var run proc.Record
-		if proc.Running() && task.Read(task.Dir+"run.json", &run) && run.Alive() {
+		registration = run.Load(task.Dir + "run.json")
+		if registration == nil && run.Alive() {
 			return true
 		}
+	}
+	if !os.IsNotExist(registration) {
+		task.Check(registration)
 	}
 	return false
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,7 +28,7 @@ type Spec struct {
 	Segments                      int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
-	MS                            struct{ Poll, Grace, Lost, Hook int }
+	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex int }
 }
 
 func Init(role, id string) {
@@ -42,6 +43,7 @@ func Init(role, id string) {
 	Self, _ = os.Executable()
 	Dir = filepath.Join(Home, "tasks", ID) + "/"
 	Config.MS.Poll, Config.MS.Grace, Config.MS.Lost, Config.MS.Hook = 1000, 60000, 60000, 10000
+	Config.MS.Git, Config.MS.Rex = defaultGitMS, defaultRexMS
 }
 func Must(err error) {
 	if err != nil {
@@ -56,13 +58,67 @@ func Token() string {
 	return fmt.Sprintf("%d-%x", time.Now().UnixNano(), b)
 }
 func JSON(v any) []byte { b, e := json.Marshal(v); Must(e); return b }
-func Read(path string, v any) bool {
-	return ReadJSON(path, v) == nil
+
+// 只在能够放弃本次观察的边界接住读错，写入失败仍由父进程监管。
+type Unclear struct{ error }
+
+func (e Unclear) Unwrap() error { return e.error }
+
+func Check(err error) {
+	if err != nil {
+		panic(Unclear{err})
+	}
 }
+
+func Try(fn func()) (err error) {
+	defer func() {
+		if e := recover(); e != nil {
+			if problem, ok := e.(Unclear); ok {
+				err = problem.error
+			} else {
+				panic(e)
+			}
+		}
+	}()
+	fn()
+	return nil
+}
+
+func ReadFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			if _, e := os.Lstat(path); !os.IsNotExist(e) {
+				return nil, fmt.Errorf("无法读取 %s：%v", path, err)
+			}
+		}
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s 超过 %d 字节", path, limit)
+	}
+	return b, err
+}
+
+// 只有确认不存在才能返回 false。
+func Read(path string, v any) bool {
+	err := ReadJSON(path, v)
+	if os.IsNotExist(err) {
+		return false
+	}
+	Check(err)
+	return true
+}
+
 func ReadJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
+	b, err := ReadFile(path, 16<<20)
 	if err != nil {
 		return err
+	}
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		return fmt.Errorf("%s 内容为 null", path)
 	}
 	if err := json.Unmarshal(b, v); err != nil {
 		return fmt.Errorf("解析 %s：%w", path, err)
@@ -152,6 +208,7 @@ type State struct {
 	Question, Dispute                    Request
 	Problem, Proof, Stage, Reopen        string
 	Stopped, Cleanup                     bool
+	Warning                              string
 	Mailbox, WaitingLock                 string
 	// Starts 数未登记或短命的启动，Attempts 保留从上一轮以来的启动次数，供敲门计时。
 	Starts, Attempts map[string]int

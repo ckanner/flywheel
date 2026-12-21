@@ -111,12 +111,20 @@ func (s *supervisor) fail(role, phase string, err error) {
 	s.show(f.String() + "\n")
 }
 
+func (s *supervisor) read(path string, v any) bool {
+	err := task.ReadJSON(path, v)
+	if err != nil && !os.IsNotExist(err) {
+		s.show(err.Error() + "\n")
+	}
+	return err == nil
+}
+
 // 只看任务目录，不碰工作树，也不替裁判判普通请求。写完答复后断线只补删原件。
 func (s *supervisor) requests(retry bool, starting int) (start bool) {
 	err := protect(func() {
 		for _, p := range task.Files("in") {
 			var m task.Message
-			if !task.Read(p, &m) || m.Launch != 0 || !slices.Contains([]string{"stop", "resume", "find"}, m.Op) {
+			if !s.read(p, &m) || m.Launch != 0 || !slices.Contains([]string{"stop", "resume", "find"}, m.Op) {
 				continue
 			}
 			name := filepath.Base(p)
@@ -126,9 +134,16 @@ func (s *supervisor) requests(retry bool, starting int) (start bool) {
 				task.Remove(p)
 				continue
 			} else if !os.IsNotExist(err) {
-				task.Must(err)
+				s.show(err.Error() + "\n")
+				continue
 			}
 			if retry && s.f.Held && name != s.f.Retry {
+				var saved Failure
+				if err := task.ReadJSON(task.Dir+"failure.json", &saved); err != nil && !os.IsNotExist(err) {
+					task.Save(out, "无法重试："+err.Error())
+					task.Remove(p)
+					continue
+				}
 				s.f.Retry, s.f.Held, s.f.Count = name, false, 0
 				s.save()
 				start = true
@@ -226,14 +241,14 @@ func (s *supervisor) run() bool {
 	}
 	var j Judge
 	phase = "运行裁判"
-	if task.Read(task.Dir+"judge.json", &j) && j.Attempt == attempt && j.PID == cmd.Process.Pid {
+	if s.read(task.Dir+"judge.json", &j) && j.Attempt == attempt && j.PID == cmd.Process.Pid {
 		s.f.Judge = j.Record
 		if j.Reason != "" {
 			phase, err = j.Phase, errors.New(j.Reason)
 		}
 	}
 	var last Failure
-	if task.Read(task.Dir+"failure.json", &last) {
+	if s.read(task.Dir+"failure.json", &last) {
 		if last.At == s.f.At {
 			s.f.Recovered = last.Recovered
 		} else if last.Judge.PID == cmd.Process.Pid && last.Judge == s.f.Judge {
@@ -255,7 +270,7 @@ func (s *supervisor) wait(cmd *exec.Cmd, attempt string) error {
 			return err
 		case <-timer.C:
 			var j Judge
-			if task.Read(task.Dir+"judge.json", &j) && j.Attempt == attempt {
+			if s.read(task.Dir+"judge.json", &j) && j.Attempt == attempt {
 				return <-done
 			}
 			lock, err := Lock(task.Dir+"in.lock", time.Time{})

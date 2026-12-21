@@ -1,0 +1,104 @@
+package task
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+const (
+	defaultGitMS = 30000
+	defaultRexMS = 8000
+)
+
+func commandWait(ms, fallback int) time.Duration {
+	if ms <= 0 || ms > int((1<<63-1)/time.Millisecond) {
+		ms = fallback
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+func RexWait() time.Duration { return commandWait(Config.MS.Rex, defaultRexMS) }
+
+type boundedOutput struct {
+	buf    bytes.Buffer
+	left   int
+	cancel context.CancelFunc
+}
+
+func (w *boundedOutput) Write(p []byte) (int, error) {
+	if len(p) > w.left {
+		w.left = -1
+		w.cancel()
+		return 0, errors.New("输出超限")
+	}
+	w.left -= len(p)
+	return w.buf.Write(p)
+}
+
+// 只在慢命令期间旁听控制请求。原件由裁判按原顺序收取，这里不作决定。
+func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			files, err := os.ReadDir(inbox)
+			if err != nil {
+				continue
+			}
+			for _, f := range files {
+				var m Message
+				if strings.HasSuffix(f.Name(), ".json") && ReadJSON(inbox+f.Name(), &m) == nil && m.Launch == 0 && (m.Op == "stop" || m.Op == "pause") {
+					cancel()
+					return
+				}
+			}
+		}
+	}
+}
+
+func Sync(ctx context.Context, wait time.Duration, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if Role == "judge" {
+		go interrupt(ctx, cancel, Dir+"in/")
+	}
+	b, err := Run(ctx, name, args, setup)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("超时，耗时 %s：%w", time.Since(start).Round(time.Millisecond), err)
+	}
+	return b, err
+}
+
+// 执行期限由调用方决定。子进程退出后，后代仍可能握着管道的写端。
+func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.WaitDelay = 150 * time.Millisecond
+	out, diag := boundedOutput{left: 32 << 20, cancel: cancel}, boundedOutput{left: 64 << 10, cancel: cancel}
+	cmd.Stdout, cmd.Stderr = &out, &diag
+	if setup != nil {
+		setup(cmd)
+	}
+	err := cmd.Run()
+	switch {
+	case out.left < 0 || diag.left < 0:
+		err = errors.New("命令输出超限")
+	case ctx.Err() != nil:
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s：%w %s", name, err, strings.TrimSpace(diag.buf.String()))
+	}
+	return out.buf.Bytes(), nil
+}

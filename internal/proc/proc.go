@@ -19,6 +19,26 @@ type Record struct {
 	Block string `json:"block"`
 }
 
+func (r *Record) Load(path string) error {
+	*r = Record{}
+	if err := task.ReadJSON(path, r); err != nil {
+		return err
+	}
+	if r.PID <= 1 || r.Born <= 0 {
+		return fmt.Errorf("%s：缺少有效进程号或出生时间", path)
+	}
+	return nil
+}
+
+func (r *Record) Read(path string) bool {
+	err := r.Load(path)
+	if os.IsNotExist(err) {
+		return false
+	}
+	task.Check(err)
+	return true
+}
+
 func Lookup(pid int) Record {
 	if pid <= 0 {
 		return Record{}
@@ -223,11 +243,11 @@ func Sweep(end time.Time) (jobs, seat error) {
 func SweepJobs(end time.Time) (jobs error) {
 	for _, p := range task.Files("jobs") {
 		var r Record
-		if err := task.ReadJSON(p, &r); err != nil {
-			if os.IsNotExist(err) {
-				continue // worker 刚收完这一组。
+		if err := r.Load(p); err != nil {
+			if !os.IsNotExist(err) {
+				jobs = errors.Join(jobs, err)
 			}
-			panic(err)
+			continue
 		}
 		jobs = errors.Join(jobs, r.clean(p, end))
 	}
