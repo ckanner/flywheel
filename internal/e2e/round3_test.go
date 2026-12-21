@@ -355,7 +355,9 @@ func TestR5GroupThatWillNotDie(t *testing.T) {
 				// 二、这时候裁判没了再找回：清理不能把它挡在外面
 				before = l.cleanups()
 				l.killBoth()
-				l.must("find")
+				if code, out := l.ctl("find"); code == 0 || !strings.Contains(out, fmt.Sprintf("组 %d 清理超时", check.Pgid)) { // 裁判起来了，可还是收不动：照实说
+					l.fail("第 %d 组还收不动，找回退出 %d，说的是：%s", check.Pgid, code, out)
+				}
 				l.poll("裁判又起来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
 				reported("找回", check, check.Pid, before)
 				l.must("pause") // 还答话

@@ -1,0 +1,207 @@
+package hook
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+// 第 9 段：叫醒由一个脱离出去的进程办。每一趟有自己的号，先登记再起；结果只算那一趟的。
+
+func s9Home(t *testing.T, block string) {
+	t.Helper()
+	t.Setenv("FW_HOME", t.TempDir())
+	t.Setenv("FW_HOST", "rex")
+	t.Setenv("REX_SERVER", "private-test")
+	t.Setenv("REX_BLOCK", "")
+	task.Init("hook", "T1")
+	t.Setenv("FW_REX", task.Home+"/simulator")
+	task.Mk(task.Dir + "in")
+	task.Put(os.Getenv("FW_REX"), []byte("#!/bin/sh\ncase \"$2 $3\" in\n  \"ls --json\") echo '[{\"session_id\":\"s\"}]' ;;\n  \"block ls\") "+block+" ;;\n  *) echo \"$2\" >> \"$FW_HOME/actions\"; exit 1 ;;\nesac\n"), 0o700)
+	h := host.Load(true)
+	h.Session, h.Blocks["run"] = "s", "wheel"
+	h.Save()
+}
+
+func s9Settle(t *testing.T, d *Delivery) (waiting string, err error) {
+	t.Helper()
+	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if waiting, err = d.Check(); waiting != "" || err != nil {
+			return waiting, err
+		}
+	}
+	t.Fatalf("六秒没有结果：%+v", readWake())
+	return "", nil
+}
+
+// 上一趟查不清格子、失败了；这一趟确认是你关的。不能把上一趟的失败说成这一趟的。
+func TestWakeIgnoresOldFailure(t *testing.T) {
+	s9Home(t, `if test -e "$FW_HOME/broken"; then exit 1; fi; echo '{"blocks":[]}'`)
+	task.Put(task.Home+"/broken", nil, 0o600)
+	if _, err := s9Settle(t, new(Delivery)); err == nil {
+		t.Fatal("没摆成要验的样子：头一趟该失败")
+	}
+	first := readWake()
+	task.Remove(task.Home + "/broken")
+	waiting, err := s9Settle(t, new(Delivery))
+	if now := readWake(); err != nil || !strings.Contains(waiting, "已关闭") || now.Gen == first.Gen || now.Reason != "" {
+		t.Errorf("第二趟说的是 %q %v，登记 %+v", waiting, err, now)
+	}
+}
+
+// 有人一直拿着 host.lock，或者 Rex 一直不回话：叫醒的进程等满 ms.wake 就走、留下原因；不算裁判崩了一次。
+func TestWakeDeadlineDoesNotCountAsCrash(t *testing.T) {
+	for _, what := range []string{"锁", "Rex"} {
+		reply := `echo '{"blocks":[{"block_id":"wheel"}]}'`
+		if what == "Rex" {
+			reply = "exec sleep 20"
+		}
+		s9Home(t, reply)
+		spec := task.Spec{}
+		spec.MS.Wake, spec.MS.Rex = 600, 15000
+		task.Save(task.Dir+"spec.json", spec)
+		release := func() {}
+		if what == "锁" {
+			f := proc.MustLock(task.Dir+"host.lock", time.Time{})
+			release = func() { f.Close() }
+		}
+		at := time.Now()
+		_, err := s9Settle(t, new(Delivery))
+		if w := readWake(); err == nil || w.Phase != "failed" || w.Reason == "" || time.Since(at) > 4*time.Second {
+			t.Errorf("%s：等满了没说清：%v 后 %v %+v", what, time.Since(at), err, w)
+		}
+		if _, err := os.Stat(task.Dir + "failure.json"); err == nil {
+			t.Errorf("%s：叫醒没等到，记成了裁判的故障", what)
+		}
+		release()
+	}
+}
+
+// 叫醒的那个进程崩了：报错要留得下来，不能什么都看不到。
+func TestWakeCrashIsKept(t *testing.T) {
+	s9Home(t, `echo '{"blocks":[{"block_id":"wheel"}]}'`)
+	t.Setenv("FW_WAKE_CRASH", "yes")
+	d := new(Delivery)
+	if _, err := s9Settle(t, d); err == nil {
+		t.Fatal("叫醒的进程崩了，却没说失败")
+	}
+	kept := false
+	files, _ := os.ReadDir(task.Dir)
+	for _, f := range files {
+		b, _ := os.ReadFile(task.Dir + f.Name())
+		kept = kept || strings.Contains(string(b), "故意崩一次")
+	}
+	if !kept {
+		t.Error("叫醒的进程崩了，报错在数据目录里哪儿都找不到")
+	}
+}
+
+// Rex 断了一小会儿，头一趟没叫成；人还在等，好了以后要再叫一趟，不能守着头一趟的失败等到底。
+func TestWakeRetriesAfterPassingFailure(t *testing.T) {
+	s9Home(t, `if test -e "$FW_HOME/broken"; then exit 1; fi; echo '{"blocks":[]}'`)
+	task.Put(task.Home+"/broken", nil, 0o600)
+	d := new(Delivery)
+	if _, err := s9Settle(t, d); err == nil {
+		t.Fatal("没摆成要验的样子：头一趟该失败")
+	}
+	task.Remove(task.Home + "/broken")
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if waiting, err := d.Check(); err == nil && strings.Contains(waiting, "已关闭") {
+			return
+		}
+	}
+	t.Errorf("Rex 好了五秒，同一个人还在等，却一直拿头一趟的失败回他：%+v", readWake())
+}
+
+// s9Hook 真的跑一次停下的钩子。
+func s9Hook(t *testing.T) error {
+	t.Helper()
+	t.Setenv("FW_PID", "1")
+	t.Setenv("FW_LAUNCH", "1")
+	t.Setenv("FW_SEAT", "dev")
+	in := task.Home + "/stdin"
+	task.Put(in, []byte(`{}`), 0o600)
+	f, err := os.Open(in)
+	task.Must(err)
+	defer f.Close()
+	stdin := os.Stdin
+	os.Stdin = f
+	defer func() { os.Stdin = stdin }()
+	return task.Try(func() { Hook("stop") })
+}
+
+// 钩子头一趟没叫成（Rex 断了一小会儿），它自己还有时间：接着叫，信只投一封。
+func TestHookRetriesPassingWakeFailure(t *testing.T) {
+	s9Home(t, `if test ! -e "$FW_HOME/once"; then touch "$FW_HOME/once"; exit 1; fi; echo '{"blocks":[]}'`)
+	task.Config.MS.Hook = 6000
+	if err := s9Hook(t); err != nil {
+		t.Errorf("Rex 只断了一下，钩子却报错退出：%v", err)
+	}
+	if w := readWake(); w.Phase != "closed" {
+		t.Errorf("没有再叫一趟：%+v", w)
+	}
+	if mail, _ := task.List("in"); len(mail) != 1 {
+		t.Errorf("收件夹里有 %d 封信，该留着那一封", len(mail))
+	}
+}
+
+// 你关了那一格、或者停着等你：说一次就够，不再一趟趟地叫。
+func TestClosedOrHeldStopsWakeRetries(t *testing.T) {
+	for _, what := range []string{"closed", "held"} {
+		reply := `echo '{"blocks":[]}'`
+		if what == "held" {
+			reply = `echo '{"blocks":[{"block_id":"wheel"}]}'`
+		}
+		s9Home(t, reply)
+		if what == "held" { // 父的在场，停着等你
+			task.Save(task.Dir+"failure.json", proc.Failure{Role: "judge", Phase: "轮询", Reason: "坏了", Count: 3, Held: true, At: task.Now()})
+			lock := proc.MustLock(task.Dir+"host.lock", time.Time{})
+			go func() { // 叫醒的进程起来以后，父的才报到
+				for readWake().Phase != "starting" {
+					time.Sleep(5 * time.Millisecond)
+				}
+				task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Self(), Gen: "p1", Since: task.Now()})
+				lock.Close()
+			}()
+		}
+		d := new(Delivery)
+		waiting, err := s9Settle(t, d)
+		first := readWake()
+		if err != nil || waiting == "" || first.Phase != what {
+			t.Errorf("%s：%q %v %+v", what, waiting, err, first)
+		}
+		os.Remove(task.Dir + "run.json")
+		for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			d.Check()
+		}
+		if now := readWake(); now.Gen != first.Gen {
+			t.Errorf("%s：已经有结论，又叫了一趟", what)
+		}
+	}
+}
+
+// 日志满了就换一份，最多留两份；原因里说得出去哪看。
+func TestWakeLogRotates(t *testing.T) {
+	s9Home(t, `echo '{"blocks":[{"block_id":"wheel"}]}'`)
+	t.Setenv("FW_WAKE_CRASH", "yes")
+	log := task.Dir + "wake.out"
+	task.Put(log, []byte(strings.Repeat("旧", 1<<20/3+1)), 0o600)
+	task.Put(log+".1", []byte("更旧"), 0o600)
+	if _, err := s9Settle(t, new(Delivery)); err == nil || !strings.Contains(err.Error(), log) {
+		t.Errorf("没说去哪看：%v", err)
+	}
+	now, _ := os.ReadFile(log)
+	before, _ := os.ReadFile(log + ".1")
+	if !strings.Contains(string(now), "故意崩一次") || len(now) > 1<<20 || !strings.HasPrefix(string(before), "旧旧") {
+		t.Errorf("日志没换对：现在 %d 字节，上一份 %d 字节", len(now), len(before))
+	}
+	if files, _ := filepath.Glob(log + "*"); len(files) != 2 {
+		t.Errorf("留了 %v", files)
+	}
+}

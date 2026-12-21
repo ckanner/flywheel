@@ -352,7 +352,7 @@ func TestHealthyWhileJudgeAway(t *testing.T) {
 	})
 }
 
-// 父子都没了，会话里的钩子去叫醒裁判，钩子自己被杀。这不是你关的那一格，下一次有动静还得叫得起来，
+// 父子都没了，会话里的钩子去叫醒裁判，替它办事的那个叫醒进程被杀。这不是你关的那一格，下一次有动静还得叫得起来，
 // 不该非要你去找回；也不能多留下一格。三个时候各杀一次：旧格已经注销、新格还没开；新格开出来了、
 // 还没来得及改登记；登记写好了、还没换上去。
 func TestKilledWhileWaking(t *testing.T) {
@@ -368,11 +368,11 @@ func TestKilledWhileWaking(t *testing.T) {
 				l.killBoth()
 				switch when {
 				case "开格之前":
-					l.arm("hook", "rex-split", 1)
+					l.arm("wake", "rex-split", 1)
 				case "开了还没登记":
-					l.armAfter("hook", "rex-split", 1)
+					l.armAfter("wake", "rex-split", 1)
 				case "登记还没换上去":
-					l.armAfter("hook", "rex-split", 2)
+					l.armAfter("wake", "rex-split", 2)
 				}
 				l.say(rule{"text": "在吗"})
 				l.poll("叫醒的那个被杀了", l.killed)
@@ -396,7 +396,7 @@ func TestKilledWhileWaking(t *testing.T) {
 }
 
 // 检查的组长、干活的那个、守着客户端的那个要是崩了，报错要留得下来，不然“没有报竞态”就不包括它们。
-// 让它们各崩一次，在这件事的数据目录里要找得到那句话。每块场地收掉之前都会扫这个目录。
+// 替钩子去叫醒的那个也一样，见 TestWakeCrashIsKept。让它们各崩一次，在这件事的数据目录里要找得到那句话。每块场地收掉之前都会扫这个目录。
 func TestCrashOutputKept(t *testing.T) {
 	for _, inst := range []string{"job:check#1", "worker:check#1", "guard:dev#1"} {
 		t.Run(inst, func(t *testing.T) {

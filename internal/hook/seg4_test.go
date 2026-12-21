@@ -10,6 +10,19 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
+// 叫醒是另起一个进程办的，起的就是测试自己这个程序。
+func TestMain(m *testing.M) {
+	if len(os.Args) == 4 && os.Args[1] == "--wake" {
+		task.Init("wake", os.Args[2])
+		if os.Getenv("FW_WAKE_CRASH") != "" {
+			panic("故意崩一次")
+		}
+		RunWake(task.Generation(os.Args[3]), nil)
+		return
+	}
+	os.Exit(m.Run())
+}
+
 // 钩子叫醒裁判：格子确实关了，是你关的，安静退出；列不出来是另一回事，要报错、留下原因。两种都不许开格。
 func TestWakeFailureIsNotClosedPane(t *testing.T) {
 	for _, broken := range []bool{false, true} {
@@ -48,12 +61,11 @@ esac
 		err = task.Try(func() { Hook("stop") })
 		os.Stdin = stdin
 		f.Close()
-		var why struct{ Reason string }
-		noted := task.Read(task.Dir+"wake-error.json", &why)
-		if broken && (err == nil || !strings.Contains(why.Reason, "Rex 查询")) {
+		why := readWake()
+		if broken && (err == nil || why.Phase != "failed" || !strings.Contains(why.Reason, "Rex 查询")) {
 			t.Errorf("列不出格子，钩子没说：报错 %v，留下的原因 %q", err, why.Reason)
 		}
-		if !broken && (err != nil || noted) {
+		if !broken && (err != nil || why.Phase != "closed" || why.Reason != "") {
 			t.Errorf("格子确实是关了的，钩子却当成出错：%v %q", err, why.Reason)
 		}
 		if b, _ := os.ReadFile(task.Home + "/actions"); len(b) != 0 {

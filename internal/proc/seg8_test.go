@@ -3,6 +3,7 @@ package proc
 import (
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,5 +157,47 @@ func TestHandoverRenewsWhileClosing(t *testing.T) {
 			<-nextGone
 		}
 		waitFor(t, func() bool { return !judge.Alive() && lockFree() })
+	}
+}
+
+// 等裁判就绪的时候，父的眼看着没了：不是“还在起”，马上说；给了接手的办法，就接手、等新的那一代，不白等满期限。
+func TestReadyNoticesParentGone(t *testing.T) {
+	for _, takeOver := range []bool{false, true} {
+		t.Setenv("FW_HOME", t.TempDir())
+		task.Init("ctl", "T1")
+		task.Mk(task.Dir + "in/probe")
+		c := exec.Command("sleep", "0.3")
+		task.Must(c.Start())
+		parent := Lookup(c.Process.Pid)
+		go c.Wait()
+		task.Save(task.Dir+"run.json", RunRecord{Record: parent, Gen: "p1", JudgeGen: "j1", Since: task.Now()})
+		var stop func()
+		var restart func()
+		calls := 0
+		if takeOver {
+			restart = func() {
+				calls++
+				j := Judge{Record: Self(), Parent: Self(), Gen: "j2", RunGen: "p2", Phase: "收件", Since: task.Now()}
+				stop = j.Listen()
+				task.Save(task.Dir+"judge.json", j)
+				task.Save(task.Dir+"run.json", RunRecord{Record: Self(), Gen: "p2", JudgeGen: "j2", Since: task.Now()})
+				go j.Answer(Answer{Ready: true}, 5*time.Second)
+			}
+		}
+		at := time.Now()
+		var a Answer
+		err := task.Try(func() { a = WaitReady(restart) })
+		if took := time.Since(at); took > 4*time.Second {
+			t.Errorf("接手=%v：父的没了，还等了 %v", takeOver, took)
+		}
+		if takeOver && (err != nil || !a.Ready || a.JudgeGen != "j2" || calls != 1) {
+			t.Errorf("该接手一次、等到新的那一代：%v %+v，接了 %d 次", err, a, calls)
+		}
+		if !takeOver && (err == nil || !strings.Contains(err.Error(), "父进程已退出")) {
+			t.Errorf("没人接手，该马上说父的没了：%v", err)
+		}
+		if stop != nil {
+			stop()
+		}
 	}
 }

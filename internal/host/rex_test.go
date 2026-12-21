@@ -187,7 +187,10 @@ esac
 				delete(h.Blocks, "run")
 				h.Save()
 			}
-			h.Wake(scenario != "moved")
+			task.Config.MS.Run = 300 // 模拟的 Rex 不会真起 fw run，不用等满
+			if err := task.Try(func() { h.Wake(scenario != "moved") }); err == nil || !strings.Contains(err.Error(), "run.json") {
+				t.Fatalf("开了格没人报到，该说清楚，得到 %v", err)
+			}
 			b, _ := os.ReadFile(task.Home + "/calls")
 			calls := string(b)
 			opened := max(strings.Index(calls, "split -s"), strings.Index(calls, "window new"))
