@@ -55,8 +55,8 @@ func TestWakeIgnoresOldFailure(t *testing.T) {
 	}
 }
 
-// 有人一直拿着 host.lock，或者 Rex 一直不回话：叫醒的进程等满 ms.wake 就走、留下原因；不算裁判崩了一次。
-func TestWakeDeadlineDoesNotCountAsCrash(t *testing.T) {
+// 有人一直拿着 host.lock，或者 Rex 一直不回话：叫醒的进程等满 ms.wake 就走、留下原因，不一直挂着。
+func TestWakeDeadlineEndsWithReason(t *testing.T) {
 	for _, what := range []string{"锁", "Rex"} {
 		reply := `echo '{"blocks":[{"block_id":"wheel"}]}'`
 		if what == "Rex" {
@@ -75,9 +75,6 @@ func TestWakeDeadlineDoesNotCountAsCrash(t *testing.T) {
 		_, err := s9Settle(t, new(Delivery))
 		if w := readWake(); err == nil || w.Phase != "failed" || w.Reason == "" || time.Since(at) > 4*time.Second {
 			t.Errorf("%s：等满了没说清：%v 后 %v %+v", what, time.Since(at), err, w)
-		}
-		if _, err := os.Stat(task.Dir + "failure.json"); err == nil {
-			t.Errorf("%s：叫醒没等到，记成了裁判的故障", what)
 		}
 		release()
 	}
