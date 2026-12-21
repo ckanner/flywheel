@@ -105,7 +105,7 @@ func TestCancelledOpenKeepsCause(t *testing.T) {
 	h := s4Rex(t, `echo '{"blocks":[{"block_id":"wheel"}]}'`)
 	sim := task.Home + "/simulator"
 	b, _ := os.ReadFile(sim)
-	task.Put(sim, []byte(strings.Replace(string(b), `>> actions;`, `>> actions; exec sleep 30;`, 1)), 0o700)
+	task.Put(sim, []byte(strings.Replace(string(b), `>> actions;`, `>> actions; sleep 2;`, 1)), 0o700)
 	delete(h.Blocks, "dev")
 	h.Save()
 	role := task.Role
@@ -135,4 +135,5 @@ func TestCancelledOpenKeepsCause(t *testing.T) {
 	if got := s4Actions(); strings.Count(got, "\n") != 1 {
 		t.Errorf("打断以后又换了办法开：%q", got)
 	}
+	time.Sleep(2 * time.Second) // 开格的命令不杀，等它自己做完
 }

@@ -46,30 +46,27 @@ func (l *lab) s3KillJudge() {
 	l.kill(judge, born(judge))
 }
 
-// 裁判被强杀，父进程重起的那一个卡在接过收件之前（认领信箱那里）。这时按停止：父进程几秒内替它答，
-// 说清是裁判还没接过收件；放开以后，那个裁判看到已经停着，自己退出，不再把这个停止办一遍。
+// 重起的裁判卡在接过收件之前（认领信箱那里）。这时按停止：它还活着，父进程不替它答、不标成故障；
+// 命令行等满十秒，说清没停成、卡在哪一步、多久了。放开以后，那个停止照样办完，客户端也收掉。
 func TestStopBeforeJudgeTakesInbox(t *testing.T) {
 	s3Doors(t, func(t *testing.T, l *lab) {
-		l.r4Use(r4OverlayFw(t, "s3-hang", "../../cmd/fw/judge.go", `	status.Phase = "认领信箱"`,
-			`	status.Phase = "认领信箱"; for { if _, e := os.Stat(task.Home + "/s3-hang"); e != nil { break }; time.Sleep(20 * time.Millisecond) }`))
+		l.r4Use(r4OverlayFw(t, "s3-hang", "../../cmd/fw/judge.go", `	status.Enter("认领信箱")`,
+			`	status.Enter("认领信箱"); for { if _, e := os.Stat(task.Home + "/s3-hang"); e != nil { break }; time.Sleep(20 * time.Millisecond) }`))
 		l.r4Idle()
 		l.write(l.home+"/s3-hang", "")
 		_, old := l.runs()
 		l.s3KillJudge()
 		l.poll("父进程重起了一个裁判", func() bool { _, j := l.runs(); return j != 0 && j != old })
 		code, out, took := l.r4Timed("stop")
-		if code == 0 || code == 5 || !strings.Contains(out, "尚未接管收件") || took > 8*time.Second {
+		if code != 5 || !strings.Contains(out, "认领信箱") || took > 13*time.Second {
 			l.fail("裁判还没接过收件时按停止：%s 后退出 %d，说的是 %q", took, code, out)
 		}
-		l.ok(os.Remove(l.home + "/s3-hang"))
-		l.poll("卡住的裁判看到停着，自己退了", func() bool { _, j := l.runs(); return j == 0 })
-		if strings.Contains(read(l.home+"/tasks/"+l.task+"/events.jsonl"), `"kind":"ctl.stop"`) {
-			l.fail("父进程已经答过这个停止，裁判又办了一遍")
+		if _, j := l.runs(); j == 0 || l.s3Failure().Held {
+			l.fail("裁判只是还没动静，却被丢下了：裁判 %d，故障 %+v", j, l.s3Failure())
 		}
-		l.must("resume")
-		l.poll("按继续以后裁判又起来了", func() bool { _, j := l.runs(); return j != 0 })
-		l.must("stop")
-		l.poll("都退了", l.noRun)
+		l.ok(os.Remove(l.home + "/s3-hang"))
+		l.poll("放开以后，那个停止办完了", l.noRun)
+		l.poll("客户端也收掉了", func() bool { return l.clientPid() == 0 })
 		l.settled()
 	})
 }

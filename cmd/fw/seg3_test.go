@@ -35,7 +35,7 @@ func s3State(t *testing.T) map[string]any {
 func s3Live(attempt string) {
 	me := proc.Self()
 	task.Save(task.Dir+"run.json", proc.RunRecord{Record: me, Attempt: "a1"})
-	task.Save(task.Dir+"judge.json", proc.Judge{Record: me, Parent: me, Attempt: attempt})
+	task.Save(task.Dir+"judge.json", proc.Judge{Record: me, Parent: me, Attempt: attempt, Since: task.Now(), Recovered: task.Now()})
 }
 
 // 第 3 段：裁判已经不在了，fw ctl state 照样给最后写下的现状，但要标明这是最后快照，不是现在。

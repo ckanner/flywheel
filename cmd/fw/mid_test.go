@@ -117,3 +117,66 @@ func TestReadWarningsStayOutOfLog(t *testing.T) {
 		t.Errorf("读取好了，把检查结果的问题也一起抹掉了：%q %q", j.Warning, j.Problem)
 	}
 }
+
+// 裁判刚起来、窗格还没认领完（或者正等一把锁），你就按了合并、点头：这时说不准交付页在不在，不是“不在”。
+// 请求只判一次，这会儿判了没收下，就再也收不下了。先放着，看清了再判；真的不在，才说不可用。
+func TestPageRequestWaitsForPanes(t *testing.T) {
+	for _, why := range []string{"窗格还没认领", "正在等一把锁"} {
+		t.Run(why, func(t *testing.T) {
+			j := s4Judge(t)
+			code := j.snapshot().Code
+			j.record("step", facts{Code: code})
+			j.record("step", facts{Code: code, Receipt: j.Gate.Letter.ID})
+			j.record("check.result", facts{Result: &result{Fails: []issue{}}})
+			j.record("review.result", facts{Result: &result{Open: []issue{}}})
+			j.record("step", facts{Code: code})
+			if j.Gate.Wait == nil || j.Gate.Wait.Kind != "deliver" {
+				t.Fatalf("没摆成要验的样子：%+v", j.Gate.Wait)
+			}
+			h := j.h
+			lock := task.Config.Tree + "/.fw/dev.lock"
+			if why == "窗格还没认领" {
+				j.h = nil
+			} else {
+				j.result("清理座位 dev", &os.PathError{Op: "等待锁", Path: lock, Err: os.ErrDeadlineExceeded})
+				if j.WaitingLock != lock {
+					t.Fatalf("没摆成要验的样子：%q", j.WaitingLock)
+				}
+			}
+			task.Save(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+			j.input(task.Files("in"))
+			var reply string
+			if task.Read(task.Dir+"out/m.json", &reply) {
+				t.Fatalf("还没看清就判了：%q", reply)
+			}
+			j.h = h
+			j.result("清理座位 dev", nil)
+			j.nextRetry = 0
+			j.input(task.Files("in"))
+			if !task.Read(task.Dir+"out/m.json", &reply) || reply != "" || !j.Gate.Done {
+				t.Fatalf("看清以后没收下：%q，已交付 %v", reply, j.Gate.Done)
+			}
+		})
+	}
+}
+
+// 放着的合并不能挡住后面的：窗格还没认领，先按了合并、再按暂停，暂停当场就办。放着的看多少遍，流水里不留痕，也不算读取失败。
+func TestDeferredPageDoesNotHideControl(t *testing.T) {
+	j := s4Judge(t)
+	j.record("step", facts{Code: j.snapshot().Code})
+	j.h = nil
+	task.Save(task.Dir+"in/a.json", task.Message{Op: "merge", Args: []string{"1"}})
+	before := len(task.Events(false))
+	for range 5 {
+		j.input(task.Files("in"))
+	}
+	if n := len(task.Events(false)); n != before || j.failed != 0 || j.Gate.Paused {
+		t.Fatalf("放着的合并留了痕：流水多了 %d 字节，读取失败 %d，停了 %v", n-before, j.failed, j.Gate.Paused)
+	}
+	task.Save(task.Dir+"in/b.json", task.Message{Op: "pause"})
+	j.input(task.Files("in"))
+	var reply string
+	if !task.Read(task.Dir+"out/b.json", &reply) || reply != "" || !j.Gate.Paused {
+		t.Fatalf("前面放着一个合并，暂停没当场办：%q，停了 %v", reply, j.Gate.Paused)
+	}
+}

@@ -37,26 +37,29 @@ func seatLockHeld(t *testing.T) (path string, release func()) {
 	return path, func() { f.Close() }
 }
 
-// 第 2 段：平常的一眼等座位锁有期限。第一次等不到只跳过这一眼、记下在等哪把锁；
-// 下一眼还等不到同一把，才停下来叫人，说清是哪把锁。重放出来的现状一样。
-func TestSeatLockTimeoutHoldsOnSecondTry(t *testing.T) {
+// 平常的一眼等座位锁有期限。等不到只跳过这一眼、提醒里说清在等哪把锁；连着三眼还等不到同一把，才停下来叫人。
+// 提醒不记进流水，重放只恢复停下来这件事。
+func TestSeatLockTimeoutHoldsOnThirdTry(t *testing.T) {
 	j := newJudge(t)
 	j.h = &host.Host{Mode: "none"}
 	j.record("restart", facts{})
 	path, _ := seatLockHeld(t)
-	if j.sweep(false, time.Now().Add(200*time.Millisecond)) {
-		t.Fatal("座位锁被别人拿着，这一眼却说收完了")
+	for n := 1; n <= readLimit; n++ {
+		if j.sweep(false, time.Now().Add(100*time.Millisecond)) {
+			t.Fatal("座位锁被别人拿着，这一眼却说收完了")
+		}
+		if last := n == readLimit; j.WaitingLock != path || j.Needs != last || !last && !strings.Contains(j.Warning, path) {
+			t.Fatalf("第 %d 次等不到：在等 %q，叫人 %v，提醒 %q", n, j.WaitingLock, j.Needs, j.Warning)
+		}
 	}
-	if j.WaitingLock != path || j.Cleanup || j.Needs {
-		t.Fatalf("第一次等不到：该只记下在等 %s、不停下，实际在等 %q，停下 %v，叫人 %v", path, j.WaitingLock, j.Cleanup, j.Needs)
+	if j.Cleanup || !strings.Contains(j.Problem, path) {
+		t.Fatalf("停下来该说是哪把锁，不是进程组没收完：%v %q", j.Cleanup, j.Problem)
 	}
-	j.sweep(false, time.Now().Add(200*time.Millisecond))
-	if !j.Cleanup || !j.Needs || !strings.Contains(j.Problem, path) {
-		t.Fatalf("第二次还等不到同一把锁：该停下来叫人、说是哪把锁，实际停下 %v，叫人 %v，说的是 %q", j.Cleanup, j.Needs, j.Problem)
+	if got := replay(true); got.Needs != j.Needs || got.Problem != j.Problem {
+		t.Fatalf("重放出来的不一样：叫人 %v / %v，说的 %q / %q", got.Needs, j.Needs, got.Problem, j.Problem)
 	}
-	got := replay(true)
-	if got.WaitingLock != j.WaitingLock || got.Cleanup != j.Cleanup || got.Problem != j.Problem {
-		t.Fatalf("重放出来的不一样：在等 %q / %q，停下 %v / %v，说的 %q / %q", got.WaitingLock, j.WaitingLock, got.Cleanup, j.Cleanup, got.Problem, j.Problem)
+	if log := string(task.Events(false)); strings.Contains(log, `"kind":"waiting"`) || strings.Contains(log, `"kind":"warning"`) {
+		t.Fatal("临时等一下也记进了流水")
 	}
 }
 
@@ -74,8 +77,8 @@ func TestSeatLockFreedClearsWait(t *testing.T) {
 	}
 	release()
 	j.clients(nil)
-	if got := replay(true); j.WaitingLock != "" || got.WaitingLock != "" || j.Cleanup {
-		t.Fatalf("锁放了，等待记录还在：现在 %q，重放 %q，停下 %v", j.WaitingLock, got.WaitingLock, j.Cleanup)
+	if got := replay(true); j.WaitingLock != "" || j.Warning != "" || got.Problem != "" || j.Cleanup {
+		t.Fatalf("锁放了，等待记录还在：现在 %q %q，重放 %q，停下 %v", j.WaitingLock, j.Warning, got.Problem, j.Cleanup)
 	}
 }
 

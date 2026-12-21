@@ -150,7 +150,7 @@ func TestOneBadReadDuringHookDoesNotPause(t *testing.T) {
 	task.Save(hook.Path("dev", 1), me)
 	path := task.Config.Tree + "/.fw/question.json"
 	task.Put(path, []byte("{"), 0o600)
-	task.Save(task.Dir+"in/h.json", task.Message{Op: "session", Launch: 1, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
+	task.Save(task.Dir+"in/h.json", task.Message{Op: "session", Session: "abc", Launch: 1, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
 	j.input(task.Files("in"))
 	if j.Gate.Paused {
 		t.Errorf("头一回读不明就停了：%q", j.Problem)
@@ -159,8 +159,9 @@ func TestOneBadReadDuringHookDoesNotPause(t *testing.T) {
 		t.Error("读不明，一声没吭")
 	}
 	task.Remove(path)
+	j.nextRetry = 0
 	j.input(task.Files("in"))
-	if _, err := os.Stat(task.Dir + "in/h.json"); !os.IsNotExist(err) || !bytes.Contains(task.Events(false), []byte(`"kind":"hook.session"`)) {
+	if _, err := os.Stat(task.Dir + "in/h.json"); !os.IsNotExist(err) || j.Thread != "abc" || j.Warning != "" || !bytes.Contains(task.Events(false), []byte(`"kind":"hook.session"`)) {
 		t.Error("文件好了，钩子的话没补办")
 	}
 }

@@ -22,9 +22,9 @@ type mutant struct {
 var runtimeMutants = []mutant{
 	{"letter_version：问题按交出来的时候算，不按信上写的版本算", "cmd/fw/events.go", `Question{Contract: q.Contract}`, `Question{Contract: g.Contract}`, "Test10QuestionFromOldContract", [2]string{}, "拿旧约定下的问题来问你了"},
 	{"会话正忙就拿半截代码去问裁判", "cmd/fw/judge.go", `if s.Turn == "" {`, `if true {`, "Test02FirstKnockArrivesWhileSecondOnTheWay",
-		[2]string{"if s.Turn != \"\" {\n\t\t\treturn\n\t\t}", ""}, "会话还忙着（回执写好了）"},
+		[2]string{"if !j.look(\"对话记录\", readChat) || s.Turn != \"\" {\n\t\t\treturn\n\t\t}", "if !j.look(\"对话记录\", readChat) {\n\t\t\treturn\n\t\t}"}, "会话还忙着（回执写好了）"},
 	{"会话正忙就读半截代码", "cmd/fw/judge.go", `if s.Turn == "" {`, `if true {`, "TestLateKnockWhileWriting",
-		[2]string{"if s.Turn != \"\" {\n\t\t\treturn\n\t\t}", ""}, "忙时读了半截代码或作废信件"},
+		[2]string{"if !j.look(\"对话记录\", readChat) || s.Turn != \"\" {\n\t\t\treturn\n\t\t}", "if !j.look(\"对话记录\", readChat) {\n\t\t\treturn\n\t\t}"}, "忙时读了半截代码或作废信件"},
 	{"一轮开始时不先核对信过没过期", "cmd/fw/turn.go", `if m.PID != 0 {`, `if false {`, "Test04QueuedKnockRightAfterEdit", [2]string{}, "还是有效的"},
 	{"停下的钩子不看是哪一轮的", "cmd/fw/turn.go", `if m.Op == "stop" && j.Turn == m.Turn {`, `if m.Op == "stop" {`, "Test06LateStopDuringNextTurn", [2]string{}, "一共该办两封信"},
 	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env, j.jobKey()...)`, `proc.Start(s.Stage, cmd, c.Tree, out, env, j.jobKey()...)`, "Test07CodeChangesWhileChecking", [2]string{}, "查到一半，副本被改了"},

@@ -11,8 +11,8 @@ import (
 
 // midSlow 换一版 fw：FW_HOME/mid-slow 在的时候，裁判在接过收件之前多用六秒（删大副本、收旧组就是这样慢）。
 func (l *lab) midSlow() {
-	l.r4Use(r4OverlayFw(l.T, "mid-slow", "../../cmd/fw/judge.go", `	status.Phase = "认领信箱"`,
-		`	status.Phase = "认领信箱"; if _, e := os.Stat(task.Home + "/mid-slow"); e == nil { time.Sleep(6 * time.Second) }`))
+	l.r4Use(r4OverlayFw(l.T, "mid-slow", "../../cmd/fw/judge.go", `	status.Enter("认领信箱")`,
+		`	status.Enter("认领信箱"); if _, e := os.Stat(task.Home + "/mid-slow"); e == nil { time.Sleep(6 * time.Second) }`))
 }
 
 // midStopped 核对停止真的做到了：答复是好，客户端、裁判都不在，也没被标成故障。

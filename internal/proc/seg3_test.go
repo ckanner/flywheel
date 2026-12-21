@@ -27,6 +27,10 @@ func s3Judge() bool {
 	if err := os.Remove(task.Dir + "s3-fail-once"); err == nil {
 		os.Exit(1)
 	}
+	if _, err := os.Stat(task.Dir + "s3-stall"); err == nil {
+		s3Stall()
+		return true
+	}
 	if _, err := os.Stat(task.Dir + "s3-take"); err != nil {
 		return false
 	}
@@ -46,6 +50,29 @@ func s3Judge() bool {
 		}
 	}
 	return true
+}
+
+// s3Stall 登记了自己、说在哪一步，然后就不动了。上一个要是还活着，记一笔。
+func s3Stall() {
+	var last Record
+	if task.Read(task.Dir+"child", &last) && last.Alive() {
+		task.Put(task.Dir+"s3-overlap", []byte("x"), 0o600)
+	}
+	task.Save(task.Dir+"child", Self())
+	j := Judge{Record: Self(), Attempt: os.Args[4], Phase: "卡住的那一步", Since: task.Now()}
+	if _, err := os.Stat(task.Dir + "s3-slept"); err == nil {
+		j.Since -= int64(time.Hour / time.Millisecond)
+	}
+	parent, _ := strconv.Atoi(os.Args[3])
+	for n := 0; os.Getppid() == parent; n++ {
+		if _, err := os.Stat(task.Dir + "s3-progress"); n == 0 || err == nil {
+			if n > 0 {
+				j.Since = task.Now()
+			}
+			task.Save(task.Dir+"judge.json", j)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 func s3Starts() int {
@@ -147,17 +174,68 @@ func TestSupervisorKeepsFailureAcrossRestart(t *testing.T) {
 	}
 }
 
-// 子裁判退了、父进程正在等着重起：这时按停止，退避里就要答复，答复里说清是什么故障。
-func TestSupervisorAnswersDuringBackoff(t *testing.T) {
-	s3Home(t, "s3-fail-once")
+// 裁判崩了一次、父进程正隔一秒再起它：这时按停止，马上再起一个去办，父进程不替它答，原件留给它。
+func TestSupervisorRestartsAtOnceForStop(t *testing.T) {
+	s3Home(t, "s3-fail-once", "s3-take")
 	s3Run(t)
 	waitFor(t, func() bool { return s3Failure(t).Count == 1 })
-	task.Save(task.Dir+"in/s.json", task.Message{Op: "stop"})
 	start := time.Now()
-	var why string
-	waitFor(t, func() bool { return task.Read(task.Dir+"out/s.json", &why) })
-	if took := time.Since(start); took > 900*time.Millisecond || !strings.Contains(why, "judge") {
-		t.Fatalf("退避期间按停止，%s 才答复：%q", took, why)
+	task.Save(task.Dir+"in/s.json", task.Message{Op: "stop"})
+	waitFor(t, func() bool { return s3Starts() == 2 })
+	if took := time.Since(start); took > 800*time.Millisecond {
+		t.Errorf("还是等满了才重起：%s", took)
+	}
+	waitFor(t, func() bool { return s3Failure(t).Recovered != 0 })
+	if _, err := os.Stat(task.Dir + "in/s.json"); err != nil {
+		t.Error("停止的原件该留给起来的裁判")
+	}
+	if _, err := os.Stat(task.Dir + "out/s.json"); err == nil {
+		t.Error("裁判起来了，父进程还是替它答了")
+	}
+}
+
+// s3Limit 把“多久没动静算卡死”调小，写进规格：父进程从那里读。
+func s3Limit(ms int) {
+	var spec task.Spec
+	spec.MS.Judge = ms
+	task.Save(task.Dir+"spec.json", spec)
+}
+
+// 裁判真卡死了（一个阶段很久没动静）：先收掉它、确认没了，再起下一个；三次以后停下来，说清卡在哪一步、多久。
+func TestSupervisorReapsStalledJudge(t *testing.T) {
+	s3Home(t, "s3-stall")
+	s3Limit(500)
+	s3Run(t)
+	f := s3Held(t)
+	if f.Count != 3 || f.Phase != "卡住的那一步" || !strings.Contains(f.Reason, "没有进展") {
+		t.Errorf("没说清卡在哪：%+v", f)
+	}
+	b, _ := os.ReadFile(task.Dir + "s3-overlap")
+	if s3Starts() != 3 || len(b) != 0 {
+		t.Errorf("起了 %d 次；上一个还没死就起了下一个：%q", s3Starts(), b)
+	}
+}
+
+// 干得久不是卡死：只要一直有进展，超过期限好几倍也不动它。
+func TestJudgeProgressIsNotAStall(t *testing.T) {
+	s3Home(t, "s3-stall", "s3-progress")
+	s3Limit(600)
+	s3Run(t)
+	time.Sleep(3 * time.Second)
+	if s3Starts() != 1 || s3Failure(t).Count != 0 {
+		t.Errorf("一直有进展，还是被当成卡死：起了 %d 次，%+v", s3Starts(), s3Failure(t))
+	}
+}
+
+// 合上盖子睡了一觉：醒来时钟一下子过去很久，裁判其实一刻没耽误。不能按墙上的钟算它“很久没进展”。
+// 这里让它登记的时间就在很久以前，父进程自己看着的时间还没到期限。
+func TestSleepIsNotAStall(t *testing.T) {
+	s3Home(t, "s3-stall", "s3-slept")
+	s3Limit(4000)
+	s3Run(t)
+	time.Sleep(2 * time.Second)
+	if s3Starts() != 1 || s3Failure(t).Count != 0 {
+		t.Errorf("机器睡了一觉，好好的裁判被收掉了：起了 %d 次，%+v", s3Starts(), s3Failure(t))
 	}
 }
 

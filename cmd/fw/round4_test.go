@@ -230,6 +230,8 @@ exec "$MY_BIN" "$@"
 	task.Put(exe, []byte("#!/bin/sh\necho \"$*\" >> \"$FW_HOME/starts\"\nexec sleep 1\n"), 0700)
 	task.Config.Dev = task.Client{Door: "codex", Command: []string{exe}}
 	task.Config.Segments = 1
+	task.Config.MS.Seat = 1000 // 一秒没登记就再开一个：要验的正是先开的那个后来才醒
+	t.Cleanup(func() { task.Config.MS.Seat = 0 })
 	task.Save(task.Dir+"spec.json", task.Config)
 	j.h = host.Load(true)
 	j.lastOpen = j.h.Opened
