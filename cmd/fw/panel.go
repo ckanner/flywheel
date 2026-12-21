@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 )
 
 var reasons = map[string]string{
+	"read":     "持续读取失败，请检查",
 	"startup":  "客户端启动后连续退出",
 	"deliver":  "验过了，请确认交付",
 	"question": "开发有问题，等你答复",
@@ -34,7 +36,7 @@ func (j *runner) panel() {
 	case s.Mailbox != "":
 		s.Line, s.Needs = s.Mailbox, true
 	case s.Problem != "":
-		s.Line, s.Needs = "持续读取失败，请检查", true
+		s.Line, s.Needs = reasons["read"], true
 	case len(s.Held) > 0:
 		s.Line, s.Needs = reasons[s.Held[0]], true
 	case g.Quota:
@@ -73,8 +75,12 @@ func (j *runner) draw() {
 		return
 	}
 	for _, why := range j.Held {
+		if why == "user" && os.Getenv("FW_HOST") == "none" {
+			line(reasons[why])
+			continue
+		}
 		cmd := "resume " + id
-		if why == "run" {
+		if why == "run" || (why == "read" && j.badReceipt != "") {
 			cmd = "find " + id
 		}
 		if why == "dev" || why == "plan" {

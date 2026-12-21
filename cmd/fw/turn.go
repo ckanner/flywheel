@@ -18,7 +18,7 @@ func readRequest(name string, used map[string]bool) *task.Request {
 		return nil
 	}
 	if q.ID == "" {
-		task.Check(fmt.Errorf("%s：缺少编号", path))
+		task.Check(&os.PathError{Op: "读取", Path: path, Err: fmt.Errorf("缺少编号")})
 	}
 	return &q
 }
@@ -114,6 +114,16 @@ func (j *runner) confirmStart() {
 	}
 }
 
+type badLine struct {
+	Path   string
+	Number int
+	Text   string
+}
+
+func (b *badLine) Error() string {
+	return fmt.Sprintf("%s 第 %d 行损坏，继续将跳过该行", b.Path, b.Number)
+}
+
 func (j *runner) transcript(t task.Snapshot) {
 	if j.Transcript == "" {
 		return
@@ -123,7 +133,9 @@ func (j *runner) transcript(t task.Snapshot) {
 		return
 	}
 	task.Check(err)
+	number := 0
 	for line := range bytes.Lines(b) {
+		number++
 		var e struct{ Type, Turn, Prompt, How string }
 		err := json.Unmarshal(line, &e)
 		missingTurn := (e.Type == "start" || e.Type == "end") && e.Turn == ""
@@ -135,7 +147,11 @@ func (j *runner) transcript(t task.Snapshot) {
 			if line[len(line)-1] != '\n' {
 				return
 			}
-			task.Check(fmt.Errorf("解析 %s：%w", j.Transcript, err))
+			bad := badLine{j.Transcript, number, string(line)}
+			if j.skipped[bad] {
+				continue
+			}
+			task.Check(fmt.Errorf("%w：%v", &bad, err))
 		}
 		if e.Type == "start" && e.Turn != j.Turn && !j.Turns[e.Turn] {
 			d := j.observe(t)

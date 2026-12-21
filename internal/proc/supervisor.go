@@ -15,6 +15,7 @@ import (
 type RunRecord struct {
 	Record
 	Attempt string
+	Since   int64
 }
 
 type Failure struct {
@@ -32,9 +33,11 @@ func (f Failure) String() string {
 
 type Judge struct {
 	Record
-	Parent        Record
-	Attempt       string
-	Phase, Reason string
+	Parent           Record
+	Attempt          string
+	Phase, Reason    string
+	Since, Recovered int64
+	reported         time.Time
 }
 
 // 报错本身也可能写不进去。不能让它再把接管收件的父进程带走。
@@ -48,42 +51,36 @@ func protect(fn func()) (err error) {
 	return nil
 }
 
+func (j *Judge) Enter(phase string) {
+	now := time.Now()
+	if phase == j.Phase && now.Sub(j.reported) < min(time.Second, task.Config.JudgeWait()/4) {
+		return
+	}
+	j.Phase, j.Since, j.reported = phase, now.UnixMilli(), now
+	task.Save(task.Dir+"judge.json", j)
+}
+
 func (j *Judge) Report() {
 	if e := recover(); e != nil {
 		j.Reason = fmt.Sprint(e)
-		if err := protect(func() { task.Save(task.Dir+"judge.json", j) }); err != nil {
-			j.Reason += "，写裁判登记失败：" + err.Error()
-			protect(func() {
-				task.Save(task.Dir+"failure.json", Failure{Role: "judge", Judge: j.Record, Run: j.Parent, Phase: j.Phase, Reason: j.Reason, At: task.Now(), Count: 1})
-			})
-		}
+		protect(func() { task.Save(task.Dir+"judge.json", j) })
 		os.Exit(1)
 	}
 }
 
-// 子裁判接过收件以后，父进程只能等它退出。启动超时时双方争用的只是交接这一步。
 func (j *Judge) TakeInbox() *os.File {
 	lock := MustLock(task.Dir+"in.lock", time.Now().Add(time.Second))
-	var f Failure
-	if err := task.ReadJSON(task.Dir+"failure.json", &f); err != nil && !os.IsNotExist(err) {
-		lock.Close()
-		panic(err)
-	}
-	if f.Held {
-		lock.Close()
-		return nil
-	}
-	j.Phase = "收件"
-	task.Save(task.Dir+"judge.json", j)
+	j.Enter("收件")
 	return lock
 }
 
-func Recovered() {
-	var f Failure
-	if task.Read(task.Dir+"failure.json", &f) && f.Recovered == 0 {
-		f.Recovered = task.Now()
-		task.Save(task.Dir+"failure.json", f)
-	}
+func Recovered() int64 {
+	var j Judge
+	path := task.Dir + "judge.json"
+	task.Must(task.ReadJSON(path, &j))
+	j.Recovered = task.Now()
+	task.Save(path, j)
+	return j.Recovered
 }
 
 type supervisor struct {
@@ -98,9 +95,9 @@ func (s *supervisor) save() {
 	}
 }
 
-func (s *supervisor) fail(role, phase string, err error) {
+func (s *supervisor) fail(role, phase string, err error, progress int64) {
 	f := &s.f
-	if f.Role != role || f.Phase != phase || (f.Recovered != 0 && task.Now()-f.Recovered >= 10000) {
+	if f.Role != role || f.Phase != phase || (f.Recovered != 0 && progress-f.Recovered >= 10000) {
 		f.Count = 0
 	}
 	f.Count++
@@ -120,7 +117,7 @@ func (s *supervisor) read(path string, v any) bool {
 }
 
 // 只看任务目录，不碰工作树，也不替裁判判普通请求。写完答复后断线只补删原件。
-func (s *supervisor) requests(retry bool, starting int) (start bool) {
+func (s *supervisor) requests(retry bool) (start bool) {
 	err := protect(func() {
 		for _, p := range task.Files("in") {
 			var m task.Message
@@ -150,11 +147,10 @@ func (s *supervisor) requests(retry bool, starting int) (start bool) {
 				return
 			}
 			if m.Op == "stop" {
-				if starting != 0 && !s.f.Held {
-					s.fail("judge", "启动", fmt.Errorf("裁判 %d 尚未接管收件", starting))
+				if !s.f.Held {
+					start = true
+					return
 				}
-				s.f.Held, s.f.Retry = true, name
-				s.save()
 				task.Save(out, "停止未能确认，清理可能未完成："+s.f.String())
 				task.Remove(p)
 			} else if s.f.Held && m.Op == "resume" {
@@ -184,8 +180,8 @@ func supervise(lock *os.File) {
 	}
 	for {
 		if s.f.Held {
-			s.show(s.f.String() + "，已暂停重启。修复后执行 fw ctl resume " + task.ID + "\n")
-			for !s.requests(true, 0) {
+			s.show(s.f.String() + "，已暂停重启。修复后执行 fw ctl find " + task.ID + "\n")
+			for !s.requests(true) {
 				if _, err := os.Stat(task.Dir); os.IsNotExist(err) {
 					return
 				}
@@ -198,7 +194,9 @@ func supervise(lock *os.File) {
 		if _, err := os.Stat(task.Dir); os.IsNotExist(err) {
 			return
 		}
-		s.requests(false, 0)
+		if s.requests(false) {
+			continue
+		}
 		if err := protect(func() {
 			jobs, seats := Sweep(time.Now().Add(ExitWait))
 			task.Must(errors.Join(jobs, seats))
@@ -209,7 +207,9 @@ func supervise(lock *os.File) {
 		}
 		end := time.Now().Add(time.Duration(s.f.Count) * time.Second)
 		for !s.f.Held && time.Now().Before(end) {
-			s.requests(false, 0)
+			if s.requests(false) {
+				break
+			}
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
@@ -224,61 +224,79 @@ func (s *supervisor) run() bool {
 	if err := protect(func() {
 		s.f.Run = Self()
 		s.f.Judge = Record{}
-		task.Save(task.Dir+"run.json", RunRecord{s.f.Run, attempt})
+		task.Save(task.Dir+"run.json", RunRecord{s.f.Run, attempt, task.Now()})
 		phase = "启动裁判"
 		task.Point("judge")
 		task.Must(cmd.Start())
 	}); err != nil {
-		s.fail("run", phase, err)
+		s.fail("run", phase, err, task.Now())
 		return false
 	}
 	if err := protect(func() { s.f.Judge = Lookup(cmd.Process.Pid) }); err != nil {
 		s.show(fmt.Sprintf("无法核对裁判 %d：%v\n", cmd.Process.Pid, err))
 	}
-	err := s.wait(cmd, attempt)
-	if err == nil {
-		return !s.f.Held
-	}
-	var j Judge
-	phase = "运行裁判"
-	if s.read(task.Dir+"judge.json", &j) && j.Attempt == attempt && j.PID == cmd.Process.Pid {
-		s.f.Judge = j.Record
-		if j.Reason != "" {
-			phase, err = j.Phase, errors.New(j.Reason)
-		}
-	}
-	var last Failure
-	if s.read(task.Dir+"failure.json", &last) {
-		if last.At == s.f.At {
-			s.f.Recovered = last.Recovered
-		} else if last.Judge.PID == cmd.Process.Pid && last.Judge == s.f.Judge {
-			phase, err = last.Phase, errors.New(last.Reason)
-		}
-	}
-	s.fail("judge", phase, err)
-	return false
+	return s.wait(cmd, attempt)
 }
 
-func (s *supervisor) wait(cmd *exec.Cmd, attempt string) error {
+func (s *supervisor) wait(cmd *exec.Cmd, attempt string) bool {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
-	timer := time.NewTimer(4 * time.Second)
-	defer timer.Stop()
+	limit := task.OptionalSpec().JudgeWait()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	stage := Judge{Phase: "启动裁判", Since: task.Now()}
+	// 登记时间只用来认进展。由父进程用单调时钟计时，合盖休眠不算卡住。
+	progress := time.Now()
 	for {
+		var err error
+		exited := false
 		select {
-		case err := <-done:
-			return err
-		case <-timer.C:
-			var j Judge
-			if s.read(task.Dir+"judge.json", &j) && j.Attempt == attempt {
-				return <-done
-			}
-			lock, err := Lock(task.Dir+"in.lock", time.Time{})
-			if err == nil {
-				s.requests(false, cmd.Process.Pid)
-				lock.Close()
-			}
-			timer.Reset(200 * time.Millisecond)
+		case err = <-done:
+			exited = true
+		case <-ticker.C:
 		}
+		var j Judge
+		readErr := task.ReadJSON(task.Dir+"judge.json", &j)
+		if readErr == nil && j.Attempt == attempt && j.PID == cmd.Process.Pid && j.Since > 0 &&
+			(s.f.Judge.Born == 0 || s.f.Judge.Born == j.Born) {
+			if j.Phase != stage.Phase || j.Since != stage.Since {
+				progress = time.Now()
+			}
+			stage, s.f.Judge = j, j.Record
+			if j.Recovered != 0 && s.f.At != 0 && s.f.Recovered == 0 {
+				s.f.Recovered = j.Recovered
+				s.save()
+			}
+		}
+		if exited {
+			if err == nil {
+				return true
+			}
+			phase := "运行裁判"
+			if readErr != nil && !os.IsNotExist(readErr) {
+				err = errors.Join(err, readErr)
+			} else if stage.Reason != "" {
+				phase, err = stage.Phase, errors.New(stage.Reason)
+			}
+			s.fail("judge", phase, err, stage.Since)
+			return false
+		}
+		elapsed := time.Since(progress)
+		if elapsed < limit {
+			continue
+		}
+		// 只有 Wait 证实子进程已退，父进程才能重启或代答。
+		if err := protect(func() {
+			if s.f.Judge.Born == 0 {
+				panic(fmt.Sprintf("无法核对裁判 %d 的出生时间", cmd.Process.Pid))
+			}
+			task.Must(s.f.Judge.Kill(false, time.Now().Add(ExitWait)))
+		}); err != nil {
+			s.show(fmt.Sprintf("裁判在%s超时，未能收回：%v\n", stage.Phase, err))
+			continue
+		}
+		<-done
+		s.fail("judge", stage.Phase, fmt.Errorf("裁判 %d 已 %s 没有进展，已收回", cmd.Process.Pid, elapsed.Round(time.Millisecond)), stage.Since)
+		return false
 	}
 }

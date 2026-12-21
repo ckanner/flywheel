@@ -48,6 +48,8 @@ func Seat(role string, n int, load func() *task.State) {
 	if role != "dev" && role != "plan" {
 		return
 	}
+	// 还没拿到座位锁就退出，也能让裁判分清早退和仍在启动。
+	task.Save(task.Dir+role+"-starting.json", proc.Self())
 	task.Must(os.Chdir(task.Config.Tree))
 	task.Mk(".fw")
 	defer proc.MustLock(".fw/"+role+".lock", time.Now().Add(3*time.Second)).Close()

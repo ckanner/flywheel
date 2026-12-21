@@ -77,19 +77,19 @@ func (h *Host) rex(ctx context.Context, f *os.File, args ...string) ([]byte, err
 	if h.Server == "" {
 		panic("REX_SERVER 未设置")
 	}
+	run := task.Sync
 	name, argv := h.Rex, append([]string{"--autostart=false"}, args...)
 	if f != nil {
+		run = task.Change
 		// 调用者死后仍要由 Rex 持锁写完回执，不能改成由调用者转抄管道。
 		name, argv = "/bin/sh", append([]string{"-c", `ulimit -f 4096 || exit 1; exec "$@"`, "fw", h.Rex}, argv...)
 	}
 	prepare := func(c *exec.Cmd) {
 		c.Env = append(os.Environ(), "REX_SERVER="+h.Server)
-		if f != nil {
-			c.Stdout = f
-		}
+		prepareChange(c, f, args[0])
 	}
 	task.Point("rex-" + args[0])
-	return task.Sync(ctx, task.RexWait(), name, argv, prepare)
+	return run(ctx, task.RexWait(), name, argv, prepare)
 }
 
 // 空参数列会话，给出会话编号则列其中的格子。
@@ -121,6 +121,19 @@ func (h *Host) list(ctx context.Context, session string) (map[string]bool, error
 		ids[id] = true
 	}
 	return ids, nil
+}
+
+func prepareChange(c *exec.Cmd, f *os.File, action string) {
+	if f == nil {
+		return
+	}
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if action == "block" {
+		// 关格没有开窗回执，借同一个锁让接手的人知道命令仍在执行。
+		c.ExtraFiles = []*os.File{f}
+	} else {
+		c.Stdout = f
+	}
 }
 
 // 认领和退场依据进程自己报的格号，host.json 里的格号可能还没更新。
@@ -239,17 +252,26 @@ func (h *Host) Close(role string) {
 		h.begin(role, id)
 	}
 	if id := h.Pending[role]; id != "" {
-		if _, err := h.rex(context.Background(), nil, "block", "close", id); err != nil {
+		f, err := proc.Lock(receipt(role), time.Now().Add(time.Second))
+		task.Check(err)
+		defer f.Close()
+		if h.HasBlock(id) {
+			_, err = h.rex(context.Background(), f, "block", "close", id)
+		}
+		if err != nil {
 			if interrupted(err) || h.HasBlock(id) {
 				task.Check(fmt.Errorf("Rex block close %s：%w", id, err))
 			}
 		}
 		h.Pending[role] = ""
+		h.Save()
 	}
 }
 
 // 只有拿到 run.lock 的裁判能认领。等开窗的 ctl 写完再读，免得盖掉刚到的回执。
-func Claim() (*Host, error) {
+func Claim() (*Host, error) { return ClaimFor("") }
+
+func ClaimFor(retry string) (*Host, error) {
 	end := time.Now().Add(2 * time.Second)
 	lock, err := proc.Lock(task.Dir+"host.lock", end)
 	if err != nil {
@@ -257,7 +279,7 @@ func Claim() (*Host, error) {
 	}
 	defer lock.Close()
 	h := Load(false)
-	if err := h.recoverOpen(end); err != nil {
+	if err := h.RecoverOpen(end, retry); err != nil {
 		return nil, err
 	}
 	h.claimBlock()
@@ -265,13 +287,13 @@ func Claim() (*Host, error) {
 }
 
 // Rex 自己把开窗回执写到持锁的文件。调用者中途消失，接手者等命令退出再读。
-func (h *Host) recoverOpen(end time.Time) error {
+func (h *Host) RecoverOpen(end time.Time, retry string) error {
 	for role := range h.Pending {
 		f, err := proc.Lock(receipt(role), end)
 		if err != nil {
 			return err
 		}
-		err = task.Try(func() { h.acceptOpen(role) })
+		err = task.Try(func() { h.acceptOpen(role, retry == role || retry == "find") })
 		f.Close()
 		if err != nil {
 			return err
@@ -280,7 +302,16 @@ func (h *Host) recoverOpen(end time.Time) error {
 	return nil
 }
 
-func (h *Host) acceptOpen(role string) bool {
+type BadReceipt struct {
+	Role string
+	Err  error
+}
+
+func (e *BadReceipt) Error() string {
+	return fmt.Sprintf("%s：%v，请找回或重开", receipt(e.Role), e.Err)
+}
+
+func (h *Host) acceptOpen(role string, retry bool) bool {
 	type window struct {
 		IDs []string `json:"block_ids"`
 	}
@@ -295,12 +326,22 @@ func (h *Host) acceptOpen(role string) bool {
 	if info.Size() == 0 {
 		return false
 	}
-	task.Check(task.ReadJSON(path, &out))
+	b, err := task.ReadFile(path, 16<<20)
+	task.Check(err)
+	err = json.Unmarshal(b, &out)
 	if len(out.Windows) > 0 {
 		out.window = out.Windows[0]
 	}
-	if len(out.IDs) == 0 || out.IDs[0] == "" || (out.Session == "" && h.Session == "") {
-		task.Check(fmt.Errorf("%s：开窗回执缺少格号或会话号", path))
+	if err == nil && (len(out.IDs) == 0 || out.IDs[0] == "" || (out.Session == "" && h.Session == "")) {
+		err = errors.New("开窗回执缺少格号或会话号")
+	}
+	if err != nil {
+		if !retry {
+			task.Check(&BadReceipt{role, err})
+		}
+		// 只在明确要求重开时保留坏回执另查。读不到文件本身仍然不能猜。
+		task.Check(os.Rename(path, path+".bad-"+task.Token()))
+		return false
 	}
 	h.Session = cmp.Or(out.Session, h.Session)
 	h.Blocks[role] = out.IDs[0]
@@ -331,6 +372,9 @@ func (h *Host) Open(role string, n int) error {
 		c.Stdout, c.Stderr = log, log
 		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		c.Env = append(os.Environ(), "FW_HOME="+h.Home, "FW_HOST=none")
+		if role != "run" {
+			task.Remove(task.Dir + role + "-starting.json")
+		}
 		task.Point(role)
 		task.Must(c.Start())
 		go c.Wait()
@@ -345,8 +389,11 @@ func (h *Host) Open(role string, n int) error {
 		return err
 	}
 	defer f.Close()
-	if h.acceptOpen(role) {
+	if h.acceptOpen(role, false) {
 		return nil
+	}
+	if role != "run" {
+		task.Remove(task.Dir + role + "-starting.json")
 	}
 	var failed error
 	open := func(cmd ...string) bool {
@@ -359,7 +406,7 @@ func (h *Host) Open(role string, n int) error {
 		if interrupted(failed) {
 			task.Check(fmt.Errorf("%s：Rex %s：%w", f.Name(), cmd[0], failed))
 		}
-		if h.acceptOpen(role) {
+		if h.acceptOpen(role, false) {
 			return true
 		}
 		var exit *exec.ExitError
@@ -405,7 +452,11 @@ func (h *Host) Wake(force bool) bool {
 	var last proc.Record
 	registered := task.Read(task.Dir+"run.json", &last)
 	if h.Mode != "none" {
-		task.Check(h.recoverOpen(end))
+		retry := ""
+		if force {
+			retry = "find"
+		}
+		task.Check(h.RecoverOpen(end, retry))
 		_, pending := h.Pending["run"]
 		v := h.Visible(true)
 		visible := v[h.Blocks["run"]]

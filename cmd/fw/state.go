@@ -25,27 +25,29 @@ func liveJudge() bool {
 	if !task.Read(task.Dir+"run.json", &run) || !task.Read(task.Dir+"judge.json", &j) {
 		return false
 	}
-	return run.Attempt != "" && run.Attempt == j.Attempt && j.Reason == "" &&
+	return run.Attempt != "" && run.Attempt == j.Attempt && j.Reason == "" && j.Recovered != 0 &&
 		j.Parent.PID == run.PID && j.Parent.Born == run.Born && run.Alive() && j.Alive()
 }
 
 func printState() {
 	var result struct {
-		task.State
+		published
 		Snapshot bool          `json:"snapshot"`
 		Failure  *proc.Failure `json:"failure,omitempty"`
 	}
+	result.State = &task.State{}
 	var f proc.Failure
 	fault := task.ReadJSON(task.Dir+"failure.json", &f)
 	if fault == nil {
 		result.Failure = &f
 	}
 	active := fault == nil && f.Recovered == 0
-	if err := task.ReadJSON(task.Dir+"state.json", &result.State); err != nil {
+	if err := task.ReadJSON(task.Dir+"state.json", &result.published); err != nil {
 		result.Snapshot = true
 		if !active {
 			if restored, why := rebuild(); why == nil {
-				result.State = *restored
+				result.State = restored
+				result.Warning = restored.JobWarning
 				if !os.IsNotExist(err) {
 					result.Warning = err.Error()
 				}
@@ -57,7 +59,7 @@ func printState() {
 	}
 	if active {
 		result.Snapshot = true
-		result.Line, result.Needs = f.String(), true
+		result.Line, result.Needs = f.String(), f.Held
 	} else if fault != nil && !os.IsNotExist(fault) {
 		result.Snapshot = true
 		result.Line, result.Needs = fault.Error(), true

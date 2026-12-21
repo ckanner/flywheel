@@ -34,7 +34,6 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	}
 	switch m.Op {
 	case "stop":
-		s.WaitingLock = ""
 		s.Stopped = true
 		s.RetryCleanup()
 		g.Pause()
@@ -44,17 +43,24 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	case "pause":
 		s.Hold("user", true)
 	case "resume":
-		s.WaitingLock = ""
 		clear(s.Starts)
 		clear(s.Attempts)
 		clear(s.AwaitingSeat)
-		for _, why := range []string{"user", "jobs", "seat", "startup"} {
+		for _, why := range []string{"user", "read", "jobs", "seat", "startup"} {
 			s.Hold(why, false)
 		}
 		s.Failures = 0
-		s.Problem, s.Warning, s.Cleanup = "", "", false
-		j.readStreak, j.pollReads = readStreak{}, readStreak{}
-		clear(j.inbox)
+		s.Problem, s.JobWarning, s.Cleanup = "", "", false
+		j.badReceipt = ""
+		clear(j.issues)
+		j.failed, j.nextRetry = 0, 0
+		if j.broken != nil {
+			if j.skipped == nil {
+				j.skipped = make(map[badLine]bool)
+			}
+			j.skipped[*j.broken] = true
+			j.broken = nil
+		}
 	case "quota":
 		switch {
 		case len(a) == 1 && a[0] == "out":
@@ -65,9 +71,10 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 			return false
 		}
 	case "reopen":
-		if len(a) != 1 || !slices.Contains([]string{"dev", "plan"}, a[0]) || !slices.Contains(s.Held, a[0]) {
+		if len(a) != 1 || !slices.Contains([]string{"dev", "plan"}, a[0]) {
 			return false
 		}
+		j.retryReceipt(a[0])
 		s.Hold(a[0], false)
 		s.Reopen = a[0]
 	case "merge":
@@ -137,4 +144,17 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 		return false
 	}
 	return true
+}
+
+func (j *runner) retryReceipt(role string) {
+	for source, r := range j.issues {
+		if r.receipt == role {
+			delete(j.issues, source)
+		}
+	}
+	if !j.Cleanup && j.badReceipt == role {
+		j.badReceipt = ""
+		j.Problem = ""
+		j.Hold("read", false)
+	}
 }

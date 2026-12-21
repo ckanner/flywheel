@@ -17,22 +17,23 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
-	Born     int64         `json:",omitempty"`
-	Letter   int           `json:",omitempty"`
-	Knock    int           `json:",omitempty"`
-	Items    []gate.Item   `json:",omitempty"`
-	Code     string        `json:",omitempty"`
-	Table    string        `json:",omitempty"`
-	Receipt  int           `json:",omitempty"`
-	Lost     bool          `json:",omitempty"`
-	ID       string        `json:",omitempty"`
-	Problem  string        `json:",omitempty"`
-	Warning  *string       `json:",omitempty"`
-	Refusal  string        `json:",omitempty"`
-	Message  *task.Message `json:",omitempty"`
-	Result   *result       `json:",omitempty"`
-	Question *task.Request `json:",omitempty"`
-	Dispute  *task.Request `json:",omitempty"`
+	Born       int64         `json:",omitempty"`
+	Letter     int           `json:",omitempty"`
+	Knock      int           `json:",omitempty"`
+	Items      []gate.Item   `json:",omitempty"`
+	Code       string        `json:",omitempty"`
+	Table      string        `json:",omitempty"`
+	Receipt    int           `json:",omitempty"`
+	Lost       bool          `json:",omitempty"`
+	ID         string        `json:",omitempty"`
+	Problem    string        `json:",omitempty"`
+	BadReceipt string        `json:",omitempty"`
+	Broken     *badLine      `json:",omitempty"`
+	Refusal    string        `json:",omitempty"`
+	Message    *task.Message `json:",omitempty"`
+	Result     *result       `json:",omitempty"`
+	Question   *task.Request `json:",omitempty"`
+	Dispute    *task.Request `json:",omitempty"`
 }
 
 func replay(repair bool) *runner {
@@ -94,8 +95,6 @@ func (j *runner) apply(e *event) string {
 		}
 		s.Starts[d.ID] = 0
 	case "restart":
-		s.WaitingLock = ""
-		s.Warning = ""
 		g.Restart()
 		s.RetryCleanup()
 		s.LaunchOpen = !s.Stopped && !g.Done
@@ -108,21 +107,25 @@ func (j *runner) apply(e *event) string {
 		}
 	case "hold", "resume":
 		s.Hold(d.ID, e.Kind == "hold")
+	case "receipt.retry":
+		for _, role := range []string{"run", "dev", "plan"} {
+			j.retryReceipt(role)
+		}
 	case "reopened":
 		s.Reopen = ""
-	case "waiting":
-		s.WaitingLock = d.ID
 	case "cleanup":
-		s.WaitingLock = ""
 		s.Hold(d.ID, true)
 		s.Problem, s.Cleanup = d.Problem, true
-	case "warning":
-		s.Warning = d.ID
 	case "unreadable":
 		if !s.Cleanup {
 			s.Problem = d.ID
+			j.badReceipt = d.BadReceipt
+			j.broken = d.Broken
+			if d.Broken != nil {
+				s.Transcript = d.Broken.Path
+			}
 		}
-		s.Hold("jobs", true)
+		s.Hold("read", true)
 	case "cancel":
 		g.Check = nil
 		s.Stage = ""
@@ -148,7 +151,7 @@ func (j *runner) apply(e *event) string {
 		j.stopped(false, e.At, d, w)
 	case "check.result", "review.result", "verify.result", "appeal.result":
 		j.finish(d.Result, w)
-		s.Warning = d.Problem
+		s.JobWarning = d.Problem
 		if s.Failures >= 2 && d.Problem != "" {
 			s.Problem = d.Problem
 		}
@@ -156,9 +159,6 @@ func (j *runner) apply(e *event) string {
 		if m := d.Message; m == nil {
 			action = j.step(d, w, e.At)
 		} else if m.Launch != 0 {
-			if d.Warning != nil {
-				s.Warning = *d.Warning
-			}
 			j.accept(*m, e.At, d, w)
 		} else if !j.applyControl(&e.Data, w) {
 			return "reject"

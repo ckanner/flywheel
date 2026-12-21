@@ -12,8 +12,10 @@ import (
 )
 
 const (
-	defaultGitMS = 30000
-	defaultRexMS = 8000
+	defaultJudgeMS = 600000
+	defaultSeatMS  = 30000
+	defaultGitMS   = 30000
+	defaultRexMS   = 8000
 )
 
 func commandWait(ms, fallback int) time.Duration {
@@ -23,7 +25,9 @@ func commandWait(ms, fallback int) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-func RexWait() time.Duration { return commandWait(Config.MS.Rex, defaultRexMS) }
+func (s Spec) JudgeWait() time.Duration { return commandWait(s.MS.Judge, defaultJudgeMS) }
+func SeatWait() time.Duration           { return commandWait(Config.MS.Seat, defaultSeatMS) }
+func RexWait() time.Duration            { return commandWait(Config.MS.Rex, defaultRexMS) }
 
 type boundedOutput struct {
 	buf    bytes.Buffer
@@ -42,6 +46,7 @@ func (w *boundedOutput) Write(p []byte) (int, error) {
 }
 
 // 只在慢命令期间旁听控制请求。原件由裁判按原顺序收取，这里不作决定。
+// 以后询问裁判是否在场，只在这里答话，不能像停止、暂停那样取消查询。
 func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -65,13 +70,35 @@ func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string) {
 	}
 }
 
-func Sync(ctx context.Context, wait time.Duration, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
-	start := time.Now()
+func waiting(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
 	if Role == "judge" {
 		go interrupt(ctx, cancel, Dir+"in/")
 	}
+	return ctx, cancel
+}
+
+// 命令可能已经生效，等待者离开后仍要让它写完回执。
+func Change(ctx context.Context, wait time.Duration, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
+	ctx, cancel := waiting(ctx, wait)
+	defer cancel()
+	start := time.Now()
+	cmd, err := Launch(context.Background(), name, args, setup, (*exec.Cmd).Start)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case err := <-cmd.Done:
+		return nil, err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("等了 %s，结果未知：%w", time.Since(start).Round(time.Millisecond), ctx.Err())
+	}
+}
+
+func Sync(ctx context.Context, wait time.Duration, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
+	start := time.Now()
+	ctx, cancel := waiting(ctx, wait)
+	defer cancel()
 	b, err := Run(ctx, name, args, setup)
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = fmt.Errorf("超时，耗时 %s：%w", time.Since(start).Round(time.Millisecond), err)

@@ -28,7 +28,7 @@ type Spec struct {
 	Segments                      int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
-	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex int }
+	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat int }
 }
 
 func Init(role, id string) {
@@ -44,7 +44,19 @@ func Init(role, id string) {
 	Dir = filepath.Join(Home, "tasks", ID) + "/"
 	Config.MS.Poll, Config.MS.Grace, Config.MS.Lost, Config.MS.Hook = 1000, 60000, 60000, 10000
 	Config.MS.Git, Config.MS.Rex = defaultGitMS, defaultRexMS
+	Config.MS.Judge, Config.MS.Seat = defaultJudgeMS, defaultSeatMS
 }
+
+// 监管和投递停止不能依赖规格完好。由裁判正式读规格时报告错误。
+func OptionalSpec() Spec {
+	var spec Spec
+	path := Dir + "spec.json"
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && ReadJSON(path, &spec) == nil {
+		return spec
+	}
+	return Spec{}
+}
+
 func Must(err error) {
 	if err != nil {
 		panic(err)
@@ -118,10 +130,10 @@ func ReadJSON(path string, v any) error {
 		return err
 	}
 	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
-		return fmt.Errorf("%s 内容为 null", path)
+		return &os.PathError{Op: "解析", Path: path, Err: fmt.Errorf("内容为 null")}
 	}
 	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("解析 %s：%w", path, err)
+		return &os.PathError{Op: "解析", Path: path, Err: err}
 	}
 	return nil
 }
@@ -208,8 +220,7 @@ type State struct {
 	Question, Dispute                    Request
 	Problem, Proof, Stage, Reopen        string
 	Stopped, Cleanup                     bool
-	Warning                              string
-	Mailbox, WaitingLock                 string
+	JobWarning, Mailbox                  string
 	// Starts 数未登记或短命的启动，Attempts 保留从上一轮以来的启动次数，供敲门计时。
 	Starts, Attempts map[string]int
 	ObservedBorn     map[string]int64

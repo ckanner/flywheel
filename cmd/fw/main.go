@@ -84,13 +84,14 @@ func main() {
 		if os.Getppid() != parent {
 			return
 		}
-		status := proc.Judge{Record: proc.Self(), Parent: proc.Lookup(parent), Attempt: a[3], Phase: "读取规格"}
+		status := proc.Judge{Record: proc.Self(), Parent: proc.Lookup(parent), Attempt: a[3]}
 		defer status.Report()
+		status.Enter("读取规格")
 		task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
 		if !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
 			panic("规格不完整：" + task.Dir + "spec.json")
 		}
-		status.Phase = "核对 host.json"
+		status.Enter("核对 host.json")
 		host.Load(false)
 		judge(parent, &status)
 	default:
@@ -137,20 +138,19 @@ func ctl(op string, args []string) {
 	}
 	if op == "stop" || op == "resume" {
 		var run proc.Record
-		if run.Read(task.Dir+"run.json") && run.Alive() {
-			await(hook.Post(task.Message{Op: op}))
-			return
+		err := run.Load(task.Dir + "run.json")
+		if err != nil && !os.IsNotExist(err) {
+			fmt.Fprintln(os.Stderr, err)
 		}
-		// 离线叫醒也用任务的 Rex 期限，但规格损坏不能挡住故障恢复。
-		path := task.Dir + "spec.json"
-		var spec task.Spec
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && task.ReadJSON(path, &spec) == nil {
-			task.Config.MS.Rex = spec.MS.Rex
+		if err != nil || !run.Alive() {
+			task.Config.MS.Rex = task.OptionalSpec().MS.Rex
 		}
+		await(hook.Post(task.Message{Op: op}))
+		return
 	}
 	h := host.Load(false)
 	var failure proc.Failure
-	if op != "stop" && op != "resume" && task.Read(task.Dir+"failure.json", &failure) && failure.Held {
+	if task.Read(task.Dir+"failure.json", &failure) && failure.Held {
 		if op == "find" {
 			if !h.Wake(true) {
 				panic("找回时父进程没有报到：" + failure.String())
@@ -161,7 +161,7 @@ func ctl(op string, args []string) {
 			}
 			return
 		}
-		panic(failure.String() + "，请修复后继续")
+		panic(failure.String() + "，修复后执行 fw ctl find " + task.ID)
 	}
 	if op == "find" {
 		// 交接时 host.json 还可能指向旧格。只认持锁进程自己报的格号。
@@ -174,18 +174,29 @@ func ctl(op string, args []string) {
 			if !run.Read(task.Dir+"run.json") || !run.Alive() || run == retiring {
 				continue
 			}
-			if host.Load(false).HasBlock(run.Block) {
+			current := host.Load(false)
+			if current.HasBlock(run.Block) {
+				if len(current.Pending) > 0 {
+					await(hook.Post(task.Message{Op: "find"}))
+				}
 				return
 			}
 			await(hook.Post(task.Message{Op: "retire"}))
 			retiring = run
 		}
-		h.Wake(true)
+		if h.Wake(true) && len(h.Pending) > 0 {
+			// 回执在外面修好后，还要让重放出来的裁判撤销这一次暂停。
+			await(hook.Post(task.Message{Op: "find"}))
+		}
 		return
 	}
 	await(hook.Post(task.Message{Op: op, Args: args}))
 }
 func await(path string) {
+	// 离线叫醒可能要等 Rex。等待答复的十秒包括这段时间。
+	var waking chan error
+	var issue error
+	var next int64
 	for end := task.Now() + 10000; task.Now() < end; time.Sleep(20 * time.Millisecond) {
 		var why string
 		if task.Read(path, &why) {
@@ -195,7 +206,37 @@ func await(path string) {
 			}
 			return
 		}
-		hook.Wake()
+		if waking == nil && task.Now() >= next && !proc.Running() {
+			waking = make(chan error, 1)
+			go func(done chan error) {
+				defer func() {
+					if e := recover(); e != nil {
+						done <- fmt.Errorf("叫醒失败：%v", e)
+					}
+				}()
+				hook.Wake()
+				done <- nil
+			}(waking)
+		}
+		select {
+		case issue = <-waking:
+			waking, next = nil, task.Now()+1000
+		default:
+		}
+	}
+	if issue != nil {
+		fmt.Fprintln(os.Stderr, issue)
+	}
+	var run proc.RunRecord
+	var j proc.Judge
+	if task.ReadJSON(task.Dir+"run.json", &run) == nil && run.Alive() {
+		if task.ReadJSON(task.Dir+"judge.json", &j) == nil && j.Attempt == run.Attempt && j.Alive() {
+			fmt.Fprintf(os.Stderr, "尚未收到答复，裁判在%s，已等待 %s\n", j.Phase, time.Since(time.UnixMilli(j.Since)).Round(time.Millisecond))
+			os.Exit(5)
+		}
+		if run.Since > 0 {
+			fmt.Fprintf(os.Stderr, "尚未收到答复，启动裁判已有 %s\n", time.Since(time.UnixMilli(run.Since)).Round(time.Millisecond))
+		}
 	}
 	var f proc.Failure
 	if task.Read(task.Dir+"failure.json", &f) && f.Recovered == 0 {
