@@ -129,13 +129,15 @@ func TestLateQueueDoesNotMarkNewKnock(t *testing.T) {
 func TestCheckHasNoExecutionDeadline(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		ms := l.spec["ms"].(map[string]int)
-		ms["hook"], ms["git"], ms["rex"] = 1000, 3000, 1000
+		// 登记期限（ms.job）设得短，跑过它好几倍：误把登记期限沿用到执行上，这里就会被杀（第五轮评审 G-F36）
+		ms["hook"], ms["git"], ms["rex"], ms["job"] = 1000, 3000, 1000, 1500
 		l.book("check", rule{"when": "", "hold": "查很久"})
 		l.open()
 		l.untilLog("查着", 1, holding("查很久"))
+		check := l.find1(func(e entry) bool { return e.Ev == "job" })
 		time.Sleep(5 * time.Second)
-		if n := l.count(ev("job")); n != 1 {
-			l.fail("检查跑得久，被杀了重来：起了 %d 次", n)
+		if n := l.count(ev("job")); n != 1 || born(check.Pid) != check.Born {
+			l.fail("检查跑得久，被杀了重来：起了 %d 次，原来那个 %d 还在=%v", n, check.Pid, born(check.Pid) == check.Born)
 		}
 		l.release("查很久")
 		l.merge(expect{})
