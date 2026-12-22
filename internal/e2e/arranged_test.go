@@ -275,27 +275,29 @@ func startInScanTargets(all []point) []target {
 }
 
 // lineOf 从现在的源码里找这一句在第几行，位置里就是这样写的；找不到返回空。
-func lineOf(file, fn, text string) string {
+func lineOf(file, fn, text string) (out []string) {
 	in := false
 	for i, line := range strings.Split(read("../../"+file), "\n") {
 		in = in && line != "}" || strings.HasPrefix(line, fn)
 		if in && strings.TrimSpace(line) == text {
-			return fmt.Sprintf("<%s:%d<", filepath.Base(file), i+1)
+			out = append(out, fmt.Sprintf("<%s:%d<", filepath.Base(file), i+1))
 		}
 	}
-	return ""
+	return out
 }
 
 // through 是裁判经过这几句的落点，每一处代码只留头一次。
-func through(all []point, frames ...string) (out []target) {
-	if slices.Contains(frames, "") {
-		return nil
+func through(all []point, frames ...[]string) (out []target) {
+	missed := func(place string) bool { // 哪一句都要经过；同样的一句在函数里写了几处，经过哪一处都算
+		return slices.ContainsFunc(frames, func(lines []string) bool {
+			return !slices.ContainsFunc(lines, func(f string) bool { return strings.Contains(place, f) })
+		})
 	}
 	insts, seen := byInstance(all), map[string]bool{}
 	for _, inst := range slices.Sorted(maps.Keys(insts)) {
 		for n, p := range insts[inst] {
 			key := codeOf(inst, p.place)
-			if !strings.HasPrefix(inst, "judge#") || p.probing() || seen[key] || slices.ContainsFunc(frames, func(f string) bool { return !strings.Contains(p.place, f) }) {
+			if !strings.HasPrefix(inst, "judge#") || p.probing() || seen[key] || missed(p.place) {
 				continue
 			}
 			seen[key] = true
