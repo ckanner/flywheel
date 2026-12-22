@@ -66,49 +66,30 @@ func (h *Host) discard(g task.Generation, block string, localRun bool, gone func
 	if err != nil || !dir.IsDir() {
 		return os.IsNotExist(err)
 	}
-	for _, path := range []string{g.Receipt(), g.Starting(), g.Lost()} {
-		info, err := os.Lstat(path)
-		if os.IsNotExist(err) {
-			continue
-		}
+	path := g.Receipt()
+	if info, err := os.Lstat(path); !os.IsNotExist(err) {
 		if err != nil || !info.Mode().IsRegular() {
 			return false
 		}
-		if path == g.Receipt() {
-			f, err := proc.Lock(path, time.Time{})
-			if err != nil {
-				return false
-			}
-			defer f.Close()
-			b, err := task.ReadFile(path, 16<<20)
-			if err != nil {
-				return false
-			}
-			if len(b) != 0 {
-				id, _, err := parseReceipt(b, h.Session)
-				if err != nil || (block != "" && id != block) {
-					return false
-				}
-				block = id
-			}
-			continue
-		}
-		var r proc.LostRun
-		if !task.Read(path, &r) || r.PID <= 1 || r.Born <= 0 || (path == g.Lost() && !r.Winner.Valid()) {
+		f, err := proc.Lock(path, time.Time{})
+		if err != nil {
 			return false
 		}
-		// 本地模式已停妥，只剩答复后才退的父进程，没有要靠这份登记去关的格子。
-		if r.Alive() && !(localRun && path == g.Starting() && r.PID == os.Getppid() && r.Record == proc.Registration().Record) {
+		defer f.Close()
+		b, err := task.ReadFile(path, 16<<20)
+		if err != nil {
 			return false
 		}
-		if h.Mode != "none" && r.Block != "" {
-			if block != "" && block != r.Block {
+		if len(b) != 0 {
+			id, _, err := parseReceipt(b, h.Session)
+			if err != nil || (block != "" && id != block) {
 				return false
 			}
-			block = r.Block
+			block = id
 		}
 	}
-	if !gone(block) {
+	block, idle := h.retiredBlock(g, block, localRun)
+	if !idle || !gone(block) {
 		return false
 	}
 	h.checkCurrent()
@@ -118,5 +99,36 @@ func (h *Host) discard(g task.Generation, block string, localRun bool, gone func
 			return false
 		}
 	}
+	// 列格时进程也可能已把临时号码换成正式登记。
+	if current, idle := h.retiredBlock(g, block, localRun); !idle || current != block {
+		return false
+	}
 	return g.DiscardPane()
+}
+
+func (h *Host) retiredBlock(g task.Generation, block string, localRun bool) (string, bool) {
+	for _, path := range []string{g.Starting(), g.Lost()} {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return "", false
+		}
+		var r proc.LostRun
+		if !task.Read(path, &r) || r.PID <= 1 || r.Born <= 0 || (path == g.Lost() && !r.Winner.Valid()) {
+			return "", false
+		}
+		// 本地模式已停妥，只剩答复后才退的父进程，没有要靠这份登记去关的格子。
+		if r.Alive() && !(localRun && path == g.Starting() && r.PID == os.Getppid() && r.Record == proc.Registration().Record) {
+			return "", false
+		}
+		if h.Mode != "none" && r.Block != "" {
+			if block != "" && block != r.Block {
+				return "", false
+			}
+			block = r.Block
+		}
+	}
+	return block, true
 }

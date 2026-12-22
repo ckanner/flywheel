@@ -145,6 +145,12 @@ func (j *runner) apply(e *event) string {
 		}
 		s.Hold("read", true)
 	case "cancel":
+		// 申诉还没裁定就换了版本，旧的核对结论也不能沿用。
+		if s.Stage == "appeal" && g.Wait != nil && g.Wait.Kind == "appeal" {
+			g.Wait = nil
+			delete(s.UsedDisputes, s.Dispute.ID)
+			s.Proof = ""
+		}
 		g.Check = nil
 		s.Stage = ""
 	case "opening", "sent", "missing":
@@ -209,8 +215,9 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 		w.Question = &gate.Question{Contract: q.Contract}
 		s.UsedQuestions[q.ID] = true
 	} else if r := d.Dispute; r != nil {
-		if r.ID != s.Dispute.ID {
-			s.Dispute, s.Proof = *r, ""
+		if r.ID != s.Dispute.ID || !j.sameEvidence(j.view) {
+			key := j.version(j.view)
+			s.Dispute, s.DisputeKey, s.Proof = *r, &key, ""
 		}
 		if r.Contract != g.Contract || !slices.Contains(g.Open, r.Issue) || slices.Contains(g.Ruled, r.Issue) {
 			s.Proof = "不成立"

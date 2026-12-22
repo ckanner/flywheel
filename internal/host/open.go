@@ -23,6 +23,10 @@ func (h *Host) issue(role string, n int) Pane {
 			old.close(h, role)
 		}
 	}, func(gen task.Generation) {
+		// 等旧窗格关完时，手动启动的父进程可能已经接手。
+		if role == "run" && proc.Registration().Alive() {
+			return
+		}
 		p = Pane{Gen: gen, Phase: "opening", Launch: n}
 		if h.Mode == "none" {
 			p.Phase = "local"
@@ -45,7 +49,7 @@ func (h *Host) Open(role string, n int) error {
 func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error {
 	issue := func() Pane {
 		p := h.issue(role, n)
-		if before != nil {
+		if p.Gen != "" && before != nil {
 			before(p.Gen)
 		}
 		return p
@@ -67,6 +71,9 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		c.Stdout, c.Stderr = log, log
 		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		p := issue()
+		if p.Gen == "" {
+			return nil
+		}
 		c.Env = append(os.Environ(), "FW_HOME="+h.Home, "FW_HOST=none", "FW_PANE_GEN="+string(p.Gen))
 		task.Point(role)
 		task.Must(c.Start())
@@ -86,6 +93,9 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 			return true
 		}
 		p := issue()
+		if p.Gen == "" {
+			return true
+		}
 		f := p.lock(role, time.Now().Add(time.Second))
 		defer f.Close()
 		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none",
@@ -134,8 +144,10 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 // 只等父进程报到，确认用户关了窗格才返回 false。交回 host.lock 后再问裁判就绪。
 func (h *Host) Wake(force bool) bool {
 	r := proc.Registration()
-	if r.Exit == "" && r.Alive() && r.Ask().Phase != proc.Closing && r.Alive() {
-		return true
+	if r.Exit == "" && r.Alive() {
+		if a := r.Ask(); a.Phase != proc.Closing && r == proc.Registration() && r.Alive() {
+			return true
+		}
 	}
 	r.WaitExit()
 	end := time.Now().Add(task.WakeWait())
@@ -153,7 +165,8 @@ func (h *Host) Wake(force bool) bool {
 		p := h.Panes["run"]
 		id := h.Blocks["run"]
 		if !force && !p.Unsettled() && (id == "" || !h.HasBlock(id)) {
-			return false
+			// 旧位置消失时，也可能已经有人从另一格接手。
+			return proc.Registration().Alive()
 		}
 		if p.Phase == "ready" || p.Phase == "attached" {
 			exited, known := p.StarterExited()

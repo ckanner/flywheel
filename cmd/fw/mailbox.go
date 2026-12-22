@@ -1,12 +1,40 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
+
+func mailboxIDs(key, path string) (ours, owner string, err error) {
+	for file, id := range map[string]*string{key: &ours, path: &owner} {
+		if err := task.ReadJSON(file, id); err != nil {
+			if !os.IsNotExist(err) {
+				return "", "", err
+			}
+		} else if *id == "" {
+			return "", "", fmt.Errorf("%s：信箱归属编号为空", file)
+		}
+	}
+	return ours, owner, nil
+}
+
+// 复核不重新认领。归属丢失时保留原件，避免把本任务的信归档。
+func (j *runner) confirmMailbox() {
+	dir := task.Config.Tree + "/.fw/"
+	lock, err := proc.Lock(dir+"mailbox.lock", time.Now().Add(time.Second))
+	task.Check(err)
+	defer lock.Close()
+	path := dir + "mailbox.json"
+	ours, owner, err := mailboxIDs(task.Dir+"mailbox.json", path)
+	task.Check(err)
+	if (ours == "" || owner != ours) && !task.Orphaned() {
+		j.record("mailbox", facts{ID: path + "：信箱归属已变"})
+	}
+}
 
 // 任务目录和工作树各存一份相同的编号。裁判不在时也保留归属，
 // 直到 stop 已经收完客户端。换任务只归档通信文件，保留对应表。
@@ -18,16 +46,10 @@ func mailbox(release bool, end time.Time) string {
 		return err.Error()
 	}
 	defer lock.Close()
-	var ours, owner string
 	key, path := task.Dir+"mailbox.json", dir+"mailbox.json"
-	for file, id := range map[string]*string{key: &ours, path: &owner} {
-		if err := task.ReadJSON(file, id); err != nil {
-			if !os.IsNotExist(err) {
-				return err.Error()
-			}
-		} else if *id == "" {
-			return file + "：信箱归属编号为空"
-		}
+	ours, owner, err := mailboxIDs(key, path)
+	if err != nil {
+		return err.Error()
 	}
 	if release {
 		if owner != "" && owner == ours {

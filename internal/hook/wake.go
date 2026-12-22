@@ -27,7 +27,6 @@ type wake struct {
 	Gen   task.Generation
 	Find  bool
 	Phase string
-	At    int64
 	Exit
 }
 
@@ -38,7 +37,7 @@ func readWake() wake {
 }
 
 func (w *wake) finish(phase string, result Exit) {
-	w.Phase, w.Exit, w.At = phase, result, task.Now()
+	w.Phase, w.Exit = phase, result
 	task.Save(task.Dir+"wake.json", w)
 }
 

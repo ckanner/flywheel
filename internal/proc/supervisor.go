@@ -24,7 +24,7 @@ type RunRecord struct {
 const Stopped = "任务已停止"
 
 type Failure struct {
-	Run, Judge          Record
+	Judge               Record
 	Role, Phase, Reason string
 	At, Recovered       int64
 	Count               int
@@ -234,7 +234,6 @@ func (s *supervisor) run() bool {
 	phase := "登记父进程"
 	if err := protect(func() {
 		s.register()
-		s.f.Run = s.reg.Record
 		s.f.Judge = Record{}
 		// 上一位已经 Wait 完才到这里。先撤掉它的登记，再发布下一位的代号。
 		s.reg.JudgeGen.Next(func() {

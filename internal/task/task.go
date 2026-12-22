@@ -331,6 +331,7 @@ type State struct {
 	Opening                              bool
 	End, Sent, GraceUntil                int64
 	Question, Dispute                    Request
+	DisputeKey                           *gate.Key `json:",omitempty"`
 	Problem, Proof, Stage, Reopen        string
 	Stopped, Cleanup                     bool
 	JobWarning, Mailbox                  string

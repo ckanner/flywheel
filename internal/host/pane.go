@@ -304,6 +304,10 @@ func (p Pane) closeChecked(h *Host, role string, winner func() bool) {
 		return
 	}
 	if visible && role == "run" {
+		// 回执证明格子的来历，不能证明等锁期间没人手动接手这一格。
+		if r := proc.Registration(); r.Block == p.Block && r.Alive() {
+			return
+		}
 		// 等锁或挪格之后才重新看见它，关之前也要有起动者已退的凭据。
 		if exited, _ := p.StarterExited(); !exited {
 			if winner != nil {

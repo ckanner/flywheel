@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -47,18 +49,27 @@ func (r result) valid(stage string) bool {
 	}
 	return true
 }
+
+func (j *runner) version(t task.Snapshot) gate.Key {
+	return gate.Key{Segment: j.Gate.Segment, Contract: j.Gate.Contract, Code: t.Code, Table: t.Table}
+}
+
+// 核对和申诉共用同一份证据和版本，检查和评审共用同一个检查号。
 func (j *runner) jobKey() []string {
 	g := j.Gate
-	key := []string{task.Num(g.Segment), task.Num(g.Contract)}
+	var key gate.Key
+	var id string
 	switch j.Stage {
 	case "check", "review":
-		return append(key, task.Num(g.Check.N), g.Check.Key.Code)
+		key, id = g.Check.Key, task.Num(g.Check.N)
 	case "verify":
-		return append(key, j.Dispute.ID)
+		key, id = *j.DisputeKey, j.Dispute.ID
 	case "appeal":
-		return append(key, task.Num(g.Wait.ID))
+		key, id = *j.DisputeKey, task.Num(g.Wait.ID)
 	}
-	return nil
+	// 登记键也会传给组长，不能把整张用例表放进命令行。
+	table := fmt.Sprintf("%x", sha256.Sum256([]byte(key.Table)))
+	return []string{task.Num(key.Segment), task.Num(key.Contract), key.Code, table, id}
 }
 
 func (j *runner) start(t task.Snapshot) {
@@ -86,32 +97,36 @@ func (j *runner) start(t task.Snapshot) {
 	}
 	j.job = proc.Start(s.Stage, cmd, tree, out, env, j.jobKey()...)
 }
+
 func (j *runner) cancel() {
-	if j.job == nil {
-		return
+	if tree := j.releaseJob(); tree != "" {
+		removeTree(tree)
 	}
-	if err := j.job.Stop(time.Now().Add(proc.ExitWait)); err != nil {
-		j.report("jobs", err)
-	} else if j.job.Kind != "queue" {
-		removeTree(filepath.Join(filepath.Dir(j.job.Out), "tree"))
-	}
-	j.job = nil
 }
 
-func (j *runner) collect() {
+func (j *runner) releaseJob() string {
 	job := j.job
+	j.job = nil
+	if job != nil {
+		if err := job.Stop(time.Now().Add(proc.ExitWait)); err != nil {
+			j.report("jobs", err)
+		} else if job.Kind != "queue" {
+			return filepath.Join(filepath.Dir(job.Out), "tree")
+		}
+	}
+	return ""
+}
+
+// 先读结果，复核版本后再收。复核中断时，完成的任务留在原处，下一眼不用重跑。
+func (j *runner) completed() *facts {
+	job := j.job
+	if job == nil || job.Kind == "queue" || j.Turn != "" || !job.Done() {
+		return nil
+	}
 	ok, err := job.Result()
-	j.cancel()
-	if j.Cleanup || task.Orphaned() {
-		return
-	}
-	if job.Kind == "queue" {
-		j.knocked(ok)
-		return
-	}
-	var r result
-	d := facts{}
+	var d facts
 	if ok {
+		var r result
 		err = task.ReadJSON(job.Out+"/result.json", &r)
 		if err == nil && r.valid(job.Kind) {
 			d.Result = &r
@@ -120,18 +135,19 @@ func (j *runner) collect() {
 	if err != nil && !os.IsNotExist(err) {
 		d.Problem = err.Error()
 	}
-	j.record(job.Kind+".result", d)
+	return &d
 }
 
 func (j *runner) currentJob(t task.Snapshot) bool {
-	if j.job.Kind != "queue" {
-		return j.job.Kind == j.Stage && j.active(t) && j.job.Matches(j.jobKey()...)
+	job := j.job
+	if job.Kind != "queue" {
+		return job.Kind == j.Stage && j.active(t) && job.Matches(j.jobKey()...)
 	}
 	if !hook.Pending(j.State) {
 		return false
 	}
 	r := j.seat("dev", j.Gate.Launch)
-	return r.Alive() && j.job.Matches(hook.QueueKey(j.State, r)...)
+	return r.Alive() && job.Matches(hook.QueueKey(j.State, r)...)
 }
 
 func (j *runner) knocked(ok bool) {
@@ -193,13 +209,17 @@ func (j *runner) active(t task.Snapshot) bool {
 	g := j.Gate
 	switch j.Stage {
 	case "check", "review":
-		return g.Check != nil && g.Check.Key == (gate.Key{Segment: g.Segment, Code: t.Code, Table: t.Table, Contract: g.Contract})
+		return g.Check != nil && g.Check.Key == j.version(t)
 	case "appeal":
-		return g.Wait != nil && g.Wait.Kind == "appeal"
+		return g.Wait != nil && g.Wait.Kind == "appeal" && j.sameEvidence(t)
 	case "verify":
-		return j.pendingDispute() && j.Dispute.Contract == g.Contract && g.Wait == nil
+		return j.pendingDispute() && g.Wait == nil && j.sameEvidence(t)
 	}
 	return false
+}
+
+func (j *runner) sameEvidence(t task.Snapshot) bool {
+	return j.DisputeKey != nil && *j.DisputeKey == j.version(t)
 }
 
 // 每次检查独占一个目录。保留结果和日志，只删能用 Git 重建的副本。
