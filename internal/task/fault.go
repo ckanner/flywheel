@@ -276,6 +276,15 @@ func Point(name string) {
 	if !armed || !hit || (k.Name != "" && k.Name != name) || k.N != counts[k.Name] {
 		return
 	}
+	if k.Do == "stop" { // 不杀，停在这一步：测试在外面摆好现场，再叫它接着走（SIGCONT）。只停一次
+		b, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "born": born(os.Getpid()), "inst": me, "name": name, "place": at})
+		draft := fmt.Sprintf("%s/stopped.%d", Home, os.Getpid())
+		if os.WriteFile(draft, b, 0600) == nil && os.Link(draft, Home+"/stopped") == nil {
+			os.Remove(draft)
+			syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+		}
+		return
+	}
 	if k.Do == "panic" { // 不是强杀，是崩一次：看它的报错有没有留下来
 		if f, e := os.OpenFile(Home+"/killed", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); e == nil {
 			f.Close()
