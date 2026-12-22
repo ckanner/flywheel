@@ -228,12 +228,17 @@ func TestJudgeLeavesWhenTaskRemoved(t *testing.T) {
 		l.book("check", rule{"when": "", "hold": "查着"})
 		l.open()
 		l.untilLog("正查着", 1, holding("查着"))
+		g := l.find1(func(e entry) bool { return e.Ev == "job" })
 		l.write(l.home+"/kill.json", `{"inst": "judge#1", "name": "git", "n": 1, "do": "stop"}`)
 		v := l.pausedAt("judge#1", "git") // 核对过目录还在、正要看代码
 		l.ok(os.Remove(l.home + "/kill.json"))
+		// 父进程也先停住。它看到目录没了就退，它一退，系统会给还停着的裁判发 HUP，裁判就不是自己走的了。
+		parent, _ := l.runs()
+		l.ok(unix.Kill(parent, unix.SIGSTOP))
 		dir := l.home + "/tasks/" + l.task
 		l.ok(os.RemoveAll(dir))
 		l.ok(unix.Kill(v.Pid, unix.SIGCONT))
+		l.ok(unix.Kill(parent, unix.SIGCONT))
 		for end := time.Now().Add(15 * time.Second); !l.noRun(); time.Sleep(50 * time.Millisecond) {
 			if time.Now().After(end) {
 				var back []string
@@ -247,6 +252,7 @@ func TestJudgeLeavesWhenTaskRemoved(t *testing.T) {
 		if _, err := os.Stat(dir); !os.IsNotExist(err) {
 			l.fail("裁判走了，删掉的任务目录却又在了（%v）", err)
 		}
+		l.poll("查着的那一组也收干净了", func() bool { return len(remains(g)) == 0 })
 	})
 }
 
