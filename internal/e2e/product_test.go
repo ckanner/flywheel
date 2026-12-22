@@ -33,14 +33,12 @@ func TestP02ClientDiesAtStart(t *testing.T) {
 		dev := l.spec["dev"].(map[string]any)
 		dev["command"] = append(dev["command"].([]string), "--die")
 		l.open()
-		s := l.until("停下来找你", func(s status) bool { return s.NeedsYou })
+		// 一直重开的时候，别的事也可能叫你一声（比如读登记碰上换代），那不算停下来
+		s := l.until("停下来找你", func(s status) bool { return s.NeedsYou && slices.Contains(s.Held, "startup") })
 		time.Sleep(3 * time.Second)
 		tries := l.count(ev("died"))
 		if tries != 3 {
 			l.fail("该是第三次就停，一共重开了 %d 次", tries)
-		}
-		if !slices.Contains(s.Held, "startup") {
-			l.fail("停是停了，停成的却是 %v", s.Held)
 		}
 		time.Sleep(3 * time.Second)
 		if more := l.count(ev("died")); more != tries {
