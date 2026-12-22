@@ -1,6 +1,7 @@
 package task
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -65,12 +66,18 @@ func TestLinkedSubdirIsNamed(t *testing.T) {
 			Must(os.Symlink(away, Dir+c.link))
 			Attach()
 			t.Cleanup(func() { root.Close(); root = nil })
-			err := Try(func() {
+			said := func() (said string) {
+				defer func() { // 崩出来的话也是给人看的，照样要说清
+					if e := recover(); e != nil {
+						said = fmt.Sprint(e)
+					}
+				}()
 				Mk(Dir + c.dir)
 				Put(Dir+c.dir+"/x.json", []byte("1"), 0o600)
-			})
-			if err == nil || !strings.Contains(err.Error(), c.link) || !strings.Contains(err.Error(), "链接") || !strings.Contains(err.Error(), "不支持") {
-				t.Errorf("%s/ 是指到别处的链接：该点名、说不支持，实际 %v", c.link, err)
+				return ""
+			}()
+			if !strings.Contains(said, c.link) || !strings.Contains(said, "链接") || !strings.Contains(said, "不支持") {
+				t.Errorf("%s/ 是指到别处的链接：该点名、说不支持，实际说的是 %q", c.link, said)
 			}
 			if out, _ := os.ReadDir(away); len(out) != 0 {
 				t.Errorf("顺着链接写到外面去了：%v", out)
