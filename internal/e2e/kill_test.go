@@ -405,10 +405,6 @@ func killAll(t *testing.T, long bool, step int, final string) {
 	for _, door := range []string{"claude", "codex"} {
 		ref := reference(t, door, host(), long)
 		insts := byInstance(ref.all)
-		type target struct {
-			inst string
-			n    int
-		}
 		var plan, probes []target
 		seen, left := map[string]int{}, 0
 		for _, inst := range slices.Sorted(maps.Keys(insts)) {
@@ -430,13 +426,17 @@ func killAll(t *testing.T, long bool, step int, final string) {
 		t.Run(door, func(t *testing.T) {
 			var mu sync.Mutex
 			planned, exact, earlier, loosened, first := 0, 0, 0, 0, 0
-			var missed []string
+			var missed, spared []string
 			t.Cleanup(func() {
 				slices.Sort(missed)
-				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个，另加问在不在的 %d 次，同一处再来的 %d 次不排）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；这一处代码头一次走到就杀（不看裁判最近记的是哪种事）%d 次；没走到 %d 个：%s",
-					door, len(insts), len(plan)+len(probes)+left, planned, step, len(probes), left, exact, earlier, loosened, first, len(missed), strings.Join(missed, "、"))
-				if planned != exact+earlier+loosened+first+len(missed) && !t.Failed() {
-					t.Errorf("对不上：计划 %d，原位置 %d，靠前 %d，放宽 %d，头一次 %d，没走到 %d", planned, exact, earlier, loosened, first, len(missed))
+				slices.Sort(spared)
+				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个，另加问在不在的 %d 次，同一处再来的 %d 次不排）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；这一处代码头一次走到就杀（不看裁判最近记的是哪种事）%d 次；没走到 %d 个：%s；没走到、但有专门摆出来的用例在这一处代码杀过、放过的 %d 个（最多 %d 个）：%s",
+					door, len(insts), len(plan)+len(probes)+left, planned, step, len(probes), left, exact, earlier, loosened, first, len(missed), strings.Join(missed, "、"), len(spared), maxSpared, strings.Join(spared, "、"))
+				if planned != exact+earlier+loosened+first+len(missed)+len(spared) && !t.Failed() {
+					t.Errorf("对不上：计划 %d，原位置 %d，靠前 %d，放宽 %d，头一次 %d，没走到 %d，放过 %d", planned, exact, earlier, loosened, first, len(missed), len(spared))
+				}
+				if len(spared) > maxSpared && !t.Failed() {
+					t.Errorf("放过了 %d 个落点，多于 %d 个：摆出来的用例不能替计划兜这么多", len(spared), maxSpared)
 				}
 				if len(missed) > 0 && !t.Failed() {
 					t.Errorf("有 %d 个落点十二遍都没走到，计划和杀到的对不上", len(missed))
@@ -454,79 +454,102 @@ func killAll(t *testing.T, long bool, step int, final string) {
 					planned++ // 真跑到这一项才算进计划：用 -run 只挑几项时，汇总照样对得上
 					mu.Unlock()
 					t.Parallel()
-					for try := range 12 { // 时机差一点，走的就是另一段：没走到就换一块场地再来
-						how := aimAt(steps, p.n)
-						switch {
-						case try >= 8: // 还够不着：这一处代码头一次走到就杀，不看裁判最近记下的是哪种事（那个每遍先后会差一点）
-							how = aim{Place: steps[p.n-1].place, N: 1, Loose: true, Stack: true}
-						case try >= 6:
-							if how = loose(steps, p.n); steps[p.n-1].polling() {
-								how.N = 1
-							}
-						case try >= 3 && steps[p.n-1].polling(): // 这一段等待里看了几眼每遍不一样，够不着就取头一眼
-							how.N = 1
-						}
-						l := newLab(t, door, host())
-						l.way(long)
-						l.armInstance(p.inst, how)
-						l.persist(long)
-						if !l.killed() { // 没杀到也是完整的一遍：结果和残留照样核对，再换一块场地
-							if l.host == "rex" {
-								l.onePane()
-							}
-							l.settled()
-							l.verify(expect{})
-							if got := read(l.tree + "/code.txt"); got != final {
-								l.fail("没杀到的这一遍，最后的代码是 %q，该是 %q", got, final)
-							}
-							if got, want := l.happened(), ref.happened; got != want {
-								l.fail("没杀到的这一遍，该发生的事对不上：\n这一遍：%s\n没断过：%s", got, want)
-							}
-							continue
-						}
-						l.wasKilled()
-						if k := l.victim(); k.Inst != p.inst || k.Place != steps[p.n-1].place && !(how.Stack && codeOf(p.inst, k.Place) == codeOf(p.inst, steps[p.n-1].place)) {
-							l.fail("要杀的是 %s 的 %s，杀在了 %s 的 %s", p.inst, steps[p.n-1].place, k.Inst, k.Place)
-						}
-						if l.host == "rex" {
-							l.onePane()
-						}
-						l.settled()
-						x := expect{hookDies: strings.HasPrefix(p.inst, "hook:")}
-						got := l.happened()
-						if l.stucks["nodoor"] && l.doorKilled() { // 门真的被杀了，照方案停下来请你说过一次话
-							x.stuck = []string{"nodoor"}
-							got = withoutDoorKnock(got)
-						}
-						l.verify(x)
-						if got := read(l.tree + "/code.txt"); got != final {
-							l.fail("最后的代码是 %q，没断过的是 %q", got, final)
-						}
-						if want := ref.happened; got != want {
-							l.fail("该发生的事对不上：\n断过的：%s\n没断过：%s", got, want)
-						}
-						mu.Lock()
-						switch {
-						case try >= 8:
-							first++
-						case how.Loose:
-							loosened++
-						case how != aimAt(steps, p.n):
-							earlier++
-						default:
-							exact++
-						}
-						mu.Unlock()
-						return
+					how := killOne(t, door, steps, p.inst, p.n, func(l *lab) { l.way(long) }, long, final, ref.happened)
+					what, by := fmt.Sprintf("%s 第 %d 步 %s", p.inst, p.n, steps[p.n-1].place), "" // 不从计划里减：按实例列出来，写进汇总
+					if how == "" {
+						t.Logf("十二遍都没走到 %s 的第 %d 个落点（%s）", p.inst, p.n, name)
+						by = arrangedFor(t, door, p.inst, steps[p.n-1].place)
 					}
 					mu.Lock()
-					missed = append(missed, fmt.Sprintf("%s 第 %d 步 %s", p.inst, p.n, steps[p.n-1].place)) // 不从计划里减：按实例列出来，写进汇总
-					mu.Unlock()
-					t.Logf("十二遍都没走到 %s 的第 %d 个落点（%s）", p.inst, p.n, name)
+					defer mu.Unlock()
+					switch how {
+					case "first":
+						first++
+					case "loosened":
+						loosened++
+					case "earlier":
+						earlier++
+					case "exact":
+						exact++
+					default:
+						if by != "" { // 这一处代码有专门摆出来的用例在那里杀过：放过，照样列出来，有上限
+							spared = append(spared, what+"（"+by+"）")
+						} else {
+							missed = append(missed, what)
+						}
+					}
 				})
 			}
 		})
 	}
+}
+
+// killOne 在一块块新场地上，杀这个进程实例走到的第 n 个落点：时机差一点，走的就是另一段，没走到就换一块场地再来，最多十二遍。
+// 杀到了核对结果，返回是按哪种瞄法杀到的；十二遍都没走到返回空。setup 摆好这块场地的剧本。
+func killOne(t *testing.T, door string, steps []point, inst string, n int, setup func(l *lab), long bool, final, want string) string {
+	t.Helper()
+	for try := range 12 { // 时机差一点，走的就是另一段：没走到就换一块场地再来
+		how := aimAt(steps, n)
+		switch {
+		case try >= 8: // 还够不着：这一处代码头一次走到就杀，不看裁判最近记下的是哪种事（那个每遍先后会差一点）
+			how = aim{Place: steps[n-1].place, N: 1, Loose: true, Stack: true}
+		case try >= 6:
+			if how = loose(steps, n); steps[n-1].polling() {
+				how.N = 1
+			}
+		case try >= 3 && steps[n-1].polling(): // 这一段等待里看了几眼每遍不一样，够不着就取头一眼
+			how.N = 1
+		}
+		l := newLab(t, door, host())
+		setup(l)
+		l.armInstance(inst, how)
+		l.persist(long)
+		if !l.killed() { // 没杀到也是完整的一遍：结果和残留照样核对，再换一块场地
+			if l.host == "rex" {
+				l.onePane()
+			}
+			l.settled()
+			l.verify(expect{})
+			if got := read(l.tree + "/code.txt"); got != final {
+				l.fail("没杀到的这一遍，最后的代码是 %q，该是 %q", got, final)
+			}
+			if got := l.happened(); got != want {
+				l.fail("没杀到的这一遍，该发生的事对不上：\n这一遍：%s\n没断过：%s", got, want)
+			}
+			continue
+		}
+		l.wasKilled()
+		if k := l.victim(); k.Inst != inst || k.Place != steps[n-1].place && !(how.Stack && codeOf(inst, k.Place) == codeOf(inst, steps[n-1].place)) {
+			l.fail("要杀的是 %s 的 %s，杀在了 %s 的 %s", inst, steps[n-1].place, k.Inst, k.Place)
+		}
+		if l.host == "rex" {
+			l.onePane()
+		}
+		l.settled()
+		x := expect{hookDies: strings.HasPrefix(inst, "hook:")}
+		got := l.happened()
+		if l.stucks["nodoor"] && l.doorKilled() { // 门真的被杀了，照方案停下来请你说过一次话
+			x.stuck = []string{"nodoor"}
+			got = withoutDoorKnock(got)
+		}
+		l.verify(x)
+		if got := read(l.tree + "/code.txt"); got != final {
+			l.fail("最后的代码是 %q，没断过的是 %q", got, final)
+		}
+		if got != want {
+			l.fail("该发生的事对不上：\n断过的：%s\n没断过：%s", got, want)
+		}
+		switch {
+		case try >= 8:
+			return "first"
+		case how.Loose:
+			return "loosened"
+		case how != aimAt(steps, n):
+			return "earlier"
+		}
+		return "exact"
+	}
+	return ""
 }
 
 func (l *lab) way(long bool) {
