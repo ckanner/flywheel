@@ -128,6 +128,21 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 	end, j.failure = j.wait(&r, c, stop, registerBy, wait)
 }
 
+// 命令可能在两眼之间已经跑完。组长退出也可能是正常收组，只按最后的登记判断。
+func (r JobRecord) startupFailure() error {
+	got, err := r.current()
+	if err != nil {
+		return err
+	}
+	switch got.Phase {
+	case "leader", "ready":
+		return fmt.Errorf("%s 组长在启动完成前退出，请查看 %s/job.out", r.Kind, r.Out)
+	case "worker":
+		return fmt.Errorf("%s worker 未登记为运行中，请查看 %s/worker.out", r.Kind, r.Out)
+	}
+	return nil
+}
+
 // 登记期限只管到启动完成。确认进入 running 后，仅排队命令保留执行期限。
 func (j *JobRun) wait(r *JobRecord, c task.Command, stop *os.File, end time.Time, wait time.Duration) (time.Time, error) {
 	ticker := time.NewTicker(10 * time.Millisecond)
@@ -138,7 +153,7 @@ func (j *JobRun) wait(r *JobRecord, c task.Command, stop *os.File, end time.Time
 		case cancel := <-j.cancel:
 			return cancel, nil
 		case <-c.Done:
-			return time.Time{}, nil
+			return time.Time{}, r.startupFailure()
 		case <-ticker.C:
 		}
 		got, err := r.current()

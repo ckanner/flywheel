@@ -774,12 +774,16 @@ func (j *runner) poll(v map[string]bool) {
 		return
 	}
 	if j.job != nil && j.job.Kind == "queue" && j.job.Done() {
-		ok, _ := j.job.Result()
+		ok, err := j.job.Result()
 		j.cancel()
 		if s.Cleanup || task.Orphaned() {
 			return
 		}
-		j.knocked(ok)
+		if err != nil {
+			j.record("missing", facts{Problem: err.Error()})
+		} else {
+			j.knocked(ok)
+		}
 	}
 	if result != nil {
 		kind := j.job.Kind

@@ -139,6 +139,12 @@ func permitted(f *os.File, wait time.Duration) bool {
 	return false
 }
 
+func jobStartupLock() *os.File {
+	lock, err := Lock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))
+	task.Check(err)
+	return lock
+}
+
 func Job(args []string) {
 	output := os.NewFile(3, "command")
 	defer output.Close()
@@ -167,7 +173,7 @@ func Job(args []string) {
 	}
 	r.Leader = me
 	task.Point("register")
-	lock := MustLock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))
+	lock := jobStartupLock()
 	defer lock.Close()
 	r, err := r.current()
 	task.Must(err)
@@ -180,7 +186,7 @@ func Job(args []string) {
 	if !permitted(os.Stdin, wait) {
 		return
 	}
-	lock = MustLock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))
+	lock = jobStartupLock()
 	defer lock.Close()
 	current, err := r.current()
 	task.Must(err)
@@ -198,7 +204,7 @@ func (r JobRecord) judgeAlive() bool {
 }
 
 func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.Cmd) error) {
-	lock := MustLock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))
+	lock := jobStartupLock()
 	defer lock.Close()
 	r, err := r.current()
 	task.Must(err)
@@ -284,12 +290,15 @@ func (r JobRecord) stopProcesses(end time.Time) error {
 }
 
 func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
-	lock, err := Lock(task.Dir+"jobs.lock", end)
-	if err != nil {
-		return false, err
+	lock, lockErr := Lock(task.Dir+"jobs.lock", end)
+	if errors.Is(lockErr, context.Canceled) {
+		return false, lockErr
 	}
-	defer lock.Close()
+	if lock != nil {
+		defer lock.Close()
+	}
 	var r JobRecord
+	var err error
 	if expected != nil {
 		r, err = expected.current()
 	} else {
@@ -299,7 +308,14 @@ func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
 		if expected == nil && os.IsNotExist(err) {
 			return false, nil
 		}
-		return false, err
+		return false, errors.Join(lockErr, err)
+	}
+	if lockErr != nil {
+		// 持锁者可能正是卡住的 worker。按最新登记收组，但没有锁不能改写或撤销登记。
+		if r.Leader.PID != 0 {
+			lockErr = errors.Join(lockErr, r.stopProcesses(end))
+		}
+		return false, fmt.Errorf("%s：%w", path, lockErr)
 	}
 	if r.Leader.PID != 0 {
 		// 还在启动时先撤掉放行资格，避免放锁后组长再起 worker 或 worker 再起命令。
