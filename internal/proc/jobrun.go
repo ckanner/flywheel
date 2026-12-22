@@ -90,6 +90,9 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 		}
 		save()
 		j.success = ok && j.failure == nil && j.cleanup.Load() == nil
+		if r.Kind == "queue" && !ok && j.failure == nil && j.cleanup.Load() == nil {
+			j.failure = fmt.Errorf("queue 排队未成功，请查看 %s/command.out", r.Out)
+		}
 	}()
 	select {
 	case end = <-j.cancel:

@@ -45,6 +45,9 @@ func main() {
 		id = os.Getenv("FW_TASK")
 	}
 	task.Init(role, id)
+	if role != "ctl" || a[1] != "open" {
+		task.Attach()
+	}
 	if (role == "run" || role == "ctl") && os.Getenv("FW_HOST") != "none" && os.Getenv("REX_SERVER") == "" {
 		panic("请设置 REX_SERVER")
 	}
@@ -148,6 +151,7 @@ func create(path string) {
 		task.Check(e)
 	}
 	task.Mk(task.Dir)
+	task.Attach()
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
 	h := host.Load(true)
 	task.Put(task.Dir+"spec.json", b, 0600)

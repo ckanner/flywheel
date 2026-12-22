@@ -18,6 +18,14 @@ import (
 
 var Home, Dir, ID, Role, Self string
 var Config Spec
+var root *os.Root
+
+// 只有 open 建任务目录。接手后即使整件事被删，也只能在原目录里建子目录。
+func Attach() {
+	var err error
+	root, err = os.OpenRoot(Dir)
+	Must(err)
+}
 
 type Client struct {
 	Door    string
@@ -179,10 +187,23 @@ func ReadJSON(path string, v any) error {
 	return nil
 }
 func Mk(dir string) {
-	if _, e := os.Stat(dir); os.IsNotExist(e) {
-		Point("mkdir")
-		Must(os.MkdirAll(dir, 0700))
+	_, err := os.Stat(dir)
+	if !os.IsNotExist(err) {
+		return
 	}
+	Point("mkdir")
+	if root != nil && filepath.IsAbs(dir) {
+		rel, e := filepath.Rel(Dir, dir)
+		Must(e)
+		if rel == "." {
+			Must(err)
+		}
+		if filepath.IsLocal(rel) {
+			Must(root.MkdirAll(rel, 0700))
+			return
+		}
+	}
+	Must(os.MkdirAll(dir, 0700))
 }
 func Remove(path string) {
 	Point("remove")
@@ -192,17 +213,39 @@ func Remove(path string) {
 }
 func Save(path string, v any) { Put(path, JSON(v), 0600) }
 func Put(path string, b []byte, mode os.FileMode) {
-	dir := filepath.Dir(path)
-	Mk(dir)
-	tmp := path + "." + Token() + ".tmp"
+	Mk(filepath.Dir(path))
+	put(path, b, mode, nil)
+}
+
+// 结论只能提交到核对过的目录。临时文件写完后再核一次，避免等同步期间换代。
+func SaveIf(path string, v any, current func() bool) bool {
+	return current() && put(path, JSON(v), 0600, current)
+}
+
+func put(path string, b []byte, mode os.FileMode, current func() bool) bool {
+	name := filepath.Base(path)
+	d, err := os.OpenRoot(filepath.Dir(path))
+	if current != nil && os.IsNotExist(err) {
+		return false
+	}
+	Must(err)
+	defer d.Close()
+	tmp := name + "." + Token() + ".tmp"
 	Point("write")
-	syncWrite(tmp, b, os.O_EXCL, mode)
+	f, err := d.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
+	Must(err)
+	syncWrite(f, b)
 	Point("rename")
-	Must(os.Rename(tmp, path))
-	d, e := os.Open(dir)
-	Must(e)
-	Must(d.Sync())
-	Must(d.Close())
+	if current != nil && !current() {
+		d.Remove(tmp)
+		return false
+	}
+	Must(d.Rename(tmp, name))
+	parent, err := d.Open(".")
+	Must(err)
+	defer parent.Close()
+	Must(parent.Sync())
+	return true
 }
 func Files(dir string) []string {
 	names, err := List(dir)
@@ -402,13 +445,16 @@ func New() *State {
 }
 func Append(data []byte) {
 	Point("event")
-	syncWrite(Dir+"events.jsonl", append(data, '\n'), os.O_APPEND, 0600)
+	f, err := os.OpenFile(Dir+"events.jsonl", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	Must(err)
+	syncWrite(f, append(data, '\n'))
 }
-func syncWrite(path string, b []byte, flag int, mode os.FileMode) {
-	f, e := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|flag, mode)
-	Must(e)
-	_, e = f.Write(b)
-	Must(e)
-	Must(f.Sync())
-	Must(f.Close())
+func syncWrite(f *os.File, b []byte) {
+	_, err := f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	closed := f.Close()
+	Must(err)
+	Must(closed)
 }

@@ -204,6 +204,7 @@ func (r JobRecord) judgeAlive() bool {
 }
 
 func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.Cmd) error) {
+	task.Point("worker-lock")
 	lock := jobStartupLock()
 	defer lock.Close()
 	r, err := r.current()
@@ -253,7 +254,6 @@ func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.C
 
 func (r JobRecord) finishCommand(outcome string) {
 	// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。
-	end := time.Now().Add(ExitWait)
 	current, err := r.current()
 	// 收组会让组长退出，裁判随即来取结果。只有本代 worker 写结果。
 	// 断线没有可交付的结果，直接收组。
@@ -264,11 +264,11 @@ func (r JobRecord) finishCommand(outcome string) {
 		}
 		_, err = r.current()
 	}
-	// 断线时可能只剩自己。登记损坏不能撤掉这个后备，明确换了归属则不能动。
-	if errors.Is(err, errJobChanged) || os.IsNotExist(err) {
+	// 正常撤登记要先等 worker 退出。自己还活着而登记不见了，仍得收组。
+	if errors.Is(err, errJobChanged) {
 		return
 	}
-	if err := r.Leader.Kill(true, end); err != nil {
+	if err := r.Leader.Kill(true, time.Now().Add(ExitWait)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}
 }
@@ -289,11 +289,19 @@ func (r JobRecord) stopProcesses(end time.Time) error {
 	return nil
 }
 
-func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
-	lock, lockErr := Lock(task.Dir+"jobs.lock", end)
-	if errors.Is(lockErr, context.Canceled) {
-		return false, lockErr
+func (r JobRecord) revokeStart() error {
+	switch r.Phase {
+	case "leader", "ready", "worker":
+		r.Phase = "stopping"
+		return protect(func() { task.Save(r.path(), r) })
 	}
+	return nil
+}
+
+func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
+	// 卡住的持锁者可能正是要收的进程。先试锁，收完再等锁核对、撤登记。
+	lockPath := task.Dir + "jobs.lock"
+	lock, lockErr := Lock(lockPath, time.Time{})
 	if lock != nil {
 		defer lock.Close()
 	}
@@ -308,38 +316,44 @@ func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
 		if expected == nil && os.IsNotExist(err) {
 			return false, nil
 		}
+		if expected != nil && expected.Leader.PID != 0 && !errors.Is(err, errJobChanged) {
+			if lock != nil {
+				lock.Close()
+			}
+			err = errors.Join(err, expected.stopProcesses(end))
+		}
 		return false, errors.Join(lockErr, err)
 	}
-	if lockErr != nil {
-		// 持锁者可能正是卡住的 worker。按最新登记收组，但没有锁不能改写或撤销登记。
+	// 没拿到锁时可能还看不到组长或 worker。只在补齐身份时再收一遍。
+	for lock == nil || r.Leader.PID != 0 {
+		if lock != nil {
+			// 未撤掉放行资格就不能放锁，否则迟到的 worker 仍能起命令。
+			if err := r.revokeStart(); err != nil {
+				return false, fmt.Errorf("%s：%w", path, errors.Join(err, r.stopProcesses(end)))
+			}
+			lock.Close()
+		}
 		if r.Leader.PID != 0 {
-			lockErr = errors.Join(lockErr, r.stopProcesses(end))
+			if err := r.stopProcesses(end); err != nil {
+				return false, fmt.Errorf("%s：%w", path, errors.Join(lockErr, err))
+			}
 		}
-		return false, fmt.Errorf("%s：%w", path, lockErr)
-	}
-	if r.Leader.PID != 0 {
-		// 还在启动时先撤掉放行资格，避免放锁后组长再起 worker 或 worker 再起命令。
-		switch r.Phase {
-		case "leader", "ready", "worker":
-			stopping := r
-			stopping.Phase = "stopping"
-			task.Save(path, stopping)
-		}
-		lock.Close()
-		if err := r.stopProcesses(end); err != nil {
-			return false, fmt.Errorf("%s：%w", path, err)
-		}
-		lock, err = Lock(task.Dir+"jobs.lock", end)
-		if err != nil {
-			return false, err
+		lock, lockErr = Lock(lockPath, end)
+		if lockErr != nil {
+			return false, lockErr
 		}
 		defer lock.Close()
-		if _, err := r.current(); err != nil {
+		current, err := r.current()
+		if err != nil {
 			if os.IsNotExist(err) && expected == nil {
 				return false, nil
 			}
 			return false, err
 		}
+		if current.Leader == r.Leader && current.Worker == r.Worker {
+			break
+		}
+		r = current
 	}
 	task.Remove(path)
 	return r.Phase == "success", nil
@@ -360,8 +374,9 @@ func StopJobs(active *JobRun, end time.Time) error {
 		if active != nil && path == active.path && active.Done() {
 			continue
 		}
-		_, err := cleanJob(path, nil, end)
-		jobs = errors.Join(jobs, err)
+		var err error
+		fault := protect(func() { _, err = cleanJob(path, nil, end) })
+		jobs = errors.Join(jobs, err, fault)
 	}
 	return errors.Join(failed, jobs)
 }

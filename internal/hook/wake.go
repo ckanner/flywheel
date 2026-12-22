@@ -36,9 +36,29 @@ func readWake() wake {
 	return w
 }
 
-func (w *wake) finish(phase string, result Exit) {
+func ownsWake(lock *os.File) bool {
+	info, err := lock.Stat()
+	task.Must(err)
+	current, err := os.Stat(task.Dir + "wake.lock")
+	if os.IsNotExist(err) {
+		return false
+	}
+	task.Must(err)
+	return os.SameFile(info, current)
+}
+
+func (w *wake) finish(lock *os.File, phase string, result Exit) {
 	w.Phase, w.Exit = phase, result
-	task.Save(task.Dir+"wake.json", w)
+	committed := task.SaveIf(task.Dir+"wake.json", w, func() bool {
+		if !ownsWake(lock) {
+			return false
+		}
+		old := readWake()
+		return w.Gen.Matches(old.Gen) && old.Phase == "starting"
+	})
+	if !committed {
+		w.Phase, w.Exit = "failed", Exit{1, "叫醒登记或锁已变，未提交结果"}
+	}
 }
 
 func wakeCrash(reason string) Exit {
@@ -66,7 +86,7 @@ func startWake(find bool, previous task.Generation) wake {
 		// 拿得到锁，上一趟已经结束。只有它本人留下的结论才算，不能一直等死掉的进程。
 		if old := readWake(); previous.Matches(old.Gen) {
 			if old.Phase == "starting" {
-				old.finish("failed", wakeCrash("叫醒进程已退出，未确认结果"))
+				old.finish(lock, "failed", wakeCrash("叫醒进程已退出，未确认结果"))
 			}
 			return old
 		}
@@ -77,11 +97,14 @@ func startWake(find bool, previous task.Generation) wake {
 	w := wake{Find: find}
 	w.Gen.Next(nil, func(gen task.Generation) {
 		w.Gen = gen
-		w.finish("starting", Exit{})
+		w.Phase = "starting"
+		if !task.SaveIf(task.Dir+"wake.json", w, func() bool { return ownsWake(lock) }) {
+			task.Check(errors.New("叫醒锁已变，未能登记"))
+		}
 	})
 	log, err := proc.WakeLog()
 	if err != nil {
-		w.finish("failed", Exit{1, err.Error()})
+		w.finish(lock, "failed", Exit{1, err.Error()})
 		return w
 	}
 	defer log.Close()
@@ -92,7 +115,7 @@ func startWake(find bool, previous task.Generation) wake {
 		c.Stdout, c.Stderr = log, log
 	}, (*exec.Cmd).Start)
 	if err != nil {
-		w.finish("failed", Exit{1, err.Error()})
+		w.finish(lock, "failed", Exit{1, err.Error()})
 		return w
 	}
 	if !find {
@@ -101,7 +124,7 @@ func startWake(find bool, previous task.Generation) wake {
 	select {
 	case err := <-cmd.Done:
 		if err != nil {
-			w.finish("failed", wakeCrash("找回进程退出："+err.Error()))
+			w.finish(lock, "failed", wakeCrash("找回进程退出："+err.Error()))
 			return w
 		}
 	case <-time.After(task.WakeWait()):
@@ -128,12 +151,8 @@ func RunWake(gen task.Generation, find func() string) {
 	lock := os.NewFile(3, "wake.lock")
 	defer lock.Close()
 	unix.CloseOnExec(3)
-	info, err := lock.Stat()
-	task.Must(err)
-	current, err := os.Stat(task.Dir + "wake.lock")
-	task.Must(err)
 	w := readWake()
-	if !os.SameFile(info, current) || !w.Gen.Matches(gen) || w.Phase != "starting" {
+	if !ownsWake(lock) || !w.Gen.Matches(gen) || w.Phase != "starting" {
 		return
 	}
 	task.Config = task.OptionalSpec()
@@ -142,10 +161,10 @@ func RunWake(gen task.Generation, find func() string) {
 	go func(work wake) { done <- work.run(find) }(w)
 	select {
 	case result := <-done:
-		w.finish(result.Phase, result.Exit)
+		w.finish(lock, result.Phase, result.Exit)
 	case <-time.After(limit):
 		// 只让这个短命进程退出。开关格命令仍持回执锁，不能杀，也不能判作没开。
-		w.finish("failed", Exit{1, fmt.Sprintf("叫醒等了 %s，尚未确认结果", limit)})
+		w.finish(lock, "failed", Exit{1, fmt.Sprintf("叫醒等了 %s，尚未确认结果", limit)})
 	}
 }
 

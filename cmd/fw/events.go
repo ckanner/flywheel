@@ -58,7 +58,8 @@ func (j *runner) record(kind string, d facts) string {
 	e := event{j.Seq + 1, task.Now(), kind, d}
 	before := task.JSON(j.State)
 	action := j.apply(&e)
-	if !bytes.Equal(before, task.JSON(j.State)) {
+	// 丢信期限内可以重试多次，每次排队失败都有自己的诊断。
+	if (kind == "missing" && d.Problem != "") || !bytes.Equal(before, task.JSON(j.State)) {
 		if kind == "step" && action != "" {
 			e.Kind = "gate." + action
 		}

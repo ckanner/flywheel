@@ -117,11 +117,13 @@ func bootTime() int64 {
 	return time.Now().UnixNano() - uptime.Nano()
 }
 
+var getsid = unix.Getsid
+
 // 组长不在时，自己的组仍属于它创建的会话。成员可能在列举后退出，查不准就重试。
 func session(pids []int) (int, error) {
 	sid := 0
 	for _, pid := range pids {
-		id, err := unix.Getsid(pid)
+		id, err := getsid(pid)
 		if err != nil {
 			return 0, fmt.Errorf("无法核对进程 %d 的会话：%w", pid, err)
 		}
