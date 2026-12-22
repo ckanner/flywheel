@@ -205,10 +205,14 @@ func TestLateProcessOfOldTaskWritesNothing(t *testing.T) {
 		}
 		before := r5Files(l, l.taskDir())
 		for what, args := range map[string][]string{
-			"父进程": {"run", l.task}, "裁判": {"judge", l.task, fmt.Sprint(os.Getpid()), run.JudgeGen, run.Gen},
+			"父进程": {"run", l.task}, "停机专用的父进程": {"run", l.task}, "裁判": {"judge", l.task, fmt.Sprint(os.Getpid()), run.JudgeGen, run.Gen},
 			"座位": {"seat", l.task, "dev", "1"}, "守护": {"guard", l.task, "dev"}, "检查的组长": {"job", l.task, "leader", "x"},
 			"叫醒": {"--wake", l.task, gen}, "一轮停下的钩子": {"hook", l.door, "stop"}, "一轮开始的钩子": {"hook", l.door, "start"},
 		} {
+			gen := gen
+			if what == "停机专用的父进程" {
+				gen = "" // 飞轮起它的时候，这一项就是空的
+			}
 			c := exec.Command(l.fw, args...)
 			c.Env = append(l.env(), "FW_TASK_ROOT=1-以前那一件", "FW_TASK="+l.task, "FW_SEAT=dev", "FW_LAUNCH=1", "FW_PID="+fmt.Sprint(l.clientPid()), "FW_PANE_GEN="+gen)
 			c.Dir = l.dir

@@ -58,6 +58,9 @@ type Rule struct {
 	Texts   map[string]string `json:"texts"` // 检查、评审每一条的说明，没写就是“<编号>的说明”
 	// 客户端：这一轮顺手起一个后台的，一直活着（MCP、开着的服务、跑着的测试都是这样）
 	Spawn bool `json:"spawn"`
+	// 客户端里敲的一条命令，起了就不管。Own 是另开会话，真的客户端都是这样；不写就留在客户端那一组里
+	Shell []string `json:"shell"`
+	Own   bool     `json:"own"`
 }
 
 var lab string
@@ -656,6 +659,17 @@ func (s *session) turn(m say) {
 		c := exec.Command("/bin/sh", "-c", `trap "" HUP; exec sleep 600`)
 		check(c.Start())
 		note("child", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid)})
+	}
+	if len(do.Shell) > 0 {
+		c := exec.Command(do.Shell[0], do.Shell[1:]...)
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: do.Own}
+		out, err := os.Create(lab + "/shell.out") // 它说了什么，留给测试看
+		check(err)
+		c.Stdout, c.Stderr = out, out
+		check(c.Start())
+		out.Close()
+		note("shell", map[string]any{"pid": c.Process.Pid, "born": born(c.Process.Pid)})
+		go c.Wait()
 	}
 	if do.Do == "table" {
 		put(".fw/cases.json", []byte(`{"A1.1":"`+id+`"}`))
