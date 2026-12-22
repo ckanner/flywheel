@@ -361,6 +361,7 @@ func client(door string, args []string) {
 	s := &session{door: door, in: make(chan say, 100)}
 	var settings, words string
 	resumed, die, dieStarted, forks := false, false, false, false
+	var dieLate time.Duration
 	for i := 0; i < len(args); i++ {
 		next := func() string { i++; return args[i] }
 		switch {
@@ -372,6 +373,10 @@ func client(door string, args []string) {
 			settings = next()
 		case args[i] == "--die":
 			die = true
+		case args[i] == "--die-late": // 起来以后过这么久才崩：机器忙时初始化拖得长
+			d, err := time.ParseDuration(next())
+			check(err)
+			dieLate = d
 		case args[i] == "--die-started":
 			dieStarted = true
 		case args[i] == "--busy":
@@ -399,6 +404,11 @@ func client(door string, args []string) {
 		"history": exists(s.transcript)}) // 续开的，原来那个会话的对话记录得在
 	if _, err := os.Stat(s.transcript); os.IsNotExist(err) {
 		put(s.transcript, nil) // 新开的会话一开始就有它的记录，哪怕一句话还没说
+	}
+	if dieLate > 0 {
+		time.Sleep(dieLate)
+		note("died", nil)
+		os.Exit(3)
 	}
 	if die {
 		note("died", nil) // 一起来就退：命令写错了、续不上、登录失效都是这样
