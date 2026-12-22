@@ -34,22 +34,27 @@ type tally struct {
 // empty 等原来那一组空掉；三秒还有人，记成漏了一次，收掉，接着来。
 func (c *tally) empty(g entry) {
 	var left []int
+	start := time.Now()
 	for end := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if left = remains(g); len(left) == 0 || time.Now().After(end) {
 			break
 		}
 	}
 	// 核对和收场分开：先记下这一次漏没漏，再收。收的时候还杀到了人，就是刚才那一眼漏看了的，也算漏
-	late := 0
+	late, seen := 0, time.Now()
+	var who []string
 	if len(left) == 0 {
-		late = clearGroup(g) // 空了就记下来，以后不再按号去找
+		// 空了就记下来，以后不再按号去找。杀到的那个是谁，杀之前记全
+		late = clearNoting(g, func(pid int) {
+			who = append(who, fmt.Sprintf("%s；测试自己按组核对成空是在结束以后 %v，杀它是在那之后 %v", whoIs(pid, g), seen.Sub(start), time.Since(seen)))
+		})
 	}
 	c.Lock()
 	defer c.Unlock()
 	c.times++
 	if len(left) > 0 || late > 0 {
 		if c.leaks++; len(c.examples) < 3 {
-			c.examples = append(c.examples, fmt.Sprintf("%s 那一组 %d 里还有 %v（看过以后又冒出来 %d 个）", g.Ev+g.Kind, g.Pgid, left, late))
+			c.examples = append(c.examples, fmt.Sprintf("%s 那一组 %d 里还有 %v（看过以后又冒出来 %d 个：%s）", g.Ev+g.Kind, g.Pgid, left, late, strings.Join(who, "；")))
 		}
 	}
 	if len(left) > 0 {

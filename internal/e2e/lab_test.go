@@ -861,7 +861,10 @@ func groupsLeft(log []entry) (left []string) {
 
 // clearGroup 收掉原来那个组里剩下的。只对自己起的、流水里记过组号和组长出生时间的组，一个一个按号加出生时间杀。
 // 已经空过的、认不清的，一个也不动。返回动手杀了几个：核对完才收的，杀到一个就是核对时漏看了的。
-func clearGroup(g entry) (killed int) {
+func clearGroup(g entry) (killed int) { return clearNoting(g, nil) }
+
+// clearNoting 同上；note 不空，每杀一个之前先把它是谁交给 note。
+func clearNoting(g entry, note func(pid int)) (killed int) {
 	if _, gone := emptied.Load(g.group()); gone {
 		return 0
 	}
@@ -878,6 +881,9 @@ func clearGroup(g entry) (killed int) {
 		}
 		for _, pid := range left {
 			if b := born(pid); b != 0 && slices.Contains(remains(g), pid) && born(pid) == b {
+				if note != nil {
+					note(pid)
+				}
 				unix.Kill(pid, unix.SIGKILL)
 				killed++
 			}
@@ -885,6 +891,14 @@ func clearGroup(g entry) (killed int) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	return killed
+}
+
+// whoIs 把一个进程是谁说全：号、父进程、出生时间、会话号、组号、命令行；组长还在不在、是不是原来那个。
+func whoIs(pid int, g entry) string {
+	sid, err := getsid(pid)
+	out, _ := exec.Command("ps", "-o", "ppid=,pgid=,lstart=,command=", "-p", strconv.Itoa(pid)).Output()
+	return fmt.Sprintf("进程 %d：出生 %d，会话号 %d（%v），ps：%s；原来那一组 %d 的组长出生 %d，号 %d 现在的出生 %d",
+		pid, born(pid), sid, err, strings.TrimSpace(string(out)), g.Pgid, g.Leader, g.Pgid, born(g.Pgid))
 }
 
 // orphans 是起过的、登记在记录里、现在还活着的，加上进程表里还有的。

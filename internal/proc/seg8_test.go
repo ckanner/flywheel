@@ -240,3 +240,22 @@ func TestReadyDoesNotRestartNormalExit(t *testing.T) {
 		}
 	}
 }
+
+// N04 机器忙，正在收尾的旧裁判答得慢了几百毫秒：ms.run 给得长，问的人也要等得长，不能当成没答话。
+func TestSlowAnswerStillCounts(t *testing.T) {
+	r, _ := s8Home(t)
+	task.Config.MS.Run = 6000
+	go func() {
+		for {
+			if asked, _ := task.List("in/probe"); len(asked) > 0 {
+				time.Sleep(400 * time.Millisecond)
+				task.Reply(asked[0], Answer{JudgeGen: "j1", Phase: Closing})
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	if a := r.Ask(); a.JudgeGen != "j1" || a.Phase != Closing {
+		t.Errorf("答话晚了 400 毫秒（ms.run 是 6 秒），就当成没答：%+v", a)
+	}
+}
