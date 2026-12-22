@@ -15,9 +15,10 @@ import (
 )
 
 type Record struct {
-	PID   int    `json:"pid"`
-	Born  int64  `json:"born"`
-	Block string `json:"block"`
+	PID     int             `json:"pid"`
+	Born    int64           `json:"born"`
+	Block   string          `json:"block"`
+	SeatGen task.Generation `json:"seatGen,omitempty"`
 }
 
 func (r *Record) Load(path string) error {
@@ -246,7 +247,7 @@ func Starting(role string, launch int) bool {
 		return false
 	}
 	task.Save(id.Starting(), Self())
-	if role == "run" && os.Getenv("REX_BLOCK") != "" {
+	if os.Getenv("REX_BLOCK") != "" {
 		task.Remove(id.ExecPID())
 	}
 	return true

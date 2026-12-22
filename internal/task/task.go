@@ -216,7 +216,12 @@ func Replied(request string) (bool, error) {
 	var reply string
 	err := ReadJSON(ReplyPath(request), &reply)
 	if os.IsNotExist(err) {
-		return false, nil
+		// 读原件和查答复之间，来问的人可能已经把两者一起取走了。
+		_, err = os.Lstat(request)
+		if os.IsNotExist(err) {
+			return true, nil
+		}
+		return false, err
 	}
 	if err != nil {
 		return false, err
@@ -231,6 +236,7 @@ func Reply(request string, result any) {
 }
 
 type Message struct {
+	SeatGen  Generation `json:",omitempty"`
 	JudgeGen Generation `json:",omitempty"`
 
 	HookPID  int      `json:",omitempty"`
@@ -252,6 +258,14 @@ type Request struct {
 	Options                       []struct{ Key, Kind, Text, Effect string }
 	Why, Recommend                string
 }
+type SeatStart struct {
+	Gen   Generation
+	Phase string
+	Early int
+	// 重放时从接手的一刻重新等登记，不把睡眠和离线时间计入。
+	Since time.Time `json:"-"`
+}
+
 type State struct {
 	Seq        int               `json:"seq"`
 	Gate       *gate.State       `json:"gate"`
@@ -269,17 +283,15 @@ type State struct {
 	Mail                                 map[int]string
 	Turns                                map[string]bool
 	Turn, Transcript, Thread, PlanThread string
-	Launch, Knock, Rounds, Failures      int
+	Knock, Rounds, Failures              int
 	Opening                              bool
 	End, Sent, GraceUntil                int64
 	Question, Dispute                    Request
 	Problem, Proof, Stage, Reopen        string
 	Stopped, Cleanup                     bool
 	JobWarning, Mailbox                  string
-	// Starts 数未登记或短命的启动，Attempts 保留从上一轮以来的启动次数，供敲门计时。
-	Starts, Attempts map[string]int
-	ObservedBorn     map[string]int64
-	AwaitingSeat     map[string]int64
+	Seats                                map[string]*SeatStart
+	Redelivery                           bool
 }
 
 func (s *State) RetryCleanup() {
@@ -324,10 +336,7 @@ func New() *State {
 		segments = 0
 	}
 	return &State{
-		Starts:        make(map[string]int),
-		Attempts:      make(map[string]int),
-		ObservedBorn:  make(map[string]int64),
-		AwaitingSeat:  make(map[string]int64),
+		Seats:         map[string]*SeatStart{"dev": {}, "plan": {}},
 		Gate:          gate.New(segments),
 		Session:       "idle",
 		Held:          []string{},

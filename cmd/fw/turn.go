@@ -66,9 +66,6 @@ func (j *runner) stopped(quota bool, at int64, d facts, w gate.Seen) {
 func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 	if m.Op == "plan" {
 		j.PlanThread = m.Session
-		if m.Turn != "" {
-			j.Attempts["plan"] = 0
-		}
 		return
 	}
 	if m.Session != "" {
@@ -76,7 +73,7 @@ func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 	}
 	if j.Opening {
 		j.Opening = false
-		if j.Attempts["dev"] <= 1 {
+		if !j.Redelivery {
 			j.Sent = at
 		}
 	}
@@ -90,7 +87,7 @@ func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 		j.stopped(false, at, d, w)
 	}
 	j.view = task.Snapshot{Code: d.Code, Table: d.Table}
-	j.Attempts["dev"] = 0
+	j.Redelivery = false
 	j.prompt, j.Turn, j.Session = m.Prompt, m.Turn, "busy"
 	if m.PID != 0 {
 		w.Session = "grace"

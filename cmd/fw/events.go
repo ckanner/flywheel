@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/hook"
@@ -17,23 +18,23 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
-	Born       int64         `json:",omitempty"`
-	Letter     int           `json:",omitempty"`
-	Knock      int           `json:",omitempty"`
-	Items      []gate.Item   `json:",omitempty"`
-	Code       string        `json:",omitempty"`
-	Table      string        `json:",omitempty"`
-	Receipt    int           `json:",omitempty"`
-	Lost       bool          `json:",omitempty"`
-	ID         string        `json:",omitempty"`
-	Problem    string        `json:",omitempty"`
-	BadReceipt string        `json:",omitempty"`
-	Broken     *badLine      `json:",omitempty"`
-	Refusal    string        `json:",omitempty"`
-	Message    *task.Message `json:",omitempty"`
-	Result     *result       `json:",omitempty"`
-	Question   *task.Request `json:",omitempty"`
-	Dispute    *task.Request `json:",omitempty"`
+	Gen        task.Generation `json:",omitempty"`
+	Letter     int             `json:",omitempty"`
+	Knock      int             `json:",omitempty"`
+	Items      []gate.Item     `json:",omitempty"`
+	Code       string          `json:",omitempty"`
+	Table      string          `json:",omitempty"`
+	Receipt    int             `json:",omitempty"`
+	Lost       bool            `json:",omitempty"`
+	ID         string          `json:",omitempty"`
+	Problem    string          `json:",omitempty"`
+	BadReceipt string          `json:",omitempty"`
+	Broken     *badLine        `json:",omitempty"`
+	Refusal    string          `json:",omitempty"`
+	Message    *task.Message   `json:",omitempty"`
+	Result     *result         `json:",omitempty"`
+	Question   *task.Request   `json:",omitempty"`
+	Dispute    *task.Request   `json:",omitempty"`
 }
 
 func replay(repair bool) *runner {
@@ -73,27 +74,28 @@ func (j *runner) record(kind string, d facts) string {
 func (j *runner) apply(e *event) string {
 	s, g, d := j.State, j.Gate, e.Data
 	w := gate.Seen{Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
-	old := g.Letter
+	old, launch := g.Letter, g.Launch
 	action := ""
 	switch e.Kind {
 	case "mailbox":
 		s.Mailbox = d.ID
 		s.Hold("mailbox", d.ID != "")
 	case "launch":
-		s.Attempts[d.ID]++
-		s.AwaitingSeat[d.ID] = e.At
-		s.ObservedBorn[d.ID] = d.Born
-	case "early.exit":
-		delete(s.AwaitingSeat, d.ID)
-		s.ObservedBorn[d.ID] = d.Born
-		s.Starts[d.ID]++
-	case "healthy":
-		s.ObservedBorn[d.ID] = d.Born
-		delete(s.AwaitingSeat, d.ID)
-		if s.Starts[d.ID] >= 3 {
-			s.Hold("startup", false)
+		seat := s.Seats[d.ID]
+		seat.Gen, seat.Phase, seat.Since = d.Gen, "starting", time.Time{}
+	case "early.exit", "healthy":
+		seat := s.Seats[d.ID]
+		if seat.Gen.Matches(d.Gen) && seat.Phase == "starting" {
+			seat.Phase = e.Kind
+			if e.Kind == "healthy" {
+				seat.Early = 0
+			} else {
+				seat.Early++
+				if seat.Early >= 3 {
+					s.Hold("startup", true)
+				}
+			}
 		}
-		s.Starts[d.ID] = 0
 	case "restart":
 		g.Restart()
 		j.stopping = s.Stopped
@@ -113,6 +115,9 @@ func (j *runner) apply(e *event) string {
 			j.retryReceipt(role)
 		}
 	case "reopened":
+		if d.ID != "" {
+			s.Seats[d.ID].Phase = "closed"
+		}
 		s.Reopen = ""
 	case "stopped":
 		j.stopping = false
@@ -138,6 +143,7 @@ func (j *runner) apply(e *event) string {
 		s.Stage = ""
 	case "opening", "sent", "missing":
 		s.Opening = e.Kind == "opening"
+		s.Redelivery = s.Opening && s.Sent != 0
 		if s.Sent == 0 {
 			s.Sent = e.At
 		}
@@ -171,6 +177,10 @@ func (j *runner) apply(e *event) string {
 			return "reject"
 		}
 	}
+	if launch != g.Launch {
+		s.Seats["dev"] = &task.SeatStart{}
+		s.Thread, s.Transcript, s.Turn, s.Session = "", "", "", "idle"
+	}
 	hook.Mail(s, old)
 	hook.Mail(s, g.Letter)
 	j.panel()
@@ -202,11 +212,6 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 		s.Opening = false
 	}
 	action := g.Step(w)
-	if s.Launch != g.Launch {
-		delete(s.AwaitingSeat, "dev")
-		s.Starts["dev"], s.Attempts["dev"] = 0, 0
-		s.Launch, s.Thread, s.Transcript, s.Turn, s.Session = g.Launch, "", "", "", "idle"
-	}
 	switch action {
 	case "check":
 		s.Stage, s.Failures = "check", 0

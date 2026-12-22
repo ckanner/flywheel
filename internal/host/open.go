@@ -30,19 +30,26 @@ func (h *Host) issue(role string, n int) Pane {
 			task.Put(p.Receipt(), nil, 0600)
 		}
 		h.checkCurrent()
+		h.retire(role)
 		delete(h.Blocks, role)
 		h.Panes[role] = p
 		h.Save()
-		if role == "run" && old.Gen != "" {
-			// 死在起动登记之前的进程没机会自己撤下临时号码。
-			task.Point("remove")
-			os.Remove(old.Gen.ExecPID())
-		}
 	})
 	return p
 }
 
 func (h *Host) Open(role string, n int) error {
+	return h.OpenWith(role, n, nil)
+}
+
+func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error {
+	issue := func() Pane {
+		p := h.issue(role, n)
+		if before != nil {
+			before(p.Gen)
+		}
+		return p
+	}
 	args := []string{"run", task.ID}
 	if role != "run" {
 		args = []string{"seat", task.ID, role, task.Num(n)}
@@ -59,7 +66,7 @@ func (h *Host) Open(role string, n int) error {
 		c := exec.Command(task.Self, args...)
 		c.Stdout, c.Stderr = log, log
 		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		p := h.issue(role, n)
+		p := issue()
 		c.Env = append(os.Environ(), "FW_HOME="+h.Home, "FW_HOST=none", "FW_PANE_GEN="+string(p.Gen))
 		task.Point(role)
 		task.Must(c.Start())
@@ -78,17 +85,15 @@ func (h *Host) Open(role string, n int) error {
 		if h.Panes[role].Phase == "attached" {
 			return true
 		}
-		p := h.issue(role, n)
+		p := issue()
 		f := p.lock(role, time.Now().Add(time.Second))
 		defer f.Close()
 		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none",
 			"--env", "FW_HOME="+h.Home, "--env", "REX_SERVER="+h.Server,
 			"--env", "FW_HOST="+h.Mode, "--env", "FW_PANE_GEN="+string(p.Gen),
 			"--json", "--")
-		if role == "run" {
-			// 起动登记本身也可能只写到一半。exec 保留进程号，先给这一格留下线索。
-			cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
-		}
+		// 起动登记本身也可能只写到一半。exec 保留进程号，先给这一格留下线索。
+		cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
 		cmd = append(cmd, task.Self)
 		_, failed = h.rex(context.Background(), f, append(cmd, args...)...)
 		if interrupted(failed) {
@@ -151,7 +156,7 @@ func (h *Host) Wake(force bool) bool {
 			return false
 		}
 		if p.Phase == "ready" || p.Phase == "attached" {
-			exited, known := p.runExited()
+			exited, known := p.StarterExited()
 			if !known {
 				block := p.Block
 				if p.Phase == "attached" {

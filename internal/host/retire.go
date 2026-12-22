@@ -1,0 +1,122 @@
+package host
+
+import (
+	"os"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+// 和换代一起保存，接手者只清这里记过的代，不按目录名猜归属。
+func (h *Host) retire(role string) {
+	p := h.Panes[role]
+	if p.Gen == "" {
+		return
+	}
+	if h.Retired == nil {
+		h.Retired = make(map[task.Generation]string)
+	}
+	if _, ok := h.Retired[p.Gen]; !ok {
+		h.Retired[p.Gen] = p.Block
+	}
+	if p.Phase == "attached" {
+		h.Notice = "旧的那格没有回执，飞轮不关，请自己看一眼"
+		h.Retired[p.Gen] = h.Blocks[role]
+	}
+}
+
+func (h *Host) Collect(stopped bool) {
+	active := make(map[task.Generation]bool)
+	for role, p := range h.Panes {
+		if stopped && h.Mode == "none" {
+			h.retire(role)
+		} else {
+			active[p.Gen] = true
+		}
+	}
+	// 每眼至多额外查一次 Rex。不为清旧目录延误停止。
+	queried := false
+	gone := func(block string) bool {
+		if h.Mode == "none" {
+			return block == ""
+		}
+		if block == "" || stopped || queried {
+			return false
+		}
+		queried = true
+		return !h.HasBlock(block)
+	}
+	for g, block := range h.Retired {
+		if !g.Valid() || active[g] {
+			continue
+		}
+		task.Try(func() {
+			localRun := stopped && h.Mode == "none" && h.Panes["run"].Gen.Matches(g)
+			if h.discard(g, block, localRun, gone) {
+				// 随下一次开关格一并存盘。先退出也只会再核对一次。
+				delete(h.Retired, g)
+			}
+		})
+	}
+}
+
+func (h *Host) discard(g task.Generation, block string, localRun bool, gone func(string) bool) bool {
+	dir, err := os.Lstat(g.PaneDir())
+	if err != nil || !dir.IsDir() {
+		return os.IsNotExist(err)
+	}
+	for _, path := range []string{g.Receipt(), g.Starting(), g.Lost()} {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		if path == g.Receipt() {
+			f, err := proc.Lock(path, time.Time{})
+			if err != nil {
+				return false
+			}
+			defer f.Close()
+			b, err := task.ReadFile(path, 16<<20)
+			if err != nil {
+				return false
+			}
+			if len(b) != 0 {
+				id, _, err := parseReceipt(b, h.Session)
+				if err != nil || (block != "" && id != block) {
+					return false
+				}
+				block = id
+			}
+			continue
+		}
+		var r proc.LostRun
+		if !task.Read(path, &r) || r.PID <= 1 || r.Born <= 0 || (path == g.Lost() && !r.Winner.Valid()) {
+			return false
+		}
+		// 本地模式已停妥，只剩答复后才退的父进程，没有要靠这份登记去关的格子。
+		if r.Alive() && !(localRun && path == g.Starting() && r.PID == os.Getppid() && r.Record == proc.Registration().Record) {
+			return false
+		}
+		if h.Mode != "none" && r.Block != "" {
+			if block != "" && block != r.Block {
+				return false
+			}
+			block = r.Block
+		}
+	}
+	if !gone(block) {
+		return false
+	}
+	h.checkCurrent()
+	// Rex 交回回执后，格子里的 shell 可能到列格期间才写下号码。
+	if info, err := os.Lstat(g.ExecPID()); !os.IsNotExist(err) {
+		if err != nil || !info.Mode().IsRegular() || proc.Lookup(execPID(g)).Born != 0 {
+			return false
+		}
+	}
+	return g.DiscardPane()
+}

@@ -3,6 +3,7 @@ package proc
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"syscall"
@@ -19,23 +20,38 @@ type guardRecord struct {
 
 const startupWindow = 3 * time.Second
 
-// 活着时裁判也能独立确认。已经退出的只能认守护进程留下的同一次启动凭据。
-func (r Record) Healthy(role string, alive bool) bool {
-	if alive {
-		return time.Since(time.Unix(0, r.Born)) >= startupWindow
-	}
-	var healthy Record
-	return healthy.Read(task.Dir+role+"-healthy.json") && healthy == r
+type Client struct {
+	Record
+	Launch  int
+	Manual  bool `json:",omitempty"`
+	Healthy bool `json:",omitempty"`
 }
 
-// guard 独立于前台会话。第 3 号描述符持有组锁，第 4 号专用于报就绪。
+func SeatPath(role string, n int) string {
+	return task.Dir + "seats/" + role + "-" + task.Num(n) + ".json"
+}
+
+func ClientAt(role string, n int) Client {
+	var c Client
+	path := SeatPath(role, n)
+	if task.Read(path, &c) && (c.PID <= 1 || c.Born <= 0 || !c.SeatGen.Valid() || c.Launch != n) {
+		task.Check(fmt.Errorf("%s：座位登记不完整或会话号不符", path))
+	}
+	return c
+}
+
+// guard 独立于前台会话。3 持有组锁，4 报就绪，5 等客户端接手。
 func Guard(role string) {
 	if role != "dev" && role != "plan" {
 		return
 	}
 	limitOutput()
-	var leader Record
-	if !leader.Read(".fw/"+role+".json") || leader.PID != os.Getppid() || !leader.Alive() {
+	var owner Client
+	if !task.Read(".fw/"+role+".json", &owner) || owner.PID != os.Getppid() || !owner.Alive() {
+		return
+	}
+	leader := owner.Record
+	if !leader.SeatGen.Matches(task.Generation(os.Getenv("FW_SEAT_GEN"))) {
 		return
 	}
 	path := task.Dir + role + "-guard.json"
@@ -44,13 +60,28 @@ func Guard(role string) {
 	task.Point("ready")
 	ready.Write([]byte{1})
 	ready.Close()
-	// 即使裁判一直不在，也留下活过启动期的凭据。
-	deadline := time.Unix(0, leader.Born).Add(startupWindow)
-	for time.Now().Before(deadline) && leader.Alive() {
-		time.Sleep(min(20*time.Millisecond, time.Until(deadline)))
-	}
-	if leader.Alive() {
-		task.Save(task.Dir+role+"-healthy.json", leader)
+	// 写端只在座位手里，exec 成功或座位退出时关闭。等锁、重放和起守护都不计时。
+	started := os.NewFile(5, "等待客户端接手")
+	_, err := started.Read(make([]byte, 1))
+	started.Close()
+	if err == io.EOF {
+		since := time.Now()
+		for leader.Alive() {
+			if time.Since(since) >= startupWindow {
+				// 仍持组锁，后继者还不能改写登记。写不成也得留下来收组。
+				if err := protect(func() {
+					c := ClientAt(role, owner.Launch)
+					if c.Record == leader {
+						c.Healthy = true
+						task.Save(SeatPath(role, owner.Launch), c)
+					}
+				}); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+				}
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
 	for leader.Alive() {
 		time.Sleep(20 * time.Millisecond)
@@ -106,7 +137,12 @@ func GroupFree(role string, wait bool, end time.Time) error {
 	return err
 }
 
-func GuardClient(role string) {
+func GuardClient(role string) *os.File {
+	sid, err := unix.Getsid(0)
+	task.Must(err)
+	if sid != os.Getpid() {
+		panic("客户端需要由会话的头一个进程启动")
+	}
 	if unix.Getpgrp() != os.Getpid() {
 		panic("客户端需要独立进程组")
 	}
@@ -118,13 +154,17 @@ func GuardClient(role string) {
 	ready, write, err := os.Pipe()
 	task.Must(err)
 	defer ready.Close()
-	cmd.ExtraFiles = []*os.File{lock, write}
+	started, untilExec, err := os.Pipe()
+	task.Must(err)
+	defer started.Close()
+	cmd.ExtraFiles = []*os.File{lock, write, started}
 	defer logOutput(cmd, task.Dir+role+"-guard-"+task.Token()+".out").Close()
 	task.Point("guard")
 	task.Must(cmd.Start())
 	write.Close()
-	task.Must(ready.SetReadDeadline(time.Now().Add(ExitWait)))
+	task.Must(ready.SetReadDeadline(time.Now().Add(task.SeatWait())))
 	if _, err = ready.Read(make([]byte, 1)); err != nil {
 		panic(fmt.Errorf("等待 %s 守护进程 %d 就绪：%w", role, cmd.Process.Pid, err))
 	}
+	return untilExec
 }

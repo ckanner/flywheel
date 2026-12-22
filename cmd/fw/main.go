@@ -249,6 +249,14 @@ func await(m task.Message, restart func()) {
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		var why string
 		if task.Read(path, &why) {
+			// 答复可能刚写完，裁判还没删原件。先撤原件才能取走答复。
+			for _, file := range []string{task.Dir + "in/" + filepath.Base(path), path} {
+				task.Point("remove")
+				if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+					fmt.Fprintln(os.Stderr, err)
+					break
+				}
+			}
 			if why != "" {
 				panic(hook.Exit{Code: 4, Reason: why})
 			}

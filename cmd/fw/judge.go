@@ -33,11 +33,6 @@ type published struct {
 	Warning string
 }
 
-type seatWait struct {
-	gen   task.Generation
-	since time.Time
-}
-
 type runner struct {
 	status *proc.Judge
 	*task.State
@@ -64,7 +59,6 @@ type runner struct {
 	skipped              map[badLine]bool
 	nextRetry            int64
 	retire, stopping     bool
-	waitingSeat          map[string]seatWait
 }
 
 func judge(parent int, status *proc.Judge) {
@@ -158,6 +152,7 @@ func (j *runner) claim() {
 		j.h = h
 	})
 	j.result("认领窗格", err)
+	j.refresh()
 }
 
 func (j *runner) publish() {
@@ -210,8 +205,14 @@ func (j *runner) receive(p string) {
 		}
 		r := proc.Record{PID: m.HookPID, Born: m.HookBorn}
 		// 开始钩子已退出时，客户端可能写到一半，交给对话记录补。
-		if j.Mailbox == "" && m.Launch == launch && m.PID == j.seat(role, launch).PID &&
-			(m.Op != "start" || r.Alive()) {
+		current := func() bool {
+			if j.Mailbox != "" || m.Launch != launch {
+				return false
+			}
+			client := j.seat(role, launch)
+			return m.PID == client.PID && client.SeatGen.Matches(m.SeatGen) && client.Alive() && (m.Op != "start" || r.Alive())
+		}
+		if current() {
 			// 排队的信可能紧跟着另一次改动，趁客户端还没读信先验版本。
 			if l := j.Gate.Letter; m.Op == "start" && !j.Turns[m.Turn] &&
 				l != nil && l.Launch == launch && (l.State == "new" || l.State == "knocked") {
@@ -223,12 +224,14 @@ func (j *runner) receive(p string) {
 			if m.Op == "stop" || m.Op == "start" && j.Turn != "" && j.Turn != m.Turn {
 				j.transcript(t)
 			}
-			if (j.Opening && m.Op != "plan") || (m.Op == "stop" && j.Turn == m.Turn) {
-				j.blocking = r
-			}
 			d := j.observe(t)
-			d.Message = &m
-			j.record("hook."+m.Op, d)
+			if current() {
+				if (j.Opening && m.Op != "plan") || (m.Op == "stop" && j.Turn == m.Turn) {
+					j.blocking = r
+				}
+				d.Message = &m
+				j.record("hook."+m.Op, d)
+			}
 		}
 		task.Remove(p)
 		return
@@ -571,6 +574,14 @@ func (j *runner) result(source string, err error) {
 			// 叫醒者持锁等 Rex，还会等父进程报到。
 			pending = elapsed < task.RexWait()+task.RunWait()
 		}
+		if r.lock && elapsed < task.SeatWait() {
+			// 慢启动可能还在锁内重放或等守护报到，不能先用三次短等把它判停。
+			for role, seat := range j.Seats {
+				if seat.Phase == "starting" && path == task.Config.Tree+"/.fw/"+role+".lock" {
+					pending = true
+				}
+			}
+		}
 		if !pending && r.count >= readLimit && j.Problem == "" {
 			d := facts{ID: fmt.Sprintf("连续 %d 次失败，最近一次：%v", r.count, err), BadReceipt: role, Broken: broken}
 			j.record("unreadable", d)
@@ -599,6 +610,14 @@ func (j *runner) warnings() string {
 	if j.JobWarning != "" {
 		reasons = append(reasons, j.JobWarning)
 	}
+	if j.h != nil && j.h.Notice != "" {
+		reasons = append(reasons, j.h.Notice)
+	}
+	for role, seat := range j.Seats {
+		if seat.Phase == "starting" && !seat.Since.IsZero() && time.Since(seat.Since) >= task.SeatWait() {
+			reasons = append(reasons, fmt.Sprintf("%s 座位超过 %s 仍未确认登记，请查看启动进程", role, task.SeatWait()))
+		}
+	}
 	slices.Sort(reasons)
 	return strings.Join(slices.Compact(reasons), "\n")
 }
@@ -625,6 +644,11 @@ func (j *runner) tick() {
 		return
 	}
 	j.look("轮询", func() { j.poll(v) })
+	if task.Orphaned() {
+		return
+	}
+	j.refresh()
+	j.h.Collect(false)
 }
 
 func (j *runner) poll(v map[string]bool) {
@@ -678,7 +702,7 @@ func (j *runner) poll(v map[string]bool) {
 	}
 	if j.blocking.PID != 0 && !j.blocking.Alive() {
 		j.blocking = proc.Record{}
-		if hook.Pending(s) && s.Knock == g.Letter.Knock && s.Attempts["dev"] <= 1 {
+		if hook.Pending(s) && s.Knock == g.Letter.Knock && !s.Redelivery {
 			j.record("idle", facts{})
 		}
 	}
@@ -712,10 +736,11 @@ func (j *runner) poll(v map[string]bool) {
 	}
 }
 func (j *runner) seat(role string, n int) proc.Record {
-	var r proc.Record
-	p := hook.Path(role, n)
-	r.Read(p)
-	return r
+	c := proc.ClientAt(role, n)
+	if c.SeatGen.Matches(j.Seats[role].Gen) || (c.Manual && c.Alive()) {
+		return c.Record
+	}
+	return proc.Record{}
 }
 
 func (j *runner) sweepRole(role string, all bool, end time.Time) error {
@@ -756,7 +781,8 @@ func (j *runner) sweepRole(role string, all bool, end time.Time) error {
 	}
 	if !all && failed == nil {
 		var owner proc.Record
-		if owner.Read(task.Config.Tree+"/.fw/"+role+".json") && owner.Alive() && owner != j.seat(role, j.Gate.Launch) {
+		// 本任务旧代仍活着，由换座位的路径收掉。只有别的占用者才需要人来确认。
+		if owner.Read(task.Config.Tree+"/.fw/"+role+".json") && owner.Alive() && owner != proc.ClientAt(role, j.Gate.Launch).Record {
 			j.record("hold", facts{ID: "seat"})
 		}
 	}
@@ -809,8 +835,14 @@ func (j *runner) sweep(all bool, end time.Time) bool {
 		if j.Reopen == "dev" && j.Turn != "" {
 			j.record("timeout", j.observe(j.view))
 		}
-		j.h.Close(j.Reopen)
-		j.record("reopened", facts{})
+		role := j.Reopen
+		n := 1
+		if role == "dev" {
+			n = j.Gate.Launch
+		}
+		j.checkHealth(role, proc.ClientAt(role, n))
+		j.h.Close(role)
+		j.record("reopened", facts{ID: role})
 	}
 	return !j.Cleanup
 }
@@ -822,8 +854,7 @@ func (j *runner) clients(visible map[string]bool) {
 	launch := map[string]int{"dev": g.Launch, "plan": 1}
 	if p := j.h.Panes[reopen]; p.Phase == "unknown" || p.Phase == "attached" {
 		r := j.seat(reopen, launch[reopen])
-		if r.Alive() && visible[r.Block] {
-			j.adopt(reopen, r.Block)
+		if r.Alive() && visible[r.Block] && j.adopt(reopen, launch[reopen], r) {
 			j.record("reopened", facts{})
 			return
 		}
@@ -837,49 +868,22 @@ func (j *runner) clients(visible map[string]bool) {
 		}
 		n := launch[role]
 		r := j.seat(role, n)
-		alive := r.Alive()
-		if alive {
-			j.result("等组锁 "+role, nil)
-		} else {
-			// 等座位锁时客户端也可能退出。先结旧轮，下一次按新状态重算。
+		if !r.Alive() {
 			if role == "dev" && s.Turn != "" {
 				j.record("timeout", j.observe(j.view))
 				return
 			}
-			if !j.checked("等组锁 "+role, "seat", proc.GroupFree(role, true, end)) {
+			j.replaceSeat(role, n, role == reopen, end)
+			if j.Cleanup || slices.Contains(s.Held, "startup") {
 				return
 			}
+			continue
 		}
-		if r.Born != 0 && s.ObservedBorn[role] != r.Born && r.Healthy(role, alive) {
-			j.record("healthy", facts{ID: role, Born: r.Born})
-		}
-		if !alive {
-			opened := s.AwaitingSeat[role]
-			// 显式重开可以恢复窗格，仍保留飞轮格缺失造成的暂停。
-			if g.Paused && !(role == reopen && slices.Equal(j.Held, []string{"run"})) {
-				continue
-			}
-			if role != reopen && j.registering(role) {
-				continue
-			}
-			// 到重开时仍没有活客户端，哪怕登记没变，这次启动也只记一次。
-			if opened != 0 {
-				j.record("early.exit", facts{ID: role, Born: r.Born})
-			}
-			if s.Starts[role] >= 3 {
-				j.record("hold", facts{ID: "startup"})
-				return
-			}
-			j.h.Close(role)
-			if role == "dev" && hook.Pending(s) {
-				j.record("opening", facts{})
-				task.Point("knock-open")
-			}
-			task.Check(j.h.Open(role, n))
-			j.record("launch", facts{ID: role, Born: r.Born})
-			j.watchSeat(role)
-		} else if visible[r.Block] && j.h.Blocks[role] != r.Block {
-			j.adopt(role, r.Block)
+		j.result("启动座位 "+role, nil)
+		j.result("等组锁 "+role, nil)
+		j.checkHealth(role, proc.ClientAt(role, n))
+		if j.h.Mode != "none" && r.Block != "" && j.h.Blocks[role] != r.Block {
+			j.adopt(role, n, r)
 		} else if j.job == nil && !g.Paused && role == "dev" && hook.Pending(s) && s.Session == "idle" && s.Knock != g.Letter.Knock {
 			if task.Config.Dev.Door == "codex" {
 				if s.Thread == "" {
@@ -898,38 +902,91 @@ func (j *runner) clients(visible map[string]bool) {
 	}
 }
 
-func (j *runner) adopt(role, id string) {
-	j.h.Blocks[role] = id
-	j.h.Save()
-}
-
-func (j *runner) watchSeat(role string) {
-	if j.waitingSeat == nil {
-		j.waitingSeat = make(map[string]seatWait)
-	}
-	j.waitingSeat[role] = seatWait{j.h.Panes[role].Gen, time.Now()}
-}
-
-func (j *runner) registering(role string) bool {
-	p := j.h.Panes[role]
-	if p.Gen == "" || p.Unsettled() || (role == "dev" && p.Launch != j.Gate.Launch) {
+func (j *runner) adopt(role string, n int, r proc.Record) bool {
+	if !j.h.HasBlock(r.Block) || !r.Alive() || r != j.seat(role, n) {
 		return false
 	}
-	// 接手时不知道前一位实际等了多久，给尚未登记的座位完整的等待时间。
-	if !p.Gen.Matches(j.waitingSeat[role].gen) {
-		j.watchSeat(role)
+	j.h.Blocks[role] = r.Block
+	j.h.Save()
+	return true
+}
+
+func (j *runner) checkHealth(role string, c proc.Client) {
+	seat := j.Seats[role]
+	if c.Manual && !seat.Gen.Matches(c.SeatGen) && c.Alive() {
+		j.record("launch", facts{ID: role, Gen: c.SeatGen})
 	}
-	var seat proc.Record
-	wait := task.SeatWait()
-	elapsed := time.Since(j.waitingSeat[role].since)
-	if seat.Read(p.Starting()) {
-		if !seat.Alive() {
-			return false
-		}
-		if elapsed >= wait {
-			task.Check(fmt.Errorf("%s 座位 %d 超过 %s 仍未登记", role, seat.PID, wait))
-		}
-		return true
+	if seat.Phase != "starting" || !seat.Gen.Matches(c.SeatGen) {
+		return
 	}
-	return elapsed < wait
+	seat.Since = time.Time{}
+	if c.Healthy {
+		j.record("healthy", facts{ID: role, Gen: c.SeatGen})
+	}
+}
+
+func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
+	lock, err := proc.Lock(task.Config.Tree+"/.fw/"+role+".lock", end)
+	if err == nil {
+		defer lock.Close()
+	}
+	if !j.checked("启动座位 "+role, "seat", err) {
+		return
+	}
+	// 等锁以前看到的空座位可能已被手动接手。
+	c := proc.ClientAt(role, n)
+	seat := j.Seats[role]
+	if c.Alive() {
+		if !c.Manual && !seat.Gen.Matches(c.SeatGen) {
+			j.report("seat", c.Terminate(end))
+		}
+		return
+	}
+	if !j.checked("等组锁 "+role, "seat", proc.GroupFree(role, true, end)) {
+		return
+	}
+	// 健康登记可能在等旧组收完的期间才落盘。
+	c = proc.ClientAt(role, n)
+	j.checkHealth(role, c)
+	if j.Gate.Paused && !(reopen && slices.Equal(j.Held, []string{"run"})) {
+		return
+	}
+	var owner proc.Record
+	if owner.Read(task.Config.Tree+"/.fw/"+role+".json") && owner.Alive() {
+		j.record("hold", facts{ID: "seat"})
+		return
+	}
+	p := j.h.Panes[role]
+	if id := j.h.Blocks[role]; !reopen && id != "" && !j.h.HasBlock(id) {
+		j.record("hold", facts{ID: role})
+		return
+	}
+	if !reopen && p.Gen.Matches(seat.Gen) && seat.Phase == "starting" {
+		exited := c.SeatGen.Matches(seat.Gen)
+		if !exited {
+			var known bool
+			exited, known = p.StarterExited()
+			if seat.Since.IsZero() {
+				seat.Since = time.Now()
+			}
+			// 活进程和回执已确认的格子不能靠超时判死。只剩启动意图时才能换代重试。
+			if !exited && (known || p.Block != "" || time.Since(seat.Since) < task.SeatWait()) {
+				return
+			}
+		}
+		if exited {
+			j.record("early.exit", facts{ID: role, Gen: seat.Gen})
+			if j.Gate.Paused {
+				return
+			}
+		}
+	}
+	j.h.Close(role)
+	if role == "dev" && hook.Pending(j.State) {
+		j.record("opening", facts{})
+		task.Point("knock-open")
+	}
+	task.Check(j.h.OpenWith(role, n, func(gen task.Generation) {
+		j.record("launch", facts{ID: role, Gen: gen})
+	}))
 }

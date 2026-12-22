@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/task"
@@ -44,9 +45,11 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	case "pause":
 		s.Hold("user", true)
 	case "resume":
-		clear(s.Starts)
-		clear(s.Attempts)
-		clear(s.AwaitingSeat)
+		for _, seat := range s.Seats {
+			seat.Early = 0
+			seat.Since = time.Time{}
+		}
+		s.Redelivery = false
 		for _, why := range []string{"user", "read", "jobs", "seat", "startup"} {
 			s.Hold(why, false)
 		}

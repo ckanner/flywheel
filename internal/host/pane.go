@@ -25,7 +25,7 @@ type Pane struct {
 	Launch int
 }
 
-func (p Pane) Receipt() string  { return task.Dir + "panes/" + string(p.Gen) + "/receipt.json" }
+func (p Pane) Receipt() string  { return p.Gen.Receipt() }
 func (p Pane) Starting() string { return p.Gen.Starting() }
 
 func (p Pane) awaitingReceipt() bool {
@@ -233,6 +233,7 @@ func (h *Host) Close(role string) {
 		p.close(h, role)
 	case "attached":
 		p.check(role)
+		h.retire(role)
 		p.Phase = "closed"
 		h.Panes[role] = p
 		delete(h.Blocks, role)
@@ -261,27 +262,32 @@ func (h *Host) CloseLost(j *proc.Judge) {
 	}
 }
 
-func (p Pane) runExited() (exited, known bool) {
-	// 只有 exec 前的号码时，只能证明它已消失。号码被复用也先等，不能凭它发信号。
-	path := p.Gen.ExecPID()
+// 只有 exec 前的号码时，只能证明它已消失。号码被复用也先等，不能凭它发信号。
+func execPID(g task.Generation) int {
+	path := g.ExecPID()
 	b, err := task.ReadFile(path, 32)
-	if !os.IsNotExist(err) {
-		task.Check(err)
-		number, complete := strings.CutSuffix(string(b), "\n")
-		pid, err := strconv.Atoi(number)
-		if err != nil || !complete || pid <= 1 || pid > 1<<31-1 {
-			task.Check(fmt.Errorf("%s：起动进程号不完整", path))
-		}
-		if proc.Lookup(pid).Born != 0 {
-			return false, true
-		}
-		known = true
+	if os.IsNotExist(err) {
+		return 0
+	}
+	task.Check(err)
+	number, complete := strings.CutSuffix(string(b), "\n")
+	pid, err := strconv.Atoi(number)
+	if err != nil || !complete || pid <= 1 || pid > 1<<31-1 {
+		task.Check(fmt.Errorf("%s：起动进程号不完整", path))
+	}
+	return pid
+}
+
+func (p Pane) StarterExited() (exited, known bool) {
+	pid := execPID(p.Gen)
+	if proc.Lookup(pid).Born != 0 {
+		return false, true
 	}
 	var starter proc.Record
 	if starter.Read(p.Starting()) || starter.Read(p.Gen.Lost()) {
 		return !starter.Alive(), true
 	}
-	return known, known
+	return pid != 0, pid != 0
 }
 
 func (p Pane) close(h *Host, role string) {
@@ -299,7 +305,7 @@ func (p Pane) closeChecked(h *Host, role string, winner func() bool) {
 	}
 	if visible && role == "run" {
 		// 等锁或挪格之后才重新看见它，关之前也要有起动者已退的凭据。
-		if exited, _ := p.runExited(); !exited {
+		if exited, _ := p.StarterExited(); !exited {
 			if winner != nil {
 				return
 			}
@@ -329,6 +335,7 @@ func (p Pane) closeChecked(h *Host, role string, winner func() bool) {
 		return
 	}
 	p.check(role)
+	h.retire(role)
 	if winner == nil {
 		p.Phase, p.Block = "closed", ""
 		h.Panes[role] = p

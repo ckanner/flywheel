@@ -13,6 +13,7 @@ import (
 
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/hook"
+	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -240,6 +241,14 @@ func (j *runner) recoverGroups() {
 		// 先把信号发完，删副本不能占掉后面座位的清理时间。
 		if j.sweep(true, end) {
 			j.record("stopped", facts{})
+			// 重放停止时还没认领窗格。回收不是收组的前提。
+			task.Try(func() {
+				h := j.h
+				if h == nil {
+					h = host.Load(false)
+				}
+				h.Collect(true)
+			})
 		}
 	} else {
 		end := time.Now().Add(proc.ExitWait)

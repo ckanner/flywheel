@@ -17,8 +17,10 @@ import (
 type Host struct {
 	Home, Server, Mode, Rex, Session string
 	// Blocks 只记使用位置。手动认领会改变位置，不会改变开窗归属。
-	Blocks map[string]string
-	Panes  map[string]Pane
+	Blocks  map[string]string
+	Panes   map[string]Pane
+	Retired map[task.Generation]string `json:",omitempty"`
+	Notice  string                     `json:",omitempty"`
 }
 
 func Load(open bool) *Host {
@@ -69,8 +71,6 @@ func (h *Host) claimBlock() {
 	h.Blocks["run"] = block
 	h.Save()
 }
-
-func (h *Host) Save() { task.Save(task.Dir+"host.json", h) }
 
 // 查询可以中断。改动格子的命令交给 CLI 做完，调用者只放弃等待。
 func (h *Host) rex(ctx context.Context, f *os.File, args ...string) ([]byte, error) {
@@ -233,6 +233,8 @@ func (h *Host) visible(target string) map[string]bool {
 	}
 	return visible
 }
+
+func (h *Host) Save() { task.Save(task.Dir+"host.json", h) }
 
 func (h *Host) Matches() bool {
 	mode, server := os.Getenv("FW_HOST"), os.Getenv("REX_SERVER")

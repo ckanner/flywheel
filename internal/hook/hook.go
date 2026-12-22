@@ -94,6 +94,7 @@ type waiter struct {
 func Hook(kind string) {
 	var m task.Message
 	task.Must(json.NewDecoder(os.Stdin).Decode(&m))
+	m.SeatGen = task.Generation(os.Getenv("FW_SEAT_GEN"))
 	m.PID, _ = strconv.Atoi(os.Getenv("FW_PID"))
 	m.Launch, _ = strconv.Atoi(os.Getenv("FW_LAUNCH"))
 	m.Op = kind
@@ -108,13 +109,15 @@ func Hook(kind string) {
 	}
 	if kind == "wait" {
 		lock := proc.MustLock(task.Dir+"wait.lock", time.Now().Add(time.Second))
-		var r proc.Record
-		if !r.Read(Path("dev", m.Launch)) || r.PID != m.PID || !r.Alive() {
+		r := proc.ClientAt("dev", m.Launch).Record
+		if r.PID != m.PID || !r.SeatGen.Matches(m.SeatGen) || !r.Alive() {
 			lock.Close()
 			return
 		}
 		p := task.Dir + "wait/" + task.Token() + ".json"
-		task.Save(p, waiter{proc.Self(), m.PID})
+		self := proc.Self()
+		self.SeatGen = m.SeatGen
+		task.Save(p, waiter{self, m.PID})
 		latestWaiter(r)
 		lock.Close()
 		defer task.Remove(p)
@@ -157,7 +160,7 @@ func Hook(kind string) {
 }
 func QueueKey(s *task.State, r proc.Record) []string {
 	l := s.Gate.Letter
-	return []string{task.Num(l.ID), task.Num(l.Knock), task.Num(l.Launch), task.Num(r.PID), strconv.FormatInt(r.Born, 10), s.Thread}
+	return []string{task.Num(l.ID), task.Num(l.Knock), task.Num(l.Launch), task.Num(r.PID), strconv.FormatInt(r.Born, 10), string(r.SeatGen), s.Thread}
 }
 
 func Queue(s *task.State, r proc.Record) *proc.JobRun {
@@ -176,6 +179,9 @@ func Knock(s *task.State, r proc.Record) (bool, error) {
 		return false, err
 	}
 	defer lock.Close()
+	if !r.Alive() || proc.ClientAt("dev", s.Gate.Launch).Record != r {
+		return false, nil
+	}
 	newest := latestWaiter(r)
 	if newest == "" {
 		return false, nil
@@ -192,10 +198,10 @@ func latestWaiter(r proc.Record) string {
 		if !task.Read(path, &w) {
 			continue
 		}
-		if w.PID <= 1 || w.Born <= 0 || w.Client <= 1 {
+		if w.PID <= 1 || w.Born <= 0 || w.Client <= 1 || !w.SeatGen.Valid() {
 			task.Check(fmt.Errorf("%s：等待钩子登记不全", path))
 		}
-		if w.Client == r.PID && w.Alive() {
+		if w.Client == r.PID && r.SeatGen.Matches(w.SeatGen) && w.Alive() {
 			if _, e := os.Stat(path + ".wake"); e == nil {
 				continue
 			} else if !os.IsNotExist(e) {

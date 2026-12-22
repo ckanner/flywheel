@@ -15,7 +15,7 @@ import (
 )
 
 func key(role string, n int) string  { return role + "-" + task.Num(n) }
-func Path(role string, n int) string { return task.Dir + "seats/" + key(role, n) + ".json" }
+func Path(role string, n int) string { return proc.SeatPath(role, n) }
 func settings(door string) any {
 	hooks := map[string]any{}
 	base := task.HookEnv + "exec '" + strings.ReplaceAll(task.Self, "'", "'\\''") + "' hook " + door + " "
@@ -32,7 +32,7 @@ func CleanEnv() []string {
 	var clean []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if slices.Contains([]string{"FW_TASK", "FW_PID", "FW_HOME", "FW_SEAT", "FW_LAUNCH", "FW_PANE_GEN"}, k) {
+		if slices.Contains([]string{"FW_TASK", "FW_PID", "FW_HOME", "FW_SEAT", "FW_LAUNCH", "FW_PANE_GEN", "FW_SEAT_GEN"}, k) {
 			continue
 		}
 		if strings.HasPrefix(k, "FW_") || slices.Contains([]string{"HOME", "PATH", "TERM", "LANG", "USER", "SHELL", "TMPDIR"}, k) {
@@ -54,14 +54,21 @@ func Seat(role string, n int, load func() *task.State) {
 	}
 	task.Must(os.Chdir(task.Config.Tree))
 	task.Mk(".fw")
-	defer proc.MustLock(".fw/"+role+".lock", time.Now().Add(3*time.Second)).Close()
+	defer proc.MustLock(".fw/"+role+".lock", time.Now().Add(task.SeatWait())).Close()
+	gen := task.Generation(os.Getenv("FW_PANE_GEN"))
+	current := func(s *task.State) bool {
+		if s.Stopped || s.Gate.Done || !s.LaunchOpen || s.Gate.Paused || (role == "dev" && n != s.Gate.Launch) {
+			return false
+		}
+		return gen == "" || (s.Seats[role].Gen.Matches(gen) && s.Seats[role].Phase == "starting" && task.CurrentPane(role, n))
+	}
 	s := load()
-	if !task.CurrentPane(role, n) || s.Stopped || s.Gate.Done || !s.LaunchOpen || s.Gate.Paused {
+	if !current(s) {
 		return
 	}
-	client, id := task.Config.Dev, s.Thread
+	client := task.Config.Dev
 	if role == "plan" && n == 1 {
-		client, id = task.Config.Plan, s.PlanThread
+		client = task.Config.Plan
 	} else if role != "dev" || n != s.Gate.Launch {
 		return
 	}
@@ -71,11 +78,41 @@ func Seat(role string, n int, load func() *task.State) {
 		return
 	}
 	path := Path(role, n)
-	if old.Read(path) && old.Alive() {
+	prior := proc.ClientAt(role, n)
+	if prior.Alive() || gen.Matches(prior.SeatGen) {
 		return
 	}
 	if len(client.Command) == 0 {
 		return
+	}
+	// 旧守护放开组锁以后才可以替换它还会更新的健康登记。
+	task.Check(proc.GroupFree(role, true, time.Now().Add(proc.ExitWait)))
+	if !current(load()) {
+		return
+	}
+	r := proc.Client{Record: proc.Self(), Launch: n, Manual: gen == ""}
+	register := func(id task.Generation) {
+		r.SeatGen = id
+		task.Save(owner, r)
+		task.Save(path, r)
+	}
+	if r.Manual {
+		gen.Next(nil, register)
+	} else {
+		register(gen)
+	}
+	task.Must(os.Setenv("FW_SEAT_GEN", string(r.SeatGen)))
+	exe, e := exec.LookPath(client.Command[0])
+	task.Must(e)
+	untilExec := proc.GuardClient(role)
+	defer untilExec.Close()
+	s = load()
+	if !current(s) {
+		return
+	}
+	id := s.Thread
+	if role == "plan" {
+		id = s.PlanThread
 	}
 	args := slices.Clone(client.Command)
 	file := task.Dir + key(role, n) + "/hooks.json"
@@ -97,12 +134,6 @@ func Seat(role string, n int, load func() *task.State) {
 	if role == "dev" && Pending(s) {
 		args = append(args, Note(s.Gate.Letter))
 	}
-	r := proc.Self()
-	task.Save(owner, r)
-	task.Save(path, r)
-	exe, e := exec.LookPath(args[0])
-	task.Must(e)
-	proc.GuardClient(role)
 	task.Point("client")
-	task.Must(syscall.Exec(exe, args, env(role, n)))
+	task.Must(syscall.Exec(exe, args, append(env(role, n), "FW_SEAT_GEN="+string(r.SeatGen))))
 }
