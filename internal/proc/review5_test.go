@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -140,5 +141,67 @@ func TestDrainRelistsWhenMemberExitsAfterFork(t *testing.T) {
 	}
 	if err != nil || y.Alive() {
 		t.Errorf("名单上的人退了，它的孩子 %d 还在=%v，收组却说 %v", y.PID, y.Alive(), err)
+	}
+}
+
+// 见 review5_slow_test.go：停点只在测试版里有，这里带上标签跑它；再把给整组发信号那一下换成头三次不真发，
+// 像组里正好有人在起子进程、没赶上。只发一次就收得干净的话，期限早就过了也看不出来。
+func TestSlowResultWriteKeepsDrainBudget(t *testing.T) {
+	const old, late = "err = unix.Kill(-r.PID, unix.SIGKILL)", "err = lateKill(-r.PID)"
+	path, err := filepath.Abs("proc.go")
+	task.Must(err)
+	b, err := os.ReadFile(path)
+	task.Must(err)
+	if strings.Count(string(b), old) != 1 {
+		t.Fatalf("proc.go 里找不到唯一的一处 %q：程序改了，这里要跟着改", old)
+	}
+	dir := t.TempDir()
+	task.Must(os.WriteFile(dir+"/proc.go", []byte(strings.Replace(string(b), old, late, 1)+`
+func lateKill(group int) error {
+	f, err := os.OpenFile(task.Home+"/missed", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0600)
+	task.Must(err)
+	defer f.Close()
+	n, _ := f.Seek(0, 2)
+	f.Write([]byte("x"))
+	if n < 3 {
+		return nil
+	}
+	return unix.Kill(group, unix.SIGKILL)
+}
+`), 0o600))
+	task.Must(os.WriteFile(dir+"/overlay.json", task.JSON(map[string]any{"Replace": map[string]string{path: dir + "/proc.go"}}), 0o600))
+	out, err := exec.Command("go", "test", "-tags", "fwtest", "-overlay", dir+"/overlay.json", "-count=1", "-v", "-run", "^TestTaggedSlowResultWrite$", ".").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestTaggedSlowResultWrite") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// 登记被人删了，可那一组、worker 都已经收干净：停止就是办成了，不能答“没停成”叫人再按一次；
+// 结果不采信（第五轮分段评审 S07）。
+func TestStopWithoutRecordIsDoneOnceEmpty(t *testing.T) {
+	env := s5Home(t)
+	j := Start("check", []string{"sleep", "60"}, task.Dir, task.Dir, env, "K1")
+	var path string
+	var r JobRecord
+	waitFor(t, func() bool {
+		if files := task.Files("jobs"); len(files) == 1 {
+			path, r = s5One(t)
+		}
+		return r.Phase == "running"
+	})
+	for time.Since(time.Unix(0, r.Leader.Born)) < 1100*time.Millisecond { // 头一秒起的组不发信号
+		time.Sleep(20 * time.Millisecond)
+	}
+	task.Must(os.Remove(path))
+	err := j.Stop(time.Now().Add(2 * ExitWait))
+	if r.Leader.Alive() || r.Worker.Alive() {
+		t.Fatalf("登记没了，就没收：组长在=%v，worker 在=%v（%v）", r.Leader.Alive(), r.Worker.Alive(), err)
+	}
+	if err != nil {
+		t.Errorf("人都收干净了，停止还说没停成：%v", err)
+	}
+	waitFor(t, j.Done)
+	if ok, _ := j.Result(); ok {
+		t.Error("登记都没了，结果还被采信")
 	}
 }

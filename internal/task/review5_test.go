@@ -1,6 +1,7 @@
 package task
 
 import (
+	"os"
 	"os/exec"
 	"testing"
 )
@@ -29,5 +30,22 @@ func TestDuplicateCaseKeysAreRefused(t *testing.T) {
 				t.Errorf("对应表 %s：收下了=%v，该是 %v；表成了 %q（%v）", c.table, err == nil, c.ok, got.Table, err)
 			}
 		})
+	}
+}
+
+// 写之前核对过一遍，写临时文件的工夫里换了人：换上去之前还要再核对一遍，不能盖掉别人的，临时文件也不留。
+func TestSaveIfChecksAgainBeforeReplacing(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/x.json"
+	Put(path, []byte(`"别人的"`), 0o600)
+	asked := 0
+	if SaveIf(path, "我的", func() bool { asked++; return asked == 1 }) {
+		t.Error("换上去之前归属已经变了，还说写成了")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != `"别人的"` {
+		t.Errorf("别人的那一份成了 %s（%v）", b, err)
+	}
+	if all, err := os.ReadDir(dir); err != nil || len(all) != 1 {
+		t.Errorf("留下了别的文件：%v（%v）", all, err)
 	}
 }

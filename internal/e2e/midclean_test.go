@@ -205,7 +205,7 @@ func TestCheckGroupCollectedWhenRecordRemoved(t *testing.T) {
 					l.ok(os.Remove(dir + "/jobs/" + w.Gen + ".json"))
 					l.ctl("stop") // 答什么都行，要看的是那一组
 				} else {
-					l.ok(os.RemoveAll(dir)) // 裁判走不走是另一回事，见 TestJudgeLeavesWhenTaskRemoved
+					l.poll("任务目录删掉", func() bool { return os.RemoveAll(dir) == nil }) // 裁判正往里写，一次可能删不干净；它走不走见 TestJudgeLeavesWhenTaskRemoved
 				}
 				l.poll("worker 走了", func() bool { return workerGone(g, w) }) // 最后一个能收的走了，那一组就该已经空了
 				for end := time.Now().Add(3 * time.Second); len(remains(g)) > 0; time.Sleep(20 * time.Millisecond) {
