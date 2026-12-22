@@ -10,8 +10,12 @@ gate 的 lockstep.py 比的是裁判自己；这里比的是外层：钩子、�
         代码、对应表变了，核对完的结论也不算数，重新核对。
   归属  问题、申诉归写它的那个会话。换启动号、同一格里换会话，都是一样：旧会话没办的作废，留下的文件不管读不读得懂都不算数，
         新会话的编号从头起，写了和旧的一字不差的也是新的。规格已经摆给你的题、正在问评审的申诉不动。
+        关掉那一格再开、接回同一个会话，不算换：没办的留着，办过的不重来。切回以前的会话（续接同一个号）是真的换：
+        它的编号、轮号接着数，走之前没办的那几份已经作废，不会活过来。
   一轮  开始、停下各有钩子和对话记录两个来源，先后不定，也可能只来一个，也可能缺字段。只要对话记录里看得到，这一轮就是在忙，
-        结束了就是闲着，不留下“说不清”。缺字段的开始不能算信送到了；迟到的旧停下什么都不算。
+        结束了就是闲着，不留下“说不清”。缺字段的开始不能算信送到了；迟到的旧停下什么都不算，不管是哪个会话的。
+        忙着换会话、客户端没了，都照规格结掉这一轮：有回执、留下了没办的问题或申诉（读不读得懂都算）才算有交代。
+        忙着的时候又送进来一句，并进这一轮，轮号不变：不另开一轮，那一句要是敲门，信照样算送到。
   原话  你裁定时带的话跟着下一封信走，那封办完了才算送到，作废了就跟到再下一封；恰好送到一次。
 """
 import json
@@ -23,7 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../
 import next_step as m  # noqa: E402
 
 m.SEGMENTS = 0
-SKIP = os.environ.get("FW_OUTER_SKIP", "").split(",")       # 查毛病的时候先不排这几样：操作的名字，或者 old spoiled same new bad race
+SKIP = os.environ.get("FW_OUTER_SKIP", "").split(",")       # 查毛病的时候先不排这几样：操作的名字，或者 old spoiled same new bad race back
 LIVING = "knocked", "received", "new"
 
 
@@ -41,7 +45,10 @@ class World:
         w.receipts = set()
         w.truth = Quiet()
         w.acts = []
-        w.sid = 0                   # 第几个会话
+        w.sid = w.most = 0          # 第几个会话，一共有过几个
+        w.kept = {}                 # 这个客户端里有过的会话：编号、轮号数到哪儿、办过哪些
+        w.past = []                 # 这个客户端里结了的轮
+        w.away = False              # 客户端没了，暂停着，新的还没开
         w.turn = None               # 没结的那一轮
         w.gone = {}                 # 上一个会话没办的那两份
         w.missed = False            # 敲门丢了
@@ -53,19 +60,21 @@ class World:
         w.j = m.Judge(w)
         w.fresh()
 
-    def fresh(w):
-        """换了会话。"""
-        w.sid += 1
+    def fresh(w, back=0):
+        """换了会话。back 是切回以前的哪一个。"""
+        if w.sid: w.kept[w.sid] = w.named, w.turns, w.used
+        w.sid = back or w.most + 1
+        w.most = max(w.most, w.sid)
         w.gone = dict(q=(w.qtext, w.question) if w.question else None, d=w.filed)
         w.question = w.dispute = w.filed = None
-        w.named, w.turns, w.used, w.past = 0, 0, [], []      # 编号、轮号从头来
+        w.named, w.turns, w.used = w.kept.get(w.sid) or (0, 0, [])      # 新会话的编号、轮号从头来
 
     def lost(w, L): lost, w.missed = w.missed, False; return lost
     def check_stopped(w): pass
     def check_started(w, n): pass
     def appeal_started(w, *a): pass
     def appeal_stopped(w): pass
-    def new_session(w): w.fresh()
+    def new_session(w): w.fresh(); w.kept, w.past = {}, []
 
     def knock(w, L):
         w.sync()
@@ -192,6 +201,7 @@ def run(seed):
         launch = j.launch
         w.settle()
         assert not w.missed
+        if not j.paused: w.away = False
         if j.launch != launch and "Old" not in k and r.random() < .5 and "old" not in SKIP: k["Old"] = dict(leftover(), Late=True)
         ops.append(dict(Op=name, Acts=w.acts, Want=view(w), Session="s%d" % w.sid, **k))
 
@@ -217,11 +227,10 @@ def run(seed):
         w.last_used = w.used[-1] if w.used else None
         quiet = not w.question and not w.filed
         if w.session == "busy":
-            c += ["stop"] * 8 + ["esc"]
-            if quiet: c += ["switch"]                      # 手里还有没办的，算不算这一轮有交代，表里没定，不排
+            c += ["stop"] * 8 + ["esc", "switch", "reseat"]
+            if L and L["state"] == "knocked" and w.turn["told"] and not w.turn["bad"]: c += ["join"] * 3
         elif w.session == "grace":
-            c += ["wait"] * 5 + ["talk"]
-            if quiet: c += ["switch"]
+            c += ["wait"] * 5 + ["talk", "switch"]
         else:
             if L and L["state"] == "knocked":
                 c += ["turn"] * 8
@@ -232,9 +241,9 @@ def run(seed):
                 c += dict(question=["answer"] * 5 + ["hold"], appeal=["reply"] * 5 * (not j.quota) + ["restart"] * 3, dispute=["decide"] * 5, stuck=["stuck"] * 5,
                           deliver=["rework"] * 3 + ["merge"] + ["ack"] * 3 * bool(j.rework))[j.wait[0]]
                 if j.wait[0] != "deliver": c += ["files"] * 3       # 等你的时候，你在开发那格跟它说话，它又写了一条
-            c += ["edit", "switch", "talk"] + ["files"] * (4 if j.open else 1)
-        c = [x for x in c if x not in SKIP]
-        if w.past: c += ["late"] * ("late" not in SKIP)
+            c += ["edit", "switch", "talk", "reseat"] + ["files"] * (4 if j.open else 1)
+        c = [x for x in c if x not in SKIP and not (w.away and x in ("turn", "talk", "switch", "reseat", "lost", "files"))]
+        if w.past and not w.away: c += ["late"] * ("late" not in SKIP)
         if j.paused: c += ["resume"] * 9
         if j.quota: c += ["back"] * 9
         if r.random() < .2: c += ["contract", "restart", "pause", "out"] * 2
@@ -278,14 +287,16 @@ def run(seed):
             k["Lack"] = r.choice(["turn", "prompt", "session"]) if "bad" in k["Start"] else ""
             if quiet and "new" not in SKIP and r.random() < .1 and k["Start"] != "chat" and k["Lack"] != "session":      # 换了会话，报会话号的钩子没来，从这一轮才看出来
                 k["New"] = True
-                was = w.turn; w.stop(False); switched(was)
+                switched()
             n += 1
             w.begin(n, k["Start"], bool(k["Lack"]), knock)
             k["Turn"] = w.turn["no"]
 
-        def switched(was):
-            if not was and r.random() < .5 and "old" not in SKIP: k["Old"] = leftover()       # 正忙着就换了的，留下的文件算不算这一轮有交代，表里没定，不排
-            w.fresh()
+        def switched():
+            if r.random() < .5 and "old" not in SKIP: k["Old"] = leftover()
+            w.stop("Old" in k)
+            back = [s for s in w.kept if s != w.sid]
+            w.fresh(r.choice(back) if back and r.random() < .3 and "back" not in SKIP else 0)
 
         if e == "turn":
             i = r.choice([len(L["knocks"]) - 1] * 4 + list(range(len(L["knocks"]))))        # 也可能是前一次敲的，迟到了
@@ -311,8 +322,18 @@ def run(seed):
                 w.code, w.table, w.receipts = was
         elif e == "wait": w.over()
         elif e == "switch":
-            was = w.turn; w.stop(False); switched(was)
-        elif e == "late": k["Of"], k["Turn"] = "s%d" % w.past[-1][0], r.choice(w.past)[1]
+            if w.session == "busy" and r.random() < .4: left()
+            switched()
+        elif e == "reseat":                             # 客户端没了，再开一格，接回同一个会话
+            if w.session == "busy" and r.random() < .6: left()
+            w.stop(False); w.past, w.away = [], j.paused
+        elif e == "join":
+            i = r.choice([len(L["knocks"]) - 1] * 4 + list(range(len(L["knocks"]))))
+            k["Turn"], k["Knock"] = w.turn["no"], i + 1
+            w.session = "grace"; j.step(); w.session = "busy"
+            j.turn_started(w.turn["n"], L["id"], L["knocks"][i])
+        elif e == "late":
+            s, k["Turn"] = r.choice(w.past); k["Of"] = "s%d" % s
         elif e == "lost": w.missed = True
         elif e == "files":
             files([])

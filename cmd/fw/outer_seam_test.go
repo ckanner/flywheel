@@ -338,6 +338,14 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 		}
 		switch p.Op {
 		case "begin", "files", "edit":
+		case "reseat": // 客户端没了。新的一格由裁判自己开，接回同一个会话
+			c := proc.ClientAt("dev", o.j.Gate.Launch)
+			c.PID, c.Born = 99999999, 1
+			task.Save(hook.Path("dev", o.j.Gate.Launch), c)
+		case "join": // 忙着的时候送进来的，并进这一轮：同一个轮号又响一次开始
+			l := *o.j.Gate.Letter
+			l.Knock = l.Knocks[p.Knock-1]
+			o.post(task.Message{Op: "start", Turn: fmt.Sprint(p.Turn), Prompt: hook.Note(&l)})
 		case "turn", "talk":
 			o.begin(&p)
 		case "stop", "esc":

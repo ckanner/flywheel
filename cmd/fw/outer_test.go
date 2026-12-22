@@ -182,6 +182,9 @@ var outerMutants = map[string][][3]string{
 	"换会话不退旧请求": {
 		{"events.go", "	if launch != g.Launch {\n\t\tj.retireRequests(d)\n", "	if launch != g.Launch {\n"},
 	},
+	"关格再开、接回同一个会话也退旧请求": {
+		{"judge.go", "		d.Gen = gen\n		j.record(\"launch\", d)", "		d.Gen = gen\n		if role == \"dev\" {\n			j.readFiles(&d)\n			j.retireRequests(d)\n		}\n		j.record(\"launch\", d)"},
+	},
 	"旧客户端还没退就读它的文件": {
 		{"turn.go", "	if j.betweenSessions() {\n\t\treturn\n\t}\n\tj.readFiles(d)", "	j.readFiles(d)"},
 	},
