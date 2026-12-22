@@ -17,8 +17,8 @@ func TestOrphanCleanupHandsOff(t *testing.T) {
 		t.Run(where, func(t *testing.T) {
 			j := s4Judge(t)
 			gone := make(chan struct{})
-			defer func(old <-chan struct{}) { task.ParentGone = old }(task.ParentGone)
-			task.ParentGone = gone
+			defer task.SetParentGone(task.ParentGone())
+			task.SetParentGone(gone)
 			dir := task.Config.Tree + "/.fw/"
 			path := task.Dir + "jobs.lock"
 			switch where {
@@ -67,7 +67,7 @@ func TestOrphanCleanupHandsOff(t *testing.T) {
 				t.Fatal("没拿到锁却删了登记")
 			}
 			task.Must(lock.Close())
-			task.ParentGone = nil
+			task.SetParentGone(nil)
 			next := replay(false)
 			next.record("restart", facts{})
 			next.recoverGroups()

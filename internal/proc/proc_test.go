@@ -75,7 +75,8 @@ func TestMain(m *testing.M) {
 			stop := sync.OnceFunc(j.Listen())
 			defer stop()
 			if _, err := os.Stat(task.Dir + "s8-mute"); err == nil { // 父的一没就不再答话
-				go func() { <-task.ParentGone; stop() }()
+				gone := task.ParentGone()
+				go func() { <-gone; stop() }()
 			}
 			j.Enter("收件")
 			task.Save(task.Dir+"child", Self())
