@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -86,5 +87,20 @@ func TestSweepCollectsWhatACrashedRunLeft(t *testing.T) {
 	b, _ := os.ReadFile(out.Name())
 	if len(b) == 0 {
 		t.Error("收了，却没报出来")
+	}
+}
+
+// 只给测试用：程序（不算测试文件）一处都不许引用它。它不算程序的行数，也不能变成程序的一部分。
+func TestProgramDoesNotUseIt(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "../../cmd/fw").CombinedOutput()
+	if err != nil {
+		t.Fatalf("列不出程序依赖的包：%v\n%s", err, out)
+	}
+	const me = "github.com/ckanner/flywheel/internal/leftover"
+	if !strings.Contains(string(out), "github.com/ckanner/flywheel/cmd/fw") {
+		t.Fatalf("没列到程序本身，这份清单不可信：\n%s", out)
+	}
+	if strings.Contains(string(out), me) {
+		t.Errorf("程序引用了只给测试用的 %s", me)
 	}
 }
