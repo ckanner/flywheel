@@ -4,7 +4,7 @@
 // 都在它下面，起的子进程命令行或环境里就带着它的名字。收场时，同一个用户的进程里命令行或环境带着这个名字的，
 // 就是这一次留下的：报出来、按进程号加出生时间收掉，这一次算失败。
 //
-// 崩了、超时了走不到收场。根目录的名字里写着是谁开的（进程号、出生时间）；下一次起来先看一遍，
+// 崩了、超时了走不到收场。根目录里的 owner 记着是谁开的（进程号、出生时间）；下一次起来先看一遍，
 // 开的人已经不在了，它留下的进程照样报出来、收掉，目录删掉，这一次也算失败。开的人还在（另一半正在跑）的不碰。
 //
 // 认不出的：明确清空了环境、命令行和环境里又都不带这个根目录的进程。
@@ -23,7 +23,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const prefix = "fwtest-"
+// prefix 要短：场地在根目录下面，场地里还要放 Rex 的套接字，整条路径有长度上限（见 e2e 的 startRex）。
+const prefix = "fwt"
 
 // Proc 是认出来的一个进程。
 type Proc struct {
@@ -41,8 +42,10 @@ func Run(body func() int) int {
 	if n := Sweep(base, os.Stderr); n > 0 {
 		code = 1
 	}
-	me, born := os.Getpid(), Born(os.Getpid())
-	root, err := os.MkdirTemp(base, fmt.Sprintf("%s%d-%d-", prefix, me, born))
+	root, err := os.MkdirTemp(base, prefix)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(root, "owner"), fmt.Appendf(nil, "%d %d", os.Getpid(), Born(os.Getpid())), 0o600)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL 收场核对：开不了这一次的根目录：", err)
 		return 1
@@ -80,16 +83,17 @@ func Sweep(base string, out *os.File) int {
 	n := 0
 	for _, e := range entries {
 		name := e.Name()
-		if !e.IsDir() || !strings.HasPrefix(name, prefix) {
-			continue
-		}
-		f := strings.SplitN(strings.TrimPrefix(name, prefix), "-", 3)
-		if len(f) < 3 {
+		if _, err := strconv.ParseUint(strings.TrimPrefix(name, prefix), 10, 32); !e.IsDir() || !strings.HasPrefix(name, prefix) || err != nil {
 			continue // 不是 Run 开的
 		}
-		pid, err1 := strconv.Atoi(f[0])
-		born, err2 := strconv.ParseInt(f[1], 10, 64)
-		if err1 != nil || err2 != nil || Born(pid) == born {
+		var pid int
+		var born int64
+		b, err := os.ReadFile(filepath.Join(base, name, "owner"))
+		if err != nil {
+			if info, e := e.Info(); e != nil || time.Since(info.ModTime()) < time.Minute {
+				continue // 刚开、还没记下是谁：可能另一边正在起
+			}
+		} else if _, err := fmt.Sscan(string(b), &pid, &born); err == nil && Born(pid) == born {
 			continue // 开的人还在：另一边正在跑
 		}
 		left := Find(name)
@@ -117,8 +121,9 @@ func Find(mark string) (out []Proc) {
 		if pid == os.Getpid() || k.Proc.P_stat == 5 {
 			continue
 		}
+		// 名字后面跟着 / 或者参数、环境变量的结尾：fwt12 不能把 fwt1234 下面的算进来
 		raw, err := unix.SysctlRaw("kern.procargs2", pid)
-		if err != nil || !bytes.Contains(raw, []byte(mark)) {
+		if err != nil || !bytes.Contains(raw, []byte(mark+"/")) && !bytes.Contains(raw, []byte(mark+"\x00")) {
 			continue
 		}
 		out = append(out, Proc{pid, k.Proc.P_starttime.Nano(), args(raw)})

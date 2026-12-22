@@ -29,7 +29,7 @@ func has(ps []Proc, p Proc) bool {
 
 // 故意留一个不收：带着这一次根目录名字的进程要认得出来，收掉以后就没了。
 func TestFindsWhatCarriesTheMark(t *testing.T) {
-	mark := filepath.Join(t.TempDir(), fmt.Sprintf("%s%d-%d-x", prefix, os.Getpid(), Born(os.Getpid())))
+	mark := filepath.Join(t.TempDir(), fmt.Sprintf("%s%d", prefix, os.Getpid()))
 	p := start(t, mark)
 	if !has(Find(filepath.Base(mark)), p) {
 		t.Fatalf("故意留下的 %d 没认出来", p.Pid)
@@ -54,10 +54,12 @@ func TestSweepCollectsWhatACrashedRunLeft(t *testing.T) {
 	if err := c.Run(); err != nil {
 		t.Fatal(err)
 	}
-	dead := filepath.Join(base, fmt.Sprintf("%s%d-%d-x", prefix, c.Process.Pid, 12345))
-	alive := filepath.Join(base, fmt.Sprintf("%s%d-%d-y", prefix, os.Getpid(), Born(os.Getpid())))
-	for _, d := range []string{dead, alive} {
+	dead, alive := filepath.Join(base, prefix+"1111"), filepath.Join(base, prefix+"2222")
+	for d, owner := range map[string]string{dead: fmt.Sprintf("%d 12345", c.Process.Pid), alive: fmt.Sprintf("%d %d", os.Getpid(), Born(os.Getpid()))} {
 		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "owner"), []byte(owner), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
