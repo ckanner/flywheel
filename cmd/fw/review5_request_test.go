@@ -311,7 +311,9 @@ func TestReplacedDisputeLeavesARecord(t *testing.T) {
 				}
 				if next != "" {
 					v5Write(j, "dispute", next, "第二条")
-					has = append(has, `"d2"`)
+					if proved == "" { // 题摆着的时候只看文件换没换，不读里面：新的编号那时还不知道
+						has = append(has, `"d2"`)
+					}
 				} else {
 					task.Must(os.Remove(mailDir() + "dispute.json"))
 				}

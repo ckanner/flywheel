@@ -86,3 +86,24 @@ func TestUnreadableOwnerIsLookedAtAgain(t *testing.T) {
 		})
 	}
 }
+
+// 系统不让读登记，你按放开：不知道是谁的，不放，原样留着；说出文件和系统的原话，叫你修权限或盘，不叫你再按一次 release。
+func TestReleaseKeepsWhatCannotBeRead(t *testing.T) {
+	j := s4Judge(t)
+	j.tick()
+	file := mailDir() + "mailbox.json"
+	task.Must(os.Chmod(file, 0))
+	got, why := releaseMail("release", time.Time{})
+	task.Must(os.Chmod(file, 0o600))
+	if _, err := os.Stat(file); err != nil || got == "放" {
+		t.Fatalf("读不了也放开了：%s，%v", got, err)
+	}
+	for _, s := range []string{file, "permission denied", "权限", "盘"} {
+		if !strings.Contains(why, s) {
+			t.Errorf("话里没有 %q：%s", s, why)
+		}
+	}
+	if strings.Contains(why, "fw ctl release") {
+		t.Errorf("放不开，还叫人再按 release：%s", why)
+	}
+}

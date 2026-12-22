@@ -68,7 +68,7 @@ func mailTable() []mailRow {
 		{"有目录，没登记，也没有通信文件", mailScene{Box: "空的", Me: "在干"}, "认/-/- 认/-/- 认/-/- 停/-/- 放/-/- 认/-/- 疑/-/-"},
 		{"没登记，有通信文件或客户端登记", mailScene{Box: "有信", Me: "在干"}, "疑/活/疑 疑/活/疑 疑/活/疑 停 放/活/疑 疑/活/疑 疑/活/疑"},
 		{"登记是坏的", mailScene{Box: "坏的", Me: "在干"}, "疑/活/疑 疑/活/疑 疑/活/疑 停 放/活/疑 疑/活/疑 疑/活/疑"},
-		{"登记读不出", mailScene{Box: "读不出", Me: "在干"}, "疑 疑 疑 停 放/活/疑 疑 疑"},
+		{"登记读不出", mailScene{Box: "读不出", Me: "在干"}, "疑 疑 疑 停 疑/活/疑 疑 疑"},
 
 		{"本号，本处", own("本处", "在"), "用/同/疑 用/同/疑 用/同/疑 停放/停留/停留 拒 用/同/疑 用/同/疑"},
 		{"本号，本处，客户端登记不是本任务的", with(own("本处", "在"), func(s *mailScene) { s.Stray = true }), "用/活/疑 用/活/疑 用/活/疑 停放/停留/停留 拒 用/活/疑 用/活/疑"},
@@ -172,6 +172,8 @@ func TestMailboxRulesHoldEverywhere(t *testing.T) {
 			bad = "没确认客户端退了就放开"
 		case got == "放" && s.Box == "别号" && slices.Contains([]string{"在", "缺一份", "合并"}, s.There):
 			bad = "那一件还在就放开"
+		case got == "放" && s.Box == "读不出":
+			bad = "系统说读不了，不知道是谁的就放开"
 		case got == "认" && s.Box != "没有信箱" && s.Box != "空的":
 			bad = "认领了不是空着的信箱"
 		case slices.Contains([]string{"用", "同", "停放"}, got) && !mine:
