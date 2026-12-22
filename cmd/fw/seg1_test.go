@@ -141,6 +141,7 @@ func TestDuplicateRetireLeavesSuccessorWorking(t *testing.T) {
 }
 
 // 已经办过的“继续”原件又来：不能顺手又去认领信箱。
+// 两个断点都试：答复已写、原件没删；决定已落盘、答复还没写（第五轮评审 G-F26）。
 func TestDuplicateResumeDoesNotClaimMailbox(t *testing.T) {
 	j := newJudge(t)
 	j.record("restart", facts{})
@@ -151,11 +152,19 @@ func TestDuplicateResumeDoesNotClaimMailbox(t *testing.T) {
 	if j.Mailbox == "" {
 		t.Fatal("没摆成要验的样子：信箱归另一件事，该领不到")
 	}
-	ask(t, j, "r.json", task.Message{Op: "resume"})
+	first := ask(t, j, "r.json", task.Message{Op: "resume"})
+	if first == "" {
+		t.Fatal("没摆成要验的样子：信箱归另一件事，继续该被拒")
+	}
 	task.Remove(box) // 另一件事放手了
-	ask(t, j, "r.json", task.Message{Op: "resume"})
-	if _, err := os.Stat(box); err == nil {
-		t.Fatal("办过的“继续”原件又来，裁判又去认领了信箱：只该补原来的答复")
+	for _, gap := range []string{"答复已写、原件没删", "决定已落盘、答复还没写"} {
+		if gap == "决定已落盘、答复还没写" {
+			task.Remove(task.Dir + "out/r.json")
+		}
+		why := ask(t, j, "r.json", task.Message{Op: "resume"})
+		if _, err := os.Stat(box); err == nil || why != first {
+			t.Fatalf("%s：办过的“继续”原件又来，只该补原来的答复（%q）；实际答复 %q，信箱被认领了 %v", gap, first, why, err == nil)
+		}
 	}
 }
 

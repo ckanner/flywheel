@@ -92,21 +92,46 @@ func TestSameIDCheckDoesNotEraseReview(t *testing.T) {
 // 3a：交付页先取版本、再列格、然后放行。列格期间代码被改了、又没有新的对话，就用旧的检查结论放行了新代码。
 // 规则：放行之前的最后一步重新取它依据的代码版本；中间隔了慢动作（列格）就必须重取。
 func TestMergeRechecksCodeAfterListingPanes(t *testing.T) {
-	j := newJudge(t)
+	j, a, _, _ := mergeWhileListing(t, true)
+	if now := j.snapshot().Code; j.Gate.Done && now != a.Code {
+		t.Fatalf("验过的是 %s，按合并时列格期间代码已经变成 %s，还是记成已交付", a.Code, now)
+	}
+}
+
+// 上一个的正对照：列格时代码没动，合并要收下。不然合并因为别的原因被拒，上一个也照样过。（第五轮评审 C-F04）
+func TestMergeAcceptedWhenListingLeavesCodeAlone(t *testing.T) {
+	j, a, why, replied := mergeWhileListing(t, false)
+	b, err := os.ReadFile(task.Config.Tree + "/code")
+	if err != nil || string(b) != "A" {
+		t.Fatalf("没摆成要验的样子：代码该还是 A，读到 %q（%v）", b, err)
+	}
+	if !replied || why != "" || !j.Gate.Done {
+		t.Fatalf("验过的是 %s，列格时代码没动，合并该收下：答复了 %v、答复 %q，已交付 %v", a.Code, replied, why, j.Gate.Done)
+	}
+}
+
+// mergeWhileListing 摆出 A 的交付页，按合并；模拟的 Rex 在列格时（edit 为真）顺手把代码改成 B。返回验过的版本、合并的答复和答复了没有。
+func mergeWhileListing(t *testing.T, edit bool) (j *runner, a task.Snapshot, why string, replied bool) {
+	t.Helper()
+	j = newJudge(t)
 	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
 	path := task.Config.Tree + "/code"
 	task.Put(path, []byte("A"), 0600)
-	// 模拟的 Rex：每次列格都顺手把代码改成 B（使用者在编辑器里改的，没有新的对话）
+	// 模拟的 Rex：列格时顺手把代码改成 B（使用者在编辑器里改的，没有新的对话）
 	t.Setenv("FW_HOST", "sim")
 	t.Setenv("FW_REX", task.Home+"/simulator")
 	t.Setenv("REX_SERVER", "fake-only")
 	t.Setenv("REVIEW_PATH", path)
-	task.Put(os.Getenv("FW_REX"), []byte("#!/bin/sh\nprintf B > \"$REVIEW_PATH\"\necho '{\"blocks\":[{\"block_id\":\"w\"},{\"block_id\":\"d\"}]}'\n"), 0700)
+	script := "#!/bin/sh\n"
+	if edit {
+		script += "printf B > \"$REVIEW_PATH\"\n"
+	}
+	task.Put(os.Getenv("FW_REX"), []byte(script+"echo '{\"blocks\":[{\"block_id\":\"w\"},{\"block_id\":\"d\"}]}'\n"), 0700)
 	j.h = host.Load(true)
 	j.h.Session = "s"
 	j.h.Blocks["dev"] = "d"
 	j.h.Blocks["run"] = "w"
-	a := j.snapshot()
+	a = j.snapshot()
 	j.record("restart", facts{})
 	j.record("step", facts{Code: a.Code})
 	j.record("step", facts{Code: a.Code, Receipt: j.Gate.Letter.ID})
@@ -118,9 +143,8 @@ func TestMergeRechecksCodeAfterListingPanes(t *testing.T) {
 	}
 	task.Save(task.Dir+"in/merge.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 	j.input(task.Files("in"))
-	if now := j.snapshot().Code; j.Gate.Done && now != a.Code {
-		t.Fatalf("验过的是 %s，按合并时列格期间代码已经变成 %s，还是记成已交付", a.Code, now)
-	}
+	replied = task.Read(task.Dir+"out/merge.json", &why)
+	return j, a, why, replied
 }
 
 // 4b：信箱的归属文件读不出，停止照样说成功，之后信箱谁也领不了（“归属不明”）。
@@ -162,8 +186,9 @@ func TestStopWithCleanupLeftSaysSo(t *testing.T) {
 	}
 }
 
-// 1c：已经早退两次，第三次启动已经开出来、还没记下就断了（裁判在 Open 和记 launch 之间被杀）。
-// 第三个客户端也是一起来就崩。重放时这次启动没有记录，漏数一次早退，于是开第四次。
+// 1c：已经早退两次，第三次启动记下了、开出来了，客户端一起来就崩，裁判还没结算这次早退就被杀。
+// 重放时要从记下的 launch 认出第三次，算三次早退、停下来找你，不开第四次。
+// 名字里的“没记下”（开了还没记）由先记后开排除，那一半见 TestLaunchRecordedBeforeSeatStarts（第五轮评审 G-F25）。
 // 规则：起之前先落盘一个独一的号，断在中间也认得出开过。
 func TestUnrecordedThirdStartStillCounts(t *testing.T) {
 	j := newJudge(t)
