@@ -1,0 +1,450 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/ckanner/flywheel/internal/hook"
+	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+// 对拍的下半截：照着规格排好的操作，在真的收件夹、对话记录、.fw 里各写各的，再让裁判自己看。
+
+type outerWorld struct {
+	j           *runner
+	code, table int
+	session     string            // 现在是哪个会话
+	next        string            // 这一步走完是哪个会话：换启动号的，新座位开出来才算
+	proofs      map[string]string // 每份证据核对出来是什么
+	slow        map[string]bool   // 要等“核对完”那一步才有结论
+	ready       map[string]*result
+	late        *outerOld // 决定换会话以后，旧客户端才写下的
+	race        int       // 正要再看一眼的时候落盘的回执和代码
+	asked       int
+	skew        int64
+	texts       []string        // 用过的每一句话
+	rids        map[int]string  // 规格那边的返工号，对应这边的
+	started     map[string]bool // 对话记录里写过开始的
+}
+
+var outer *outerWorld
+
+func outerJudge(t *testing.T) *runner {
+	home, tree := t.TempDir(), t.TempDir()
+	task.Must(os.Setenv("FW_HOME", home))
+	task.Must(os.Setenv("FW_HOST", "none"))
+	task.Init("judge", "T1")
+	task.Config.Tree, task.Config.Segments = tree, 1
+	task.Config.MS.Grace, task.Config.MS.Lost = 3_600_000, 3_600_000_000
+	task.Self = "/usr/bin/true" // 开座位时别把测试程序自己当成 fw 再跑一遍
+	task.Must(exec.Command("git", "init", "-q", tree).Run())
+	attach()
+	j := &runner{State: task.New()}
+	j.h = host.Load(true)
+	j.bindMailbox()
+	j.record("restart", facts{})
+	return j
+}
+
+func outerTree() task.Snapshot {
+	return task.Snapshot{Code: fmt.Sprint("c", outer.code), Table: fmt.Sprint("t", outer.table)}
+}
+
+func outerStart(j *runner) {
+	j.job = &proc.JobRun{Kind: j.Stage, Key: strings.Join(j.jobKey(), "/"), Out: task.Dir + "rounds/none/out"}
+}
+
+func outerDone(j *runner) *facts {
+	if j.job == nil || j.Turn != "" {
+		return nil
+	}
+	kind := j.job.Kind
+	if kind == "verify" && !outer.slow[j.Dispute.Evidence] {
+		return &facts{Result: &result{Proof: outer.proofs[j.Dispute.Evidence]}}
+	}
+	r := outer.ready[kind]
+	if r == nil {
+		return nil
+	}
+	delete(outer.ready, kind)
+	return &facts{Result: r}
+}
+
+func outerClients(j *runner) {
+	n := j.Gate.Launch
+	if r := j.seat("dev", n); r.Alive() {
+		j.checkHealth("dev", proc.ClientAt("dev", n))
+		j.knock(r)
+		return
+	}
+	if outer.late != nil {
+		outer.leave(outer.late)
+		outer.late = nil
+	}
+	j.replaceSeat("dev", n, false, soon())
+	gen := j.Seats["dev"].Gen
+	if gen == "" {
+		return
+	}
+	r := proc.Self()
+	r.SeatGen = gen
+	task.Save(hook.Path("dev", n), proc.Client{Record: r, Launch: n, Healthy: true})
+	outer.session = outer.next
+	outer.post(task.Message{Op: "session"})
+}
+
+func outerMid(j *runner) {
+	if outer.race != 0 {
+		outer.receipt()
+		outer.code, outer.race = outer.race, 0
+	}
+}
+
+func (o *outerWorld) box() string  { return task.Config.Tree + "/.fw/" }
+func (o *outerWorld) chat() string { return task.Dir + "chat-" + o.session }
+
+func (o *outerWorld) receipt() {
+	id := o.j.Gate.Letter.ID
+	task.Save(o.box()+"done/"+task.Num(id)+".json", map[string]any{"letter": id, "how": "changed"})
+}
+
+func (o *outerWorld) leave(f *outerOld) {
+	path := o.box() + f.Name + ".json"
+	r := task.Request{ID: f.ID, Contract: f.Contract, Question: f.Text}
+	if f.Name == "dispute" {
+		r = task.Request{ID: f.ID, Contract: f.Contract, Issue: f.Issue, Evidence: f.Text}
+	}
+	switch f.How {
+	case "half":
+		task.Put(path, []byte(`{"ID":"`+f.ID+`","Contr`), 0o600)
+	case "nocontract":
+		r.Contract = 0
+		fallthrough
+	default:
+		task.Save(path, r)
+	}
+}
+
+// post 是钩子投进收件夹的一条。开始的钩子还等着裁判，别的投下就走了。
+func (o *outerWorld) post(m task.Message) {
+	me := proc.Self()
+	m.Launch, m.SeatGen, m.PID, m.Path = o.j.Gate.Launch, o.j.Seats["dev"].Gen, me.PID, o.chat()
+	m.HookPID, m.HookBorn = me.PID, me.Born
+	if m.Op != "start" {
+		m.HookPID, m.HookBorn = 99999999, 1
+	}
+	if m.Session == "" && !strings.Contains(m.InputError, "session_id") {
+		m.Session = o.session
+	}
+	o.asked++
+	task.Save(fmt.Sprintf("%sin/h%06d.json", task.Dir, o.asked), m)
+}
+
+func (o *outerWorld) line(kind string, turn int, rest map[string]string) {
+	key := fmt.Sprint(o.j.Seats["dev"].Gen, "/", o.session, "/", turn)
+	if kind == "start" {
+		if o.started[key] {
+			return
+		}
+		o.started[key] = true
+	} else if !o.started[key] { // 开始的钩子先到，记录里的开始这时才补上
+		o.line("start", turn, map[string]string{"prompt": ""})
+	}
+	rest["type"], rest["turn"] = kind, fmt.Sprint(turn)
+	f, err := os.OpenFile(o.chat(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	task.Must(err)
+	_, err = f.WriteString(strings.ReplaceAll(string(task.JSON(rest)), "\n", "") + "\n")
+	task.Must(err)
+	task.Must(f.Close())
+}
+
+func (o *outerWorld) receive() { o.j.nextRetry = 0; o.j.input(task.Files("in")) }
+
+// look 裁判一直看到没有动静为止。
+func (o *outerWorld) look() bool {
+	for range 60 {
+		seq, job := o.j.Seq, o.j.job
+		o.receive()
+		o.j.tick()
+		if o.j.Seq == seq && o.j.job == job && len(task.Files("in")) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *outerWorld) pass(ms int64) {
+	o.skew += ms
+	task.Must(os.Setenv("FW_OUTER_SKEW", strconv.FormatInt(o.skew, 10)))
+}
+
+// ask 是你按的一下。只看一眼就该有答复。
+func (o *outerWorld) ask(op string, a ...string) bool {
+	o.asked++
+	name := fmt.Sprintf("a%06d.json", o.asked)
+	task.Save(task.Dir+"in/"+name, task.Message{Op: op, Args: a})
+	o.receive()
+	var why string
+	return task.Read(task.Dir+"out/"+name, &why) && why == ""
+}
+
+func (o *outerWorld) begin(p *outerOp) {
+	turn := map[string]string{"prompt": "随便聊聊"}
+	if p.Knock > 0 {
+		l := *o.j.Gate.Letter
+		l.Knock = l.Knocks[p.Knock-1]
+		turn["prompt"] = hook.Note(&l)
+	}
+	m := task.Message{Op: "start", Turn: fmt.Sprint(p.Turn), Prompt: turn["prompt"]}
+	switch p.Lack {
+	case "turn":
+		m.Turn, m.InputError = "", "缺少 turn_id 或 prompt_id"
+	case "prompt":
+		m.Prompt, m.InputError = "", "缺少 prompt"
+	case "session":
+		m.InputError = "缺少 session_id"
+	}
+	chat := func() { o.line("start", p.Turn, turn) }
+	switch p.Start {
+	case "hook", "bad":
+		o.post(m)
+	case "chat":
+		chat()
+	case "chathook", "chatbad": // 记录先到：裁判已经从记录里看到了，钩子才来
+		chat()
+		if !p.New {
+			o.look()
+		}
+		o.post(m)
+	case "hookchat", "badchat":
+		o.post(m)
+		o.receive()
+		chat()
+	}
+	if p.Start == "bad" { // 整轮很短，对话记录还没写
+		o.receive()
+		o.finish(p, "hook")
+	}
+}
+
+func (o *outerWorld) finish(p *outerOp, how string) {
+	m := task.Message{Op: "stop", Turn: fmt.Sprint(p.Turn)}
+	if p.Quota {
+		m.Error = "quota"
+	}
+	end := map[string]string{"how": "done"}
+	if p.Op == "esc" {
+		end["how"] = "interrupted"
+	}
+	unclear := m
+	unclear.Turn = ""
+	switch how {
+	case "hook":
+		o.post(m)
+	case "none":
+		o.line("end", p.Turn, end)
+	case "chathook":
+		o.line("end", p.Turn, end)
+		o.look()
+		o.post(m)
+	case "chat":
+		o.line("end", p.Turn, end)
+	case "chatbad":
+		o.line("end", p.Turn, end)
+		o.look()
+		o.post(unclear)
+	case "badchat":
+		o.post(unclear)
+		o.receive()
+		o.line("end", p.Turn, end)
+	}
+	if strings.HasSuffix(how, "chat") || how == "chatbad" { // 停下的钩子没来，等够了自己结掉
+		o.look()
+		o.pass(task.GraceWait().Milliseconds() + 1)
+	}
+}
+
+// outerBrief 一步写成一行，没用上的不写。
+func outerBrief(p outerOp) string {
+	var all map[string]any
+	task.Must(json.Unmarshal(task.JSON(p), &all))
+	text := p.Op
+	for _, k := range slices.Sorted(maps.Keys(all)) {
+		if v := fmt.Sprint(all[k]); k != "Op" && k != "Want" && !slices.Contains([]string{"", "0", "false", "<nil>", "[]"}, v) {
+			text += " " + k + "=" + string(task.JSON(all[k]))
+		}
+	}
+	return text
+}
+
+// outerRun 走一串。返回一样的有几步，和头一处不一样。
+func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
+	defer func() { // 外层不肯读、不肯办，也是和规格不一样
+		if e := recover(); e != nil {
+			why = fmt.Sprintf("外层停下来了：%v\n%s", e, task.JSON(ops[done]))
+		}
+	}()
+	j := outerJudge(t)
+	o := &outerWorld{j: j, session: ops[0].Session, proofs: map[string]string{}, slow: map[string]bool{}, ready: map[string]*result{},
+		rids: map[int]string{}, started: map[string]bool{}}
+	outer = o
+	o.pass(0)
+	var trail []string
+	for n, p := range ops {
+		done = n
+		wait, ok := "0", true
+		if w := o.j.Gate.Wait; w != nil {
+			wait = task.Num(w.ID)
+		}
+		if old := p.Old; old != nil {
+			o.texts = append(o.texts, old.Text)
+			if !old.Late {
+				o.leave(old)
+			} else if p.Op != "stuck" {
+				o.late = old
+			}
+		}
+		if o.next = p.Session; p.Op == "switch" || p.New {
+			o.session = p.Session
+		}
+		o.race = p.Race
+		if p.Q != nil {
+			task.Save(o.box()+"question.json", p.Q)
+		}
+		if p.D != nil {
+			o.proofs[p.D.Evidence], o.slow[p.D.Evidence] = p.Proof, p.Slow
+			task.Save(o.box()+"dispute.json", p.D)
+		}
+		if p.Receipt {
+			o.receipt()
+		}
+		if p.Code+p.Table != 0 {
+			o.code, o.table = p.Code, p.Table
+		}
+		for _, i := range p.Open {
+			o.texts = append(o.texts, i[1])
+		}
+		if p.Text != "" {
+			o.texts = append(o.texts, p.Text)
+		}
+		switch p.Op {
+		case "begin", "files", "edit":
+		case "turn", "talk":
+			o.begin(&p)
+		case "stop", "esc":
+			o.finish(&p, p.Stop)
+		case "wait":
+			o.pass(task.GraceWait().Milliseconds() + 1)
+		case "lost":
+			o.pass(task.LostWait().Milliseconds())
+		case "switch":
+			o.post(task.Message{Op: "session"})
+		case "late": // 早就结了的那一轮，停下的钩子又来一次
+			o.post(task.Message{Op: "stop", Turn: fmt.Sprint(p.Turn), Session: p.Of})
+		case "prove":
+			ok = o.j.Stage == "verify"
+			o.slow[o.j.Dispute.Evidence] = false
+		case "check":
+			ok = o.j.Stage == "check"
+			fails, open := []issue{}, []issue{}
+			for _, i := range p.Fails {
+				fails = append(fails, issue{i[0], i[1]})
+			}
+			for _, i := range p.Open {
+				open = append(open, issue{i[0], i[1]})
+			}
+			o.ready["check"] = &result{Fails: fails}
+			if len(fails) == 0 {
+				o.ready["review"] = &result{Open: open}
+			}
+		case "reply":
+			ok = o.j.Stage == "appeal"
+			o.ready["appeal"] = &result{Kept: &p.Kept}
+		case "answer":
+			ok = o.ask("answer", wait, p.Text)
+		case "hold":
+			ok = o.ask("pause") // 题里没写“先停下”那一项，效果一样：暂停，题留着
+		case "decide", "stuck":
+			ok = o.ask("decide", wait, p.Side, p.Text)
+			if p.Op == "stuck" {
+				if p.Old != nil && p.Old.Late {
+					o.leave(p.Old)
+				}
+			}
+		case "rework":
+			was := map[string]bool{}
+			for rid := range o.j.Gate.Rework {
+				was[rid] = true
+			}
+			ok = o.ask("rework", wait, p.Text)
+			for rid := range o.j.Gate.Rework {
+				if !was[rid] {
+					o.rids[p.Rid] = rid
+				}
+			}
+		case "ack":
+			ok = o.ask("ack", wait, o.rids[p.Rid])
+		case "merge":
+			ok = o.ask("merge", wait) != p.No
+		case "contract":
+			a := []string{task.Num(o.j.Gate.Contract + 1), p.Text}
+			if len(p.Drop) > 0 {
+				a = append(a, "--drop", strings.Join(p.Drop, ","))
+			}
+			ok = o.ask("contract", a...)
+		case "pause", "resume":
+			ok = o.ask(p.Op)
+		case "out", "back":
+			ok = o.ask("quota", p.Op)
+		case "restart":
+			was, h := string(task.JSON(o.j.State)), o.j.h
+			if o.j = replay(true); string(task.JSON(o.j.State)) != was {
+				return n, fmt.Sprintf("重放出来的不一样\n原来 %s\n重放 %s", was, task.JSON(o.j.State))
+			}
+			o.j.h = h
+			o.j.record("restart", facts{})
+		default:
+			t.Fatalf("不认得的操作 %q", p.Op)
+		}
+		settled := o.look()
+		j := o.j
+		want := string(task.JSON(p.Want))
+		trail = append(trail, outerBrief(p))
+		got := outerState(j)
+		var letter string
+		if got.Letter != "" && got.Letter != "void" && got.Letter != "done" {
+			letter = j.Mail[j.Gate.Letter.ID]
+			for _, s := range p.Want.Says {
+				if strings.Contains(letter, s) {
+					got.Says = append(got.Says, s)
+				}
+			}
+		}
+		var wrong []string
+		for _, s := range o.texts {
+			if strings.Contains(letter, s) && !slices.Contains(p.Want.Says, s) {
+				wrong = append(wrong, "信里多了 "+s)
+			}
+		}
+		if j.HookProblem != "" && p.Want.Session != "busy" {
+			wrong = append(wrong, "没有哪一轮在走，还说不清："+j.HookProblem)
+		}
+		if o.race != 0 {
+			wrong = append(wrong, "没有再看一眼")
+		}
+		if have := string(task.JSON(got)); !ok || !settled || have != want || len(wrong) != 0 {
+			return n, fmt.Sprintf("照办了=%v，停得下来=%v，阶段 %q，停着 %v，问题 %q，提醒 %q\n%s\n最近几步：\n  %s\n规格 %s\n外层 %s", ok, settled, j.Stage, j.Held, j.Problem, j.Warning,
+				strings.Join(wrong, "\n"), strings.Join(trail[max(0, len(trail)-5):], "\n  "), want, have)
+		}
+	}
+	return len(ops), ""
+}

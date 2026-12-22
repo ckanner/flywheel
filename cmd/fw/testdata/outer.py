@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""随机排操作，规格先走一遍，把每一步做了什么、规格走完是什么样子写出来，给外层（observe → advance → record）逐步对照。
+"""随机排操作，规格先走一遍，把每一步做了什么、规格走完是什么样子写出来，给外层（收件 → 轮询 → 记流水）逐步对照。
 
   python3 outer.py <从第几个种子> <几串>     标准输出一行一串 JSON
 
-gate 的 lockstep.py 比的是裁判自己；这里比的是外层：读到的问题、申诉、回执、代码，按什么先后、什么时候交给裁判，
-什么时候才算用掉。规格里一眼就能看完的事照抄规格；外层自己多出来的只有一件，就是先核对申诉的证据：
-证据没核对完，这条申诉先不给规格看，会话当作还没说完（收回执、作废旧信照做，不敲门，不查）；问题照样先摆出来；
-代码、对应表变了，核对完的结论也不算数，重新核对。不改 next_step.py。
+gate 的 lockstep.py 比的是裁判自己；这里比的是外层：钩子、对话记录、读到的问题和申诉、回执、代码，按什么先后、什么时候
+交给裁判，什么时候才算用掉。规格里有的事照抄规格，不改 next_step.py。外层自己多出来的有这几件，这里另写一份独立的：
+
+  核对  申诉先核对证据：没核对完，这条先不给规格看，会话当作还没说完（收回执、作废旧信照做，不敲门，不查）；问题照样先摆出来；
+        代码、对应表变了，核对完的结论也不算数，重新核对。
+  归属  问题、申诉归写它的那个会话。换启动号、同一格里换会话，都是一样：旧会话没办的作废，留下的文件不管读不读得懂都不算数，
+        新会话的编号从头起，写了和旧的一字不差的也是新的。规格已经摆给你的题、正在问评审的申诉不动。
+  一轮  开始、停下各有钩子和对话记录两个来源，先后不定，也可能只来一个，也可能缺字段。只要对话记录里看得到，这一轮就是在忙，
+        结束了就是闲着，不留下“说不清”。缺字段的开始不能算信送到了；迟到的旧停下什么都不算。
+  原话  你裁定时带的话跟着下一封信走，那封办完了才算送到，作废了就跟到再下一封；恰好送到一次。
 """
 import json
 import os
@@ -17,7 +23,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../
 import next_step as m  # noqa: E402
 
 m.SEGMENTS = 0
-SHOWN = dict(knocked="有效", received="有效", new="有效", void="作废", done="已办")
+SKIP = os.environ.get("FW_OUTER_SKIP", "").split(",")       # 查毛病的时候先不排这几样：操作的名字，或者 old spoiled same new bad race
+LIVING = "knocked", "received", "new"
 
 
 class Quiet:
@@ -29,20 +36,54 @@ class World:
         w.code = w.table = 0
         w.session = "idle"
         w.question = w.dispute = None
+        w.qtext = w.shown = ""      # 写着的题；摆给你、送去评审的是哪一句
         w.filed = None              # 写出来、还没被规格收走的申诉
         w.receipts = set()
         w.truth = Quiet()
-        w.j = m.Judge(w)
         w.acts = []
-        w.named = w.turns = 0       # 这个会话起过几个编号、说过几轮：换了会话从头来
+        w.sid = 0                   # 第几个会话
+        w.turn = None               # 没结的那一轮
+        w.gone = {}                 # 上一个会话没办的那两份
+        w.missed = False            # 敲门丢了
+        w.esc = False               # 按了 Esc，还在留给你的那一分钟里
+        w.text = {}                 # 每件事的原话
+        w.mail = {}                 # 每封信该写哪几句
+        w.letters = {}
+        w.words = []                # 裁定时带的话
+        w.j = m.Judge(w)
+        w.fresh()
 
-    def lost(w, L): return False
+    def fresh(w):
+        """换了会话。"""
+        w.sid += 1
+        w.gone = dict(q=(w.qtext, w.question) if w.question else None, d=w.filed)
+        w.question = w.dispute = w.filed = None
+        w.named, w.turns, w.used, w.past = 0, 0, [], []      # 编号、轮号从头来
+
+    def lost(w, L): lost, w.missed = w.missed, False; return lost
     def check_stopped(w): pass
     def check_started(w, n): pass
     def appeal_started(w, *a): pass
     def appeal_stopped(w): pass
-    def knock(w, L): pass
-    def new_session(w): w.question = w.dispute = w.filed = None; w.named = w.turns = 0
+    def new_session(w): w.fresh()
+
+    def knock(w, L):
+        w.sync()
+        if L["id"] in w.mail: return
+        w.letters[L["id"]] = L
+        says = w.mail[L["id"]] = []
+        for kind, i in L["items"]:
+            if kind in ("fix", "ruled"): says.append(i.split("\0")[1] if "\0" in i else w.text["review", i])
+            elif kind != "start": says.append(w.text[kind, i])
+        for r in w.words:
+            if r["letter"] or r["withdrawn"] or r["side"] == "review" and not {("fix", r["issue"]), ("ruled", r["issue"])} & set(L["items"]): continue
+            r["letter"] = L["id"]; says += [r["text"], r["original"]]
+
+    def sync(w):
+        for r in w.words:
+            L = w.letters.get(r["letter"])
+            if L and L["state"] == "void": r["letter"] = None
+            if r["side"] == "review" and r["issue"] not in w.j.open and not (L and L["state"] == "done"): r["withdrawn"] = True
 
     def name(w, kind):
         w.named += 1
@@ -72,8 +113,14 @@ class World:
                 d["proved"] = True
                 return "verify"
             w.dispute = (d["issue"], d["proof"], d["ver"])
+        q, sid = w.question, w.sid
         a = j.step()
-        if show and w.filed is d and w.dispute is None: w.filed = None
+        w.sync()
+        if a in ("ask", "appeal") and j.wait[0] == "question" and q and not w.question: w.shown = w.qtext
+        if sid == w.sid:
+            if show and w.dispute is None:
+                w.filed = None
+                if a in ("ask", "appeal") and j.wait[0] in ("dispute", "appeal"): w.shown = d["evidence"]
         w.dispute = None
         return a
 
@@ -84,15 +131,52 @@ class World:
             w.acts.append(a)
         raise SystemExit("规格停不下来")
 
+    # ---- 一轮 ----
+    def begin(w, n, kind, bad, knock):
+        late = kind == "chat" or bad                        # 只从对话记录里看见的开始：这时不重新看代码、回执，留到这一轮停下
+        left = w.stop(False, keep=late or kind == "chathook")      # Esc 以后还没到时候就又说了话：上一轮到此为止
+        w.turns += 1
+        w.turn = dict(n=n, no=w.turns, bad=bad, letter=w.j.letter["id"] if knock else 0, knock=knock, told=False, left=left)
+        w.session = "busy"
+        if late: return
+        if left: w.j.step(); (w.code, w.table, w.receipts), w.turn["left"] = left, None      # 记录先到，钩子后到：钩子到了才重新看
+        w.session = "grace"; w.j.step(); w.tell(); w.session = "busy"
+
+    def tell(w):
+        """这一轮的开始坐实了：钩子报的当场算，只有对话记录的等它结束才算。"""
+        t = w.turn
+        if t["told"]: return
+        t["told"] = True
+        if t["knock"] and not t["bad"]: w.j.turn_started(t["n"], t["letter"], t["knock"])
+
+    def stop(w, excused, quota=False, keep=False):
+        """这一轮到此为止。停下的钩子没来的，它留下的代码、回执这时才看得到。"""
+        if not w.turn: return
+        w.tell()
+        seen, left = (w.code, w.table, w.receipts), w.turn["left"]
+        if left: w.code, w.table, w.receipts = left
+        w.j.turn_stopped(w.turn["n"], bool(excused or quota or w.question or w.filed))
+        if quota: w.j.quota_out()
+        w.past.append((w.sid, w.turn["no"])); w.turn = None
+        w.session = "grace" if w.esc else "idle"            # Esc 留给你的那一分钟，后来的对话不能缩短
+        if left and keep: w.code, w.table, w.receipts = seen; return left
+
+    def over(w): w.esc = False; w.stop(False); w.session = "idle"      # 等够了
+
 
 def view(w):
     j = w.j
     L = j.letter
+    w.sync()
+    living = L and L["state"] in LIVING
     return dict(
         Wait=[j.wait[0], str(j.wait[2] or "") if j.wait[0] != "deliver" else ""] if j.wait else None,
+        Shown=w.shown if j.wait and j.wait[0] in ("question", "dispute", "appeal") else "",
         Todo=["%s:%s" % (k, v if k in ("fix", "ruled", "start", "contract") else "") for k, v in j.todo],
         Open=sorted(j.open), Ruled=sorted(j.ruled), Contract=j.contract, Launch=j.launch, Paused=j.paused, Quota=j.quota,
-        Letter=SHOWN[L["state"]] if L else "", Tries=L["tries"] if L else 0, Check=bool(j.check), Upgraded=j.upgraded)
+        Letter=L["state"] if L else "", Tries=L["tries"] if L else 0, Lost=L["lost"] if L else 0, Check=bool(j.check), Upgraded=j.upgraded,
+        Session=w.session, Says=sorted(set(w.mail[L["id"]])) if living else [],
+        Sent=sorted(x["text"] for x in w.words if x["letter"] and w.letters[x["letter"]]["state"] == "done"), Done=j.done)
 
 
 def run(seed):
@@ -101,34 +185,62 @@ def run(seed):
     j = w.j
     ops = []
     n = problems = 0
-    busy = None
 
     def op(name, **k):
         w.acts = []
+        w.sync()
+        launch = j.launch
         w.settle()
-        ops.append(dict(Op=name, Acts=w.acts, Want=view(w), **k))
+        assert not w.missed
+        if j.launch != launch and "Old" not in k and r.random() < .5 and "old" not in SKIP: k["Old"] = dict(leftover(), Late=True)
+        ops.append(dict(Op=name, Acts=w.acts, Want=view(w), Session="s%d" % w.sid, **k))
 
+    def say(what):
+        nonlocal n
+        n += 1
+        return "%s〔%d〕" % (what, n)
+
+    def leftover():
+        """旧会话走之前最后留下的：好好的一条、写了一半、缺字段、拿用过的编号写了别的。"""
+        old = w.last_used if w.last_used else None
+        how = r.choice(["valid"] + (["half", "nocontract"] + ["reuse"] * 2 * bool(old)) * ("spoiled" not in SKIP))
+        return dict(Name=r.choice(["question", "dispute"]) if how != "reuse" else old[0], How=how, ID=old[1] if how == "reuse" else "q%d" % (w.named + 1),
+                    Issue=(sorted(j.open) or ["没有这条"])[0], Contract=j.contract, Text=say("旧会话留下的"))
+
+    w.last_used = None
     op("begin")
     for _ in range(r.randint(10, 60)):
         if j.done: break
         c = []
         L = j.letter
         fixes = [i[1] for i in L["items"] if i[0] in ("fix", "ruled")] if L else []
-        if busy is None:
-            if L and L["state"] == "knocked": c += ["turn"] * 8
+        w.last_used = w.used[-1] if w.used else None
+        quiet = not w.question and not w.filed
+        if w.session == "busy":
+            c += ["stop"] * 8 + ["esc"]
+            if quiet: c += ["switch"]                      # 手里还有没办的，算不算这一轮有交代，表里没定，不排
+        elif w.session == "grace":
+            c += ["wait"] * 5 + ["talk"]
+            if quiet: c += ["switch"]
+        else:
+            if L and L["state"] == "knocked":
+                c += ["turn"] * 8
+                if quiet: c += ["lost"]
             if j.check: c += ["check"] * 8
             if w.proving(): c += ["prove"] * 6
             if j.wait and not j.paused:
-                c += dict(question=["answer"] * 5 + ["hold"], appeal=["reply"] * 5, dispute=["decide"] * 5, stuck=["stuck"] * 5, deliver=["rework"] * 3)[j.wait[0]]
+                c += dict(question=["answer"] * 5 + ["hold"], appeal=["reply"] * 5 * (not j.quota) + ["restart"] * 3, dispute=["decide"] * 5, stuck=["stuck"] * 5,
+                          deliver=["rework"] * 3 + ["merge"] + ["ack"] * 3 * bool(j.rework))[j.wait[0]]
                 if j.wait[0] != "deliver": c += ["files"] * 3       # 等你的时候，你在开发那格跟它说话，它又写了一条
-            c += ["edit"] + ["files"] * (4 if j.open else 1)
-        else:
-            c += ["stop"] * 8
+            c += ["edit", "switch", "talk"] + ["files"] * (4 if j.open else 1)
+        c = [x for x in c if x not in SKIP]
+        if w.past: c += ["late"] * ("late" not in SKIP)
         if j.paused: c += ["resume"] * 9
         if j.quota: c += ["back"] * 9
-        if r.random() < .3: c += ["contract", "restart", "pause", "out"] * 2
+        if r.random() < .2: c += ["contract", "restart", "pause", "out"] * 2
         e = r.choice(c)
         k = {}
+        living = L and L["state"] in LIVING
 
         def moved():
             if r.random() < .25: w.table += 1
@@ -136,53 +248,114 @@ def run(seed):
             k.update(Code=w.code, Table=w.table)
 
         def files(pool):
-            nonlocal n
             what = r.choice(["q", "d", "d", "d", "qd", "qd"])
             version = lambda: r.choice([j.contract] * 4 + [max(1, j.contract - 1)])
+            same = w.named == 0 and r.random() < .5 and "same" not in SKIP       # 新会话碰巧写了和旧会话一字不差的
             if "q" in what and w.question is None:
-                n += 1; w.question = version(); k["Q"] = dict(ID=w.name("q"), Contract=w.question, Question="题%d" % n)
+                old = w.gone.get("q") if same else None
+                w.qtext, w.question = old if old else (say("题"), version())
+                k["Q"] = dict(ID=w.name("q"), Contract=w.question, Question=w.qtext); w.used.append(("question", k["Q"]["ID"]))
             if "d" in what and w.filed is None:
-                n += 1
-                w.filed = d = dict(issue=r.choice((pool or sorted(j.open) or ["没有这条"]) * 3 + ["没有这条"]), ver=version(), proof=r.choice(["成立", "成立", "不成立", "核对不了"]),
-                                   slow=r.random() < .5, proved=False, seen=None)
-                k["D"] = dict(ID=w.name("d"), Contract=d["ver"], Issue=d["issue"], Evidence="证据%d" % n)
+                old = w.gone.get("d") if same else None
+                w.filed = d = dict(old, proved=False, seen=None) if old else dict(
+                    issue=r.choice((pool or sorted(j.open) or ["没有这条"]) * 3 + ["没有这条"]), ver=version(), evidence=say("证据"),
+                    proof=r.choice(["成立"] * 3 + ["不成立", "核对不了", "核对不了"]), slow=r.random() < .5, proved=False, seen=None)
+                k["D"] = dict(ID=w.name("d"), Contract=d["ver"], Issue=d["issue"], Evidence=d["evidence"]); w.used.append(("dispute", k["D"]["ID"]))
                 k["Proof"], k["Slow"] = d["proof"], d["slow"]
 
-        if e == "turn":
-            n += 1; w.turns += 1; busy = n, w.turns; w.session = "busy"; j.turn_started(n, L["id"], L["knock"]); k["Turn"] = w.turns
-        elif e == "stop":
-            (turn, k["Turn"]), busy = busy, None
-            how = r.choice(["receipt"] * 3 + ["files"] * 2 + ["both", "none"]) if fixes else r.choice(["receipt"] * 5 + ["files", "both", "none"])
+        def left():
+            """停下之前写下了什么。前一轮留下、还没轮到看的，先算上。"""
+            if w.turn["left"]: (w.code, w.table, w.receipts), w.turn["left"] = w.turn["left"], None
+            how = r.choice(["receipt"] * 3 + ["files"] * 2 + ["both", "none"]) if fixes and e != "talk" else r.choice(["receipt"] * 5 + ["files", "both", "none"])
             if how in ("files", "both"): files(fixes)
-            if how in ("receipt", "both"):
+            if how in ("receipt", "both") and L and L["state"] in LIVING:
                 w.receipts.add(L["id"]); k["Receipt"] = True
                 if r.random() < .6: moved()
-            w.session = "idle"; j.turn_stopped(turn, bool(w.question or w.filed))
+
+        def start(knock):
+            nonlocal n
+            k["Start"] = r.choice(["hook"] * 6 + ["chat", "chathook", "hookchat"] + ["chatbad", "badchat"] * 2 * ("bad" not in SKIP))
+            k["Lack"] = r.choice(["turn", "prompt", "session"]) if "bad" in k["Start"] else ""
+            if quiet and "new" not in SKIP and r.random() < .1 and k["Start"] != "chat" and k["Lack"] != "session":      # 换了会话，报会话号的钩子没来，从这一轮才看出来
+                k["New"] = True
+                was = w.turn; w.stop(False); switched(was)
+            n += 1
+            w.begin(n, k["Start"], bool(k["Lack"]), knock)
+            k["Turn"] = w.turn["no"]
+
+        def switched(was):
+            if not was and r.random() < .5 and "old" not in SKIP: k["Old"] = leftover()       # 正忙着就换了的，留下的文件算不算这一轮有交代，表里没定，不排
+            w.fresh()
+
+        if e == "turn":
+            i = r.choice([len(L["knocks"]) - 1] * 4 + list(range(len(L["knocks"]))))        # 也可能是前一次敲的，迟到了
+            k["Knock"] = i + 1; start(L["knocks"][i])
+            if k["Lack"] == "prompt" and k.get("Start") and r.random() < .3:                 # 这一轮很短，对话记录还没写，停下就到了
+                k["Start"] = "bad"; k["Quota"] = r.random() < .5; w.stop(True, k["Quota"])
+        elif e == "talk": start(None)
+        elif e == "stop":
+            left()
+            k["Turn"], k["Stop"] = w.turn["no"], r.choice(["hook"] * 6 + ["chat", "chathook"] + ["badchat", "chatbad"] * ("bad" not in SKIP))
+            if w.turn["told"] is False and k["Stop"] == "badchat": k["Stop"] = "chatbad"
+            k["Quota"] = k["Stop"] in ("hook", "chathook") and r.random() < .08
+            if k["Stop"] in ("hook", "chathook"): w.stop(False, k["Quota"])
+            else: w.over()
+        elif e == "esc":
+            was = w.code, w.table, set(w.receipts)
+            left()
+            k["Turn"], k["Stop"] = w.turn["no"], r.choice(["chathook", "none"])
+            w.esc = True; w.session = "grace"; w.tell()
+            if k["Stop"] != "none": w.stop(False)
+            else:                                       # 停下的钩子没来：这一轮还没结，回执和代码等它结了再一起看
+                w.turn["left"] = w.code, w.table, w.receipts
+                w.code, w.table, w.receipts = was
+        elif e == "wait": w.over()
+        elif e == "switch":
+            was = w.turn; w.stop(False); switched(was)
+        elif e == "late": k["Of"], k["Turn"] = "s%d" % w.past[-1][0], r.choice(w.past)[1]
+        elif e == "lost": w.missed = True
         elif e == "files":
             files([])
             if not k: continue
-        elif e == "prove":
-            w.filed["proved"] = True
+        elif e == "prove": w.filed["proved"] = True
         elif e == "check":
-            got = set()
-            if r.random() >= .2:
+            got, fails = set(), set()
+            if r.random() < .2: fails = {"k%d\0没过%d" % (i, r.choice([1, 1, 2])) for i in range(1, 3) if r.random() < .7} or {"k1\0没过1"}
+            elif r.random() >= .2:
                 got = {p for p in j.open if r.random() < .7}
                 if not got or r.random() < .3: problems += 1; got.add("p%d" % problems)
-            k["Open"] = sorted(got)
-            j.check_done(j.check[0], dict(stage="review" if got else "pass", fails=set(), open=got))
-        elif e in ("answer", "hold"): j.answer(j.wait[1], "hold" if e == "hold" else "ok")
-        elif e == "reply": k["Kept"] = r.random() < .5; j.appeal_reply(j.wait[1], k["Kept"])
+            k["Fails"] = [f.split("\0") for f in sorted(fails)]
+            k["Open"] = [[p, say(p + "的说明")] for p in sorted(got)]
+            for p, text in k["Open"]: w.text["review", p] = text
+            j.check_done(j.check[0], dict(stage="checks" if fails else "review" if got else "pass", fails=fails, open=got))
+        elif e == "answer": k["Text"] = say("好"); w.text["answer", j.wait[1]] = k["Text"]; j.answer(j.wait[1], "ok")
+        elif e == "hold": j.answer(j.wait[1], "hold")
+        elif e == "reply": k["Kept"] = r.random() < .7; j.appeal_reply(j.wait[1], k["Kept"])
         elif e in ("decide", "stuck"):
-            k["Side"] = r.choice(["dev", "review"] if e == "decide" else ["keep", "fresh"]); n += 1; j.unstick(j.wait[1], k["Side"], n)
-        elif e == "rework": n += 1; j.ask_rework(j.wait[1], n)
+            k["Side"] = r.choice(["dev", "review"] if e == "decide" else ["keep", "fresh", "fresh"]); k["Text"] = say("听我的")
+            if e == "decide": w.words.append(dict(side=k["Side"], issue=j.wait[2], text=k["Text"], original=w.text["review", j.wait[2]], letter=None, withdrawn=False))
+            elif k["Side"] == "fresh" and r.random() < .8 and "old" not in SKIP: k["Old"] = dict(leftover(), Late=r.random() < .5)
+            w.text["word", n] = k["Text"]
+            j.unstick(j.wait[1], k["Side"], n)
+        elif e == "rework": k["Text"] = say("再改改"); k["Rid"] = n; w.text["rework", n] = k["Text"]; j.ask_rework(j.wait[1], n)
+        elif e == "ack":
+            k["Rid"] = r.choice(sorted(j.rework)); j.ack(j.wait[1], k["Rid"])
+        elif e == "merge": k["No"] = not j.merge(j.wait[1])
         elif e == "edit": moved()
-        elif e == "contract": k["Drop"] = [p for p in sorted(j.open) if r.random() < .4]; j.contract_changed(k["Drop"])
+        elif e == "contract":
+            k["Drop"] = [p for p in sorted(j.open) if r.random() < .4]; k["Text"] = say("新约定"); j.contract_changed(k["Drop"]); w.text["contract", j.contract] = k["Text"]
         elif e == "pause": j.pause()
         elif e == "resume": j.resume()
         elif e == "out": j.quota_out()
         elif e == "back": j.quota = False
         elif e == "restart": j.restart()
         op(e, **k)
+        if "reject" in w.acts and living and L is j.letter and L["state"] in LIVING and w.session == "idle" and not w.question and not w.filed and not j.wait and not j.paused and not j.quota and r.random() < .5 and "race" not in SKIP:
+            # 申诉刚被驳回，裁判正要再看一眼，回执和改好的代码同时落了盘：两样要配成一对，不能拿新回执配旧代码。
+            before = ops.pop()
+            k = {a: b for a, b in before.items() if a not in ("Op", "Acts", "Want", "Session")}
+            w.receipts.add(j.letter["id"]); w.code += 1
+            op(before["Op"], **k, Race=w.code)
     return dict(Seed=seed, Ops=ops)
 
 

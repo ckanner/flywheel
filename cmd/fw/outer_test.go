@@ -14,42 +14,64 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ckanner/flywheel/internal/gate"
-	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
 // 外层和规格的对拍（第五轮分段评审，原则三）。gate 的对拍管的是裁判自己，管不到外层把什么、什么时候交给它。
-// testdata/outer.py 随机排操作，规格先走一遍；这里照着做，走真的 observe → advance → record、真的文件，逐步比现状。
-// 每碰到一次“重起”，还要重放一遍，和重放前一字不差。串数：FW_OUTER，默认两百。
+// testdata/outer.py 随机排操作，规格先走一遍；这里照着做，逐步比现状、比信和题的正文。走的是裁判真的那条路：
+// 投进收件夹、写对话记录、写 .fw 里的文件，然后 input、tick（里面是 poll）。换掉的只有这几样（outerSeams）：落盘同步、时钟、
+// 取代码指纹、检查和评审的进程、敲门、收旧进程组。每碰到一次“重起”，还要重放一遍，和重放前一字不差。串数：FW_OUTER，默认两百。
 
 type outerView struct {
 	Wait                           []string
+	Shown                          string // 摆给你的题、送去评审的申诉，是哪一句
 	Todo, Open, Ruled              []string
 	Contract, Launch               int
 	Paused, Quota, Check, Upgraded bool
 	Letter                         string
-	Tries                          int
+	Tries, Lost                    int
+	Session                        string
+	Says                           []string // 有效的信里该有的原话
+	Sent                           []string // 裁定时带的话里，已经跟着办完的信送到了的
+	Done                           bool
+}
+
+// outerOld 是旧会话走之前最后留下的文件。
+type outerOld struct {
+	Name, How, ID, Issue, Text string
+	Contract                   int
+	Late                       bool // 决定换会话以后才写下
 }
 
 type outerOp struct {
-	Op                  string
-	Acts                []string
-	Want                outerView
-	Turn, Code, Table   int
-	Receipt, Kept, Slow bool
-	Side, Proof         string
-	Drop, Open          []string
-	Q, D                *task.Request
+	Op, Session              string
+	Acts                     []string
+	Want                     outerView
+	Turn, Knock, Code, Table int
+	Start, Lack, Stop, Of    string
+	New, Quota, Receipt      bool
+	Kept, Slow, No           bool
+	Side, Proof, Text        string
+	Rid, Race                int
+	Drop                     []string
+	Fails, Open              [][2]string
+	Q, D                     *task.Request
+	Old                      *outerOld
 }
 
-func outerState(g *gate.State) outerView {
+func outerState(j *runner) outerView {
+	g := j.Gate
 	v := outerView{Todo: []string{}, Open: slices.Clone(g.Open), Ruled: slices.Clone(g.Ruled), Contract: g.Contract, Launch: g.Launch,
-		Paused: g.Paused, Quota: g.Quota, Check: g.Check != nil, Upgraded: g.Upgraded}
+		Paused: g.Paused, Quota: g.Quota, Check: g.Check != nil, Upgraded: g.Upgraded, Session: j.Session, Says: []string{}, Sent: []string{}, Done: g.Done}
 	if w := g.Wait; w != nil {
 		v.Wait = []string{w.Kind, w.Arg}
-		if w.Kind == "deliver" {
+		switch w.Kind {
+		case "deliver":
 			v.Wait[1] = ""
+		case "question":
+			v.Shown = j.Question.Question
+		case "dispute", "appeal":
+			v.Shown = j.Dispute.Evidence
 		}
 	}
 	for _, i := range g.Todo {
@@ -59,9 +81,14 @@ func outerState(g *gate.State) outerView {
 		}
 		v.Todo = append(v.Todo, i.Kind+":"+id)
 	}
+	for _, r := range j.Rulings {
+		if r.Letter != 0 {
+			v.Sent = append(v.Sent, r.Text)
+		}
+	}
+	slices.Sort(v.Sent)
 	if l := g.Letter; l != nil {
-		v.Letter = map[string]string{"knocked": "有效", "received": "有效", "new": "有效", "void": "作废", "done": "已办"}[l.State]
-		v.Tries = l.Tries
+		v.Letter, v.Tries, v.Lost = l.State, l.Tries, l.Lost
 	}
 	return v
 }
@@ -92,10 +119,7 @@ func outerDuel(t *testing.T, runs int, edit [][3]string) (bool, string) {
 		task.Must(json.Unmarshal(b, &over))
 	}
 	dir := t.TempDir()
-	for _, e := range append([][3]string{
-		{"../../internal/task/task.go", "\tMust(parent.Sync())\n", ""},
-		{"../../internal/task/task.go", "f.Sync()", "error(nil)"},
-	}, edit...) {
+	for _, e := range slices.Concat(edit, outerSeams) {
 		path, err := filepath.Abs(e[0])
 		task.Must(err)
 		b, err := os.ReadFile(cmp.Or(over.Replace[path], path))
@@ -103,7 +127,7 @@ func outerDuel(t *testing.T, runs int, edit [][3]string) (bool, string) {
 		if n := strings.Count(string(b), e[1]); n != 1 {
 			t.Fatalf("原文在 %s 里出现 %d 次，要正好一次；程序改了，这里要跟着改：%s", e[0], n, e[1])
 		}
-		over.Replace[path] = dir + "/" + filepath.Base(path)
+		over.Replace[path] = dir + "/" + filepath.Base(filepath.Dir(path)) + "-" + filepath.Base(path)
 		task.Must(os.WriteFile(over.Replace[path], []byte(strings.Replace(string(b), e[1], e[2], 1)), 0o600))
 	}
 	task.Must(os.WriteFile(dir+"/overlay.json", task.JSON(over), 0o600))
@@ -131,6 +155,21 @@ func outerDuel(t *testing.T, runs int, edit [][3]string) (bool, string) {
 	return !slices.Contains(good[:], false), strings.Join(said[:], "\n")
 }
 
+// outerSeams 只在对拍自己编的那一份里换。judge.go 里的几处换成 outer_seam_test.go 里的替身。
+var outerSeams = [][3]string{
+	{"../../internal/task/task.go", "\tMust(parent.Sync())\n", ""},
+	{"../../internal/task/task.go", "f.Sync()", "error(nil)"},
+	{"../../internal/task/task.go", "return time.Now().UnixMilli()", `n, _ := strconv.ParseInt(os.Getenv("FW_OUTER_SKEW"), 10, 64); return time.Now().UnixMilli() + n`},
+	{"judge.go", "return j.cache.Tree()", "return outerTree()"},
+	{"judge.go", "result := j.completed()", "result := outerDone(j)"},
+	{"judge.go", "\t\tj.start(t)\n", "\t\touterStart(j)\n"},
+	{"judge.go", "func() { j.clients(v) }", "func() { outerClients(j) }"},
+	{"judge.go", "ok, err := hook.Knock(s, r)", "ok, err := true, error(nil)"},
+	{"judge.go", `"等组锁 "+role, "seat", proc.GroupFree(role, true, end)`, `"等组锁 "+role, "seat", nil`},
+	{"judge.go", "case \"reject\", \"drop\":\n", "case \"reject\", \"drop\":\n\t\t\touterMid(j)\n"},
+	{"jobs.go", "job.Stop(time.Now().Add(proc.ExitWait))", "error(nil)"},
+}
+
 // outerMutants 每一处故意改坏，对拍都该抓到。
 var outerMutants = map[string][][3]string{
 	"申诉排到问题前面": {
@@ -138,6 +177,37 @@ var outerMutants = map[string][][3]string{
 	},
 	"还在等的时候就把编号记成用过": {
 		{"events.go", `if w.Question != nil && (action == "ask" || action == "drop") {`, "if w.Question != nil {"},
+	},
+	// 下面九处是评审时改坏的，那时的对拍只抓到两处。
+	"换会话不退旧请求": {
+		{"events.go", "	if launch != g.Launch {\n\t\tj.retireRequests(d)\n", "	if launch != g.Launch {\n"},
+	},
+	"旧客户端还没退就读它的文件": {
+		{"turn.go", "	if j.betweenSessions() {\n\t\treturn\n\t}\n\tj.readFiles(d)", "	j.readFiles(d)"},
+	},
+	"代码变了就撤掉正在等的申诉": {
+		{"events.go", "			s.DisputeKey = &key\n\t\t\tbreak\n", "			s.DisputeKey = &key\n\t\t\tg.Wait = nil\n\t\t\tbreak\n"},
+	},
+	"再看一眼时连回执一起换": {
+		{"judge.go", "			next := d\n\t\t\tj.readRequests(&next)", "			next := j.observe(t)"},
+	},
+	"信作废了，裁定的原话没放回来": {
+		{"../../internal/hook/hook.go", "				r.Pending = 0\n", "				r.Pending = l.ID\n"},
+	},
+	"认一轮不带会话": {
+		{"turn.go", "	return task.SourceKey(gen, cmp.Or(session...), turn)", "	_ = cmp.Or(session...)\n\treturn task.SourceKey(gen, \"\", turn)"},
+	},
+	"摆出来的题没有正文": {
+		{"events.go", "		s.Question = *q\n", "		s.Question = task.Request{ID: q.ID}\n"},
+	},
+	"轮询不管核对、申诉的版本变没变": {
+		{"judge.go", "	if s.Stage != \"\" && !j.active(t) {\n\t\tj.cancel()", "	if false {\n\t\tj.cancel()"},
+	},
+	"裁定的原话没记下": {
+		{"control.go", "} else if len(a) == 3 {", "} else if len(a) == 9 {"},
+	},
+	"Esc 留的那一分钟被后来的对话缩短": {
+		{"turn.go", "	if at < j.GraceUntil {", "	if false {"},
 	},
 }
 
@@ -159,7 +229,11 @@ func TestOuterMutants(t *testing.T) {
 		t.Fatalf("没改的都过不了，下面不用看了：\n%s", out)
 	}
 	for name, edits := range outerMutants {
+		if one := os.Getenv("FW_MUTANT_ONLY"); one != "" && one != name {
+			continue
+		}
 		ok, out := outerDuel(t, 200, edits)
+		t.Logf("%s：抓到=%v", name, !ok)
 		if ok {
 			t.Errorf("%s：没抓到", name)
 		} else if strings.Contains(out, "panic:") {
@@ -201,165 +275,4 @@ func TestOuterPart(t *testing.T) {
 		t.Errorf("说好 %d 串，只读到 %d 串、%d 步", runs, read, steps)
 	}
 	t.Logf("种子 %d 起 %d 串 %d 步，不一样的在哪种操作上：%v", first, read, steps, bad)
-}
-
-// outerRun 走一串。返回一样的有几步，和头一处不一样。
-func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
-	defer func() { // 外层不肯读、不肯办，也是和规格不一样
-		if e := recover(); e != nil {
-			why = fmt.Sprintf("外层停下来了：%v\n%s", e, task.JSON(ops[done]))
-		}
-	}()
-	task.Home = t.TempDir()
-	task.Dir = task.Home + "/tasks/T1/"
-	task.Mk(task.Dir)
-	task.Config.Tree = t.TempDir()
-	task.Config.Segments = 1
-	box := task.Config.Tree + "/.fw/"
-	j := &runner{State: task.New()}
-	j.record("restart", facts{})
-
-	code, table, asked := 0, 0, 0
-	proofs, slow := map[string]string{}, map[string]bool{}
-	view := func() task.Snapshot { return task.Snapshot{Code: fmt.Sprint("c", code), Table: fmt.Sprint("t", table)} }
-	at := func() facts { v := view(); return facts{Code: v.Code, Table: v.Table} }
-	message := func(op string, turn int) *task.Message {
-		return &task.Message{Op: op, Launch: j.Gate.Launch, SeatGen: j.Seats["dev"].Gen, Turn: fmt.Sprint(turn), PID: os.Getpid(),
-			Session: fmt.Sprint("s", j.Gate.Launch), Path: task.Dir + "chat"}
-	}
-	sit := func() { // 开一代座位，它的会话报上来
-		j.record("launch", facts{ID: "dev", Gen: task.Generation(fmt.Sprint("g", j.Gate.Launch))})
-		d := at()
-		d.Message = message("session", 0)
-		j.record("hook.session", d)
-	}
-	sit()
-	prove := func() {
-		d := at()
-		d.Result = &result{Proof: proofs[j.Dispute.Evidence]}
-		j.record("verify.result", d)
-	}
-	settle := func() bool {
-		for range 60 {
-			seq, v := j.Seq, view()
-			if j.Stage != "" && !j.active(v) {
-				j.record("cancel", facts{Code: v.Code, Table: v.Table})
-			} else {
-				j.advance(j.observe(v), v)
-			}
-			if j.Stage == "verify" && j.active(v) && !slow[j.Dispute.Evidence] && j.Gate.Wait == nil && !j.Gate.Paused && !j.Gate.Quota && j.Session == "idle" {
-				prove()
-			}
-			if j.Seq == seq {
-				return true
-			}
-		}
-		return false
-	}
-	control := func(op string, a ...string) bool {
-		asked++
-		id := fmt.Sprint("ask", asked)
-		d := at()
-		d.ID, d.Message = id, &task.Message{Op: op, Args: a}
-		j.record("ctl."+op, d)
-		return j.Decisions[id] == ""
-	}
-
-	var trail []string
-	for n, o := range ops {
-		done = n
-		launch, wait, ok := j.Gate.Launch, "0", true
-		if w := j.Gate.Wait; w != nil {
-			wait = task.Num(w.ID)
-		}
-		before := at() // 这一步开头的代码
-		if o.Q != nil {
-			task.Save(box+"question.json", o.Q)
-		}
-		if o.D != nil {
-			proofs[o.D.Evidence], slow[o.D.Evidence] = o.Proof, o.Slow
-			task.Save(box+"dispute.json", o.D)
-		}
-		if o.Code+o.Table != 0 {
-			code, table = o.Code, o.Table
-		}
-		switch o.Op {
-		case "begin", "files", "edit":
-		case "turn":
-			d := j.observe(view())
-			d.Message = message("start", o.Turn)
-			d.Message.Prompt = hook.Note(j.Gate.Letter)
-			j.record("hook.start", d)
-			ok = j.Session == "busy"
-		case "stop":
-			if o.Receipt {
-				id := j.Gate.Letter.ID
-				task.Save(box+"done/"+task.Num(id)+".json", map[string]any{"letter": id, "how": "changed"})
-			}
-			d := j.observe(task.Snapshot{Code: before.Code, Table: before.Table}) // 停下的钩子到时，扫过的还是开头那一份
-			d.Message = message("stop", o.Turn)
-			j.record("hook.stop", d)
-			ok = j.Session == "idle"
-		case "prove":
-			if ok = j.Stage == "verify"; ok {
-				prove()
-			}
-		case "check":
-			if ok = j.Stage == "check"; ok {
-				d := at()
-				d.Result = &result{Fails: []issue{}}
-				j.record("check.result", d)
-				open := []issue{}
-				for _, p := range o.Open {
-					open = append(open, issue{p, p + "的说明"})
-				}
-				d = at()
-				d.Result = &result{Open: open}
-				j.record("review.result", d)
-			}
-		case "reply":
-			if ok = j.Stage == "appeal"; ok {
-				d := at()
-				d.Result = &result{Kept: &o.Kept}
-				j.record("appeal.result", d)
-			}
-		case "answer":
-			ok = control("answer", wait, "好")
-		case "hold":
-			ok = control("pause") // 题里没写“先停下”那一项，效果一样：暂停，题留着
-		case "decide", "stuck":
-			ok = control("decide", wait, o.Side)
-		case "rework":
-			ok = control("rework", wait, "再改改")
-		case "contract":
-			a := []string{task.Num(j.Gate.Contract + 1), "新约定"}
-			if len(o.Drop) > 0 {
-				a = append(a, "--drop", strings.Join(o.Drop, ","))
-			}
-			ok = control("contract", a...)
-		case "pause", "resume":
-			ok = control(o.Op)
-		case "out", "back":
-			ok = control("quota", o.Op)
-		case "restart":
-			was := string(task.JSON(j.State))
-			if j = replay(true); string(task.JSON(j.State)) != was {
-				return n, fmt.Sprintf("重放出来的不一样\n原来 %s\n重放 %s", was, task.JSON(j.State))
-			}
-			j.record("restart", facts{})
-		default:
-			t.Fatalf("不认得的操作 %q", o.Op)
-		}
-		settled := settle()
-		if launch != j.Gate.Launch {
-			sit() // 真的次序：先走完这一眼，才开新的座位
-			settled = settle() && settled
-		}
-		trail = append(trail, fmt.Sprintf("%s 题=%s 申诉=%s 规格做了 %v", o.Op, task.JSON(o.Q), task.JSON(o.D), o.Acts))
-		if want, got := string(task.JSON(o.Want)), string(task.JSON(outerState(j.Gate))); !ok || !settled || got != want {
-			return n, fmt.Sprintf("照办了=%v，停得下来=%v，阶段 %q\n最近几步：\n  %s\n规格 %s\n外层 %s", ok, settled, j.Stage,
-				strings.Join(trail[max(0, len(trail)-6):], "\n  "), want, got)
-		}
-	}
-	return len(ops), ""
 }
