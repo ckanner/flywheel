@@ -39,7 +39,8 @@ var runtimeMutants = []mutant{
 	{"接过上一件事留下的信箱", "cmd/fw/mailbox.go", `for _, name := range []string{"inbox", "done", "question.json", "dispute.json"} {`, `for _, name := range []string{} {`, "TestP01LeftoverReceipt", [2]string{}, "start 该办 1 件，办了 0 件"},
 	{"环境不清就交给检查和客户端", "internal/hook/seat.go", `if strings.HasPrefix(k, "FW_") ||`, `if true ||`, "TestP06JobEnvironment", [2]string{}, "拿到了"},
 	// 第二轮返工改的
-	{"整组只杀一次，不看收没收干净", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestBusyStop", [2]string{}, "结束以后组里还有活着的"},
+	// 停止现在自己就会说“没停成：组长仍在运行”（退出 4），走不到数漏了几组那一步：在更早的地方不过，不是漏了
+	{"整组只杀一次，不看收没收干净", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestBusyStop", [2]string{}, "仍在运行"},
 	{"整组只杀一次，暂停时", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/暂停", [2]string{}, "没赶上就不收了"},
 	{"整组只杀一次，正常跑完时", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/正常跑完", [2]string{}, "没赶上就不收了"},
 	{"整组只杀一次，改代码时", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/改代码", [2]string{}, "没赶上就不收了"},
