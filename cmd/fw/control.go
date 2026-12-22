@@ -147,7 +147,9 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 		if kind == "stuck" {
 			s.Texts["word "+word] = strings.Join(a[2:], " ")
 		} else if len(a) == 3 {
-			s.Rulings = append(s.Rulings, task.Ruling{Issue: issue, Side: a[1], Text: a[2]})
+			s.Rulings = append(s.Rulings, task.Ruling{
+				Decision: id, Issue: issue, Original: s.Texts["review "+issue], Side: a[1], Text: a[2],
+			})
 		}
 	case "contract":
 		if len(a) != 2 && (len(a) != 4 || a[2] != "--drop") {

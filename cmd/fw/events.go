@@ -55,11 +55,15 @@ func replay(repair bool) *runner {
 
 // 先试算。只有状态改变才追加，确认落盘以后才更新信箱和对外的现状。
 func (j *runner) record(kind string, d facts) string {
+	// fresh 可以在两眼之间到达。把旧会话最后留下的两份原件一起记进换会话的决定。
+	if kind == "ctl.decide" && len(d.Message.Args) >= 2 && d.Message.Args[1] == "fresh" {
+		j.readFiles(&d)
+	}
 	e := event{j.Seq + 1, task.Now(), kind, d}
 	before := task.JSON(j.State)
 	action := j.apply(&e)
 	// 丢信期限内可以重试多次，每次排队失败都有自己的诊断。
-	if (kind == "missing" && d.Problem != "") || !bytes.Equal(before, task.JSON(j.State)) {
+	if kind == "hook.unclear" || (kind == "missing" && d.Problem != "") || !bytes.Equal(before, task.JSON(j.State)) {
 		if kind == "step" && action != "" {
 			e.Kind = "gate." + action
 		}
@@ -87,6 +91,9 @@ func (j *runner) apply(e *event) string {
 		s.Mailbox = d.ID
 		s.Hold("mailbox", d.ID != "")
 	case "launch":
+		if d.ID == "dev" && j.betweenSessions() {
+			j.retireRequests(d)
+		}
 		seat := s.Seats[d.ID]
 		seat.Gen, seat.Phase, seat.Since = d.Gen, "starting", time.Time{}
 	case "early.exit", "healthy":
@@ -147,11 +154,11 @@ func (j *runner) apply(e *event) string {
 		}
 		s.Hold("read", true)
 	case "cancel":
-		// 申诉还没裁定就换了版本，旧的核对结论也不能沿用。
+		// 等候属于规格。只换后台评审所看的版本，仍答同一次申诉。
 		if s.Stage == "appeal" && g.Wait != nil && g.Wait.Kind == "appeal" {
-			g.Wait = nil
-			delete(s.UsedDisputes, s.Dispute.Key())
-			s.Proof = ""
+			key := j.version(task.Snapshot{Code: d.Code, Table: d.Table})
+			s.DisputeKey = &key
+			break
 		}
 		g.Check = nil
 		s.Stage = ""
@@ -168,7 +175,16 @@ func (j *runner) apply(e *event) string {
 		s.Sent = e.At
 	case "hook.unclear":
 		m := d.Message
+		// 缺字段的停止也可能属于上一轮，不能拿它替换尚未查清的开始。
+		if m.Op == "stop" && j.unclear != nil && j.unclear.Op == "start" {
+			break
+		}
 		j.unclear, s.HookProblem = m, d.Problem
+		// 问题出现以前已经开始的那一轮，迟到的结束不能证明下一轮也结束了。
+		j.unclearBefore = ""
+		if m.Op == "start" && j.Turn != "" && !j.sameHookTurn(*m) {
+			j.unclearBefore = j.currentTurn()
+		}
 		if m.Path != "" {
 			s.Transcript = m.Path
 		}
@@ -186,7 +202,9 @@ func (j *runner) apply(e *event) string {
 			break
 		}
 		j.confirmStart()
-		j.clearHook(d.Gen)
+		if j.currentTurn() != j.unclearBefore {
+			j.clearHook(d.Gen)
+		}
 		s.End, s.Session = e.At, "grace"
 		if e.Kind == "interrupted" {
 			s.GraceUntil = e.At + task.GraceWait().Milliseconds()
@@ -219,6 +237,7 @@ func (j *runner) apply(e *event) string {
 		}
 	}
 	if launch != g.Launch {
+		j.retireRequests(d)
 		j.stopped(false, e.At, d, w)
 		s.Seats["dev"] = &task.SeatStart{}
 		s.Thread, s.Transcript, s.Session = "", "", "idle"
@@ -240,9 +259,6 @@ func (j *runner) apply(e *event) string {
 func (j *runner) step(d facts, w gate.Seen, at int64) string {
 	s, g := j.State, j.Gate
 	j.view = task.Snapshot{Code: d.Code, Table: d.Table}
-	if j.pendingDispute() && !j.sameEvidence(j.view) {
-		s.Proof = ""
-	}
 	q, r := d.Question, d.Dispute
 	if q != nil && !s.UsedQuestions[q.Key()] {
 		w.Question = &gate.Question{Contract: q.Contract}

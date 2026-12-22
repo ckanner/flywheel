@@ -81,6 +81,10 @@ func (j *runner) draw() {
 			line(reasons[why])
 			continue
 		}
+		if why == "read" && j.hookHold {
+			line("请去开发那格说一句话，等这一轮结束，或关掉再重开开发格")
+			continue
+		}
 		cmd := "resume " + id
 		if why == "run" || (why == "read" && j.badReceipt != "") {
 			cmd = "find " + id

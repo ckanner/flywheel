@@ -27,6 +27,18 @@ func Mail(s *task.State, l *gate.Letter) {
 		return
 	}
 	status := "有效"
+	// 只有规格认下回执才算送到。作废的信不能占着裁定原话。
+	if l.State == "void" || l.State == "done" {
+		for i := range s.Rulings {
+			r := &s.Rulings[i]
+			if r.Pending == l.ID {
+				r.Pending = 0
+				if l.State == "done" {
+					r.Letter = l.ID
+				}
+			}
+		}
+	}
 	if l.State == "void" {
 		status = "作废"
 	} else if l.State == "done" {
@@ -62,7 +74,7 @@ func Mail(s *task.State, l *gate.Letter) {
 		// 一封信重敲时沿用已写的正文。只有新信才领走还没送出的原话。
 		for i := range s.Rulings {
 			r := &s.Rulings[i]
-			if r.Letter != 0 || r.Withdrawn {
+			if r.Letter != 0 || r.Pending != 0 || r.Withdrawn {
 				continue
 			}
 			if r.Side == "review" && !slices.ContainsFunc(l.Items, func(item gate.Item) bool {
@@ -71,14 +83,15 @@ func Mail(s *task.State, l *gate.Letter) {
 				continue
 			}
 			// 续行和正文用同一规则，防止原话里的列表被误读为另一条待办。
-			multiline = multiline || strings.Contains(r.Text, "\n")
+			multiline = multiline || strings.Contains(r.Text, "\n") || strings.Contains(r.Original, "\n")
+			text += fmt.Sprintf("\n第 %d 号裁定，原意见 %s：%s\n", r.Decision, r.Issue, strings.ReplaceAll(r.Original, "\n", "\n  "))
 			words := strings.ReplaceAll(r.Text, "\n", "\n  ")
 			if r.Side == "review" {
-				text += "\n" + r.Issue + " 这条听评审的，使用者说：" + words + "\n"
+				text += "原来这条听评审的，使用者说：" + words + "\n"
 			} else {
-				text += "\n" + r.Issue + " 这条你申诉成立，使用者说：" + words + "\n"
+				text += "原来这条你申诉成立，使用者说：" + words + "\n"
 			}
-			r.Letter = l.ID
+			r.Pending = l.ID
 		}
 		if multiline {
 			text += "\n多行说明从第二行起，行首加了两个空格用于对齐，其余一字未改。\n"

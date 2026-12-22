@@ -381,6 +381,7 @@ type Message struct {
 	Turn     string   `json:"turn_id,omitempty"`
 }
 type Request struct {
+	Session                       string     `json:",omitempty"`
 	Gen                           Generation `json:",omitempty"`
 	ID, Issue, Evidence, Question string
 	Contract                      int
@@ -389,7 +390,15 @@ type Request struct {
 }
 
 func (q Request) Key() string {
-	return string(q.Gen) + "/" + q.ID
+	return SourceKey(q.Gen, q.Session, q.ID)
+}
+
+// 旧流水没有会话号，仍能按原来的键认出已办的输入。
+func SourceKey(gen Generation, session, id string) string {
+	if session == "" {
+		return string(gen) + "/" + id
+	}
+	return string(JSON([3]string{string(gen), session, id}))
 }
 
 type SeatStart struct {
@@ -422,12 +431,15 @@ type Cursor struct {
 }
 
 type Ruling struct {
-	Issue, Side, Text string
-	Letter            int
-	Withdrawn         bool `json:",omitempty"`
+	Issue, Side, Text, Original string
+	Decision                    int
+	Pending                     int `json:",omitempty"`
+	Letter                      int
+	Withdrawn                   bool `json:",omitempty"`
 }
 
 type State struct {
+	PlanWarning string   `json:",omitempty"`
 	HookProblem string   `json:",omitempty"`
 	Rulings     []Ruling `json:",omitempty"`
 

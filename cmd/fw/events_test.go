@@ -199,7 +199,7 @@ func TestTranscriptBeforeHook(t *testing.T) {
 			j.h = &host.Host{Mode: "none"}
 			j.tick()
 			j = replay(true)
-			if j.Session != "busy" || j.Turns[turnKey(m.SeatGen, m.Turn)] || j.view != snap || j.Gate.Letter.State != "knocked" {
+			if j.Session != "busy" || j.Turns[turnKey(m.SeatGen, m.Turn, m.Session)] || j.view != snap || j.Gate.Letter.State != "knocked" {
 				t.Fatal("记录抢先验信或没有挡住下一次敲门")
 			}
 			switch first {

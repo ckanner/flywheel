@@ -44,9 +44,10 @@ type runner struct {
 	// 一轮内只用开头的版本。开始事件也记这份，重启时从事件还原。
 	view task.Snapshot
 	// 先看到记录就算忙，但等钩子验信才记入 Turns。没等到就用记录里的提示补。
-	prompt   string
-	unclear  *task.Message
-	hookHold bool
+	prompt        string
+	unclear       *task.Message
+	unclearBefore string
+	hookHold      bool
 	// blocking 是还挡着客户端的钩子。Sent 记本次敲门后的空闲起点，
 	// 钩子退出或上一轮结束时重置，避免把客户端忙碌的时间算成丢信。
 	blocking             proc.Record
@@ -267,30 +268,34 @@ func (j *runner) receiveHook(m task.Message) {
 	if !current() {
 		return
 	}
-	if m.InputError != "" {
-		why := m.Op + " 钩子：" + m.InputError
-		if role != "dev" {
-			task.Check(errors.New(why))
-		}
-		j.record("hook.unclear", facts{Problem: why, Message: &m})
-		j.transcript(t)
+	if role == "plan" {
+		// 规划只报会话号，不参与开发信箱的验信和交付。
+		j.record("hook.plan", facts{Message: &m})
 		return
 	}
-	if role == "dev" {
-		j.transcript(t)
-		if j.Turn != "" && !j.TurnGen.Matches(m.SeatGen) && current() {
-			j.timeout()
-		}
+	j.transcript(t)
+	if m.InputError != "" && m.Path != "" && m.Path != j.Transcript {
+		j.readTranscript(t, m.Path)
+	}
+	if !current() {
+		return
+	}
+	if j.Turn != "" && !j.TurnGen.Matches(m.SeatGen) {
+		j.timeout()
+	}
+	if m.InputError != "" {
+		j.record("hook.unclear", facts{Problem: m.Op + " 钩子：" + m.InputError, Message: &m})
+		return
 	}
 
 	// 上一轮的停止钩子可能还在路上。先补记录，等到最后再验信。
-	if l := j.Gate.Letter; m.Op == "start" && j.HookProblem == "" && !j.Turns[turnKey(m.SeatGen, m.Turn)] &&
+	if l := j.Gate.Letter; m.Op == "start" && j.HookProblem == "" && !j.seenStart(m) &&
 		l != nil && l.Launch == launch && l.State != "done" && l.State != "void" && current() {
 		t = j.tree()
 	}
 	d := j.observe(t)
 	if current() {
-		if (j.Opening && m.Op != "plan") || (m.Op == "stop" && j.sameTurn(m.SeatGen, m.Turn)) {
+		if j.Opening || (m.Op == "stop" && j.sameHookTurn(m)) {
 			j.blocking = r
 		}
 		d.Message = &m
@@ -703,6 +708,9 @@ func (j *runner) warnings() string {
 	if j.HookProblem != "" {
 		reasons = append(reasons, j.HookProblem)
 	}
+	if j.PlanWarning != "" {
+		reasons = append(reasons, j.PlanWarning)
+	}
 	if j.JobWarning != "" {
 		reasons = append(reasons, j.JobWarning)
 	}
@@ -762,7 +770,7 @@ func (j *runner) poll(v map[string]bool) {
 		client := j.seat("dev", g.Launch)
 		if client.SeatGen.Matches(m.SeatGen) && client.Alive() {
 			// 记录已经写下开始时，长时间没写结束是正常的忙，不能按轮询次数判错。
-			chatStarted := s.Turn != "" && s.TurnGen.Matches(m.SeatGen) && !s.Turns[turnKey(s.TurnGen, s.Turn)]
+			chatStarted := s.Turn != "" && s.TurnGen.Matches(m.SeatGen) && !s.Turns[j.currentTurn()]
 			if m.Op != "start" || !chatStarted {
 				j.result("钩子", errors.New(s.HookProblem))
 			}
@@ -878,7 +886,9 @@ func (j *runner) advance(d facts, t task.Snapshot) {
 		switch j.record("step", d) {
 		case "reject", "drop":
 			// 只移走规格已经处理的输入。重新读两种来源，新来的问题仍排在申诉前。
-			next := j.observe(t)
+			// 回执只能与这一眼同时取得的代码配对。
+			next := d
+			j.readRequests(&next)
 			if d.Dispute != nil && !s.UsedDisputes[d.Dispute.Key()] {
 				next.Dispute = d.Dispute
 			}
@@ -1178,7 +1188,13 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 		j.record("opening", facts{})
 		task.Point("knock-open")
 	}
+	d := facts{ID: role}
+	if role == "dev" && j.betweenSessions() {
+		// 已收完旧组并持有座位锁，补记旧客户端在换会话决定之后才留下的文件。
+		j.readFiles(&d)
+	}
 	task.Check(j.h.OpenWith(role, n, func(gen task.Generation) {
-		j.record("launch", facts{ID: role, Gen: gen})
+		d.Gen = gen
+		j.record("launch", d)
 	}))
 }

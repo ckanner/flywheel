@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -51,11 +52,11 @@ func (j *runner) readRequest(name string, used map[string]bool) *task.Request {
 	} else if strings.TrimSpace(q.Evidence) == "" {
 		invalid("缺少 evidence")
 	}
-	q.Gen = j.Seats["dev"].Gen
+	q.Gen, q.Session = j.Seats["dev"].Gen, j.Thread
 	if prev, ok := j.requests[name+"/"+q.ID]; ok {
 		// 换座位不清空信箱。文件原样留着时，不能算新座位又提了一次。
-		sameSource := prev.Gen == q.Gen || prev.Gen == ""
-		prev.Gen = q.Gen
+		sameSource := prev.Key() == q.Key() || (prev.Gen == "" && used[prev.Key()])
+		prev.Gen, prev.Session = q.Gen, q.Session
 		if reflect.DeepEqual(prev, q) {
 			return nil
 		}
@@ -85,18 +86,59 @@ func (j *runner) observe(t task.Snapshot) facts {
 	if l := j.Gate.Letter; l != nil && l.State != "done" && l.State != "void" && task.Receipt(l.ID) {
 		d.Receipt = l.ID
 	}
-	d.Question = j.readRequest("question", j.UsedQuestions)
-	d.Dispute = j.readRequest("dispute", j.UsedDisputes)
+	j.readRequests(&d)
+	return d
+}
+
+func (j *runner) retireRequests(d facts) {
+	if d.Question != nil {
+		j.remember("question", *d.Question)
+	}
+	if d.Dispute != nil {
+		j.remember("dispute", *d.Dispute)
+	}
+	j.Dispute, j.DisputeKey, j.Proof = task.Request{}, nil, ""
+	if j.Stage == "verify" {
+		j.Stage = ""
+	}
+}
+
+func (j *runner) betweenSessions() bool {
+	return j.Gate.Launch > 1 && j.Seats["dev"].Gen == ""
+}
+
+func (j *runner) readRequests(d *facts) {
+	// 规格已经换会话，旧客户端可能还没退。新客户端不可能写过这两份文件。
+	if j.betweenSessions() {
+		return
+	}
+	j.readFiles(d)
 	// 文件可能已被下一条申诉替换，先把核对中的这一条办完。
 	if j.pendingDispute() {
 		current := j.Dispute
 		d.Dispute = &current
 	}
-	return d
 }
 
-func turnKey(gen task.Generation, turn string) string {
-	return string(gen) + "/" + turn
+func (j *runner) readFiles(d *facts) {
+	d.Question = j.readRequest("question", j.UsedQuestions)
+	d.Dispute = j.readRequest("dispute", j.UsedDisputes)
+}
+
+func turnKey(gen task.Generation, turn string, session ...string) string {
+	return task.SourceKey(gen, cmp.Or(session...), turn)
+}
+
+func (j *runner) seenStart(m task.Message) bool {
+	return j.Turns[turnKey(m.SeatGen, m.Turn, cmp.Or(m.Session, j.Thread))]
+}
+
+func (j *runner) currentTurn() string {
+	return turnKey(j.TurnGen, j.Turn, j.Thread)
+}
+
+func (j *runner) sameHookTurn(m task.Message) bool {
+	return j.sameTurn(m.SeatGen, m.Turn) && (m.Session == "" || j.Thread == "" || m.Session == j.Thread)
 }
 
 func (j *runner) sameTurn(gen task.Generation, turn string) bool {
@@ -117,7 +159,7 @@ func (j *runner) stopped(quota bool, at int64, d facts, w gate.Seen) {
 		return
 	}
 	j.confirmStart()
-	j.Gate.TurnStopped(turnKey(j.TurnGen, j.Turn), quota || d.Question != nil || d.Dispute != nil, w)
+	j.Gate.TurnStopped(j.currentTurn(), quota || d.Question != nil || d.Dispute != nil, w)
 	if quota {
 		j.Gate.QuotaOut()
 	}
@@ -142,6 +184,7 @@ func (j *runner) clearHook(gen task.Generation) {
 		j.Hold("read", false)
 	}
 	delete(j.issues, "钩子")
+	j.unclearBefore = ""
 	j.HookProblem, j.unclear, j.hookHold = "", nil, false
 	if j.Session == "unknown" {
 		j.Session = "idle"
@@ -150,16 +193,35 @@ func (j *runner) clearHook(gen task.Generation) {
 
 func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 	if m.Op == "plan" {
+		if m.InputError != "" {
+			j.PlanWarning = "plan 钩子：" + m.InputError
+			return
+		}
 		j.PlanThread = m.Session
+		j.PlanWarning = ""
 		return
 	}
 	if m.Op == "stop" && !j.sameTurn(m.SeatGen, m.Turn) {
+		// 开始虽缺字段，仍可用它报出的轮号认出随后完整的停止。
+		if u := j.unclear; u != nil && u.Op == "start" && u.SeatGen.Matches(m.SeatGen) && m.Turn != "" && u.Turn == m.Turn &&
+			(u.Session == "" || m.Session == "" || u.Session == m.Session) {
+			j.Turns[turnKey(m.SeatGen, m.Turn, cmp.Or(m.Session, u.Session, j.Thread))] = true
+			j.clearHook(m.SeatGen)
+		}
 		return
 	}
-	if m.Op == "start" && (m.Turn == "" || j.Turns[turnKey(m.SeatGen, m.Turn)]) {
+	if m.Op == "start" && (m.Turn == "" || j.seenStart(m)) {
 		return
 	}
+	previous := j.unclearBefore != "" && j.currentTurn() == j.unclearBefore
 	if m.Session != "" {
+		if j.Thread != "" && m.Session != j.Thread {
+			// 迟到的停下不能切回旧会话，哪怕轮号相同。
+			if m.Op == "stop" {
+				return
+			}
+			j.stopped(false, at, d, w)
+		}
 		j.Transcript, j.Thread = m.Path, m.Session
 	}
 	if j.Opening {
@@ -170,7 +232,11 @@ func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 	}
 	if m.Op == "stop" {
 		j.stopped(m.Error == "quota", at, d, w)
-		j.clearHook(m.SeatGen)
+		if !previous {
+			j.clearHook(m.SeatGen)
+		} else {
+			j.Session = "unknown"
+		}
 	}
 	if m.Op != "start" {
 		return
@@ -192,7 +258,7 @@ func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 }
 
 func (j *runner) confirmStart() {
-	key := turnKey(j.TurnGen, j.Turn)
+	key := j.currentTurn()
 	if j.Turns[key] {
 		return
 	}
@@ -228,7 +294,10 @@ func (b *badLine) Error() string {
 
 // 先读登记再读文件，读完复核。中间手动换了座位，就按新登记中的分界重读。
 func (j *runner) transcript(t task.Snapshot) {
-	path := j.Transcript
+	j.readTranscript(t, j.Transcript)
+}
+
+func (j *runner) readTranscript(t task.Snapshot, path string) {
 	if path == "" {
 		return
 	}
@@ -338,7 +407,7 @@ func (j *runner) lines(t task.Snapshot, pos *task.Cursor, gen task.Generation, b
 			}
 			task.Check(fmt.Errorf("%w：%v", &bad, err))
 		}
-		if e.Type == "start" && !j.sameTurn(gen, e.Turn) && !j.Turns[turnKey(gen, e.Turn)] {
+		if e.Type == "start" && !j.sameTurn(gen, e.Turn) && !j.Turns[turnKey(gen, e.Turn, j.Thread)] {
 			d := j.observe(t)
 			d.Cursor = pos
 			d.Message = &task.Message{Op: "start", Launch: j.Gate.Launch, SeatGen: gen, Turn: e.Turn, Prompt: e.Prompt}
