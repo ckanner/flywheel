@@ -3,6 +3,7 @@ package hook
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -59,8 +60,8 @@ func TestWakeIgnoresOldFailure(t *testing.T) {
 func TestWakeDeadlineEndsWithReason(t *testing.T) {
 	for _, what := range []string{"锁", "Rex"} {
 		reply := `echo '{"blocks":[{"block_id":"wheel"}]}'`
-		if what == "Rex" {
-			reply = "exec sleep 20"
+		if what == "Rex" { // 查询自己卡住，还起了一个孩子：记下两个的号
+			reply = `sleep 20 & echo $! > "$FW_HOME/rex-child"; echo $$ > "$FW_HOME/rex-query"; exec sleep 20`
 		}
 		s9Home(t, reply)
 		spec := task.Spec{}
@@ -75,6 +76,10 @@ func TestWakeDeadlineEndsWithReason(t *testing.T) {
 		_, err := s9Settle(t, new(Delivery))
 		if w := readWake(); err == nil || w.Phase != "failed" || w.Reason == "" || time.Since(at) > 4*time.Second {
 			t.Errorf("%s：等满了没说清：%v 后 %v %+v", what, time.Since(at), err, w)
+		}
+		if what == "Rex" { // 叫醒的不再等它，就要把那条只读查询连同后代收掉，有期限（第五轮 X02）
+			s9Gone(t, "只读 Rex 查询", task.Home+"/rex-query")
+			s9Gone(t, "只读 Rex 查询起的孩子", task.Home+"/rex-child")
 		}
 		release()
 	}
@@ -204,5 +209,24 @@ func TestWakeLogRotates(t *testing.T) {
 	}
 	if files, _ := filepath.Glob(log + "*"); len(files) != 2 {
 		t.Errorf("留了 %v", files)
+	}
+}
+
+// s9Gone：号记在 path 里的那个进程，三秒（ExitWait）内要不在。记号的时候它已经退了也算不在。
+func s9Gone(t *testing.T, what, path string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		t.Errorf("没摆成：%s的号没记下（%v）", what, err)
+		return
+	}
+	was := proc.Lookup(pid).Born
+	for end := time.Now().Add(proc.ExitWait); was != 0 && proc.Lookup(pid).Born == was; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Errorf("叫醒的已经不等了，%s %d 过了 %v 还活着", what, pid, proc.ExitWait)
+			proc.Record{PID: pid, Born: was}.Kill(false, time.Now().Add(time.Second))
+			return
+		}
 	}
 }
