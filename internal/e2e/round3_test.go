@@ -156,39 +156,69 @@ func TestR4LeftoversAfterEverythingKilled(t *testing.T) {
 // 收不动的进程：别的用户起的（信号被拒），或者卡在挂死的盘上（信号收了，人不走）。自己起不出这样的进程，
 // 就把程序里发信号那一下换掉：FW_HOME/unkillable 里写着“怎么不灵、组号”，发给这一组的就不灵。
 // refused 是被拒，ignored 是收了不走，late 是头三次都没赶上（组里正好有人在起子进程），第四次起才灵。
-var stubborn struct {
-	sync.Once
-	fw  string
-	err error
+var stubborn = struct {
+	sync.Mutex
+	fw  map[string]string
+	err map[string]error
+}{fw: map[string]string{}, err: map[string]error{}}
+
+func stubbornFw(t *testing.T) string { return stubbornFwWith(t, "", nil) }
+
+// stubbornFwWith 在收不动的那一版上再换几处原文，按名字各编一次。edit 是“仓库里的相对路径 → {旧, 新}”，
+// 旧的那段必须只有一处：程序改了，这里得跟着改。
+func stubbornFwWith(t *testing.T, name string, edit map[string][2]string) string {
+	t.Helper()
+	stubborn.Lock()
+	defer stubborn.Unlock()
+	if _, done := stubborn.fw[name]; !done {
+		stubborn.fw[name], stubborn.err[name] = buildStubborn(name, edit)
+	}
+	if err := stubborn.err[name]; err != nil {
+		t.Fatal(err)
+	}
+	return stubborn.fw[name]
 }
 
-func stubbornFw(t *testing.T) string {
-	t.Helper()
-	stubborn.Do(func() {
-		dir := filepath.Join(built.dir, "stubborn")
-		replace := map[string]string{}
-		if path := os.Getenv("FW_OVERLAY"); path != "" { // 正在验改坏的那一版：在它的基础上换
-			var over struct{ Replace map[string]string }
-			if stubborn.err = json.Unmarshal([]byte(read(path)), &over); stubborn.err != nil {
-				return
-			}
-			replace = over.Replace
+func buildStubborn(name string, edit map[string][2]string) (string, error) {
+	dir := filepath.Join(built.dir, "stubborn"+name)
+	replace := map[string]string{}
+	if path := os.Getenv("FW_OVERLAY"); path != "" { // 正在验改坏的那一版：在它的基础上换
+		var over struct{ Replace map[string]string }
+		if err := json.Unmarshal([]byte(read(path)), &over); err != nil {
+			return "", err
 		}
-		files, _ := filepath.Glob("../proc/*.go")
-		changed := 0
-		for i, path := range files {
-			abs, _ := filepath.Abs(path)
-			text := read(path)
-			if over := replace[abs]; over != "" {
-				text = read(over)
-			}
-			if strings.HasSuffix(path, "_test.go") || !strings.Contains(text, "unix.Kill(") {
-				continue
-			}
-			changed += strings.Count(text, "unix.Kill(")
-			text = strings.ReplaceAll(text, "unix.Kill(", "stubborn(")
-			if changed == strings.Count(text, "stubborn(") { // 第一个文件里放那一个函数
-				text += `
+		replace = over.Replace
+	}
+	for file, change := range edit {
+		abs, _ := filepath.Abs("../../" + file)
+		text := read(abs)
+		if over := replace[abs]; over != "" {
+			text = read(over)
+		}
+		if strings.Count(text, change[0]) != 1 {
+			return "", fmt.Errorf("%s 里找不到唯一的一处 %q：程序改了，测试版的改法要跟着改", file, change[0])
+		}
+		out := dir + "-" + filepath.Base(file)
+		if err := os.WriteFile(out, []byte(strings.Replace(text, change[0], change[1], 1)), 0o600); err != nil {
+			return "", err
+		}
+		replace[abs] = out
+	}
+	files, _ := filepath.Glob("../proc/*.go")
+	changed := 0
+	for i, path := range files {
+		abs, _ := filepath.Abs(path)
+		text := read(path)
+		if over := replace[abs]; over != "" {
+			text = read(over)
+		}
+		if strings.HasSuffix(path, "_test.go") || !strings.Contains(text, "unix.Kill(") {
+			continue
+		}
+		changed += strings.Count(text, "unix.Kill(")
+		text = strings.ReplaceAll(text, "unix.Kill(", "stubborn(")
+		if changed == strings.Count(text, "stubborn(") { // 第一个文件里放那一个函数
+			text += `
 func stubborn(pid int, sig unix.Signal) error {
 	b, _ := os.ReadFile(task.Home + "/unkillable")
 	var how string
@@ -209,48 +239,48 @@ func stubborn(pid int, sig unix.Signal) error {
 			}
 		}
 		return nil
-	}
+}
 	return unix.Kill(pid, sig)
 }
 `
-				if !strings.Contains(text, `"fmt"`) {
-					text = strings.Replace(text, "import (", "import (\n\t\"fmt\"", 1)
-				}
+			if !strings.Contains(text, `"fmt"`) {
+				text = strings.Replace(text, "import (", "import (\n\t\"fmt\"", 1)
 			}
-			out := fmt.Sprintf("%s-%d.go", dir, i)
-			if stubborn.err = os.WriteFile(out, []byte(text), 0o600); stubborn.err != nil {
-				return
-			}
-			replace[abs] = out
 		}
-		if changed == 0 {
-			stubborn.err = fmt.Errorf("internal/proc 里找不到发信号的地方")
-			return
+		out := fmt.Sprintf("%s-%d.go", dir, i)
+		if err := os.WriteFile(out, []byte(text), 0o600); err != nil {
+			return "", err
 		}
-		b, _ := json.Marshal(map[string]any{"Replace": replace})
-		if stubborn.err = os.WriteFile(dir+".json", b, 0o600); stubborn.err != nil {
-			return
-		}
-		stubborn.fw = filepath.Join(built.dir, "fw-stubborn")
-		args := []string{"build"}
-		if raceOn {
-			args = append(args, "-race")
-		}
-		out, err := exec.Command("go", append(args, "-overlay", dir+".json", "-tags", "fwtest", "-o", stubborn.fw, "../../cmd/fw")...).CombinedOutput()
-		if err != nil {
-			stubborn.err = fmt.Errorf("%v\n%s", err, out)
-		}
-	})
-	if stubborn.err != nil {
-		t.Fatal(stubborn.err)
+		replace[abs] = out
 	}
-	return stubborn.fw
+	if changed == 0 {
+		return "", fmt.Errorf("internal/proc 里找不到发信号的地方")
+	}
+	b, _ := json.Marshal(map[string]any{"Replace": replace})
+	if err := os.WriteFile(dir+".json", b, 0o600); err != nil {
+		return "", err
+	}
+	fw := filepath.Join(built.dir, "fw-stubborn"+name)
+	args := []string{"build"}
+	if raceOn {
+		args = append(args, "-race")
+	}
+	out, err := exec.Command("go", append(args, "-overlay", dir+".json", "-tags", "fwtest", "-o", fw, "../../cmd/fw")...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%v\n%s", err, out)
+	}
+	return fw, nil
 }
 
 // useStubborn 换上信号会不灵的那一版程序。返回的函数说清哪一组、怎么不灵。
 func (l *lab) useStubborn() (fail func(how string, g entry)) {
 	l.Helper()
-	b, err := os.ReadFile(stubbornFw(l.T))
+	return l.useStubbornFw(stubbornFw(l.T))
+}
+
+func (l *lab) useStubbornFw(fw string) (fail func(how string, g entry)) {
+	l.Helper()
+	b, err := os.ReadFile(fw)
 	l.ok(err)
 	l.ok(os.WriteFile(l.fw, b, 0o700))
 	l.Cleanup(func() { os.Remove(l.home + "/unkillable") })
