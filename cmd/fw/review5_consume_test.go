@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ckanner/flywheel/internal/gate"
+	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -139,8 +140,7 @@ func TestControlDoesNotSwallowWhatYouSaid(t *testing.T) {
 		{"返工写了（对照）", page, "rework", []string{"@", "再大一点"}, true},
 		{"答了一句空话", question, "answer", []string{"@", " "}, false},
 		{"答了选项（对照）", question, "answer", []string{"@", "1"}, true},
-		{"裁定申诉时多说的一句话没处放", dispute, "decide", []string{"@", "review", "顺便改个名字"}, false},
-		{"裁定申诉（对照）", dispute, "decide", []string{"@", "review"}, true},
+		{"裁定申诉", dispute, "decide", []string{"@", "review"}, true},
 		{"新约定没写改了什么", open, "contract", []string{"2", " "}, false},
 		{"撤掉一条没有的意见", open, "contract", []string{"2", "新约定", "--drop", "p,没有这条"}, false},
 		{"撤掉的里面有空的", open, "contract", []string{"2", "新约定", "--drop", "p,,r"}, false},
@@ -157,10 +157,6 @@ func TestControlDoesNotSwallowWhatYouSaid(t *testing.T) {
 				}
 			}
 			why := ask(t, j, "r.json", task.Message{Op: c.op, Args: args})
-			// docs/files.md 给 decide 留了“一句话”：拒绝，或者收下并且真的留住，都行，不许收下又扔掉
-			if c.op == "decide" && len(c.args) == 3 && why == "" && strings.Contains(string(task.JSON(j.State)), c.args[2]) {
-				return
-			}
 			if (why == "") != c.ok {
 				t.Errorf("%s %q：收下了=%v（答复 %q），该是 %v", c.op, args, why == "", why, c.ok)
 			}
@@ -181,4 +177,223 @@ func TestDuplicateKeysInRequestAreRefused(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// r5Open 走到评审留着一条意见 x、信已经送过一轮的样子，返回这一眼的事实。
+func r5Open(t *testing.T) (*runner, facts) {
+	t.Helper()
+	j := s4Judge(t)
+	task.Put(task.Config.Tree+"/code", []byte("A"), 0o600)
+	v := j.snapshot()
+	at := facts{Code: v.Code, Table: v.Table}
+	j.record("step", at)
+	done := at
+	done.Receipt = j.Gate.Letter.ID
+	j.record("step", done)
+	j.record("check.result", facts{Result: &result{Fails: []issue{}}})
+	j.record("review.result", facts{Result: &result{Open: []issue{{ID: "x", Text: "待改"}}}})
+	if got := j.record("step", at); got != "return" || j.Session != "idle" {
+		t.Fatalf("没摆成要验的样子：评审有意见该退回，实际 %q，会话 %s", got, j.Session)
+	}
+	return j, at
+}
+
+func r5Look(j *runner) {
+	v := j.snapshot()
+	j.advance(j.observe(v), v)
+}
+
+// r5Verify 递上对 x 的申诉，走到正在核对。
+func r5Verify(t *testing.T) *runner {
+	t.Helper()
+	j, _ := r5Open(t)
+	task.Save(task.Config.Tree+"/.fw/dispute.json", task.Request{ID: "d", Contract: 1, Issue: "x", Evidence: "见测试"})
+	r5Look(j)
+	if j.Stage != "verify" || j.Gate.Wait != nil {
+		t.Fatalf("没摆成要验的样子：该在核对，实际阶段 %q，等的是 %+v", j.Stage, j.Gate.Wait)
+	}
+	return j
+}
+
+// 正在核对申诉，来了一个问题：规格先看问题、再看申诉，核对只是外层自己加的准备，不能挡在问题前面。
+// 问题马上摆出来；核对照跑，结论等题答完再用；中间代码或约定变了，那份结论就不能用。
+func TestQuestionIsAskedDuringVerification(t *testing.T) {
+	for what, c := range map[string]struct {
+		asked, edited bool
+		stage         string
+	}{
+		"答完接着办申诉":            {true, false, "appeal"},
+		"答题时代码变了，重新核对":       {true, true, "verify"},
+		"没有问题（对照）":           {false, false, "appeal"},
+		"没有问题、代码变了，重新核对（对照）": {false, true, "verify"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			j := r5Verify(t)
+			if c.asked {
+				task.Save(task.Config.Tree+"/.fw/question.json", task.Request{ID: "q", Contract: 1, Question: "先问一句"})
+				r5Look(j)
+				if w := j.Gate.Wait; w == nil || w.Kind != "question" || j.Question.Question != "先问一句" {
+					t.Fatalf("核对中来了问题，该马上问你；实际等的是 %+v，阶段 %q", w, j.Stage)
+				}
+				if j.Stage != "verify" {
+					t.Fatalf("问题摆出来，核对不用因此取消；阶段成了 %q", j.Stage)
+				}
+			}
+			j.record("verify.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Proof: "成立"}})
+			if c.asked {
+				r5Look(j)
+				if j.Gate.Wait == nil || j.Gate.Wait.Kind != "question" {
+					t.Fatalf("题还没答，核对结论不能推着往下走；实际等的是 %+v", j.Gate.Wait)
+				}
+			}
+			if c.edited {
+				task.Put(task.Config.Tree+"/code", []byte("B"), 0o600)
+			}
+			if c.asked {
+				if why := ask(t, j, "a.json", task.Message{Op: "answer", Args: []string{task.Num(j.Gate.Wait.ID), "好"}}); why != "" {
+					t.Fatalf("答不上：%s", why)
+				}
+			}
+			r5Look(j)
+			if j.Stage != c.stage {
+				t.Errorf("该到 %q，实际阶段 %q，等的是 %+v", c.stage, j.Stage, j.Gate.Wait)
+			}
+		})
+	}
+}
+
+// 裁定申诉时带的那句话（docs/files.md 答应可以带）：一直留到送到，一字不差。
+// 听评审的，跟着那条意见进下一封信；听开发的，这条撤了，话留在流水和现状里，下一封给开发的信带上，只送一次。
+func TestDecisionSentenceIsDelivered(t *testing.T) {
+	const say = "名字别叫 x，叫“出口”；别的照旧"
+	settle := func(t *testing.T, side string) *runner {
+		j := r5Verify(t)
+		j.record("verify.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Proof: "核对不了"}})
+		r5Look(j)
+		if w := j.Gate.Wait; w == nil || w.Kind != "dispute" || w.Arg != "x" {
+			t.Fatalf("没摆成要验的样子：该等你裁定 x，实际 %+v", w)
+		}
+		if why := ask(t, j, "d.json", task.Message{Op: "decide", Args: []string{task.Num(j.Gate.Wait.ID), side, say}}); why != "" {
+			t.Fatalf("docs/files.md 写了可以带一句话，却没收下：%s", why)
+		}
+		return j
+	}
+	letter := func(t *testing.T, j *runner) string {
+		b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	t.Run("听评审", func(t *testing.T) {
+		j := settle(t, "review")
+		r5Look(j)
+		if mail := letter(t, j); !strings.Contains(mail, say) || !strings.Contains(mail, "ruled x") {
+			t.Errorf("你说的那句话没跟着 x 进信：\n%s", mail)
+		}
+	})
+	t.Run("听开发", func(t *testing.T) {
+		j := settle(t, "dev")
+		r5Look(j)
+		if !strings.Contains(string(task.JSON(replay(false).State)), say) {
+			t.Error("你说的那句话重放以后找不到了：没记进流水")
+		}
+		j.publish()
+		if b, _ := os.ReadFile(task.Dir + "state.json"); !strings.Contains(string(b), say) {
+			t.Error("你说的那句话在现状里看不见")
+		}
+		for i, want := range []int{1, 0} { // 下一封带上，再下一封不再说
+			v := task.Num(j.Gate.Contract + 1)
+			if why := ask(t, j, "c"+v+".json", task.Message{Op: "contract", Args: []string{v, "新约定 " + v}}); why != "" {
+				t.Fatalf("没摆成要验的样子：换不了约定：%s", why)
+			}
+			r5Look(j)
+			mail := letter(t, j)
+			if n := strings.Count(mail, say); n != want || want == 1 && !strings.Contains(mail, "x") {
+				t.Errorf("裁定以后第 %d 封信里，那句话该有 %d 次，实际 %d 次：\n%s", i+1, want, n, mail)
+			}
+			task.Save(task.Config.Tree+"/.fw/done/"+task.Num(j.Gate.Letter.ID)+".json", map[string]any{"letter": j.Gate.Letter.ID, "how": "changed", "note": "改了"})
+			r5Look(j)
+		}
+	})
+}
+
+// 这一代客户端的钩子消息缺了轮号：不能当成没来过。对话记录里看得出在忙，就是在忙；
+// 两头都看不出来，就是不确定，不能放行，现状里说清是哪一种钩子缺了什么。下一轮好好开始、好好停下，就清楚了。
+func TestIncompleteHookIsNotTakenAsIdle(t *testing.T) {
+	merge := func(t *testing.T, j *runner, name string) bool {
+		if j.Gate.Wait != nil {
+			task.Save(task.Dir+"in/"+name, task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+			j.input(task.Files("in"))
+		}
+		return j.Gate.Done
+	}
+	page := func(t *testing.T) *runner {
+		j := r5Page(t)
+		s10Seat(j, proc.Self())
+		j.Transcript = task.Dir + "chat"
+		task.Put(j.Transcript, []byte(`{"type":"say","text":"早先聊的"}`+"\n"), 0o600)
+		j.transcript(j.view)
+		return j
+	}
+	hookSays := func(j *runner, op, turn string) {
+		me := proc.Self()
+		task.Save(task.Dir+"in/"+op+turn+".json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Session: "s", Path: j.Transcript})
+		j.input(task.Files("in"))
+	}
+	appendChat := func(j *runner, text string) {
+		f, err := os.OpenFile(j.Transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+		task.Must(err)
+		_, err = f.WriteString(text)
+		task.Must(err)
+		task.Must(f.Close())
+	}
+	t.Run("记录里有这一轮", func(t *testing.T) {
+		j := page(t)
+		appendChat(j, `{"type":"start","turn":"t2","prompt":""}`+"\n")
+		hookSays(j, "start", "")
+		if j.Session != "busy" || merge(t, j, "m.json") {
+			t.Errorf("对话记录里正忙着，会话却是 %s，合并收下了=%v", j.Session, j.Gate.Done)
+		}
+	})
+	t.Run("记录里也没有", func(t *testing.T) {
+		j := page(t)
+		hookSays(j, "start", "")
+		done := merge(t, j, "m.json")
+		said := j.Warning + j.Problem
+		if done || !strings.Contains(said, "start") || !strings.Contains(said, "turn_id") {
+			t.Errorf("开始的钩子缺轮号，说不清忙不忙：合并收下了=%v（不该收），现状里说的是 %q（该说清哪一种钩子缺了什么）", done, said)
+		}
+		if done {
+			return
+		}
+		hookSays(j, "start", "t3")
+		hookSays(j, "stop", "t3")
+		for range 4 {
+			j.tick()
+		}
+		if !merge(t, j, "m2.json") {
+			t.Errorf("后来一轮好好开始、好好停下了，还是不能合并：会话 %s，%q", j.Session, j.Warning+j.Problem)
+		}
+	})
+	t.Run("停下的缺轮号", func(t *testing.T) {
+		j := page(t)
+		hookSays(j, "start", "t3")
+		hookSays(j, "stop", "")
+		said := j.Warning + j.Problem
+		if j.Session == "idle" || merge(t, j, "m.json") || !strings.Contains(said, "stop") || !strings.Contains(said, "turn_id") {
+			t.Errorf("停下的钩子缺轮号，不知道停的是哪一轮：会话 %s，合并收下了=%v，现状里说的是 %q（该说清哪一种钩子缺了什么）", j.Session, j.Gate.Done, said)
+		}
+	})
+	t.Run("一轮好好的（对照）", func(t *testing.T) {
+		j := page(t)
+		hookSays(j, "start", "t3")
+		if busy := j.Session; busy != "busy" {
+			t.Errorf("开始了，会话却是 %s", busy)
+		}
+		hookSays(j, "stop", "t3")
+		if !merge(t, j, "m.json") {
+			t.Errorf("好好停下了，该能合并：会话 %s，%q", j.Session, j.Warning+j.Problem)
+		}
+	})
 }
