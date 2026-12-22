@@ -62,10 +62,10 @@ func TestStopSignalsJobWhoseLockIsStuck(t *testing.T) {
 		l.poll("停止发过的信号收到了", func() bool {
 			return born(j.Worker.Pid) != j.Worker.Born && born(j.Leader.Pid) != j.Leader.Born && len(remains(entry{Pgid: j.Leader.Pid, Leader: j.Leader.Born})) == 0
 		})
-		if code != 0 && !strings.Contains(out, "jobs.lock") {
-			l.fail("停止没成，也没说是哪把锁：%s", out)
+		// 卡着锁的就是它自己：收掉以后锁也放了，核得清，就该答成了，不用人再按一次（第五轮中途评审 Q05）
+		if left, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/jobs/*.json"); code != 0 || len(left) != 0 {
+			l.fail("卡着锁的已经收掉了，停止却答退出 %d：%s（登记还剩 %d 份）", code, out, len(left))
 		}
-		l.must("stop")
 		l.poll("都退了", l.noRun)
 		l.settled()
 	})
@@ -97,6 +97,39 @@ func TestJobLockTimeoutReasonReachesJudge(t *testing.T) {
 			return false
 		})
 		l.untilWait("deliver")
+		l.settled()
+	})
+}
+
+// 清理者先写下 stopping 再放锁、去收。迟到的 worker 这时才拿到锁：看见 stopping 就不能再起命令，
+// 哪怕裁判、组长都还在（组长这里收不动）。第五轮中途评审 Q08。
+func TestWorkerSeesStoppingBeforeLaunch(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		stuck := l.useStubborn()
+		l.book("check", rule{"when": "", "hold": "查着"})
+		l.write(l.home+"/kill.json", `{"inst": "worker:check#1", "name": "worker-lock", "n": 1, "do": "stop"}`)
+		l.open()
+		v := l.pausedAt("worker:check#1", "worker-lock")
+		var j s5Job
+		l.poll("worker 登记了", func() bool {
+			if all := l.s5Jobs("check"); len(all) == 1 {
+				j = all[0]
+			}
+			return j.Worker.Pid == v.Pid && j.Phase == "worker"
+		})
+		l.ok(os.Remove(l.home + "/kill.json"))
+		stuck("ignored", entry{Pgid: j.Leader.Pid}) // 组长收不动：它还在，worker 也就不会先被收掉
+		l.must("pause")
+		l.poll("写下了 stopping", func() bool { all := l.s5Jobs("check"); return len(all) == 1 && all[0].Phase == "stopping" })
+		if born(v.Pid) != v.Born || born(j.Leader.Pid) != j.Leader.Born {
+			l.fail("没摆成：worker 和组长都该还在")
+		}
+		l.ok(unix.Kill(v.Pid, unix.SIGCONT))
+		l.poll("worker 走了", func() bool { return born(v.Pid) != v.Born })
+		if n := l.count(ev("job")); n != 0 {
+			l.fail("已经在收了，迟到的 worker 还是起了命令（%d 次）", n)
+		}
+		l.ok(os.Remove(l.home + "/unkillable"))
 		l.settled()
 	})
 }

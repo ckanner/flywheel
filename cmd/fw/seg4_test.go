@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -335,4 +337,25 @@ func TestTimeoutStreakResets(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 同一封信排队敲门连着没成：每一次都要留下原因，哪怕现状没有别的变化、原因和上次一样（第五轮中途评审 Q06）。
+func TestEveryQueueFailureIsRecorded(t *testing.T) {
+	j := s4Judge(t)
+	j.record("step", facts{Code: j.snapshot().Code})
+	why := []string{"排队命令退出 1", "排队命令退出 1", "排不上：对方在忙"}
+	for _, w := range why {
+		j.record("missing", facts{Problem: w})
+	}
+	var got []string
+	for line := range strings.Lines(string(task.Events(false))) {
+		var e event
+		if json.Unmarshal([]byte(line), &e) == nil && e.Kind == "missing" {
+			got = append(got, e.Data.Problem)
+		}
+	}
+	if !slices.Equal(got, why) {
+		t.Errorf("三次没成，流水里该有三条原因 %q，实际 %q", why, got)
+	}
+	s4Same(t, j)
 }
