@@ -27,8 +27,8 @@ func TestIncompleteQuestionKeepsItsID(t *testing.T) {
 			path := task.Config.Tree + "/.fw/question.json"
 			task.Put(path, []byte(first), 0o600)
 			j.tick()
-			if first != whole && (j.UsedQuestions["q1"] || j.Gate.Wait != nil) {
-				t.Errorf("头一眼：编号用掉了 %v，摆出的题 %+v：缺了东西，两样都不该有", j.UsedQuestions["q1"], j.Gate.Wait)
+			if first != whole && (len(j.UsedQuestions) != 0 || j.Gate.Wait != nil) {
+				t.Errorf("头一眼：编号用掉了 %v，摆出的题 %+v：缺了东西，两样都不该有", j.UsedQuestions, j.Gate.Wait)
 			}
 			task.Put(path, []byte(whole), 0o600)
 			j.tick()
@@ -72,8 +72,8 @@ func TestIncompleteDisputeKeepsItsID(t *testing.T) {
 				})
 			}
 			err := look()
-			if first != whole && (j.UsedDisputes["d1"] || j.Gate.Letter.Tries != 0) {
-				t.Errorf("头一眼：编号用掉了 %v，没回执记了 %d 次（%v）：缺了东西，两样都不该有", j.UsedDisputes["d1"], j.Gate.Letter.Tries, err)
+			if first != whole && (len(j.UsedDisputes) != 0 || j.Gate.Letter.Tries != 0) {
+				t.Errorf("头一眼：编号用掉了 %v，没回执记了 %d 次（%v）：缺了东西，两样都不该有", j.UsedDisputes, j.Gate.Letter.Tries, err)
 			}
 			task.Put(path, []byte(whole), 0o600)
 			err = look()

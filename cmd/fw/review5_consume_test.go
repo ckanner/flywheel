@@ -172,8 +172,8 @@ func TestDuplicateKeysInRequestAreRefused(t *testing.T) {
 	path := task.Config.Tree + "/.fw/question.json"
 	task.Put(path, []byte(`{"id":"q1","contract":1,"question":"删旧的？","question":"删新的？"}`), 0o600)
 	j.tick()
-	if j.UsedQuestions["q1"] || j.Gate.Wait != nil {
-		t.Errorf("同一个键写了两遍，还是收下了：编号用掉 %v，摆出的题 %+v，正文 %q", j.UsedQuestions["q1"], j.Gate.Wait, j.Question.Question)
+	if len(j.UsedQuestions) != 0 || j.Gate.Wait != nil {
+		t.Errorf("同一个键写了两遍，还是收下了：编号用掉 %v，摆出的题 %+v，正文 %q", j.UsedQuestions, j.Gate.Wait, j.Question.Question)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
