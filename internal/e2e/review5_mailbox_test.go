@@ -683,6 +683,12 @@ func TestWholeCopyOfHomeIsNotTheTask(t *testing.T) {
 						l.fail("对备份按 %s，退出 %d，没说清它是复制品、原件在 %s：%s", op, code, first+"/tasks/T1", out)
 					}
 				}
+				// 备份自己的编号文件没了，停止改凭另一份办：照样先认出是复制品，再谈停
+				l.ok(os.Remove(l.taskDir() + "/mailbox.json"))
+				if code, out := l.ctl("stop"); code == 0 || !strings.Contains(out, "复制品") || client.gone() {
+					l.fail("备份缺了编号文件，按 stop 退出 %d，原件的客户端没了=%v：%s", code, client.gone(), out)
+				}
+				l.r5Same("备份缺了编号文件，按 stop", box)
 				if code, out := l.ctl("state"); code != 0 {
 					l.fail("备份的现状该看得到：%d %s", code, out)
 				}
@@ -954,5 +960,25 @@ func TestStopWithBrokenRegistration(t *testing.T) {
 		l.r5Free()
 		l.untilWait("deliver")
 		l.settled()
+	})
+}
+
+// 从没领到信箱的那一件，里面别人的客户端登记读不出：不关它的事，停得掉，也不动那一份。
+func TestStoppingIgnoresWhatOthersLeft(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "hold": "一干着"})
+		l.open()
+		l.untilLog("一在干", 1, holding("一干着"))
+		client := l.r5Lost(l.r5Remove)
+		l.write(l.mail()+"dev.json", `{"pid": 1`)
+		box := l.r5Box()
+		l.r5Open("T2")
+		l.r5Refused(box)
+		l.must("stop")
+		l.poll("都退了", l.noRun)
+		if l.r5Same("停掉没领到信箱的那一件", box); client.gone() {
+			l.fail("把别人的客户端收了")
+		}
+		l.kill(client.Pid, client.Born)
 	})
 }

@@ -1,0 +1,222 @@
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// 信箱是谁的、来的这一位能不能动：一张表，每一格一条。先收齐看到的，再下结论；下结论的那个函数不碰盘。
+// 先后：来者的目录是链接，是复制品，走到了终态（合并、停完），再到其余各行。
+// 会发信号、会改登记的，一律先过“是不是复制品”这一关，凭备份办停止的、锁正忙的也一样：拷来的登记写的是原件的客户端。
+
+// mailScene 是看到的东西。
+type mailScene struct {
+	Op string // 哪一列，见 mailOps
+
+	Client string // 信箱里在册的客户端：没了、活着、查不清
+	Left   bool   // 停止的第一步：照任务目录 seats/ 收自己的，还有收不掉、查不清的。信箱里写着谁，不影响这一步
+	Stray  bool   // 信箱里的客户端登记不是本任务的
+
+	Box   string // 工作树上的登记：没有信箱、空的、有信、坏的、读不出、本号、别号
+	Place string // 登记写的目录和来者的目录是不是同一个（按目录比，不比路径的字）：本处、异处
+	There string // 登记写的那个目录里：在、缺一份、合并、停完、没了、换号、只剩别的号、空了、查不清、链接
+	Else  bool   // 原位置没有了，本数据目录里另找到一件同号的
+
+	Me     string // 来者：在干、合并、停完、编号坏了
+	Linked bool   // 来者自己的目录是链接
+	Moved  bool   // 规格里的工作树和建立时的不一样
+	Busy   bool   // 信箱锁一时拿不到
+}
+
+// 每一格的结论。意思见 docs/files.md“信箱只归一件事”。
+// 停止分两步：自己的没收干净是“停疑”；收干净了，登记是自己的才谈得上放，放了是“停放”，放不了是“停留”；登记不是自己的，不碰，就是“停”。
+const mailVerdicts = "认 用 同 搬 搬停 等 占 失 先找 副 疑 活 放 空 停放 停留 停 停疑 合 已停 拒"
+
+// mailVerdict 由程序那边接上：把 mailScene 换成程序的说法，问那个不碰盘的函数，把结论换回上面的词。
+var mailVerdict func(mailScene) string
+
+var (
+	mailOps     = []string{"open", "find", "resume", "stop", "release", "起来", "复核"}
+	mailClients = []string{"没了", "活着", "查不清"}
+)
+
+type mailRow struct {
+	name  string
+	s     mailScene
+	cells string // 七列，一列里信箱在册的三种客户端用 / 隔开；只写一个就是三种都一样。- 是不会发生。stop 写的是自己的都收干净了
+}
+
+func mailTable() []mailRow {
+	own := func(place, there string) mailScene {
+		return mailScene{Box: "本号", Place: place, There: there, Me: "在干"}
+	}
+	other := func(there string) mailScene {
+		return mailScene{Box: "别号", Place: "异处", There: there, Me: "在干"}
+	}
+	with := func(s mailScene, change func(*mailScene)) mailScene { change(&s); return s }
+	const (
+		copied = "副 副 副 副 副 副 副"
+		find   = "先找 搬/搬停/疑 先找 停 拒/活/疑 先找 先找"
+		taken  = "占 占 占 停 拒 占 占"
+		lost   = "失 失 失 停 放/活/疑 失 失"
+		merged = "- 合 拒 停 拒 合 合"
+	)
+	rows := []mailRow{
+		{"没有信箱", mailScene{Box: "没有信箱", Me: "在干"}, "认/-/- 认/-/- 认/-/- 停/-/- 空/-/- 认/-/- 疑/-/-"},
+		{"有目录，没登记，也没有通信文件", mailScene{Box: "空的", Me: "在干"}, "认/-/- 认/-/- 认/-/- 停/-/- 放/-/- 认/-/- 疑/-/-"},
+		{"没登记，有通信文件或客户端登记", mailScene{Box: "有信", Me: "在干"}, "疑/活/疑 疑/活/疑 疑/活/疑 停 放/活/疑 疑/活/疑 疑/活/疑"},
+		{"登记是坏的", mailScene{Box: "坏的", Me: "在干"}, "疑/活/疑 疑/活/疑 疑/活/疑 停 放/活/疑 疑/活/疑 疑/活/疑"},
+		{"登记读不出", mailScene{Box: "读不出", Me: "在干"}, "疑 疑 疑 停 放/活/疑 疑 疑"},
+
+		{"本号，本处", own("本处", "在"), "用/同/疑 用/同/疑 用/同/疑 停放/停留/停留 拒 用/同/疑 用/同/疑"},
+		{"本号，本处，客户端登记不是本任务的", with(own("本处", "在"), func(s *mailScene) { s.Stray = true }), "用/活/疑 用/活/疑 用/活/疑 停放/停留/停留 拒 用/活/疑 用/活/疑"},
+		{"本号，异处，原件还在", own("异处", "在"), copied},
+		{"本号，异处，原件只剩一份编号", own("异处", "缺一份"), copied},
+		{"本号，异处，原件已合并", own("异处", "合并"), copied},
+		{"本号，异处，原件停完了", own("异处", "停完"), copied},
+		{"本号，异处，原位置没了", own("异处", "没了"), find},
+		{"本号，异处，原位置换了号", own("异处", "换号"), find},
+		{"本号，异处，原位置只剩别的号", own("异处", "只剩别的号"), find},
+		{"本号，异处，原位置空了", own("异处", "空了"), find},
+		{"本号，异处，原位置查不清", own("异处", "查不清"), "疑 疑 疑 疑 拒/活/疑 疑 疑"},
+		{"本号，异处，原位置是链接", own("异处", "链接"), "疑 疑 疑 疑 拒/活/疑 疑 疑"},
+
+		{"别号，还在", other("在"), taken},
+		{"别号，只剩一份编号，就是登记的那个号", other("缺一份"), taken},
+		{"别号，已合并没停", other("合并"), taken},
+		{"别号，停完了没放开", other("停完"), "占 占 占 停 放/活/疑 占 占"},
+		{"别号，没了", other("没了"), lost},
+		{"别号，没了，在别处找到同号的", with(other("没了"), func(s *mailScene) { s.Else = true }), lost},
+		{"别号，换了号", other("换号"), lost},
+		{"别号，只剩一份编号，是另一个号", other("只剩别的号"), lost},
+		{"别号，空了", other("空了"), lost},
+		{"别号，查不清", other("查不清"), "疑 疑 疑 停 放/活/疑 疑 疑"},
+		{"别号，那个目录是链接", other("链接"), "疑 疑 疑 停 放/活/疑 疑 疑"},
+
+		{"来者已合并，信箱是自己的", with(own("本处", "合并"), func(s *mailScene) { s.Me = "合并" }), "- 合 拒 停放/停留/停留 拒 合 合"},
+		{"来者已合并，没有信箱", mailScene{Box: "没有信箱", Me: "合并"}, merged},
+		{"来者已合并，信箱是别人的", with(other("在"), func(s *mailScene) { s.Me = "合并" }), merged},
+		{"来者停完了，自己的还没放开", with(own("本处", "停完"), func(s *mailScene) { s.Me = "停完" }), "- 已停 已停 停放/停留/停留 放/活/疑 已停 -"},
+		{"来者停完了，没有信箱", mailScene{Box: "没有信箱", Me: "停完"}, "- 已停 已停 停 空/-/- 已停 -"},
+		{"来者停完了，信箱是还在的别人的", with(other("在"), func(s *mailScene) { s.Me = "停完" }), "- 已停 已停 停 拒 已停 -"},
+		{"来者停完了，信箱登记给没了的别人", with(other("没了"), func(s *mailScene) { s.Me = "停完" }), "- 已停 已停 停 放/活/疑 已停 -"},
+		{"来者的编号文件坏了", with(own("本处", "在"), func(s *mailScene) { s.Me = "编号坏了" }), "- 拒 拒 停放/停留/停留 拒 拒 拒"},
+
+		{"来者的目录是链接", with(own("本处", "在"), func(s *mailScene) { s.Linked = true }), "拒 拒 拒 拒 拒 拒 拒"},
+		{"规格换了工作树", with(own("本处", "在"), func(s *mailScene) { s.Moved = true }), "- 疑 疑 停放/停留/停留 疑 疑 疑"},
+		{"锁拿不到，信箱是自己的", with(own("本处", "在"), func(s *mailScene) { s.Busy = true }), "等 等 等 停留 等 等 等"},
+		{"锁拿不到，信箱是别人的", with(other("在"), func(s *mailScene) { s.Busy = true }), "等 等 等 停 等 等 等"},
+		{"锁拿不到，是复制品", with(own("异处", "在"), func(s *mailScene) { s.Busy = true }), copied},
+	}
+	for _, me := range []string{"合并", "停完", "编号坏了"} {
+		rows = append(rows, mailRow{"复制品，来者" + me, with(own("异处", "在"), func(s *mailScene) { s.Me = me }), copied},
+			mailRow{"来者是链接，" + me, with(own("本处", "在"), func(s *mailScene) { s.Me, s.Linked = me, true }), "拒 拒 拒 拒 拒 拒 拒"})
+	}
+	return rows
+}
+
+func askMail(t *testing.T, s mailScene) (got string) {
+	t.Helper()
+	if mailVerdict == nil {
+		t.Fatal("程序还没有这个判断")
+	}
+	if got = mailVerdict(s); !slices.Contains(strings.Fields(mailVerdicts), got) {
+		t.Errorf("%+v：没有结论：%q", s, got)
+	}
+	return got
+}
+
+func TestMailboxTable(t *testing.T) {
+	for _, row := range mailTable() {
+		t.Run(row.name, func(t *testing.T) {
+			columns := strings.Fields(row.cells)
+			if len(columns) != len(mailOps) {
+				t.Fatalf("表写漏了：%d 列", len(columns))
+			}
+			for i, op := range mailOps {
+				three := strings.Split(columns[i], "/")
+				for k, client := range mailClients {
+					want := three[min(k, len(three)-1)]
+					if want == "-" {
+						continue
+					}
+					s := row.s
+					s.Op, s.Client = op, client
+					if got := askMail(t, s); got != want {
+						t.Errorf("%s，客户端%s：%s，该是 %s", op, client, got, want)
+					}
+					if op == "stop" && strings.HasPrefix(want, "停") {
+						s.Left = true
+						if got := askMail(t, s); got != "停疑" {
+							t.Errorf("自己的没收干净，停止却是 %s", got)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// 表里没单列的组合也不许破这几条。把每一样都配一遍。
+func TestMailboxRulesHoldEverywhere(t *testing.T) {
+	bools, wrong := []bool{false, true}, 0
+	check := func(s mailScene) {
+		got, bad := askMail(t, s), ""
+		mine := s.Box == "本号" && s.Place == "本处"
+		switch {
+		case got == "放" && s.Op != "release", got == "搬" && s.Op != "find", got == "搬停" && s.Op != "find", got == "停放" && s.Op != "stop":
+			bad = "只有那一条命令能这样改登记"
+		case got == "放" && s.Client != "没了":
+			bad = "没确认客户端退了就放开"
+		case got == "放" && s.Box == "别号" && slices.Contains([]string{"在", "缺一份", "合并"}, s.There):
+			bad = "那一件还在就放开"
+		case got == "认" && s.Box != "没有信箱" && s.Box != "空的":
+			bad = "认领了不是空着的信箱"
+		case slices.Contains([]string{"用", "同", "停放"}, got) && !mine:
+			bad = "登记不是它的（编号和目录要都对）"
+		case (got == "搬" || got == "搬停") && (s.Box != "本号" || !slices.Contains([]string{"没了", "换号", "只剩别的号", "空了"}, s.There)):
+			bad = "没确认原位置已经没有它就改登记"
+		case s.Box == "本号" && s.Place == "异处" && slices.Contains([]string{"在", "缺一份", "合并", "停完"}, s.There) && got != "副" && got != "拒":
+			bad = "对复制品除了看现状都该拒绝"
+		case (got == "停疑") != (s.Op == "stop" && s.Left && strings.HasPrefix(got, "停")):
+			bad = "停没停成，只看自己的收没收干净"
+		case s.Op == "stop" && s.Box != "本号" && !s.Linked && !s.Left && got != "停":
+			bad = "信箱从来不是它的，里面留着什么都不该挡它停"
+		case s.Linked && got != "拒":
+			bad = "来者的目录是链接"
+		}
+		if bad != "" {
+			if wrong++; wrong <= 20 {
+				t.Errorf("%+v：%s，%s", s, got, bad)
+			}
+		}
+	}
+	for _, op := range mailOps {
+		for _, client := range mailClients {
+			for _, me := range []string{"在干", "合并", "停完", "编号坏了"} {
+				for flags := range 32 {
+					s := mailScene{Op: op, Client: client, Me: me, Linked: bools[flags&1], Moved: bools[flags>>1&1], Busy: bools[flags>>2&1], Stray: bools[flags>>3&1], Left: op == "stop" && bools[flags>>4&1]}
+					for _, box := range []string{"没有信箱", "空的", "有信", "坏的", "读不出"} {
+						s.Box = box
+						check(s)
+					}
+					for _, there := range []string{"在", "缺一份", "合并", "停完", "没了", "换号", "只剩别的号", "空了", "查不清", "链接"} {
+						s.Box, s.Place, s.There = "别号", "异处", there
+						check(s)
+						s.Box = "本号"
+						check(s)
+						if there == "在" {
+							s.Place = "本处"
+							check(s)
+						}
+					}
+				}
+			}
+		}
+	}
+	if wrong > 20 {
+		t.Error(fmt.Sprintf("一共 %d 种", wrong))
+	}
+}
