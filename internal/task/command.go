@@ -68,12 +68,19 @@ func (w *boundedOutput) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-var ParentGone <-chan struct{}
+var parentGone atomic.Value
 var command atomic.Value
+
+func SetParentGone(gone <-chan struct{}) { parentGone.Store(gone) }
+
+func ParentGone() <-chan struct{} {
+	gone, _ := parentGone.Load().(<-chan struct{})
+	return gone
+}
 
 func Orphaned() bool {
 	select {
-	case <-ParentGone:
+	case <-ParentGone():
 		return true
 	default:
 		return false
@@ -112,14 +119,14 @@ func ControlPending(inbox string, paused bool) bool {
 }
 
 // 就绪询问由裁判单独答复。这里只中断等待，控制请求仍归主循环处理。
-func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string, paused bool) {
+func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string, paused bool, gone <-chan struct{}) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ParentGone:
+		case <-gone:
 			cancel()
 			return
 		case <-ticker.C:
@@ -135,7 +142,8 @@ func waiting(ctx context.Context, wait time.Duration, name string) (context.Cont
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	if Role == "judge" {
 		command.Store(name)
-		go interrupt(ctx, cancel, Dir+"in/", PausedPoll)
+		// 旁听协程可能晚于命令退出，始终听启动它的那一代父进程。
+		go interrupt(ctx, cancel, Dir+"in/", PausedPoll, ParentGone())
 		return ctx, func() {
 			cancel()
 			command.Store("")

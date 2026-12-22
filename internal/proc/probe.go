@@ -103,7 +103,7 @@ func WatchParent() {
 	unix.CloseOnExec(4)
 	reader := os.NewFile(4, "父进程存活管道")
 	gone := make(chan struct{})
-	task.ParentGone = gone
+	task.SetParentGone(gone)
 	go func() {
 		defer reader.Close()
 		reader.Read(make([]byte, 1))
@@ -223,7 +223,7 @@ func (j *Judge) Answer(a Answer, wait time.Duration) {
 			a = Answer{Phase: Closing}
 		}
 		c <- a
-	case <-task.ParentGone:
+	case <-task.ParentGone():
 	case <-time.After(wait):
 	}
 }

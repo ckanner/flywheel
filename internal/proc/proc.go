@@ -196,6 +196,7 @@ func (r Record) clean(path string, end time.Time) error {
 
 // 零值只试一次，锁忙时返回 EWOULDBLOCK。给了期限就明确报告超时和锁的路径。
 func Lock(path string, end time.Time) (*os.File, error) {
+	gone := task.ParentGone()
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		task.Point("lock")
 	}
@@ -217,7 +218,7 @@ func Lock(path string, end time.Time) (*os.File, error) {
 			return nil, &os.PathError{Op: "等待锁超时", Path: path, Err: os.ErrDeadlineExceeded}
 		}
 		select {
-		case <-task.ParentGone:
+		case <-gone:
 			f.Close()
 			return nil, context.Canceled
 		case <-time.After(min(10*time.Millisecond, time.Until(end))):
