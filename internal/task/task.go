@@ -34,8 +34,9 @@ type Spec struct {
 
 func Init(role, id string) {
 	Role, ID, Home = role, id, os.Getenv("FW_HOME")
-	if role == "ctl" {
-		// 人点名的任务可能不是当前客户端所在的任务。
+	// 客户端环境已去掉 FW_PANE_GEN。自动启动的 run 总会传它，停机专用的那份传空值。
+	_, launched := os.LookupEnv("FW_PANE_GEN")
+	if role == "ctl" || (role == "run" && !launched) {
 		Must(os.Unsetenv(instanceEnv))
 	}
 	if strings.ContainsAny(id, " \t\r\n") || !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." || id == "" {

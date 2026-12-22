@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -150,6 +151,23 @@ func open(path string) {
 	}
 }
 
+// 发布任务和归档信件都不能用先查后改代替独占改名。
+func renameExclusive(from, to string) error {
+	err := unix.RenamexNp(from, to, unix.RENAME_EXCL)
+	if err == nil {
+		return nil
+	}
+	switch err {
+	case unix.ENOTSUP, unix.EOPNOTSUPP, unix.ENOSYS:
+		return fmt.Errorf("%s 所在的盘不支持不覆盖的改名，无法将 %s 改为 %s，请换到支持独占改名的盘（如 APFS）：%w", filepath.Dir(to), from, to, err)
+	case unix.EINVAL:
+		return fmt.Errorf("%s 改为 %s 的参数无效或盘不支持独占改名，请核对路径或换到 APFS 盘：%w", from, to, err)
+	case unix.EEXIST:
+		return fmt.Errorf("%s 已存在，不能把 %s 改成这个名字：%w", to, from, err)
+	}
+	return &os.LinkError{Op: "独占改名", Old: from, New: to, Err: err}
+}
+
 func create(path string) {
 	b, e := task.ReadFile(path, 16<<20)
 	task.Must(e)
@@ -174,7 +192,12 @@ func create(path string) {
 	task.BindInstance("open")
 	h := host.Load(true)
 	task.Put(task.Dir+"spec.json", b, 0600)
-	task.Must(unix.RenamexNp(filepath.Clean(task.Dir), filepath.Clean(final), unix.RENAME_EXCL))
+	if err := renameExclusive(filepath.Clean(task.Dir), filepath.Clean(final)); err != nil {
+		if task.Current() {
+			err = errors.Join(err, os.RemoveAll(task.Dir))
+		}
+		task.Check(err)
+	}
 	task.Dir = final
 	task.Must(h.Open("run", 0))
 	proc.RequireParent()
