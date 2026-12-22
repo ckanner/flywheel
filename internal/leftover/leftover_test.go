@@ -104,3 +104,39 @@ func TestProgramDoesNotUseIt(t *testing.T) {
 		t.Errorf("程序引用了只给测试用的 %s", me)
 	}
 }
+
+// 测试里又起一次测试：里面那一次的根目录也直接放在真正的临时目录下，不一层套一层（场地里的套接字路径有上限）；
+// 它留下的进程，里外两次都认得出来。
+func TestNestedRunStaysFlat(t *testing.T) {
+	base := t.TempDir()
+	outer := filepath.Join(base, prefix+"3333")
+	if err := os.Mkdir(outer, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := flat(outer); got != outer {
+		t.Errorf("没有 owner 的目录不是谁的根目录，不该往上走：%s", got)
+	}
+	if err := os.WriteFile(filepath.Join(outer, "owner"), []byte("1 1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := flat(outer); got != base {
+		t.Errorf("外面那一次的根目录下面又开一次，该放在 %s，放在了 %s", base, got)
+	}
+	if got := flat(base); got != base {
+		t.Errorf("平常的临时目录变了：%s", got)
+	}
+	c := exec.Command("sleep", "60")
+	c.Env = append(os.Environ(), roots+"="+prefix+"3333/"+prefix+"4444")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { c.Wait(); close(done) }()
+	t.Cleanup(func() { c.Process.Kill(); <-done })
+	p := Proc{Pid: c.Process.Pid, Born: Born(c.Process.Pid)}
+	for _, mark := range []string{prefix + "3333", prefix + "4444"} {
+		if !has(Find(mark), p) {
+			t.Errorf("里面那一次留下的 %d，按 %s 没认出来", p.Pid, mark)
+		}
+	}
+}

@@ -26,6 +26,21 @@ import (
 // prefix 要短：场地在根目录下面，场地里还要放 Rex 的套接字，整条路径有长度上限（见 e2e 的 startRex）。
 const prefix = "fwt"
 
+// roots 记着现在套在哪几次跑里面，外面的在前。测试里又起一次 go test（故意改坏那一组）时，里面那一次的根目录
+// 不放在外面那一次的下面（路径会太长），外面的靠这个变量认出里面留下的。
+const roots = "LEFTOVER_ROOTS"
+
+// flat 是真正的临时目录：现在的 TMPDIR 要是外面那一次的根目录，就取它的上一层。
+func flat(dir string) string {
+	if _, err := strconv.ParseUint(strings.TrimPrefix(filepath.Base(dir), prefix), 10, 32); err != nil || !strings.HasPrefix(filepath.Base(dir), prefix) {
+		return dir
+	}
+	if _, err := os.Stat(filepath.Join(dir, "owner")); err != nil {
+		return dir
+	}
+	return filepath.Dir(filepath.Clean(dir))
+}
+
 // Proc 是认出来的一个进程。
 type Proc struct {
 	Pid  int
@@ -37,7 +52,7 @@ func (p Proc) String() string { return fmt.Sprintf("%d（出生 %d）%s", p.Pid,
 
 // Run 在测试包的 TestMain 里包住真正跑测试的那一段（通常是 m.Run），返回退出码。
 func Run(body func() int) int {
-	base := os.TempDir()
+	base := flat(os.TempDir())
 	code := 0
 	if n := Sweep(base, os.Stderr); n > 0 {
 		code = 1
@@ -50,9 +65,11 @@ func Run(body func() int) int {
 		fmt.Fprintln(os.Stderr, "FAIL 收场核对：开不了这一次的根目录：", err)
 		return 1
 	}
-	if err := os.Setenv("TMPDIR", root); err != nil {
-		fmt.Fprintln(os.Stderr, "FAIL 收场核对：", err)
-		return 1
+	for k, v := range map[string]string{"TMPDIR": root, roots: filepath.Join(os.Getenv(roots), filepath.Base(root))} {
+		if err := os.Setenv(k, v); err != nil {
+			fmt.Fprintln(os.Stderr, "FAIL 收场核对：", err)
+			return 1
+		}
 	}
 	if c := body(); c != 0 {
 		code = c
@@ -72,6 +89,9 @@ func Run(body func() int) int {
 	}
 	if err := os.RemoveAll(root); err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL 收场核对：删不掉这一次的根目录：", err)
+		code = 1
+	}
+	if n := Sweep(base, os.Stderr); n > 0 { // 里面又起的那几次有崩掉的
 		code = 1
 	}
 	return code
