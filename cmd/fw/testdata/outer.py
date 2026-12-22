@@ -382,7 +382,7 @@ def run(seed):
             got, fails = set(), set()
             if r.random() < .2: fails = {"k%d\0没过%d" % (i, r.choice([1, 1, 2])) for i in range(1, 3) if r.random() < .7} or {"k1\0没过1"}
             elif r.random() >= .2:
-                got = {p for p in j.open if r.random() < .7}
+                got = {p for p in sorted(j.open) if r.random() < .7}
                 if not got or r.random() < .3: problems += 1; got.add("p%d" % problems)
             k["Fails"] = [f.split("\0") for f in sorted(fails)]
             k["Open"] = [[p, say(p + "的说明")] for p in sorted(got)]
