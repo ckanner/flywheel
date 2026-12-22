@@ -3,6 +3,7 @@ package task
 import (
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +48,33 @@ func TestSaveIfChecksAgainBeforeReplacing(t *testing.T) {
 	}
 	if all, err := os.ReadDir(dir); err != nil || len(all) != 1 {
 		t.Errorf("留下了别的文件：%v（%v）", all, err)
+	}
+}
+
+// 任务目录里的子目录被换成指到别处的链接：不支持，见 docs/files.md。碰上的时候要点名是哪一个、说是链接、说不支持，
+// 不能只有一句系统的英文；也不能顺着链接往外写（第五轮分段评审 S08）。
+func TestLinkedSubdirIsNamed(t *testing.T) {
+	for what, c := range map[string]struct{ link, dir string }{
+		"要建的在链接下面": {"rounds", "rounds/1/check/out"}, "要用的就是链接": {"jobs", "jobs"},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Setenv("FW_HOME", t.TempDir())
+			Init("judge", "T1")
+			Mk(Dir)
+			away := t.TempDir()
+			Must(os.Symlink(away, Dir+c.link))
+			Attach()
+			t.Cleanup(func() { root.Close(); root = nil })
+			err := Try(func() {
+				Mk(Dir + c.dir)
+				Put(Dir+c.dir+"/x.json", []byte("1"), 0o600)
+			})
+			if err == nil || !strings.Contains(err.Error(), c.link) || !strings.Contains(err.Error(), "链接") || !strings.Contains(err.Error(), "不支持") {
+				t.Errorf("%s/ 是指到别处的链接：该点名、说不支持，实际 %v", c.link, err)
+			}
+			if out, _ := os.ReadDir(away); len(out) != 0 {
+				t.Errorf("顺着链接写到外面去了：%v", out)
+			}
+		})
 	}
 }
