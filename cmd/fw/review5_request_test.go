@@ -230,8 +230,102 @@ func TestUnreadableRequestHasTwoWaysOut(t *testing.T) {
 					if len(j.Held) != 0 || j.Problem != "" || next != "" && !v5Taken(j, kind, next) {
 						t.Errorf("%s以后还是停着：%s", out, v5Show(j))
 					}
+					if n := len(v5Events("readable", path)); n != 1 {
+						t.Errorf("解开的那一下该在流水里记一条，记了 %d 条", n)
+					}
 				})
 			}
+		}
+	}
+}
+
+// 文件好了，只撤它自己引起的那一项停：你按的暂停还在；另一份也读不懂，就还停着，点名的是还没好的那一份。
+func TestFixingOneFileLiftsOnlyItsOwnPause(t *testing.T) {
+	const bad = `{"id":"q1","contr`
+	setup := func(t *testing.T, files ...string) *runner {
+		j := v5Seated(t)
+		for _, f := range files {
+			task.Put(mailDir()+f+".json", []byte(bad), 0o600)
+		}
+		for range readLimit * len(files) {
+			v5Looks(j, 1)
+		}
+		if !slices.Contains(j.Held, "read") {
+			t.Fatalf("没摆成要验的样子：该停下来，%s", v5Show(j))
+		}
+		return j
+	}
+	t.Run("你也按了暂停", func(t *testing.T) {
+		j := setup(t, "question")
+		t3Ask(t, j, "pause")
+		v5Write(j, "question", "q1", "改好的")
+		v5Looks(j, 2)
+		if !slices.Equal(j.Held, []string{"user"}) || j.Gate.Wait != nil {
+			t.Errorf("该只剩你按的暂停：%s", v5Show(j))
+		}
+		t3Ask(t, j, "resume")
+		if v5Looks(j, 2); !v5Taken(j, "question", "改好的") {
+			t.Errorf("按了继续，改好的题没摆出来：%s", v5Show(j))
+		}
+	})
+	t.Run("另一份也读不懂", func(t *testing.T) {
+		j := setup(t, "question", "dispute")
+		v5Write(j, "question", "q1", "改好的")
+		for range 2 * readLimit {
+			v5Looks(j, 1)
+		}
+		if other := mailDir() + "dispute.json"; !slices.Contains(j.Held, "read") || !strings.Contains(j.Problem, other) {
+			t.Errorf("申诉那份还读不懂，该还停着、点名它：%s", v5Show(j))
+		}
+		v5Write(j, "dispute", "d1", "也改好了")
+		if v5Looks(j, 2); len(j.Held) != 0 || !v5Taken(j, "question", "改好的") {
+			t.Errorf("两份都好了，该接着走、先摆题：%s", v5Show(j))
+		}
+	})
+}
+
+// v5Events 流水里这一种、并且提到这几样的有哪几条。
+func v5Events(kind string, has ...string) (found []string) {
+	for line := range strings.Lines(string(task.Events(false))) {
+		if strings.Contains(line, `"kind":"`+kind+`"`) && !slices.ContainsFunc(has, func(s string) bool { return !strings.Contains(line, s) }) {
+			found = append(found, line)
+		}
+	}
+	return
+}
+
+// 核对到一半的申诉被顶替、被挪走，不能悄悄没了：流水里记一条，哪一份、被哪一份顶替、核对到哪一步。
+func TestReplacedDisputeLeavesARecord(t *testing.T) {
+	for what, proved := range map[string]string{"正在核对": "", "核对完了，题还摆在前面": "成立"} {
+		for _, next := range []string{"d2", ""} {
+			t.Run(fmt.Sprintf("%s/换成%q", what, next), func(t *testing.T) {
+				j := v5Seated(t)
+				v5Write(j, "dispute", "d1", "头一条")
+				r5Look(j)
+				has := []string{`"d1"`}
+				if proved != "" {
+					v5Write(j, "question", "q1", "先问一句")
+					j.record("verify.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Proof: proved}})
+					r5Look(j)
+					has = append(has, proved)
+				}
+				if next != "" {
+					v5Write(j, "dispute", next, "第二条")
+					has = append(has, `"d2"`)
+				} else {
+					task.Must(os.Remove(mailDir() + "dispute.json"))
+				}
+				for range 3 {
+					r5Look(j)
+				}
+				if n := len(v5Events("dispute.replaced")); n != 1 || len(v5Events("dispute.replaced", has...)) != 1 {
+					t.Errorf("该记一条，写着 %v；记了 %d 条：%s", has, n, v5Events("dispute.replaced"))
+				}
+				if proved == "" && next != "" && !v5Taken(j, "dispute", "第二条") {
+					t.Errorf("该核对第二条：%s", v5Show(j))
+				}
+				s4Same(t, j)
+			})
 		}
 	}
 }
