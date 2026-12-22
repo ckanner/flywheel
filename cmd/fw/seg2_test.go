@@ -88,7 +88,7 @@ func TestReopenWaitsForSeatLock(t *testing.T) {
 	j.h = &host.Host{Mode: "none"}
 	j.record("restart", facts{})
 	j.record("step", facts{Code: "A"})
-	j.record("hook.start", facts{Code: "A", Message: &task.Message{Op: "start", Launch: 1, Turn: "a", PID: 1, Prompt: hook.Note(j.Gate.Letter)}})
+	j.record("hook.start", facts{Code: "A", Message: &task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, Turn: "a", PID: 1, Prompt: hook.Note(j.Gate.Letter)}})
 	j.record("hold", facts{ID: "dev"})
 	j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}}})
 	if j.Reopen != "dev" {

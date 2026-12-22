@@ -17,6 +17,7 @@ func TestKnockReportsWaitLockTimeout(t *testing.T) {
 	task.Init("judge", "T1")
 	task.Mk(task.Dir + "wait")
 	me := proc.Self()
+	me.SeatGen = "dev1"
 	path := task.Dir + "wait/x.json"
 	task.Save(path, waiter{me, me.PID})
 	held := proc.MustLock(task.Dir+"wait.lock", time.Time{})

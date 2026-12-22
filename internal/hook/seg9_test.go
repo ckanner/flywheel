@@ -119,7 +119,11 @@ func TestWakeRetriesAfterPassingFailure(t *testing.T) {
 // s9Hook 真的跑一次停下的钩子。
 func s9Hook(t *testing.T) error {
 	t.Helper()
-	t.Setenv("FW_PID", "1")
+	r := proc.Self()
+	r.SeatGen = "dev1"
+	task.Save(Path("dev", 1), proc.Client{Record: r, Launch: 1})
+	t.Setenv("FW_PID", task.Num(r.PID))
+	t.Setenv("FW_SEAT_GEN", string(r.SeatGen))
 	t.Setenv("FW_LAUNCH", "1")
 	t.Setenv("FW_SEAT", "dev")
 	in := task.Home + "/stdin"

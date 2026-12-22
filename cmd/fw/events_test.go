@@ -199,7 +199,7 @@ func TestTranscriptBeforeHook(t *testing.T) {
 			j.h = &host.Host{Mode: "none"}
 			j.tick()
 			j = replay(true)
-			if j.Session != "busy" || j.Turns[m.Turn] || j.view != snap || j.Gate.Letter.State != "knocked" {
+			if j.Session != "busy" || j.Turns[turnKey(m.SeatGen, m.Turn)] || j.view != snap || j.Gate.Letter.State != "knocked" {
 				t.Fatal("记录抢先验信或没有挡住下一次敲门")
 			}
 			switch first {
@@ -235,7 +235,7 @@ func TestKnockMustMatchWholeNote(t *testing.T) {
 	l := j.Gate.Letter
 	note := hook.Note(l)
 	for _, bad := range []string{"我说" + note, note + "。", strings.Replace(note, "/1.md", "/2.md", 1), hook.Note(&gate.Letter{ID: l.ID, Knock: l.Knock + 1})} {
-		j.prompt, j.Turn = bad, task.Token()
+		j.prompt, j.Turn, j.TurnGen = bad, task.Token(), s10Gen
 		j.confirmStart()
 		if l.State != "knocked" || len(l.Used) > 0 {
 			t.Fatalf("误认了 %q", bad)
@@ -294,7 +294,7 @@ func TestGraceSurvivesChat(t *testing.T) {
 		j.record("hook.start", facts{Message: &task.Message{Op: "start", Turn: turn, Launch: 1, SeatGen: s10Gen, PID: 1}})
 	}
 	start("first")
-	j.record("interrupted", facts{ID: "first"})
+	j.record("interrupted", facts{ID: "first", Gen: s10Gen})
 	until := j.GraceUntil
 	start("second")
 	j.record("hook.stop", facts{Message: &task.Message{Op: "stop", Turn: "second", Launch: 1, SeatGen: s10Gen}})

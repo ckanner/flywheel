@@ -270,7 +270,7 @@ exec "$MY_BIN" "$@"
 		t.Fatal("第二个客户端没登记")
 	}
 	// 第二个接了信、开始一轮，办到一半崩了
-	j.record("hook.start", facts{Code: j.view.Code, Message: &task.Message{Op: "start", Turn: "busy1", PID: r.PID, Launch: 1, SeatGen: s10Gen, Prompt: hook.Note(j.Gate.Letter)}})
+	j.record("hook.start", facts{Code: j.view.Code, Message: &task.Message{Op: "start", Turn: "busy1", SeatGen: proc.ClientAt("dev", 1).SeatGen, PID: r.PID, Launch: 1, Prompt: hook.Note(j.Gate.Letter)}})
 	for r.Alive() {
 		time.Sleep(10 * time.Millisecond)
 	}

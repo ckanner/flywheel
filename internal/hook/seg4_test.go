@@ -30,10 +30,14 @@ func TestWakeFailureIsNotClosedPane(t *testing.T) {
 		t.Setenv("FW_HOST", "rex")
 		t.Setenv("REX_SERVER", "private-test")
 		t.Setenv("REX_BLOCK", "")
-		t.Setenv("FW_PID", "1")
 		t.Setenv("FW_LAUNCH", "1")
 		t.Setenv("FW_SEAT", "dev")
 		task.Init("hook", "T1")
+		r := proc.Self()
+		r.SeatGen = "dev1"
+		task.Save(Path("dev", 1), proc.Client{Record: r, Launch: 1})
+		t.Setenv("FW_PID", task.Num(r.PID))
+		t.Setenv("FW_SEAT_GEN", string(r.SeatGen))
 		t.Setenv("FW_REX", task.Home+"/simulator")
 		task.Mk(task.Dir + "in")
 		reply := `echo '{"blocks":[]}'`

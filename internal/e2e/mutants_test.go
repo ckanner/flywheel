@@ -26,12 +26,12 @@ var runtimeMutants = []mutant{
 	{"会话正忙就读半截代码", "cmd/fw/judge.go", `if s.Turn == "" {`, `if true {`, "TestLateKnockWhileWriting",
 		[2]string{"if !j.look(\"对话记录\", readChat) || s.Turn != \"\" {\n\t\t\treturn\n\t\t}", "if !j.look(\"对话记录\", readChat) {\n\t\t\treturn\n\t\t}"}, "忙时读了半截代码或作废信件"},
 	{"一轮开始时不先核对信过没过期", "cmd/fw/turn.go", `if m.PID != 0 {`, `if false {`, "Test04QueuedKnockRightAfterEdit", [2]string{}, "还是有效的"},
-	{"停下的钩子不看是哪一轮的", "cmd/fw/turn.go", `if m.Op == "stop" && j.Turn == m.Turn {`, `if m.Op == "stop" {`, "Test06LateStopDuringNextTurn", [2]string{}, "一共该办两封信"},
+	{"停下的钩子不看是哪一轮的", "cmd/fw/turn.go", `if m.Op == "stop" && !j.sameTurn(m.SeatGen, m.Turn) {`, `if false {`, "Test06LateStopDuringNextTurn", [2]string{}, "一共该办两封信"},
 	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env, j.jobKey()...)`, `proc.Start(s.Stage, cmd, c.Tree, out, env, j.jobKey()...)`, "Test07CodeChangesWhileChecking", [2]string{}, "查到一半，副本被改了"},
 	{"写不出合格的结果也收", "cmd/fw/jobs.go", "func (r result) valid(stage string) bool {\n", "func (r result) valid(stage string) bool {\n\tif stage != \"\" {\n\t\treturn true\n\t}\n", "Test36BrokenCheck", [2]string{}, "等不到：停下来找你"},
 	{"换会话时不关旧的", "cmd/fw/judge.go", `r.Terminate(end); err != nil`, `error(nil); err != nil`, "Test32NoProgress", [2]string{}, "等不到：在等 stuck"},
 	{"锁漏给了子进程", "cmd/fw/main.go", `unix.CloseOnExec(3)`, ``, "Test13BothKilled", [2]string{}, "等不到：在等 deliver"},
-	{"挂着等的钩子越攒越多", "internal/hook/hook.go", "waiter{self, m.PID})\n\t\tlatestWaiter(r)\n", "waiter{self, m.PID})\n", "TestP05WaitersDoNotPileUp", [2]string{}, "挂着等的钩子还活着"},
+	{"挂着等的钩子越攒越多", "internal/hook/hook.go", "\t\tif old != \"\" {\n\t\t\ttask.Remove(old)\n\t\t}\n", "\t\t_ = old\n", "TestOnlyLastHookWaits", [2]string{}, "上一轮的钩子一直没退"},
 	{"父的没了，裁判接着跑", "cmd/fw/main.go", "\t\tproc.WatchParent()\n", "", "Test12OnlyParentKilled", [2]string{}, "等不到：裁判发现父的没了"},
 	// 第一轮返工改的
 	{"检查没过只比编号，不比错在哪", "cmd/fw/jobs.go", `i.ID += "\x00" + i.Text`, `_ = i.Text`, "TestP03SameCheckNewError", [2]string{}, "新开了 2 个会话"},
@@ -57,10 +57,10 @@ var runtimeMutants = []mutant{
 	{"组号给别人用了也照杀", "internal/proc/proc.go", `now.Born != 0 && now.Born != r.Born`, `now.Born < 0`, "TestSweepSparesStrangers", [2]string{}, "杀了别人的进程"},
 	{"开机之前的登记也照杀", "internal/proc/proc.go", `r.Born <= bootTime()+int64(time.Second)`, `false`, "TestSweepSparesGroupsAfterReboot", [2]string{}, "杀了现在别人的进程"},
 	// 第三轮返工改的
-	{"死在两眼之间，旧的那一轮不结", "cmd/fw/judge.go", `if role == "dev" && s.Turn != "" {`, `if false {`, "TestR1ClientDiesBetweenTwoLooks", [2]string{}, "旧的那一轮还挂着"},
+	{"死在两眼之间，旧的那一轮不结", "cmd/fw/turn.go", "\td.Gen, d.ID = j.TurnGen, j.Turn\n\tj.record(\"timeout\", d)\n", "\td.Gen, d.ID = j.TurnGen, j.Turn\n\t_ = d\n", "TestR1ClientDiesBetweenTwoLooks", [2]string{}, "等不到：重开了一个"},
 	{"报了开始就算启动成功", "cmd/fw/turn.go", "\tj.Redelivery = false\n", "\tj.Redelivery = false\n\tif s := j.Seats[\"dev\"]; s != nil {\n\t\ts.Early = 0\n\t}\n", "TestR2DiesRightAfterStart/dev", [2]string{}, "还没停"},
 	{"规划报了开始就算启动成功", "cmd/fw/turn.go", "\t\tj.PlanThread = m.Session\n", "\t\tj.PlanThread = m.Session\n\t\tif s := j.Seats[\"plan\"]; s != nil && m.Turn != \"\" {\n\t\t\ts.Early = 0\n\t\t}\n", "TestR2DiesRightAfterStart/plan", [2]string{}, "还没停"},
-	{"迟到的敲门不看现在的代码", "cmd/fw/judge.go", `(l.State == "new" || l.State == "knocked")`, `l.State == "knocked"`, "TestLateKnockAfterCodeChanged", [2]string{}, "照旧代码写的那封信却是"},
+	{"迟到的敲门不看现在的代码", "cmd/fw/judge.go", `l.State != "done" && l.State != "void"`, `l.State == "knocked"`, "TestLateKnockAfterCodeChanged", [2]string{}, "照旧代码写的那封信却是"},
 	{"组长不在就当是自己的组", "internal/proc/proc.go", `err == nil && sid != r.PID`, `err == nil && sid < 0`, "TestSweepSparesLeaderlessStrangers", [2]string{}, "被当成自己的杀了"},
 	{"组长不在就当是别人的组", "internal/proc/proc.go", `err == nil && sid != r.PID`, `err == nil && sid > 0`, "TestR4LeftoversAfterEverythingKilled", [2]string{}, "剩下的那一组收干净"},
 	{"没放行过的登记留着", "internal/proc/job.go", "\ttask.Remove(path)\n", "\tif r.Phase != \"ready\" {\n\t\ttask.Remove(path)\n\t}\n", "TestUnreleasedJobLeavesNoRecord", [2]string{}, "没放行过的登记还留着"},
@@ -100,7 +100,7 @@ func TestRuntimeMutants(t *testing.T) {
 			host = "rex"
 		}
 		args := []string{"test", "-count=1"}
-		for name, dir := range map[string]string{"TestSweep": "../proc", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw"} {
+		for name, dir := range map[string]string{"TestSweep": "../proc", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestOnlyLastHookWaits": "../hook"} {
 			if strings.HasPrefix(test, name) { // 不经过整个场地的，改坏的直接编进测试
 				where = dir
 				if overlay != "" {
