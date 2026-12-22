@@ -15,9 +15,9 @@ import (
 
 // 第三次中途评审（2026-12-21）查出来的。
 
-// P03（就是 1a）：裁判不在时手动换了座位。旧一代 dev1 写下“开始”就崩，没人读到；手动起的 man3 登记时带着分界接手。
+// P03（就是 1a）：旧一代 dev1 写下“开始”就崩，没人读到；裁判换了座位，dev2 登记时带着分界接手。
 // 裁判回来读对话记录：分界之前的开始归 dev1，当场了结；不能挂在 man3 名下一直忙。（评审写的复现，原样收进来）
-func TestManualHandoverSettlesOldTurn(t *testing.T) {
+func TestHandoverSettlesOldTurn(t *testing.T) {
 	j := newJudge(t)
 	j.record("restart", facts{})
 	j.record("step", facts{Code: "A"})
@@ -27,8 +27,9 @@ func TestManualHandoverSettlesOldTurn(t *testing.T) {
 	old := `{"type":"start","turn":"t1","prompt":"旧一代"}` + "\n"
 	task.Put(chat, []byte(old), 0600)
 	r := proc.Self()
-	r.SeatGen = "man3"
-	task.Save(proc.SeatPath("dev", 1), proc.Client{Record: r, Launch: 1, Manual: true,
+	j.record("launch", facts{ID: "dev", Gen: "dev2"})
+	r.SeatGen = "dev2"
+	task.Save(proc.SeatPath("dev", 1), proc.Client{Record: r, Launch: 1,
 		History: []task.Cursor{{Path: chat, Gen: "dev1", Offset: int64(len(old))}}})
 	j.transcript(j.view)
 	if j.Turn != "" || j.Session == "busy" {
@@ -47,8 +48,9 @@ func TestHalfLineAcrossSeatChange(t *testing.T) {
 	half := `{"type":"start","turn":"t9",`
 	task.Put(chat, []byte(half), 0600)
 	r := proc.Self()
-	r.SeatGen = "man3"
-	task.Save(proc.SeatPath("dev", 1), proc.Client{Record: r, Launch: 1, Manual: true,
+	j.record("launch", facts{ID: "dev", Gen: "dev2"})
+	r.SeatGen = "dev2"
+	task.Save(proc.SeatPath("dev", 1), proc.Client{Record: r, Launch: 1,
 		History: []task.Cursor{{Path: chat, Gen: "dev1", Offset: int64(len(half))}}})
 	f, err := os.OpenFile(chat, os.O_APPEND|os.O_WRONLY, 0)
 	task.Must(err)

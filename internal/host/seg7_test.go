@@ -61,8 +61,8 @@ func TestLateReceiptCannotReplaceCurrentPane(t *testing.T) {
 	}
 }
 
-// 只知道这一格在哪、没有开窗回执的（你手动跑的、认回来的），一律不关。
-func TestManualBlockNeverGrantsOwnership(t *testing.T) {
+// 只知道这一格在哪、没有开窗回执的（认回来的），一律不关。
+func TestBlockWithoutReceiptGrantsNoOwnership(t *testing.T) {
 	h := s4Rex(t, `echo '{"blocks":[{"block_id":"wheel"},{"block_id":"editor"}]}'`)
 	h.Close("dev")
 	h.Panes["dev"] = Pane{Gen: "d1", Phase: "attached", Launch: 1}

@@ -133,12 +133,11 @@ echo '{"blocks":[{"block_id":"mine"}]}'
 	}
 }
 
-// 叫醒、找回都只许留一个飞轮格：飞轮自己开的旧格还在，就先关它再开新的。四种容易漏的：
+// 叫醒、找回都只许留一个飞轮格：飞轮自己开的旧格还在，就先关它再开新的。两种容易漏的：
 // moved 上一个叫醒的人记下“旧格待关”就被杀了，那一格早被你挪到别的会话；
-// unreadable 找回时头一次列格没列出来；manual 最后跑的是你在自己终端里手动起的那一份；
-// claimed 同上，它还把“飞轮那一格”登记成了你的终端：要关的是飞轮自己开的，不是你的。
+// unreadable 找回时头一次列格没列出来。
 func TestWakeLeavesNoSecondPane(t *testing.T) {
-	for _, scenario := range []string{"moved", "unreadable", "manual", "claimed"} {
+	for _, scenario := range []string{"moved", "unreadable"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Setenv("FW_HOME", t.TempDir())
 			t.Setenv("FW_HOST", "rex")
@@ -174,13 +173,6 @@ esac
 			task.Save(h.Panes["run"].Starting(), proc.Record{PID: os.Getpid(), Born: 1, Block: "wheel"}) // 它早退了
 			h.Save()
 			last := proc.RunRecord{Record: proc.Record{PID: os.Getpid(), Born: 1, Block: "wheel"}, Gen: "p0", JudgeGen: "j0"}
-			if scenario == "manual" || scenario == "claimed" {
-				last.Block = "user"
-			}
-			if scenario == "claimed" {
-				h.Blocks["run"] = "user"
-				h.Save()
-			}
 			task.Save(task.Dir+"run.json", last)
 			if scenario == "moved" {
 				h.Panes["run"] = Pane{Gen: "r1", Phase: "closing", Block: "wheel"}

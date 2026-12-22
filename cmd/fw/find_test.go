@@ -153,6 +153,9 @@ case "$2 $3" in
     elif test "$5" = other; then echo '{"blocks":[]}'; exit 0 # 别的会话列得出，里面确实没有
     elif test "$5" != fresh; then exit 1; fi
     if test -e opened; then cat opened
+    elif test "$SCENARIO" = crashed && test ! -e closed; then
+      echo '{"blocks":[{"block_id":"editor"},{"block_id":"wheel"}]}'
+    elif test "$SCENARIO" = crashed; then echo '{"blocks":[{"block_id":"editor"}]}'
     elif test "$SCENARIO" = split || test "$SCENARIO" = lost-anchor; then
       echo '{"blocks":[{"block_id":"editor"}]}'
     else echo '{"blocks":[]}'; fi ;;
@@ -172,6 +175,7 @@ case "$2 $3" in
         fi
         test "$6" = editor && test "$SCENARIO" = split || exit 1 ;;
       window) if test "$SCENARIO" = lost-session; then touch gone; exit 1; fi ;;
+      block) test "$SCENARIO" = crashed && test "$3 $4" = "close wheel" || exit 1; touch closed; exit 0 ;;
       new) test ! -e created || exit 1; touch created ;;
       *) exit 1 ;;
     esac
@@ -272,11 +276,13 @@ func TestAbsentPaneDoesNotWake(t *testing.T) {
 	}
 }
 
-func TestWakeManualPaneOnce(t *testing.T) {
-	j := rexFixture(t, "split")
-	j.h.Blocks = map[string]string{"run": "editor"}
+// 飞轮死在自己那一格里，八个钩子一起叫醒：旧格只关一次，新的只开一格，不碰你自己的格。
+func TestManyWakesOpenOnce(t *testing.T) {
+	j := rexFixture(t, "crashed")
+	j.h.Blocks = map[string]string{"run": "wheel"}
 	j.h.Panes["run"] = host.Pane{Gen: "r1", Phase: "ready", Block: "wheel"}
 	j.h.Save()
+	task.Save(j.h.Panes["run"].Starting(), proc.Record{PID: os.Getpid(), Born: 1, Block: "wheel"}) // 它早退了
 	ready := make(chan bool, 8)
 	for range cap(ready) {
 		go func() { ready <- j.h.Wake(false) }()
@@ -295,7 +301,7 @@ func TestWakeManualPaneOnce(t *testing.T) {
 			t.Error("未等到新的裁判")
 		}
 	}
-	if b, _ := os.ReadFile(task.Home + "/actions"); string(b) != "window\n" {
+	if b, _ := os.ReadFile(task.Home + "/actions"); string(b) != "block\nwindow\n" {
 		t.Fatalf("关了用户的窗格或重复开窗 %q", b)
 	}
 }

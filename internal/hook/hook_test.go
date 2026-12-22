@@ -23,7 +23,7 @@ func TestOnlyLastHookWaits(t *testing.T) {
 	me := proc.Self()
 	me.SeatGen = "dev1"
 	t.Setenv("FW_SEAT_GEN", string(me.SeatGen))
-	task.Save(Path("dev", 1), proc.Client{Record: me, Launch: 1, Manual: true})
+	task.Save(Path("dev", 1), proc.Client{Record: me, Launch: 1})
 	start := func() <-chan error {
 		c := exec.Command(task.Self, "-test.run=^TestOnlyLastHookWaits$")
 		c.Stdin = strings.NewReader("{}")
