@@ -19,9 +19,18 @@ func newJudge(t *testing.T) *runner {
 	t.Helper()
 	t.Setenv("FW_HOME", t.TempDir())
 	task.Init("judge", "T1")
-	task.Mk(task.Dir)
 	task.Config.Tree = t.TempDir()
+	attach()
 	return &runner{State: task.New()}
+}
+
+// attach 和正式的一样接手：开任务时就有一份空流水，往后的读写都走当初打开的那个目录。
+func attach() {
+	task.Must(os.MkdirAll(task.Dir, 0o700)) // 手里还是上一个任务的目录，这几步不能走 task 里的读写
+	f, err := os.OpenFile(task.Dir+"events.jsonl", os.O_CREATE, 0o600)
+	task.Must(err)
+	task.Must(f.Close())
+	task.Attach()
 }
 
 // s10Seat 让测试自己当这一代开发座位里的客户端：先记下开了这一代，再登记。投进收件夹的钩子消息要带 s10Gen。
@@ -251,7 +260,7 @@ func TestMailboxHandover(t *testing.T) {
 	task.Put(inbox, []byte("旧信"), 0600)
 	task.Put(done, []byte(`{"letter":1,"how":"changed"}`), 0600)
 	task.Init("judge", "T2")
-	task.Mk(task.Dir)
+	attach()
 	other := &runner{State: task.New()}
 	other.bindMailbox()
 	mailbox(true, soon())
@@ -259,12 +268,14 @@ func TestMailboxHandover(t *testing.T) {
 		t.Fatal("另一件事占走了信箱")
 	}
 	task.Init("judge", "T1")
+	attach()
 	j.bindMailbox()
 	if !task.Receipt(1) {
 		t.Fatal("原任务重启丢失回执")
 	}
 	mailbox(true, soon())
 	task.Init("judge", "T2")
+	attach()
 	other.bindMailbox()
 	if _, err := os.Stat(inbox); !os.IsNotExist(err) || task.Receipt(1) || other.Gate.Paused {
 		t.Fatal("交接时没有隔离旧信、旧回执")

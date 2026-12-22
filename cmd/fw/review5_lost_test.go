@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -22,7 +24,15 @@ func TestLostLogIsNotRestarted(t *testing.T) {
 	}
 	path := task.Dir + "events.jsonl"
 	task.Must(os.Remove(path))
-	err := task.Try(func() { j.record("ctl.pause", facts{ID: "p", Message: &task.Message{Op: "pause"}}) })
+	var err error
+	func() {
+		defer func() { // 正式的路上这是写不成，不是读不明：裁判整个退掉，Try 不接
+			if e := recover(); e != nil {
+				err = fmt.Errorf("%v", e)
+			}
+		}()
+		j.record("ctl.pause", facts{ID: "p", Message: &task.Message{Op: "pause"}})
+	}()
 	if b, e := os.ReadFile(path); !os.IsNotExist(e) {
 		t.Errorf("流水没了，又从半截开了一本：%s", b)
 	}
@@ -76,5 +86,51 @@ func TestQueueCommandFailureReachesLog(t *testing.T) {
 		if !strings.Contains(s, "queue") || !strings.Contains(s, "command.out") {
 			t.Errorf("流水里记的是 %q：该说得出是排队没成、去哪看", s)
 		}
+	}
+}
+
+// U04：对话记录放在任务目录里（codex 的就是），搬了 FW_HOME 还是那一份：接着上次读到的地方读，不从头再来。
+// 从头再来，旧的那一轮会记到新客户端头上，没收到回执的次数多算一次。
+func TestMovedHomeKeepsTranscriptPlace(t *testing.T) {
+	j := t3Page(t)
+	t3Chat(j, `{"type":"start","turn":"t1","prompt":"你帮我看看"}`)
+	j.transcript(j.view)
+	t3Chat(j, `{"type":"end","turn":"t1","how":"done"}`)
+	j.transcript(j.view)
+	starts := func() (n int) {
+		for line := range strings.Lines(string(task.Events(false))) {
+			var e event
+			if json.Unmarshal([]byte(line), &e) == nil && e.Kind == "transcript.start" {
+				n++
+			}
+		}
+		return n
+	}
+	if starts() != 1 {
+		t.Fatalf("没摆成要验的样子：该读到一轮，读到 %d 轮", starts())
+	}
+	moved := t.TempDir() + "/搬了"
+	task.Must(os.Rename(task.Home, moved))
+	t.Setenv("FW_HOME", moved)
+	task.Init("judge", "T1")
+	attach()
+	j = replay(true)
+	// 换一代客户端：座位照现状里那份对话记录，记下上一代写到哪里
+	info, err := os.Stat(task.Dir + "chat")
+	task.Must(err)
+	me := proc.Self()
+	me.SeatGen = "dev2"
+	j.record("launch", facts{ID: "dev", Gen: me.SeatGen})
+	task.Save(hook.Path("dev", 1), proc.Client{Record: me, Launch: 1,
+		History: []task.Cursor{{Path: j.Transcript, Gen: s10Gen, Offset: info.Size()}}})
+	j.Transcript = task.Dir + "chat" // 新开的客户端报来的是新的地方
+	j.transcript(task.Snapshot{})
+	if n := starts(); n != 1 {
+		t.Errorf("搬了家，读过的那一轮又读了一遍：%d 轮", n)
+	}
+	t3Chat(j, `{"type":"start","turn":"t2","prompt":"接着说"}`)
+	j.transcript(task.Snapshot{})
+	if n := starts(); n != 2 || j.Turn != "t2" {
+		t.Errorf("搬了家以后新写的一轮没接上：%d 轮，正在的是 %q", n, j.Turn)
 	}
 }
