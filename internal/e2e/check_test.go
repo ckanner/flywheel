@@ -254,3 +254,63 @@ func TestDoorKilledReadsTheLog(t *testing.T) {
 	}
 	l.ok(os.Remove(filepath.Join(l.dev, "log.jsonl")))
 }
+
+// 按组核对不许把“查不清”判成空（第五轮评审 G-F20）：组长已经不在，列到的最后一个人在列完以后生了孩子、自己退了。
+// 那个孩子是列完以后才有的，不在那份名单上；只看名单上的人都不在了，就会判成空组。名单过时了要整组重列。
+func TestGroupCheckRelistsWhenAMemberLeaves(t *testing.T) {
+	dir := t.TempDir()
+	fifo, out, out2 := dir+"/go", dir+"/x", dir+"/y"
+	if err := unix.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 组长起一个 X（同组、同会话）就退：X 等着，有话来了就生一个 sleep，自己退
+	script := fmt.Sprintf(`sh -c 'read y < %s; sleep 60 & echo $! > %s' & echo $! > %s; read x; exit 0`, fifo, out2, out)
+	c := exec.Command("sh", "-c", script)
+	c.SysProcAttr = &unix.SysProcAttr{Setsid: true}
+	in, err := c.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	g := entry{Ev: "job", Pgid: c.Process.Pid, Leader: born(c.Process.Pid)}
+	var x int
+	for end := time.Now().Add(10 * time.Second); x == 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		x, _ = strconv.Atoi(strings.TrimSpace(read(out)))
+	}
+	fmt.Fprintln(in)
+	c.Wait()
+	if x == 0 || born(x) == 0 || !slices.Equal(members(g.Pgid), []int{x}) {
+		t.Fatalf("没摆成：组里该只剩 X（%d），现在是 %v", x, members(g.Pgid))
+	}
+	var y int
+	t.Cleanup(func() {
+		for _, pid := range []int{x, y} {
+			if pid > 0 && born(pid) != 0 {
+				unix.Kill(pid, unix.SIGKILL)
+			}
+		}
+	})
+	getsid = func(pid int) (int, error) {
+		if pid == x && y == 0 { // 列完了，正要查 X：这时它生了孩子、退了
+			f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+			if err == nil {
+				fmt.Fprintln(f)
+				f.Close()
+			}
+			for end := time.Now().Add(10 * time.Second); (y == 0 || born(x) != 0) && time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+				y, _ = strconv.Atoi(strings.TrimSpace(read(out2)))
+			}
+		}
+		return unix.Getsid(pid)
+	}
+	left, sure := inGroup(g.Pgid, g.Leader)
+	getsid = unix.Getsid
+	if y == 0 || born(y) == 0 || born(x) != 0 {
+		t.Fatalf("没摆成：X %d 该退了、它的孩子 %d 该在", x, y)
+	}
+	if !sure || !slices.Equal(left, []int{y}) {
+		t.Errorf("名单上的 X 列完就退了，它的孩子 %d 还在组里，核对说剩 %v（认得清=%v）", y, left, sure)
+	}
+}

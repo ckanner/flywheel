@@ -792,35 +792,45 @@ func members(pgid int) (left []int) {
 //   - 组长还在，出生时间对得上是原来的，对不上是别人的；
 //   - 组长不在，看会话号。飞轮起的组都是自己会话的头一个，会话号等于组号；终端里敲的命令不是。
 //
-// sure 是假的，说明组长的出生时间当时没记下，剩下的这几个认不清：算没过，但不许动手。
+// 空只认一种：整组列出来一个人都没有。名单上的人查到一半不在了，名单就过时了（它可能刚生了孩子才退，
+// 孩子不在名单上），整组重列；查不到的人重列以后还在，就是认不清。一直在变、列不稳，也算认不清。
+//
+// sure 是假的，说明剩下的这几个认不清（组长的出生时间当时没记下、会话号查不到、名单列不稳）：算没过，但不许动手。
 func inGroup(pgid int, leaderBorn int64) (left []int, sure bool) {
 	if pgid <= 1 {
 		return nil, true
 	}
-	now := members(pgid)
-	if len(now) == 0 {
-		return nil, true
-	}
-	if b := born(pgid); b != 0 && leaderBorn != 0 {
-		if b != leaderBorn {
+	var now []int
+	for try := 0; try < 20; try++ {
+		if now = members(pgid); len(now) == 0 {
 			return nil, true
 		}
-		return now, true
-	}
-	unknown := false
-	for _, pid := range now {
-		sid, err := getsid(pid)
-		switch {
-		case err == nil && sid == pgid:
-			left = append(left, pid)
-		case err == nil: // 会话号对不上：别人的
-		case born(pid) == 0: // 列完以后自己退了
-		default: // 人还在，会话号查不到：认不清，不能当成没有
-			unknown = true
-			left = append(left, pid)
+		if b := born(pgid); b != 0 && leaderBorn != 0 {
+			if b != leaderBorn {
+				return nil, true
+			}
+			return now, true
+		}
+		left = nil
+		unknown, stale := false, false
+		for _, pid := range now {
+			sid, err := getsid(pid)
+			switch {
+			case err == nil && sid == pgid:
+				left = append(left, pid)
+			case err == nil: // 会话号对不上：别人的
+			case !slices.Contains(members(pgid), pid): // 列完以后不在了：名单过时，整组重列
+				stale = true
+			default: // 人还在，会话号查不到：认不清，不能当成没有
+				unknown = true
+				left = append(left, pid)
+			}
+		}
+		if !stale {
+			return left, leaderBorn != 0 && !unknown
 		}
 	}
-	return left, leaderBorn != 0 && !unknown
+	return now, false // 一直在变，列不稳：认不清
 }
 
 // getsid 是查会话号的那一下。核对自己的测试换掉它，摆出“人还在、会话号查不到”的样子。
