@@ -125,6 +125,15 @@ func TestHandoverRenewsWhileClosing(t *testing.T) {
 			task.Must(c.Start())
 			gone := make(chan struct{})
 			go func() { c.Wait(); close(gone) }()
+			// 断言没过也要收：新来的没按期限走，就一直挂着、拿着已经删掉的目录里的锁（交回前查到三个，活了十几个小时）
+			t.Cleanup(func() {
+				select {
+				case <-gone:
+				default:
+					c.Process.Kill()
+					<-gone
+				}
+			})
 			return c, gone
 		}
 		old, oldGone := start()
