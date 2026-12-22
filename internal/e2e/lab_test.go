@@ -304,7 +304,7 @@ func (l *lab) startRex() {
 	l.ok(err)
 	defer out.Close()
 	c := exec.Command(rexApp, "server", "run", "--listen", l.socket(), "--state-dir", l.dir+"/state")
-	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.dir + "/user", "TMPDIR=" + os.TempDir(), "USER=" + os.Getenv("USER"), "SHELL=/bin/zsh", "REX_CONFIG=" + l.dir + "/init.lua"}
+	c.Env = []string{"PATH=" + l.path(), "HOME=" + l.dir + "/user", "TMPDIR=" + os.TempDir(), "USER=" + os.Getenv("USER"), "SHELL=/bin/zsh", "REX_CONFIG=" + l.dir + "/init.lua"}
 	c.Stdout, c.Stderr = out, out
 	c.SysProcAttr = &unix.SysProcAttr{Setsid: true}
 	l.ok(c.Start())
@@ -464,9 +464,12 @@ end
 
 // ---- fw ----
 
+// path 是这块场地的 PATH：自己的 bin 排在最前，平时没有这个目录；要让某个命令在某一刻停一下，就往里放一个替身。
+func (l *lab) path() string { return l.dir + "/bin:" + os.Getenv("PATH") }
+
 func (l *lab) env() []string {
 	env := slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, "REX") || strings.HasPrefix(s, "FW_") })
-	env = append(env, "FW_HOME="+l.home, "AWS_PROFILE=不该漏进去")
+	env = append(env, "FW_HOME="+l.home, "AWS_PROFILE=不该漏进去", "PATH="+l.path())
 	if l.host == "rex" {
 		return append(env, "REX_SERVER="+l.socket(), "FW_REX="+rexApp)
 	}

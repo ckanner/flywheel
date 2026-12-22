@@ -42,6 +42,8 @@ type Rule struct {
 	Issue  string   `json:"issue"`  // 申诉哪一条
 	Linger string   `json:"linger"` // 改完代码、还没交回执，停在这里等 <目录>/go/<名字>
 	Hooks  []string `json:"hooks"`  // drop-start drop-stop dup-start dup-stop late-stop stop-first slow-start
+	Before string   `json:"before"` // 只在 turn-hooks 里用：敲门收到了，记录里还没写开始，停在这里等 <目录>/go/<名字>
+	Began  string   `json:"began"`  // 只在 turn-hooks 里用：记录里写了开始，开始的钩子还没叫，停在这里等 <目录>/go/<名字>
 	Filed  string   `json:"filed"`  // 回执写好了、记录里也写了结束，停下的钩子还没叫，停在这里等 <目录>/go/<名字>
 	// 检查
 	Fails   []string          `json:"fails"`
@@ -588,7 +590,9 @@ func (s *session) turn(m say) {
 		do = rule("turn-hooks", m.Text) // 钩子怎么捣乱，开始之前就要定
 	}
 	mess := strings.Join(do.Hooks, " ")
+	hold(do.Before)
 	s.record(map[string]any{"type": "start", "turn": id, "prompt": m.Text})
+	hold(do.Began)
 	if strings.Contains(mess, "slow-start") { // 记录已经写了，钩子过一会儿才叫得起来：机器忙的时候就这样
 		time.Sleep(400 * time.Millisecond)
 	}
