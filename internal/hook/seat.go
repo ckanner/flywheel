@@ -32,7 +32,7 @@ func CleanEnv() []string {
 	var clean []string
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if slices.Contains([]string{"FW_TASK", "FW_PID", "FW_HOME", "FW_SEAT", "FW_LAUNCH", "FW_PANE_GEN", "FW_SEAT_GEN"}, k) {
+		if slices.Contains([]string{"FW_TASK", "FW_PID", "FW_HOME", "FW_SEAT", "FW_LAUNCH", "FW_SEAT_GEN"}, k) {
 			continue
 		}
 		if strings.HasPrefix(k, "FW_") || slices.Contains([]string{"HOME", "PATH", "TERM", "LANG", "USER", "SHELL", "TMPDIR"}, k) {
@@ -44,22 +44,22 @@ func CleanEnv() []string {
 func env(role string, n int) []string {
 	return append(CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_LAUNCH="+task.Num(n), "FW_SEAT="+role, "FW_PID="+task.Num(os.Getpid()), "CODEX_HOME="+clientDir(role, n))
 }
-func Seat(role string, n int, load func() *task.State) {
+func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 	if role != "dev" && role != "plan" {
 		return
 	}
 	// 还没拿到座位锁就退出，也能让裁判分清早退和仍在启动。
-	if !proc.Starting(role, n) {
+	if !proc.Starting(role, n, gen) {
 		return
 	}
 	task.Must(os.Chdir(task.Config.Tree))
 	defer proc.MustLock(task.Work(role+".lock"), time.Now().Add(task.SeatWait())).Close()
-	gen := task.Generation(os.Getenv("FW_PANE_GEN"))
 	current := func(s *task.State) bool {
 		if s.Stopped || s.Gate.Done || !s.LaunchOpen || s.Gate.Paused || (role == "dev" && n != s.Gate.Launch) {
 			return false
 		}
-		return gen == "" || (s.Seats[role].Gen.Matches(gen) && s.Seats[role].Phase == "starting" && task.CurrentPane(role, n))
+		seat := s.Seats[role]
+		return seat != nil && seat.Gen.Matches(gen) && seat.Phase == "starting" && gen.CurrentPane(role, n)
 	}
 	s := load()
 	if !current(s) {
@@ -90,8 +90,8 @@ func Seat(role string, n int, load func() *task.State) {
 	if !current(s) {
 		return
 	}
-	r := proc.Client{Record: proc.Self(), Home: task.Home, Launch: n, Manual: gen == ""}
-	// 旧组已收完，新客户端还没写过。手动接手时裁判可能不在，未消费的分界也要交给下一任。
+	r := proc.Client{Record: proc.Self(), Home: task.Home, Launch: n}
+	// 旧组已收完，新客户端还没写过。裁判重启后仍要认得未消费的分界。
 	if role == "dev" && s.Transcript != "" && prior.SeatGen != "" {
 		path := s.Transcript
 		offset := s.Chats[path].Offset
@@ -108,19 +108,14 @@ func Seat(role string, n int, load func() *task.State) {
 	for i := range r.History {
 		r.History[i].Path = task.StoreChatPath(r.History[i].Path)
 	}
-	register := func(id task.Generation) {
-		r.SeatGen = id
+	r.SeatGen = gen
+	func() {
 		lock, err := proc.UseMail()
 		task.Check(err)
 		defer lock.Close()
 		task.Save(path, r)
 		task.Save(owner, r)
-	}
-	if r.Manual {
-		gen.Next(nil, register)
-	} else {
-		register(gen)
-	}
+	}()
 	task.Must(os.Setenv("FW_SEAT_GEN", string(r.SeatGen)))
 	exe, e := exec.LookPath(client.Command[0])
 	task.Must(e)

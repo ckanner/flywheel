@@ -24,7 +24,6 @@ type Client struct {
 	Record
 	Home    string `json:",omitempty"`
 	Launch  int
-	Manual  bool          `json:",omitempty"`
 	Healthy bool          `json:",omitempty"`
 	History []task.Cursor `json:",omitempty"`
 }

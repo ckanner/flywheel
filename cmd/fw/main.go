@@ -34,9 +34,12 @@ func main() {
 	}()
 	a := os.Args[1:]
 	if len(a) < 2 {
-		panic("用法 fw run|ctl|seat|hook|job …")
+		panic(hook.Exit{Code: 1, Reason: "用法 fw ctl <命令> <任务>，找回请用 fw ctl find <任务>"})
 	}
 	role, id := a[0], a[1]
+	if (role == "run" && (len(a) != 3 || a[2] == "")) || (role == "seat" && (len(a) != 5 || a[4] == "")) {
+		panic(hook.Exit{Code: 1, Reason: "请用 fw ctl find " + id})
+	}
 	if role == "--wake" {
 		role = "wake"
 	} else if role == "ctl" {
@@ -54,47 +57,46 @@ func main() {
 		id = os.Getenv("FW_TASK")
 	}
 	task.Init(role, id)
-	if (role == "run" || role == "ctl") && os.Getenv("FW_HOST") != "none" && os.Getenv("REX_SERVER") == "" {
-		panic("请设置 REX_SERVER")
-	}
-	if role != "ctl" || a[1] != "open" {
-		if !task.Attach() || !task.BindInstance(a[1]) {
-			return
-		}
-		task.Config.Tree = task.FixedTree
-		if task.Config.Tree == "" {
-			task.Config.Tree = task.OptionalSpec().Tree
-		}
-		// 看现状不要求有操作权。放开会在锁内核对原件，不提前动进程。
-		if role != "ctl" || (a[1] != "state" && a[1] != "release") {
-			if err := proc.CheckOriginal(); err != nil {
-				panic(hook.Exit{Code: 4, Reason: err.Error()})
-			}
-		}
-	}
-	if role == "run" || (role == "ctl" && (a[1] == "stop" || a[1] == "resume")) {
-		var saved host.Host
-		path := task.Dir + "host.json"
-		info, err := task.Stat(path)
-		if err == nil && info.Mode().IsRegular() && task.ReadJSON(path, &saved) == nil && !saved.Matches() {
-			panic("任务服务不匹配")
-		}
-	}
-	if role == "job" {
-		proc.Job(a[2:])
-		return
-	}
 	if role == "ctl" && a[1] == "open" {
+		if os.Getenv("FW_HOST") != "none" && os.Getenv("REX_SERVER") == "" {
+			panic("请设置 REX_SERVER")
+		}
 		open(a[3])
 		return
 	}
+	if !task.Attach() || !task.BindInstance(a[1]) {
+		return
+	}
+	task.Config.Tree = task.FixedTree
+	if task.Config.Tree == "" {
+		task.Config.Tree = task.OptionalSpec().Tree
+	}
+	// 看现状不要求有操作权。放开会在锁内核对原件，不提前动进程。
+	if role != "ctl" || (a[1] != "state" && a[1] != "release") {
+		if err := proc.CheckOriginal(); err != nil {
+			panic(hook.Exit{Code: 4, Reason: err.Error()})
+		}
+	}
 	switch role {
+	case "job":
+		proc.Job(a[2:])
 	case "run":
-		proc.Run()
+		gen := task.Generation(a[2])
+		if gen != proc.StopRun {
+			host.Load(false)
+		}
+		proc.Run(gen)
 	case "wake":
 		hook.RunWake(task.Generation(a[2]), func() string { return ctl("find", nil) })
 	case "ctl":
-		if a[1] == "release" {
+		op := a[1]
+		if op == "pause" {
+			// 如需唤醒，只能用登记里的服务。
+			task.Must(os.Unsetenv("REX_SERVER"))
+		} else if op != "state" && !(op == "stop" && task.FixedTree == "") {
+			host.Load(false)
+		}
+		if op == "release" {
 			v, why := releaseMail("release", time.Time{})
 			switch v {
 			case "放", "空":
@@ -105,12 +107,12 @@ func main() {
 				panic(hook.Exit{Code: 4, Reason: why})
 			}
 		}
-		if a[1] == "find" {
+		if op == "find" {
 			task.Config.MS = task.OptionalSpec().MS
 			hook.Find()
 			return
 		}
-		ctl(a[1], a[3:])
+		ctl(op, a[3:])
 	case "judge":
 		fd := os.NewFile(3, "run.lock")
 		if fd == nil {
@@ -155,7 +157,8 @@ func main() {
 		case "hook":
 			hook.Hook(a[2])
 		case "seat":
-			hook.Seat(a[2], number(a[3]), func() *task.State { return replay(false).State })
+			host.Load(false)
+			hook.Seat(a[2], number(a[3]), task.Generation(a[4]), func() *task.State { return replay(false).State })
 		default:
 			panic("未知命令")
 		}
@@ -248,11 +251,10 @@ func ctl(op string, args []string) string {
 		}
 		return ""
 	}
-	h := host.Load(false)
 	var failure proc.Failure
 	held := task.Read(task.Dir+"failure.json", &failure) && failure.Held
 	if op == "find" {
-		return find(h, held)
+		return find(host.Load(false), held)
 	}
 	if held {
 		panic(failure.String() + "，修复后执行 fw ctl find " + task.ID)
@@ -304,7 +306,7 @@ func needsClaim() bool {
 
 func find(h *host.Host, held bool) string {
 	if !held && h.Mode != "none" {
-		// 手动接手时 Blocks 可能还是旧位置。只问父进程自己登记的格号。
+		// 格子恢复时 Blocks 可能还是旧位置。只问父进程自己登记的格号。
 		r := proc.Registration()
 		if r.Alive() && r.JudgeGen != "" && !h.HasBlock(r.Block) && r == proc.Registration() && r.Alive() {
 			await(task.Message{Op: "retire", JudgeGen: r.JudgeGen}, nil)

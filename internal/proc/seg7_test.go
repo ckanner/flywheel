@@ -13,13 +13,13 @@ import (
 )
 
 // 起一份 fw run，等它自己退：退出码、说了什么、花了多久。ms 是配置里的 ms.run，0 是不写。
-func s7Run(t *testing.T, block string, ms int, env ...string) (int, string, time.Duration) {
+func s7Run(t *testing.T, block string, ms int) (int, string, time.Duration) {
 	t.Helper()
 	spec := task.Spec{}
 	spec.MS.Run = ms
 	task.Save(task.Dir+"spec.json", spec)
-	c := exec.Command(task.Self, "run", "T1")
-	c.Env = append(os.Environ(), append(env, "REX_BLOCK="+block)...)
+	c := testRun()
+	c.Env = append(os.Environ(), "REX_BLOCK="+block)
 	var out strings.Builder
 	c.Stdout, c.Stderr = &out, &out
 	at := time.Now()
@@ -48,13 +48,12 @@ func TestSecondRunLeavesQuietly(t *testing.T) {
 	me := Self()
 	me.Block = "winner"
 	task.Save(task.Dir+"run.json", RunRecord{Record: me, Gen: "p1", JudgeGen: "j1"})
-	task.Save(task.Dir+"host.json", map[string]any{"Panes": map[string]any{"run": map[string]any{"Gen": "r2", "Phase": "ready", "Launch": 0}}})
 	for what, c := range map[string]struct {
 		block    string
 		min, max time.Duration
 	}{"在窗格里，等满期限": {"second", 2500 * time.Millisecond, 4600 * time.Millisecond}, "在你自己的终端里，当场就退": {"", 0, 2 * time.Second}} {
-		s7Run(t, "", 2500)                                           // 跑热
-		code, out, took := s7Run(t, c.block, 2500, "FW_PANE_GEN=r2") // 期限给长：带竞态检测时光起进程就要一秒，“当场”和“等满”要分得开
+		s7Run(t, "", 2500)                         // 跑热
+		code, out, took := s7Run(t, c.block, 2500) // 期限给长：带竞态检测时光起进程就要一秒，“当场”和“等满”要分得开
 		if took < c.min || took > c.max {
 			t.Errorf("%s：花了 %v，不是照 ms.run 来的", what, took)
 		}

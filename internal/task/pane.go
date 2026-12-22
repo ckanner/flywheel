@@ -30,16 +30,14 @@ func (g Generation) DiscardPane() bool {
 	return err == nil || os.IsNotExist(err) || errors.Is(err, syscall.ENOTEMPTY)
 }
 
-// 手动运行没有开窗代号，只能登记所在的格子，不能取得关格权限。
-func CurrentPane(role string, launch int) bool {
-	_, ok := PanePhase(role, launch)
+func (id Generation) CurrentPane(role string, launch int) bool {
+	_, ok := id.PanePhase(role, launch)
 	return ok
 }
 
-func PanePhase(role string, launch int) (string, bool) {
-	id := Generation(os.Getenv("FW_PANE_GEN"))
-	if id == "" {
-		return "", true
+func (id Generation) PanePhase(role string, launch int) (string, bool) {
+	if !id.Valid() {
+		return "", false
 	}
 	var h struct {
 		Panes map[string]struct {
@@ -52,7 +50,7 @@ func PanePhase(role string, launch int) (string, bool) {
 	p := h.Panes[role]
 	switch p.Phase {
 	case "local", "opening", "empty", "ready", "unknown", "attached":
-		return p.Phase, id.Valid() && p.Gen.Matches(id) && p.Launch == launch
+		return p.Phase, p.Gen.Matches(id) && p.Launch == launch
 	}
 	return "", false
 }

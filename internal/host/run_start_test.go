@@ -14,7 +14,7 @@ import (
 func TestRunDiesWhileWaitingForLock(t *testing.T) {
 	if os.Getenv("FW_TEST_WAIT_RUN") == "yes" {
 		task.Init("run", "T1")
-		proc.Run()
+		proc.Run(task.Generation(os.Args[len(os.Args)-1]))
 		return
 	}
 	h := s4Rex(t, `echo '{"blocks":[{"block_id":"wheel"},{"block_id":"editor"}]}'`)
@@ -24,8 +24,8 @@ func TestRunDiesWhileWaitingForLock(t *testing.T) {
 	task.Put(p.Receipt(), []byte(`{"block_ids":["wheel"]}`), 0600)
 	defer proc.MustLock(task.Dir+"run.lock", time.Time{}).Close()
 	task.Config.MS.Run = 200
-	child := exec.Command(task.Self, "-test.run=^TestRunDiesWhileWaitingForLock$")
-	child.Env = append(os.Environ(), "FW_TEST_WAIT_RUN=yes", "FW_PANE_GEN=r1", "REX_BLOCK=wheel")
+	child := exec.Command(task.Self, "-test.run=^TestRunDiesWhileWaitingForLock$", string(p.Gen))
+	child.Env = append(os.Environ(), "FW_TEST_WAIT_RUN=yes", "REX_BLOCK=wheel")
 	task.Must(child.Start())
 	defer child.Wait()
 	started := proc.Lookup(child.Process.Pid)

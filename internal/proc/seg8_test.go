@@ -121,7 +121,7 @@ func TestHandoverRenewsWhileClosing(t *testing.T) {
 			task.Put(task.Dir+"s8-mute", nil, 0o600)
 		}
 		start := func() (*exec.Cmd, chan struct{}) {
-			c := exec.Command(task.Self, "run", "T1")
+			c := testRun()
 			task.Must(c.Start())
 			gone := make(chan struct{})
 			go func() { c.Wait(); close(gone) }()

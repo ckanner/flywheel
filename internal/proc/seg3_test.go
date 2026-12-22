@@ -3,7 +3,6 @@ package proc
 import (
 	"io"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -91,7 +90,7 @@ func s3Failure(t *testing.T) Failure {
 // s3Run 起一个父进程（fw run 的替身），测试结束时按号和出生时间收掉它和它的子裁判。
 func s3Run(t *testing.T) Record {
 	t.Helper()
-	c := exec.Command(task.Self, "run", "T1")
+	c := testRun()
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	task.Must(c.Start())
 	go c.Wait()

@@ -202,9 +202,7 @@ func (h *Host) attach(role string) {
 	}
 }
 
-func Claim() (*Host, error) { return ClaimFor("") }
-
-func ClaimFor(retry string) (*Host, error) {
+func ClaimFor(retry, block string) (*Host, error) {
 	end := time.Now().Add(2 * time.Second)
 	lock, err := proc.Lock(task.Dir+"host.lock", end)
 	if err != nil {
@@ -215,7 +213,7 @@ func ClaimFor(retry string) (*Host, error) {
 	if err := h.Reconcile(end, retry); err != nil {
 		return nil, err
 	}
-	h.claimBlock()
+	h.claimBlock(block)
 	return h, nil
 }
 
@@ -309,7 +307,7 @@ func (p Pane) closeChecked(h *Host, role string, winner func() bool) {
 		return
 	}
 	if visible && role == "run" {
-		// 回执证明格子的来历，不能证明等锁期间没人手动接手这一格。
+		// 回执证明格子的来历，不能证明等锁期间没人接手这一格。
 		if r := proc.Registration(); r.Block == p.Block && r.Alive() {
 			return
 		}

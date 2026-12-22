@@ -65,7 +65,7 @@ func TestMain(m *testing.M) {
 		switch role {
 		case "run":
 			task.Save(task.Dir+"parent", Self())
-			Run()
+			Run(task.Generation(os.Args[3]))
 		case "judge":
 			unix.CloseOnExec(3)
 			WatchParent()
@@ -157,12 +157,17 @@ func waitFor(t *testing.T, f func() bool) {
 	t.Fatal("进程状态没有按期改变")
 }
 
+func testRun() *exec.Cmd {
+	task.Save(task.Dir+"host.json", map[string]any{"Panes": map[string]any{"run": map[string]any{"Gen": "r2", "Phase": "ready", "Launch": 0}}})
+	return exec.Command(task.Self, "run", "T1", "r2")
+}
+
 func TestSupervisor(t *testing.T) {
 	t.Setenv("FW_HOME", t.TempDir())
 	t.Setenv("FW_PROC_TEST", "yes")
 	task.Init("run", "T1")
 	task.Mk(task.Dir)
-	c := exec.Command(task.Self, "run", "T1")
+	c := testRun()
 	task.Must(c.Start())
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
@@ -241,7 +246,7 @@ func TestRestoredRunWaitsForHandover(t *testing.T) {
 	task.Init("run", "T1")
 	task.Mk(task.Dir)
 	start := func() Record {
-		c := exec.Command(task.Self, "run", "T1")
+		c := testRun()
 		task.Must(c.Start())
 		go c.Wait()
 		var parent Record

@@ -244,7 +244,7 @@ func newLab(t *testing.T, door, host string) *lab {
 		"check": job("check"), "review": job("review"), "verify": job("verify"), "appeal": job("appeal"),
 		"ms": map[string]int{"poll": 50, "grace": 500, "lost": 700, "hook": 5000}}
 	if host == "rex" {
-		l.write(dir+"/init.lua", fmt.Sprintf("rex.set('resume.trust.fw', { command = { '%s', 'run', rex.match.any }, detect = true })\n", l.fw))
+		l.write(dir+"/init.lua", fmt.Sprintf("rex.set('resume.trust.fw', { command = { '%s', 'run', rex.match.any, rex.match.any }, detect = true })\n", l.fw))
 		l.startRex()
 	}
 	return l

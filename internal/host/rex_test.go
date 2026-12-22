@@ -27,7 +27,7 @@ func TestHeadlessOutput(t *testing.T) {
 		path := task.Dir + tc.file
 		task.Put(path, []byte("旧输出\n"), 0600)
 		h.Open(tc.role, 2)
-		want := "旧输出\n" + tc.args + "\n错误\n"
+		want := "旧输出\n" + tc.args + " " + string(h.Panes[tc.role].Gen) + "\n错误\n"
 		for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 			got, err := os.ReadFile(path)
 			if err != nil {
@@ -82,7 +82,7 @@ esac
 `), 0700)
 	Load(true)
 	task.Init("judge", "T1")
-	h, err := Claim()
+	h, err := ClaimFor("", os.Getenv("REX_BLOCK"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ echo '{"blocks":[{"block_id":"mine"}]}'
 	defer lock.Close()
 	claimed := make(chan *Host, 1)
 	go func() {
-		h, err := Claim()
+		h, err := ClaimFor("", os.Getenv("REX_BLOCK"))
 		if err != nil {
 			t.Error(err)
 		}

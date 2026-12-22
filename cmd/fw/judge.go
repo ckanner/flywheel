@@ -186,7 +186,11 @@ func (j *runner) claim() {
 }
 
 func (j *runner) claimFor(retry string) {
-	h, err := host.ClaimFor(retry)
+	var block string
+	if j.status != nil {
+		block = j.status.Parent.Block
+	}
+	h, err := host.ClaimFor(retry, block)
 	task.Check(err)
 	j.h = h
 	// 收件早于认领。先收到的继续或找回也确认了上一次的提醒。
@@ -943,7 +947,7 @@ func (j *runner) advance(d facts, t task.Snapshot) {
 
 func (j *runner) seat(role string, n int) proc.Record {
 	c := proc.ClientAt(role, n)
-	if c.SeatGen.Matches(j.Seats[role].Gen) || (c.Manual && c.Alive()) {
+	if c.SeatGen.Matches(j.Seats[role].Gen) {
 		return c.Record
 	}
 	return proc.Record{}
@@ -1134,18 +1138,6 @@ func (j *runner) adopt(role string, n int, r proc.Record) bool {
 
 func (j *runner) checkHealth(role string, c proc.Client) {
 	seat := j.Seats[role]
-	if c.Manual && !seat.Gen.Matches(c.SeatGen) && c.Alive() {
-		if role == "dev" {
-			j.transcript(j.view)
-			if c.Record != proc.ClientAt(role, c.Launch).Record || !c.Alive() {
-				return
-			}
-			if !c.SeatGen.Matches(j.TurnGen) {
-				j.timeout()
-			}
-		}
-		j.record("launch", facts{ID: role, Gen: c.SeatGen})
-	}
 	if seat.Phase != "starting" || !seat.Gen.Matches(c.SeatGen) {
 		return
 	}
@@ -1164,11 +1156,11 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 		return
 	}
 	j.withMail(func() {})
-	// 等锁以前看到的空座位可能已被手动接手。
+	// 等锁期间可能有座位刚登记。
 	c := proc.ClientAt(role, n)
 	seat := j.Seats[role]
 	if c.Alive() {
-		if !c.Manual && !seat.Gen.Matches(c.SeatGen) {
+		if !seat.Gen.Matches(c.SeatGen) {
 			j.report("seat", c.Terminate(end))
 		}
 		return

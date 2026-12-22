@@ -255,7 +255,7 @@ func (w *handover) waiting(r RunRecord) bool {
 	return time.Now().Before(w.end)
 }
 
-// 只有真正要接手的父进程才等锁。手动从终端再跑一次时直接报告互斥结果。
+// 停机专用进程发现已有父进程时，把请求留给它处理。
 func takeRun(wait bool) (*os.File, error) {
 	path := task.Dir + "run.lock"
 	if !wait {

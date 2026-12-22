@@ -16,7 +16,7 @@ import (
 
 type Host struct {
 	Home, Server, Mode, Rex, Session, Instance, Task, Tree string
-	// Blocks 只记使用位置。手动认领会改变位置，不会改变开窗归属。
+	// Blocks 只记使用位置。恢复后位置可能变，不会改变开窗归属。
 	Blocks  map[string]string
 	Panes   map[string]Pane
 	Retired map[task.Generation]string `json:",omitempty"`
@@ -24,16 +24,14 @@ type Host struct {
 }
 
 func Load(open bool) *Host {
-	h := &Host{
-		Instance: task.MailID(),
-		Server:   os.Getenv("REX_SERVER"),
-		Mode:     os.Getenv("FW_HOST"),
-		Rex:      os.Getenv("FW_REX"),
-		Blocks:   map[string]string{},
-		Panes:    map[string]Pane{},
-	}
+	var h Host
 	if open {
-		h.Mode = cmp.Or(h.Mode, "rex")
+		h.Instance = task.MailID()
+		h.Server = os.Getenv("REX_SERVER")
+		h.Mode = cmp.Or(os.Getenv("FW_HOST"), "rex")
+		h.Rex = os.Getenv("FW_REX")
+		h.Blocks = map[string]string{}
+		h.Panes = map[string]Pane{}
 		if h.Mode != "none" && h.Server == "" {
 			panic("请设置 REX_SERVER")
 		}
@@ -44,22 +42,24 @@ func Load(open bool) *Host {
 		h.initialize()
 		h.Save()
 	} else {
-		var saved Host
-		task.Check(task.ReadJSON(task.Dir+"host.json", &saved))
-		if !saved.Matches() || saved.Blocks == nil || (saved.Mode != "none" && (saved.Rex == "" || saved.Server == "")) {
+		// 读入前保持零值，登记没写的字段不能由调用者的环境补上。
+		task.Check(task.ReadJSON(task.Dir+"host.json", &h))
+		if h.Mode != "none" && (h.Server == "" || h.Rex == "") {
+			task.Check(fmt.Errorf("%shost.json：缺少 Rex 服务或程序路径", task.Dir))
+		}
+		mode, server := os.Getenv("FW_HOST"), os.Getenv("REX_SERVER")
+		if h.Home == "" || h.Task != task.ID || h.Blocks == nil ||
+			(mode != "" && mode != h.Mode) || (server != "" && server != h.Server) {
 			task.Check(fmt.Errorf("%shost.json：任务登记不全或服务不匹配", task.Dir))
 		}
-		h = &saved
 	}
 	h.validate()
-	return h
+	return &h
 }
-func (h *Host) claimBlock() {
-	block := os.Getenv("REX_BLOCK")
-	if h.Mode == "none" || block == "" {
-		return
-	}
-	if h.Session != "" && h.Blocks["run"] == block {
+
+// 只认已核对的父进程登记的位置，不能从调用者的终端推断。
+func (h *Host) claimBlock(block string) {
+	if h.Mode == "none" || block == "" || (h.Session != "" && h.Blocks["run"] == block) {
 		return
 	}
 	// 开窗命令可能没来得及保存返回值。
@@ -242,9 +242,4 @@ func (h *Host) initialize() {
 func (h *Host) Save() {
 	h.Home, h.Task = task.Home, task.ID
 	task.Save(task.Dir+"host.json", h)
-}
-
-func (h *Host) Matches() bool {
-	mode, server := os.Getenv("FW_HOST"), os.Getenv("REX_SERVER")
-	return h.Home != "" && h.Task == task.ID && (mode == "" || mode == h.Mode) && (server == "" || server == h.Server)
 }

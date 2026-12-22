@@ -81,6 +81,12 @@ func TestHandTypedRunAndSeatDoNotStart(t *testing.T) {
 				if n := l.count(ev("open")); n != 1 {
 					l.fail("客户端开了 %d 次，它一直好好的", n)
 				}
+				if _, err := os.Stat(l.home + "/tasks/T9"); err == nil { // 借它的客户端敲命令的那一件，也要停
+					l.task = "T9"
+					l.must("stop")
+					l.poll("T9 都退了", l.noRun)
+					l.task = "T1"
+				}
 				l.settled()
 			})
 		})

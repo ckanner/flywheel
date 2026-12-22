@@ -20,7 +20,7 @@ func soon() time.Time { return time.Now().Add(3 * time.Second) }
 
 func mustClaim(t *testing.T) *host.Host {
 	t.Helper()
-	h, err := host.Claim()
+	h, err := host.ClaimFor("", os.Getenv("REX_BLOCK"))
 	if err != nil {
 		t.Fatal(err)
 	}

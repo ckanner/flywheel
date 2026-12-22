@@ -35,9 +35,7 @@ type Spec struct {
 func Init(role, id string) {
 	FixedTree, openingID = "", Token()
 	Role, ID, Home = role, id, os.Getenv("FW_HOME")
-	// 客户端环境已去掉 FW_PANE_GEN。自动启动的 run 总会传它，停机专用的那份传空值。
-	_, launched := os.LookupEnv("FW_PANE_GEN")
-	if role == "ctl" || (role == "run" && !launched) {
+	if role == "ctl" {
 		Must(os.Unsetenv(instanceEnv))
 	}
 	if strings.ContainsAny(id, " \t\r\n") || !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." || id == "" {

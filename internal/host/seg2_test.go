@@ -26,7 +26,7 @@ func TestClaimTimesOutWithoutOverwritingHost(t *testing.T) {
 		err error
 	}
 	got := make(chan answer, 1)
-	go func() { h, err := Claim(); got <- answer{h, err} }()
+	go func() { h, err := ClaimFor("", os.Getenv("REX_BLOCK")); got <- answer{h, err} }()
 	var a answer
 	select {
 	case a = <-got:
@@ -41,7 +41,7 @@ func TestClaimTimesOutWithoutOverwritingHost(t *testing.T) {
 		t.Fatalf("没拿到锁就改了 host.json：\n%s\n变成\n%s", before, after)
 	}
 	held.Close()
-	if _, err := Claim(); err != nil {
+	if _, err := ClaimFor("", os.Getenv("REX_BLOCK")); err != nil {
 		t.Fatalf("锁放了，再认领还是不成：%v", err)
 	}
 }

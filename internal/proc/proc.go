@@ -245,12 +245,8 @@ func Sweep(end time.Time) (jobs, seat error) {
 	return SweepJobs(end), seat
 }
 
-func Starting(role string, launch int) bool {
-	id := task.Generation(os.Getenv("FW_PANE_GEN"))
-	if id == "" {
-		return true
-	}
-	if !task.CurrentPane(role, launch) {
+func Starting(role string, launch int, id task.Generation) bool {
+	if !id.CurrentPane(role, launch) {
 		return false
 	}
 	task.Save(id.Starting(), Self())
@@ -265,14 +261,13 @@ type LostRun struct {
 	Winner task.Generation
 }
 
-func reportOtherRun() {
+func reportOtherRun(g task.Generation) {
 	var run RunRecord
 	var alive bool
 	err := protect(func() {
 		run = Registration()
 		alive = run.Alive()
-		g := task.Generation(os.Getenv("FW_PANE_GEN"))
-		if alive && g.Valid() && os.Getenv("REX_BLOCK") != "" && task.CurrentPane("run", 0) {
+		if alive && os.Getenv("REX_BLOCK") != "" && g.CurrentPane("run", 0) {
 			me := Self()
 			task.Save(g.Lost(), LostRun{me, run.Gen})
 			var starter Record
@@ -293,15 +288,26 @@ func reportOtherRun() {
 	}
 }
 
-func Run() {
-	phase, current := task.PanePhase("run", 0)
-	if !current {
-		return
-	}
-	// 起动身份只说明进程到过，拿到锁且仍是本代才能登记为父进程。
-	wait := phase == "local" || os.Getenv("REX_BLOCK") != ""
-	if wait && !Starting("run", 0) {
-		return
+// 停机专用的父进程没有窗格，只能接手已经投递的停止请求。
+const StopRun task.Generation = "--stop"
+
+func Run(g task.Generation) {
+	current := task.PendingStop
+	wait := false
+	if g == StopRun {
+		if !current() {
+			return
+		}
+	} else {
+		phase, ok := g.PanePhase("run", 0)
+		if !ok {
+			return
+		}
+		wait = phase == "local" || os.Getenv("REX_BLOCK") != ""
+		if wait && !Starting("run", 0, g) {
+			return
+		}
+		current = func() bool { return g.CurrentPane("run", 0) }
 	}
 	// 终端消失时交还锁。撤销期内的关格没有挂断信号。
 	hup := make(chan os.Signal, 1)
@@ -312,12 +318,12 @@ func Run() {
 	}()
 	lock, err := takeRun(wait)
 	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, os.ErrDeadlineExceeded) {
-		reportOtherRun()
+		reportOtherRun(g)
 		return
 	}
 	task.Must(err)
 	defer lock.Close()
-	if task.CurrentPane("run", 0) {
+	if current() {
 		supervise(lock)
 	}
 }

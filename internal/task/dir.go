@@ -138,7 +138,7 @@ func BindInstance(op string) bool {
 	}
 	FixedTree = saved.Tree
 	if !filepath.IsAbs(FixedTree) {
-		if !mayUseBackup(op, want) {
+		if !mayUseBackup(op, want) && !(Role == "ctl" && op == "pause") {
 			Check(fmt.Errorf("%shost.json：缺少有效的 Tree（建立任务时的工作树）", Dir))
 		}
 		FixedTree = ""

@@ -23,7 +23,7 @@ func (h *Host) issue(role string, n int) Pane {
 			old.close(h, role)
 		}
 	}, func(gen task.Generation) {
-		// 等旧窗格关完时，手动启动的父进程可能已经接手。
+		// 等旧窗格关完时，恢复的父进程可能已经接手。
 		if role == "run" && proc.Registration().Alive() {
 			return
 		}
@@ -74,7 +74,8 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		if p.Gen == "" {
 			return nil
 		}
-		c.Env = append(os.Environ(), "FW_HOME="+task.Home, "FW_HOST=none", "FW_PANE_GEN="+string(p.Gen))
+		c.Args = append(c.Args, string(p.Gen))
+		c.Env = append(os.Environ(), "FW_HOME="+task.Home, "FW_HOST=none")
 		task.Point(role)
 		task.Must(c.Start())
 		go c.Wait()
@@ -100,12 +101,13 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		defer f.Close()
 		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none",
 			"--env", "FW_HOME="+task.Home, "--env", "REX_SERVER="+h.Server,
-			"--env", task.InstanceEnv(), "--env", "FW_HOST="+h.Mode, "--env", "FW_PANE_GEN="+string(p.Gen),
+			"--env", task.InstanceEnv(), "--env", "FW_HOST="+h.Mode,
 			"--json", "--")
 		// 起动登记本身也可能只写到一半。exec 保留进程号，先给这一格留下线索。
 		cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0.tmp" && /bin/mv -f "$0.tmp" "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
 		cmd = append(cmd, task.Self)
-		_, failed = h.rex(context.Background(), f, append(cmd, args...)...)
+		cmd = append(cmd, args...)
+		_, failed = h.rex(context.Background(), f, append(cmd, string(p.Gen))...)
 		if interrupted(failed) {
 			task.Check(fmt.Errorf("%s：Rex %s：%w", f.Name(), cmd[0], failed))
 		}
@@ -165,8 +167,8 @@ func (h *Host) Wake(force bool) bool {
 			task.Check(issue)
 		}
 		task.Point("run")
-		_, err := task.Launch(context.Background(), task.Self, []string{"run", task.ID}, func(c *exec.Cmd) {
-			c.Env = append(os.Environ(), "FW_PANE_GEN=", "REX_BLOCK=")
+		_, err := task.Launch(context.Background(), task.Self, []string{"run", task.ID, string(proc.StopRun)}, func(c *exec.Cmd) {
+			c.Env = append(os.Environ(), "REX_BLOCK=")
 			c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		}, (*exec.Cmd).Start)

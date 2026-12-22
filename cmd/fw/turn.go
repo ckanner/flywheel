@@ -302,7 +302,7 @@ func (b *badLine) Error() string {
 	return fmt.Sprintf("%s 第 %d 行损坏，继续将跳过该行", b.Path, b.Number)
 }
 
-// 先读登记再读文件，读完复核。中间手动换了座位，就按新登记中的分界重读。
+// 先读登记再读文件，读完复核。中间换了座位，就按新登记中的分界重读。
 func (j *runner) transcript(t task.Snapshot) {
 	j.readTranscript(t, j.Transcript)
 }

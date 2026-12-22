@@ -23,7 +23,7 @@ func TestClaimWaitsForPendingReceipt(t *testing.T) {
 	task.Put(p.Receipt(), nil, 0o600)
 	f := proc.MustLock(p.Receipt(), time.Time{})
 	f.WriteString(`{"block_ids":["ope`)
-	if err := task.Try(func() { _, err := Claim(); task.Check(err) }); err == nil {
+	if err := task.Try(func() { _, err := ClaimFor("", os.Getenv("REX_BLOCK")); task.Check(err) }); err == nil {
 		t.Error("回执还没写完，就认领好了")
 	}
 	if s4Actions() != "" {
@@ -31,7 +31,7 @@ func TestClaimWaitsForPendingReceipt(t *testing.T) {
 	}
 	f.WriteString(`ned"]}`)
 	f.Close()
-	got, err := Claim()
+	got, err := ClaimFor("", os.Getenv("REX_BLOCK"))
 	if err != nil || got.Blocks["dev"] != "opened" || got.Panes["dev"].Block != "opened" || s4Actions() != "" {
 		t.Errorf("写完以后认回的是 %+v，%v，动过格子：%q", got, err, s4Actions())
 	}
@@ -150,7 +150,7 @@ func TestFallbackUsesFreshGeneration(t *testing.T) {
 	sim := task.Home + "/simulator"
 	b, _ := os.ReadFile(sim)
 	task.Put(sim, []byte(strings.Replace(string(b), `echo "$2 $3" >> actions;`,
-		`echo "$2 $3" >> actions; for a in "$@"; do case "$a" in FW_PANE_GEN=*) echo "$a" >> gens;; esac; done; test "$2" = split && exit 1;`, 1)), 0o700)
+		`echo "$2 $3" >> actions; for a in "$@"; do :; done; echo "$a" >> gens; test "$2" = split && exit 1;`, 1)), 0o700)
 	delete(h.Blocks, "dev")
 	h.Save()
 	if err := h.Open("dev", 1); err != nil {
@@ -158,7 +158,7 @@ func TestFallbackUsesFreshGeneration(t *testing.T) {
 	}
 	g, _ := os.ReadFile(task.Home + "/gens")
 	gens := strings.Fields(string(g))
-	if len(gens) != 2 || gens[0] == gens[1] || !strings.HasSuffix(gens[1], "="+string(h.Panes["dev"].Gen)) {
+	if len(gens) != 2 || gens[0] == gens[1] || gens[1] != string(h.Panes["dev"].Gen) {
 		t.Errorf("两次开格用的号：%v，现在认的是 %s", gens, h.Panes["dev"].Gen)
 	}
 }
@@ -173,8 +173,7 @@ func TestStalePaneCannotRegister(t *testing.T) {
 		launch int
 		want   bool
 	}{"旧一代": {"d1", 2, false}, "启动编号不对": {"d2", 1, false}, "正是这一代": {"d2", 2, true}} {
-		t.Setenv("FW_PANE_GEN", c.gen)
-		if got := proc.Starting("dev", c.launch); got != c.want {
+		if got := proc.Starting("dev", c.launch, task.Generation(c.gen)); got != c.want {
 			t.Errorf("%s：让不让登记，说的是 %v", name, got)
 		}
 	}
