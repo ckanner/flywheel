@@ -24,6 +24,9 @@ func TestFailedCheckSaysHowItFailed(t *testing.T) {
 		"被强杀":       {`kill -9 $$`, `(?i)kill|\b9\b|杀`, "command.out"},
 		"退出 0 没结果":  {`true`, `结果`, "result.json"},
 		"结果不是 JSON": {`echo 不是 > "$FW_OUT/result.json"`, `(?i)invalid|JSON|无效|解不开|读取`, "result.json"},
+		"少写一样":      {`echo '{}' > "$FW_OUT/result.json"`, `\bfails\b`, "result.json"},
+		"有一条没写编号":   {`echo '{"fails":[{"text":"缺依赖"}]}' > "$FW_OUT/result.json"`, `\bid\b`, "result.json"},
+		"两条编号一样":    {`echo '{"fails":[{"id":"x1","text":"甲"},{"id":"x1","text":"乙"}]}' > "$FW_OUT/result.json"`, `\bx1\b`, "result.json"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			j := s4Judge(t)
