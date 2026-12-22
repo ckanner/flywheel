@@ -9,6 +9,7 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +29,25 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const rexApp = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+// rexApp 是场地用的那份 Rex，服务和命令行都用它。外面设了 FW_REX 就用那一份：在哪个版本上跑，要能选。
+var rexApp = cmp.Or(os.Getenv("FW_REX"), "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
+
+// rexVersion 是那一份现在的版本和接口版次。只问命令行自己，不连任何服务。
+func rexVersion() string {
+	c := exec.Command(rexApp, "--autostart=false", "version")
+	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.TempDir(), "TMPDIR=" + os.TempDir(), "REX_SERVER=unix://" + os.TempDir() + "/没有这个服务.sock"}
+	out, err := c.Output()
+	var said []string
+	for line := range strings.Lines(string(out)) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "rex ") || strings.HasPrefix(line, "api:") {
+			said = append(said, line)
+		}
+	}
+	if err != nil || len(said) != 2 {
+		return fmt.Sprintf("问不出版本（%v）：%q", err, out)
+	}
+	return strings.Join(said, "，")
+}
 
 var built struct {
 	dir, fw, fake string
@@ -60,7 +79,19 @@ func runLabs(m *testing.M) int {
 		}
 	}
 	built.err = err
+	// 应用会自己更新。跑到一半换了版本，前半的服务和后半的命令行就对不上，这一遍不算数
+	version := ""
+	if host() == "rex" {
+		version = rexVersion()
+		fmt.Printf("Rex 版本：%s（%s）\n", version, rexApp)
+	}
 	code := m.Run()
+	if host() == "rex" {
+		if now := rexVersion(); now != version {
+			fmt.Printf("FAIL：跑到一半 Rex 换了版本，这一遍不算数：开始是 %s，现在是 %s\n", version, now)
+			code = 1
+		}
+	}
 	time.Sleep(200 * time.Millisecond)
 	for _, l := range labs { // 整轮跑完再总查一遍：一个不留
 		if !l.scanned {
