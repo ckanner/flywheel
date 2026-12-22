@@ -42,22 +42,29 @@ type target struct {
 
 var arrangedRefs sync.Map // 门、host、哪条路 → 摆好以后没断过的那一遍
 
-func arrangedReference(t *testing.T, door, host, name string, setup func(l *lab)) *ref {
+// 摆的时候要赶在裁判两眼之间，偶尔赶不上，走的就是平常那条路：换一块场地再摆，最多四遍，每一遍都照样核对到底。
+func arrangedReference(t *testing.T, door, host, name string, setup func(l *lab), targets func(all []point) []target) *ref {
 	t.Helper()
 	v, _ := arrangedRefs.LoadOrStore(fmt.Sprint(door, host, name), new(ref))
 	r := v.(*ref)
 	r.once.Do(func() {
-		l := newLab(t, door, host)
-		l.write(l.home+"/writes.log", "")
-		setup(l)
-		l.persist(false)
-		var err error
-		if r.all, err = points(l.home); err != nil {
-			l.fail("摆好以后没断过的那一遍，落点记录不可信：%v", err)
+		for try := 1; try <= 4; try++ {
+			l := newLab(t, door, host)
+			l.write(l.home+"/writes.log", "")
+			setup(l)
+			l.persist(false)
+			var err error
+			if r.all, err = points(l.home); err != nil {
+				l.fail("摆好以后没断过的那一遍，落点记录不可信：%v", err)
+			}
+			l.settled()
+			l.verify(expect{})
+			r.happened = l.happened()
+			if len(targets(r.all)) > 0 {
+				return
+			}
+			t.Logf("%s：第 %d 遍没摆成，没走到要杀的那几步", door, try)
 		}
-		l.settled()
-		l.verify(expect{})
-		r.happened = l.happened()
 	})
 	if len(r.all) == 0 {
 		t.Fatal("摆好以后没断过的那一遍没走完，数不出落点")
@@ -70,7 +77,7 @@ func arrangedFor(t *testing.T, door, inst, place string) string {
 	t.Helper()
 	kind := strings.SplitN(inst, "#", 2)[0]
 	for _, a := range arranged {
-		ref := arrangedReference(t, door, host(), a.name, a.setup)
+		ref := arrangedReference(t, door, host(), a.name, a.setup, a.targets)
 		insts := byInstance(ref.all)
 		for _, p := range a.targets(ref.all) {
 			q := insts[p.inst][p.n-1]
@@ -143,7 +150,7 @@ func killArranged(t *testing.T, which int) {
 		t.Fatalf("名字对不上：表里是 %s", a.name) // 放过的时候点的是这个名字
 	}
 	for _, door := range []string{"claude", "codex"} {
-		ref := arrangedReference(t, door, host(), a.name, a.setup)
+		ref := arrangedReference(t, door, host(), a.name, a.setup, a.targets)
 		targets := a.targets(ref.all)
 		if len(targets) == 0 {
 			t.Fatalf("%s：摆好了，要杀的那几步一步也没走到：摆法失效了", door)
@@ -190,6 +197,16 @@ func endInHook(l *lab) {
 			return
 		}
 		defer release()
+		// 刚记下“开始”的那一眼还没看完：这时停住它，它醒来先读记录，不是先收信。等流水静下来再停。
+		size, since := 0, time.Now()
+		if !until(func() bool {
+			if n := len(read(dir + "/events.jsonl")); n != size {
+				size, since = n, time.Now()
+			}
+			return time.Since(since) >= 250*time.Millisecond
+		}) {
+			return
+		}
 		var judge struct {
 			Pid  int   `json:"pid"`
 			Born int64 `json:"born"`
@@ -293,13 +310,13 @@ func TestArrangedSparesOnlyWhatItKills(t *testing.T) {
 	t.Parallel()
 	kills := map[string]bool{}
 	for _, a := range arranged {
-		ref := arrangedReference(t, "claude", host(), a.name, a.setup)
+		ref := arrangedReference(t, "claude", host(), a.name, a.setup, a.targets)
 		insts := byInstance(ref.all)
 		for _, p := range a.targets(ref.all) {
 			kills[codeOf(p.inst, insts[p.inst][p.n-1].place)] = true
 		}
 	}
-	insts := byInstance(arrangedReference(t, "claude", host(), arranged[0].name, arranged[0].setup).all)
+	insts := byInstance(arrangedReference(t, "claude", host(), arranged[0].name, arranged[0].setup, arranged[0].targets).all)
 	yes, no := 0, 0
 	for inst, steps := range insts {
 		for _, q := range steps {
