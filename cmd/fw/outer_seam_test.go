@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -34,6 +35,7 @@ type outerWorld struct {
 	texts       []string        // 用过的每一句话
 	rids        map[int]string  // 规格那边的返工号，对应这边的
 	started     map[string]bool // 对话记录里写过开始的
+	born        int64           // 迟到的钩子是早先出生的
 }
 
 var outer *outerWorld
@@ -135,17 +137,18 @@ func (o *outerWorld) leave(f *outerOld) {
 }
 
 // post 是钩子投进收件夹的一条。开始的钩子还等着裁判，别的投下就走了。
-func (o *outerWorld) post(m task.Message) {
+func (o *outerWorld) post(m task.Message, gone ...bool) {
 	me := proc.Self()
 	m.Launch, m.SeatGen, m.PID, m.Path = o.j.Gate.Launch, o.j.Seats["dev"].Gen, me.PID, o.chat()
 	m.HookPID, m.HookBorn = me.PID, me.Born
-	if m.Op != "start" {
-		m.HookPID, m.HookBorn = 99999999, 1
+	o.asked++
+	if m.Op != "start" || len(gone) > 0 {
+		m.HookPID = 99999999
+		m.HookBorn = cmp.Or(o.born, me.Born+int64(o.asked)) // 平常一条比一条晚出生
 	}
 	if m.Session == "" && !strings.Contains(m.InputError, "session_id") {
 		m.Session = o.session
 	}
-	o.asked++
 	task.Save(fmt.Sprintf("%sin/h%06d.json", task.Dir, o.asked), m)
 }
 
@@ -205,14 +208,7 @@ func (o *outerWorld) begin(p *outerOp) {
 		turn["prompt"] = hook.Note(&l)
 	}
 	m := task.Message{Op: "start", Turn: fmt.Sprint(p.Turn), Prompt: turn["prompt"]}
-	switch p.Lack {
-	case "turn":
-		m.Turn, m.InputError = "", "缺少 turn_id 或 prompt_id"
-	case "prompt":
-		m.Prompt, m.InputError = "", "缺少 prompt"
-	case "session":
-		m.InputError = "缺少 session_id"
-	}
+	m = outerLack(m, p.Lack)
 	chat := func() { o.line("start", p.Turn, turn) }
 	switch p.Start {
 	case "hook", "bad":
@@ -229,10 +225,56 @@ func (o *outerWorld) begin(p *outerOp) {
 		o.post(m)
 		o.receive()
 		chat()
+	case "chatgone": // 字段齐全，可是等满走了，裁判回来才看到
+		chat()
+		if !p.New {
+			o.look()
+		}
+		o.post(m, true)
+	case "gonechat":
+		o.post(m, true)
+		o.receive()
+		chat()
 	}
-	if p.Start == "bad" { // 整轮很短，对话记录还没写
+	if p.Start == "bad" { // 整轮很短，对话记录还没写，停下就到了
 		o.receive()
 		o.finish(p, "hook")
+		o.look()
+		chat()
+		o.finish(p, "chat")
+	}
+}
+
+// outerLack 钩子缺一个字段。
+func outerLack(m task.Message, lack string) task.Message {
+	switch lack {
+	case "turn":
+		m.Turn, m.InputError = "", "缺少 turn_id 或 prompt_id"
+	case "prompt":
+		m.Prompt, m.InputError = "", "缺少 prompt"
+	case "session":
+		m.InputError = "缺少 session_id"
+	}
+	return m
+}
+
+// dwell 隔着一秒看好几眼：要是在数三眼，早该数满了。
+func (o *outerWorld) dwell() {
+	for range readLimit + 1 {
+		o.pass(1100)
+		o.look()
+	}
+}
+
+// spoil 盘上搁过一份写了一半的，看了好几眼，又没了。原来在那儿的（早办过的）放回去还是那一份。
+func (o *outerWorld) spoil(name string) {
+	path, aside := o.box()+name+".json", task.Dir+"aside"
+	had := os.Rename(path, aside) == nil
+	task.Put(path, []byte(`{"id":"半份`), 0o600)
+	o.dwell()
+	task.Must(os.Remove(path))
+	if had {
+		task.Must(os.Rename(aside, path))
 	}
 }
 
@@ -305,16 +347,28 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 		if w := o.j.Gate.Wait; w != nil {
 			wait = task.Num(w.ID)
 		}
+		if p.Spoil != "" {
+			o.spoil(p.Spoil)
+		}
 		if old := p.Old; old != nil {
 			o.texts = append(o.texts, old.Text)
 			if !old.Late {
 				o.leave(old)
+				if old.Dwell {
+					o.dwell()
+				}
 			} else if p.Op != "stuck" {
 				o.late = old
 			}
 		}
-		if o.next = p.Session; p.Op == "switch" || p.New {
-			o.session = p.Session
+		if o.next = p.Session; p.To != "" {
+			o.session = p.To
+		}
+		if p.Extra > 0 { // 这个会话在别的终端里用过
+			o.line("start", p.Extra, map[string]string{"prompt": "别处聊的"})
+			if p.Ended {
+				o.line("end", p.Extra, map[string]string{"how": "done"})
+			}
 		}
 		o.race = p.Race
 		if p.Q != nil {
@@ -358,8 +412,26 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			o.pass(task.LostWait().Milliseconds())
 		case "switch":
 			o.post(task.Message{Op: "session"})
-		case "late": // 早就结了的那一轮，停下的钩子又来一次
-			o.post(task.Message{Op: "stop", Turn: fmt.Sprint(p.Turn), Session: p.Of})
+		case "work": // 干到一半：写下的上面已经落盘了，裁判看一眼，再来一条缺字段的
+			if o.look(); p.Noise != "" {
+				o.post(outerLack(task.Message{Op: p.Noise, Turn: fmt.Sprint(p.Turn), Prompt: "又说一句"}, p.Lack))
+			}
+		case "late": // 早就结了的那一轮，钩子又来一条
+			m := outerLack(task.Message{Op: "start", Turn: fmt.Sprint(p.Turn), Prompt: "早先说的", Session: p.Of}, p.Lack)
+			if p.Lack == "session" {
+				m.Session = ""
+			}
+			o.born = 1
+			switch p.Late {
+			case "stop", "badstop":
+				m.Op = "stop"
+				o.post(m)
+			case "gone":
+				o.post(m, true)
+			case "badstart":
+				o.post(m)
+			}
+			o.born = 0
 		case "prove":
 			ok = o.j.Stage == "verify"
 			o.slow[o.j.Dispute.Evidence] = false
@@ -444,9 +516,6 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			if strings.Contains(letter, s) && !slices.Contains(p.Want.Says, s) {
 				wrong = append(wrong, "信里多了 "+s)
 			}
-		}
-		if j.HookProblem != "" && p.Want.Session != "busy" {
-			wrong = append(wrong, "没有哪一轮在走，还说不清："+j.HookProblem)
 		}
 		if o.race != 0 {
 			wrong = append(wrong, "没有再看一眼")

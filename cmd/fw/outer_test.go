@@ -41,6 +41,7 @@ type outerOld struct {
 	Name, How, ID, Issue, Text string
 	Contract                   int
 	Late                       bool // 决定换启动号以后才写下
+	Dwell                      bool // 留下以后裁判看了好几眼
 }
 
 type outerOp struct {
@@ -50,6 +51,10 @@ type outerOp struct {
 	Turn, Knock, Code, Table int
 	Start, Lack, Stop, Of    string
 	Gone                     string // 挪走的是哪一份：question 或 dispute
+	To                       string // 切到了哪一个会话
+	Late, Noise, Spoil       string // 迟到的是哪种钩子；干到一半来的坏钩子；搁过半份的是哪一个文件
+	Extra                    int    // 切过去的会话在别处多了的那一轮
+	Ended                    bool   // 那一轮写了结束没有
 	New, Quota, Receipt      bool
 	Kept, Slow, No           bool
 	Side, Proof, Text        string

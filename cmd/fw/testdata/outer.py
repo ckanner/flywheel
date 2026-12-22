@@ -12,10 +12,16 @@ gate 的 lockstep.py 比的是裁判自己；这里比的是外层：钩子、�
         旧的没办的才作废，留下的文件不管读不读得懂都不算数。规格已经摆给你的题、正在问评审的申诉不动。
         办没办过只认这一份文件。编号只是个标签：编号重用了、内容一字不差，只要是另写的一份，就是新的一件；办过的那份原样还在，
         不重来。还没办就改写了，按新的那份来，正在核对的重新核对；挪走了，就当没提过。
-  一轮  开始、停下各有钩子和对话记录两个来源，先后不定，也可能只来一个，也可能缺字段。只要对话记录里看得到，这一轮就是在忙，
-        结束了就是闲着，不留下“说不清”。缺字段的开始不能算信送到了；迟到的旧停下什么都不算，不管是哪个会话的。
+  一轮  开始、停下各有钩子和对话记录两个来源，先后不定，也可能只来一个。钩子缺了该有的字段，就等于它没来：不认轮，不验信，
+        不结轮，不切会话，额度也不认（要另外提醒一句，这里不管）；它投到的时候已经没人在等了，也一样只看记录。
+        会话只有三种：闲着、忙、刚停下还没到时候；没有“说不清”。只从记录里看见的开始，等它结束了才算信送到。
+        没头没尾的停下什么都不算（带着额度用完的，额度照记），迟到的开始、停下也是，不管是哪个会话的。
         忙着换会话、客户端没了，都照规格结掉这一轮：有回执、留下了没办的问题或申诉（读不读得懂都算）才算有交代。
         忙着的时候又送进来一句，并进这一轮，轮号不变：不另开一轮，那一句要是敲门，信照样算送到。
+        一轮没结，给规格看的代码、对应表、回执一直是它开头那一份；写到一半的不算。上一轮没结就来了新的一轮：先结上一轮，看到它留下的，
+        再开新的一轮。
+        切到一个会话，不管见没见过，它的记录里早先写着的都是历史，没结束的也是。
+  读得懂  规格这时收不了问题和申诉（在等你、暂停、额度用完、在忙、刚停下），那两份文件坏着也不碍事，看多少眼都一样。
   原话  你裁定时带的话跟着下一封信走，那封办完了才算送到，作废了就跟到再下一封；恰好送到一次。
 """
 import json
@@ -27,7 +33,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../
 import next_step as m  # noqa: E402
 
 m.SEGMENTS = 0
-SKIP = os.environ.get("FW_OUTER_SKIP", "").split(",")       # 查毛病的时候先不排这几样：操作的名字，或者 old spoiled same new bad race back over
+SKIP = os.environ.get("FW_OUTER_SKIP", "").split(",")       # 查毛病的时候先不排这几样：操作的名字，或者 old spoiled same new bad race back over gone spoil extra blind
 LIVING = "knocked", "received", "new"
 
 
@@ -144,34 +150,40 @@ class World:
         raise SystemExit("规格停不下来")
 
     # ---- 一轮 ----
-    def begin(w, n, kind, bad, knock):
-        late = kind == "chat" or bad                        # 只从对话记录里看见的开始：这时不重新看代码、回执，留到这一轮停下
-        left = w.stop(False, keep=late or kind == "chathook")      # Esc 以后还没到时候就又说了话：上一轮到此为止
+    def begin(w, n, hooked, knock):
+        """hooked：开始的钩子来了，字段齐全，还在等着。不然就是只从对话记录里看见的。"""
+        letter = w.j.letter["id"] if knock else 0
+        w.stop(False)                                       # Esc 以后还没到时候就又说了话：上一轮到此为止
+        w.session = "grace"; w.j.step()                     # 它留下的先看到，再开新的一轮
         w.turns += 1
-        w.turn = dict(n=n, no=w.turns, bad=bad, letter=w.j.letter["id"] if knock else 0, knock=knock, told=False, left=left)
+        w.turn = dict(n=n, no=w.turns, letter=letter, knock=knock, told=False, left=None)
         w.session = "busy"
-        if late: return
-        if left: w.j.step(); (w.code, w.table, w.receipts), w.turn["left"] = left, None      # 记录先到，钩子后到：钩子到了才重新看
-        w.session = "grace"; w.j.step(); w.tell(); w.session = "busy"
+        if hooked: w.tell()
 
     def tell(w):
         """这一轮的开始坐实了：钩子报的当场算，只有对话记录的等它结束才算。"""
         t = w.turn
         if t["told"]: return
         t["told"] = True
-        if t["knock"] and not t["bad"]: w.j.turn_started(t["n"], t["letter"], t["knock"])
+        if t["knock"]: w.j.turn_started(t["n"], t["letter"], t["knock"])
 
-    def stop(w, excused, quota=False, keep=False):
-        """这一轮到此为止。停下的钩子没来的，它留下的代码、回执这时才看得到。"""
+    def hide(w, was):
+        """一轮还没结，它写下的先不给规格看。"""
+        w.turn["left"] = w.code, w.table, w.receipts
+        w.code, w.table, w.receipts = was
+
+    def show(w):
+        if w.turn["left"]: (w.code, w.table, w.receipts), w.turn["left"] = w.turn["left"], None
+
+    def stop(w, excused, quota=False):
+        """这一轮到此为止。它留下的代码、回执这时才看得到。"""
         if not w.turn: return
         w.tell()
-        seen, left = (w.code, w.table, w.receipts), w.turn["left"]
-        if left: w.code, w.table, w.receipts = left
+        w.show()
         w.j.turn_stopped(w.turn["n"], bool(excused or quota or w.question or w.filed))
         if quota: w.j.quota_out()
         w.past.append((w.sid, w.turn["no"])); w.turn = None
         w.session = "grace" if w.esc else "idle"            # Esc 留给你的那一分钟，后来的对话不能缩短
-        if left and keep: w.code, w.table, w.receipts = seen; return left
 
     def over(w): w.esc = False; w.stop(False); w.session = "idle"      # 等够了
 
@@ -231,8 +243,8 @@ def run(seed):
         quiet = not w.question and not w.filed
         alter = ["rewrite"] * 2 + ["remove"] if not quiet and "over" not in SKIP else []
         if w.session == "busy":
-            c += ["stop"] * 8 + ["esc", "switch", "reseat"]
-            if L and L["state"] == "knocked" and w.turn["told"] and not w.turn["bad"]: c += ["join"] * 3
+            c += ["stop"] * 8 + ["esc", "switch", "reseat", "talk"] + ["work"] * 2
+            if L and L["state"] == "knocked": c += ["join"] * 3
         elif w.session == "grace":
             c += ["wait"] * 5 + ["talk", "switch"] + alter
         else:
@@ -254,7 +266,9 @@ def run(seed):
         e = r.choice(c)
         k = {}
         living = L and L["state"] in LIVING
-
+        if "spoil" not in SKIP and e != "remove" and (w.session != "idle" or j.wait or j.paused or j.quota) and r.random() < .15:
+            empty = [x for x, y in (("question", w.question), ("dispute", w.filed)) if not y]
+            if empty: k["Spoil"] = r.choice(empty)      # 规格收不了的时候，盘上搁过半份文件，看了好几眼，后来又没了
         def moved():
             if r.random() < .25: w.table += 1
             else: w.code += 1
@@ -280,8 +294,8 @@ def run(seed):
                 k["Proof"], k["Slow"] = w.filed["proof"], w.filed["slow"]
 
         def left():
-            """停下之前写下了什么。前一轮留下、还没轮到看的，先算上。"""
-            if w.turn["left"]: (w.code, w.table, w.receipts), w.turn["left"] = w.turn["left"], None
+            """停下之前写下了什么。早先写下、还没给规格看的，先算上。"""
+            w.show()
             how = r.choice(["receipt"] * 3 + ["files"] * 2 + ["both", "none"]) if fixes and e != "talk" else r.choice(["receipt"] * 5 + ["files", "both", "none"])
             if how in ("files", "both"): files(fixes, over=r.random() < .3 and "over" not in SKIP)
             if how in ("receipt", "both") and L and L["state"] in LIVING:
@@ -290,30 +304,38 @@ def run(seed):
 
         def start(knock):
             nonlocal n
-            k["Start"] = r.choice(["hook"] * 6 + ["chat", "chathook", "hookchat"] + ["chatbad", "badchat"] * 2 * ("bad" not in SKIP))
+            k["Start"] = r.choice(["hook"] * 6 + ["chat", "chathook", "hookchat"] + ["chatgone", "gonechat"] * ("gone" not in SKIP) + ["chatbad", "badchat"] * 2 * ("bad" not in SKIP))
             k["Lack"] = r.choice(["turn", "prompt", "session"]) if "bad" in k["Start"] else ""
-            if "new" not in SKIP and r.random() < .1 and k["Start"] != "chat" and k["Lack"] != "session":      # 换了会话，报会话号的钩子没来，从这一轮才看出来
+            hooked = k["Start"] in ("hook", "chathook", "hookchat")
+            if "new" not in SKIP and r.random() < .1 and (hooked or "gone" in k["Start"]):      # 换了会话，报会话号的钩子没来，从这一轮才看出来
                 k["New"] = True
                 switched()
             n += 1
-            w.begin(n, k["Start"], bool(k["Lack"]), knock)
+            w.begin(n, hooked, knock)
             k["Turn"] = w.turn["no"]
 
         def switched():
             w.stop(False)
             back = [s for s in w.kept if s != w.sid]
             w.fresh(r.choice(back) if back and r.random() < .3 and "back" not in SKIP else 0)
+            k["To"] = "s%d" % w.sid                         # 同一步里还可能接着换启动号，那时走完是另一个会话
+            history()
+
+        def history():
+            """这个会话在别的终端里用过：记录里多了一轮，多半没写结束。"""
+            if r.random() < .3 and "extra" not in SKIP: w.turns += 1; k["Extra"], k["Ended"] = w.turns, r.random() < .3
 
         if e == "turn":
             i = r.choice([len(L["knocks"]) - 1] * 4 + list(range(len(L["knocks"]))))        # 也可能是前一次敲的，迟到了
             k["Knock"] = i + 1; start(L["knocks"][i])
-            if k["Lack"] == "prompt" and k.get("Start") and r.random() < .3:                 # 这一轮很短，对话记录还没写，停下就到了
-                k["Start"] = "bad"; k["Quota"] = r.random() < .5; w.stop(True, k["Quota"])
+            if k["Lack"] and r.random() < .3:                 # 这一轮很短，对话记录还没写，停下就到了：等记录写出来再认，再等够了结掉
+                k["Start"] = "bad"; k["Quota"] = r.random() < .5
+                if k["Quota"]: j.quota_out(); j.step()
+                w.over()
         elif e == "talk": start(None)
         elif e == "stop":
             left()
             k["Turn"], k["Stop"] = w.turn["no"], r.choice(["hook"] * 6 + ["chat", "chathook"] + ["badchat", "chatbad"] * ("bad" not in SKIP))
-            if w.turn["told"] is False and k["Stop"] == "badchat": k["Stop"] = "chatbad"
             k["Quota"] = k["Stop"] in ("hook", "chathook") and r.random() < .08
             if k["Stop"] in ("hook", "chathook"): w.stop(False, k["Quota"])
             else: w.over()
@@ -324,8 +346,12 @@ def run(seed):
             w.esc = True; w.session = "grace"; w.tell()
             if k["Stop"] != "none": w.stop(False)
             else:                                       # 停下的钩子没来：这一轮还没结，回执和代码等它结了再一起看
-                w.turn["left"] = w.code, w.table, w.receipts
-                w.code, w.table, w.receipts = was
+                w.hide(was)
+        elif e == "work":                               # 干到一半写下的：回执可以早早就写好，代码接着改
+            was = w.code, w.table, set(w.receipts)
+            left(); w.hide(was)
+            k["Turn"] = w.turn["no"]
+            if "bad" not in SKIP: k["Noise"], k["Lack"] = r.choice([("", ""), ("start", "prompt"), ("start", "turn"), ("stop", "turn"), ("stop", "session")])
         elif e == "wait": w.over()
         elif e == "switch":
             if w.session == "busy" and r.random() < .4: left()
@@ -333,17 +359,20 @@ def run(seed):
         elif e == "reseat":                             # 客户端没了，再开一格，接回同一个会话
             if w.session == "busy" and r.random() < .6: left()
             w.stop(False); w.past, w.away = [], j.paused
+            history()
         elif e == "join":
             i = r.choice([len(L["knocks"]) - 1] * 4 + list(range(len(L["knocks"]))))
             k["Turn"], k["Knock"] = w.turn["no"], i + 1
             w.session = "grace"; j.step(); w.session = "busy"
-            j.turn_started(w.turn["n"], L["id"], L["knocks"][i])
+            j.turn_started(w.turn["n"], L["id"], L["knocks"][i]); w.turn["told"] = True
         elif e == "late":
             s, k["Turn"] = r.choice(w.past); k["Of"] = "s%d" % s
+            k["Late"] = r.choice(["stop"] * 2 + ["gone"] * ("gone" not in SKIP) + ["badstart", "badstop"] * ("bad" not in SKIP))
+            k["Lack"] = r.choice(["prompt", "session"]) if k["Late"] == "badstart" else "session" if k["Late"] == "badstop" else ""
         elif e == "lost": w.missed = True
         elif e in ("files", "rewrite"):
             files([], over=e == "rewrite")
-            if not k: continue
+            if not k.keys() & {"Q", "D"}: continue
         elif e == "remove":                             # 你或者客户端把没办的那份挪走了
             k["Gone"] = r.choice([x for x, y in (("question", w.question), ("dispute", w.filed)) if y])
             if k["Gone"] == "question": w.question = None
@@ -365,14 +394,16 @@ def run(seed):
         elif e in ("decide", "stuck"):
             k["Side"] = r.choice(["dev", "review"] if e == "decide" else ["keep", "fresh", "fresh"]); k["Text"] = say("听我的")
             if e == "decide": w.words.append(dict(side=k["Side"], issue=j.wait[2], text=k["Text"], original=w.text["review", j.wait[2]], letter=None, withdrawn=False))
-            elif k["Side"] == "fresh" and r.random() < .8 and "old" not in SKIP: k["Old"] = dict(leftover(), Late=r.random() < .5)
+            elif k["Side"] == "fresh" and r.random() < .8 and "old" not in SKIP: k["Old"] = dict(leftover(), Late=r.random() < .5, Dwell=r.random() < .5)
             w.text["word", n] = k["Text"]
             j.unstick(j.wait[1], k["Side"], n)
         elif e == "rework": k["Text"] = say("再改改"); k["Rid"] = n; w.text["rework", n] = k["Text"]; j.ask_rework(j.wait[1], n)
         elif e == "ack":
             k["Rid"] = r.choice(sorted(j.rework)); j.ack(j.wait[1], k["Rid"])
         elif e == "merge": k["No"] = not j.merge(j.wait[1])
-        elif e == "edit": moved()
+        elif e == "edit":
+            moved()
+            if living and r.random() < .3 and "blind" not in SKIP: w.receipts.add(L["id"]); k["Receipt"] = True      # 这一轮的钩子、记录裁判一样没看见，回执倒是看见了
         elif e == "contract":
             k["Drop"] = [p for p in sorted(j.open) if r.random() < .4]; k["Text"] = say("新约定"); j.contract_changed(k["Drop"]); w.text["contract", j.contract] = k["Text"]
         elif e == "pause": j.pause()
