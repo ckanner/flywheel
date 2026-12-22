@@ -156,27 +156,22 @@ func create(path string) {
 	task.Mk(filepath.Dir(filepath.Clean(task.Dir)))
 	end := time.Now().Add(3 * time.Second)
 	defer proc.MustLock(task.Home+"/open.lock", end).Close()
+	// 只发布备齐了编号、规格和空流水的新目录。中途退出不会留下半件同名任务。
+	final := task.Dir
+	if _, err := os.Lstat(filepath.Clean(final)); !os.IsNotExist(err) {
+		task.Check(err)
+		panic("任务目录已存在：" + final)
+	}
+	task.Dir = task.Home + "/.opening-" + task.Token() + "/"
 	task.Mk(task.Dir)
 	task.Attach()
-	if _, e = task.Lstat(task.Dir + "spec.json"); e == nil {
-		panic("任务已经存在")
-	} else if !os.IsNotExist(e) {
-		task.Check(e)
-	}
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
-	// 开任务时先建好空流水。接手后缺流水一律报错，不能从断处重新编号。
-	log, err := task.OpenFile(task.Dir+"events.jsonl", os.O_WRONLY|os.O_CREATE, 0600)
-	task.Must(err)
-	info, err := log.Stat()
-	log.Close()
-	task.Must(err)
-	if info.Size() != 0 {
-		panic("任务已有流水：" + task.Dir + "events.jsonl")
-	}
 	task.Save(task.Dir+"mailbox.json", task.Token())
 	task.BindInstance("open")
 	h := host.Load(true)
 	task.Put(task.Dir+"spec.json", b, 0600)
+	task.Must(unix.RenamexNp(filepath.Clean(task.Dir), filepath.Clean(final), unix.RENAME_EXCL))
+	task.Dir = final
 	task.Must(h.Open("run", 0))
 	proc.RequireParent()
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -33,6 +34,10 @@ type Spec struct {
 
 func Init(role, id string) {
 	Role, ID, Home = role, id, os.Getenv("FW_HOME")
+	if role == "ctl" {
+		// 人点名的任务可能不是当前客户端所在的任务。
+		Must(os.Unsetenv(instanceEnv))
+	}
 	if strings.ContainsAny(id, " \t\r\n") || !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." || id == "" {
 		panic("任务编号无效")
 	}
@@ -250,21 +255,34 @@ func Mk(dir string) {
 	}
 	Point("mkdir")
 	if inside {
+		Check(checkChange("."))
 		Must(root.MkdirAll(name, 0700))
+		return
+	}
+	if dir == Dir {
+		// 只有新建任务目录才初始化流水，已有目录绝不补建。
+		Must(os.MkdirAll(filepath.Dir(filepath.Clean(dir)), 0700))
+		Must(os.Mkdir(dir, 0700))
+		f, err := os.OpenFile(Dir+"events.jsonl", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		Must(err)
+		Must(f.Close())
 		return
 	}
 	Must(os.MkdirAll(dir, 0700))
 }
 func Remove(path string) {
 	Point("remove")
-	if e := Unlink(path); !os.IsNotExist(e) {
+	// 清理者仍负责收手里的进程，但已经无权删搬走或换掉的目录中的登记。
+	if e := Unlink(path); !os.IsNotExist(e) && !errors.Is(e, errTaskChanged) {
 		Must(e)
 	}
 }
 func Save(path string, v any) { Put(path, JSON(v), 0600) }
 func Put(path string, b []byte, mode os.FileMode) {
 	Mk(filepath.Dir(path))
-	put(path, b, mode, nil)
+	if !put(path, b, mode, nil) {
+		Check(fmt.Errorf("任务目录已换：%s", Dir))
+	}
 }
 
 // 结论只能提交到核对过的目录。临时文件写完后再核一次，避免等同步期间换代。
@@ -278,6 +296,12 @@ func put(path string, b []byte, mode os.FileMode, current func() bool) bool {
 	var err error
 	if dir, ok := relative(filepath.Dir(path)); ok {
 		Check(checkDir(dir))
+		if current == nil && Instance() != "" {
+			current = Current
+			if !current() {
+				return false
+			}
+		}
 		d, err = root.OpenRoot(dir)
 	} else {
 		d, err = os.OpenRoot(filepath.Dir(path))
@@ -539,16 +563,7 @@ func New() *State {
 func Append(data []byte) {
 	Point("event")
 	path := Dir + "events.jsonl"
-	flags := os.O_WRONLY | os.O_APPEND
-	f, err := OpenFile(path, flags, 0600)
-	if root == nil && os.IsNotExist(err) {
-		// 单独建流水时只有第一条能创建文件。已接手的任务在 open 时就有空流水。
-		var first struct{ Seq int }
-		if json.Unmarshal(data, &first) == nil && first.Seq == 1 {
-			f, err = OpenFile(path, flags|os.O_CREATE|os.O_EXCL, 0600)
-		}
-		Check(err)
-	}
+	f, err := OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
 	// 裁判已试算了这一步，不能把写入失败当作一次可跳过的读取失败。
 	Must(err)
 	syncWrite(f, append(data, '\n'))

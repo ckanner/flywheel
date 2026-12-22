@@ -15,7 +15,7 @@ import (
 )
 
 type Host struct {
-	Home, Server, Mode, Rex, Session, Instance string
+	Home, Server, Mode, Rex, Session, Instance, Task string
 	// Blocks 只记使用位置。手动认领会改变位置，不会改变开窗归属。
 	Blocks  map[string]string
 	Panes   map[string]Pane
@@ -235,7 +235,7 @@ func (h *Host) visible(target string) map[string]bool {
 }
 
 func (h *Host) Save() {
-	h.Home = task.Home
+	h.Home, h.Task = task.Home, task.ID
 	task.Save(task.Dir+"host.json", h)
 }
 

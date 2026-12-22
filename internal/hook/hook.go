@@ -132,7 +132,7 @@ func (w waiter) matches(r proc.Record) bool {
 }
 
 func currentClient(r proc.Record, launch int) bool {
-	return r.SeatGen.Valid() && proc.ClientAt("dev", launch).Record == r && r.Alive()
+	return task.Current() && r.SeatGen.Valid() && proc.ClientAt("dev", launch).Record == r && r.Alive()
 }
 
 // 原始消息里 prompt 可以是空串，转成收件夹里的 Message 后就无法区分空串和缺字段了。

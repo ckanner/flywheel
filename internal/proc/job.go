@@ -217,6 +217,9 @@ func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.C
 	c, err := task.Launch(context.Background(), args[0], args[1:], func(c *exec.Cmd) {
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: r.Leader.PID}
 		c.Stdout, c.Stderr = output, output
+		if r.Kind != "queue" {
+			c.Env = task.CheckEnv()
+		}
 	}, start)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

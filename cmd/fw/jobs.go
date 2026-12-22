@@ -252,7 +252,7 @@ func cleanupFailure(err error) error {
 }
 
 func (j *runner) report(kind string, err error) {
-	if err := cleanupFailure(err); err != nil {
+	if err := cleanupFailure(err); err != nil && task.Current() {
 		msg := err.Error()
 		if j.Cleanup {
 			msg = j.Problem + "\n" + msg

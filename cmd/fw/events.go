@@ -38,6 +38,26 @@ type facts struct {
 	Dispute    *task.Request   `json:",omitempty"`
 }
 
+// 事件会引用正在读取的游标和原消息，落盘时不能改动它们。
+func (d facts) chatPaths(path func(string) string) facts {
+	if d.Cursor != nil {
+		c := *d.Cursor
+		c.Path = path(c.Path)
+		d.Cursor = &c
+	}
+	if d.Message != nil && d.Message.Path != "" {
+		m := *d.Message
+		m.Path = path(m.Path)
+		d.Message = &m
+	}
+	if d.Broken != nil {
+		b := *d.Broken
+		b.Path = path(b.Path)
+		d.Broken = &b
+	}
+	return d
+}
+
 func replay(repair bool) *runner {
 	j := &runner{State: task.New()}
 	for b := range bytes.Lines(task.Events(repair)) {
@@ -46,6 +66,7 @@ func replay(repair bool) *runner {
 		if e.Kind == "" || e.Seq != j.Seq+1 {
 			panic("事件类型缺失或编号不连续")
 		}
+		e.Data = e.Data.chatPaths(task.ChatPath)
 		j.apply(&e)
 		j.Seq = e.Seq
 	}
@@ -71,6 +92,7 @@ func (j *runner) record(kind string, d facts) string {
 			l := j.Gate.Letter
 			e.Data.Letter, e.Data.Knock, e.Data.Items = l.ID, l.Knock, l.Items
 		}
+		e.Data = e.Data.chatPaths(task.StoreChatPath)
 		task.Append(task.JSON(e))
 		j.Seq = e.Seq
 		j.publish()

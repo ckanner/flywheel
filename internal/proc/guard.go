@@ -22,6 +22,7 @@ const startupWindow = 3 * time.Second
 
 type Client struct {
 	Record
+	Home    string `json:",omitempty"`
 	Launch  int
 	Manual  bool          `json:",omitempty"`
 	Healthy bool          `json:",omitempty"`
@@ -50,6 +51,9 @@ func ClientAt(role string, n int) Client {
 	path := SeatPath(role, n)
 	if task.Read(path, &c) && (c.PID <= 1 || c.Born <= 0 || !c.SeatGen.Valid() || c.Launch != n) {
 		task.Check(fmt.Errorf("%s：座位登记不完整或会话号不符", path))
+	}
+	for i := range c.History {
+		c.History[i].Path = task.ChatPath(c.History[i].Path)
 	}
 	return c
 }
@@ -83,6 +87,9 @@ func Guard(role string) {
 		since := time.Now()
 		for leader.Alive() {
 			if time.Since(since) >= window {
+				if !task.Current() {
+					break
+				}
 				// 仍持组锁，后继者还不能改写登记。写不成也得留下来收组。
 				if err := protect(func() {
 					c := ClientAt(role, owner.Launch)
@@ -101,7 +108,7 @@ func Guard(role string) {
 	for leader.Alive() {
 		time.Sleep(20 * time.Millisecond)
 	}
-	leader.clean(path, time.Now().Add(ExitWait))
+	task.Check(leader.clean(path, time.Now().Add(ExitWait)))
 }
 
 // guard 在清组中途退出，下一位持锁者先接手它的登记。

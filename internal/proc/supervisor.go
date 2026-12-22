@@ -257,10 +257,16 @@ func (s *supervisor) run() bool {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		task.Point("judge")
+		if !task.Current() {
+			task.Check(fmt.Errorf("任务目录已换：%s", task.Dir))
+		}
 		task.Must(cmd.Start())
 	}); err != nil {
 		if writer != nil {
 			writer.Close()
+		}
+		if !task.Current() {
+			return true
 		}
 		s.fail("run", phase, err, task.Now())
 		return false

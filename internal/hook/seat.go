@@ -91,7 +91,7 @@ func Seat(role string, n int, load func() *task.State) {
 	if !current(s) {
 		return
 	}
-	r := proc.Client{Record: proc.Self(), Launch: n, Manual: gen == ""}
+	r := proc.Client{Record: proc.Self(), Home: task.Home, Launch: n, Manual: gen == ""}
 	// 旧组已收完，新客户端还没写过。手动接手时裁判可能不在，未消费的分界也要交给下一任。
 	if role == "dev" && s.Transcript != "" && prior.SeatGen != "" {
 		path := s.Transcript
@@ -105,6 +105,9 @@ func Seat(role string, n int, load func() *task.State) {
 		if size := task.ChatSize(path); size > offset {
 			r.History = append(r.History, task.Cursor{Path: path, Gen: prior.SeatGen, Offset: size})
 		}
+	}
+	for i := range r.History {
+		r.History[i].Path = task.StoreChatPath(r.History[i].Path)
 	}
 	register := func(id task.Generation) {
 		r.SeatGen = id

@@ -1,10 +1,12 @@
 package task
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -76,14 +78,17 @@ func mayUseBackup(op, want string) bool {
 	return false
 }
 
+type identity struct{ Instance, Task string }
+
 func BindInstance(op string) bool {
 	id, err := ReadInstance()
 	want := os.Getenv(instanceEnv)
-	var saved struct{ Instance string }
-	if Role == "ctl" && op == "open" {
-		want = ""
-	} else if ReadJSON(Dir+"host.json", &saved) != nil {
-		saved.Instance = ""
+	var saved identity
+	if ReadJSON(Dir+"host.json", &saved) != nil {
+		saved = identity{}
+	}
+	if saved.Task != "" && saved.Task != ID {
+		Check(fmt.Errorf("%s 是任务 %s 的复制品，不能当作 %s 使用", Dir, saved.Task, ID))
 	}
 	// 备用编号只能补缺，不能推翻读得到的编号。
 	if err != nil {
@@ -128,6 +133,34 @@ func CheckInstance(release bool) error {
 
 func InstanceEnv() string { return instanceEnv + "=" + Instance() }
 
+func CheckEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, instanceEnv+"=")
+	})
+}
+
+// 只在落盘时缩成相对位置。现状和读取端始终用当前的绝对路径。
+func StoreChatPath(path string) string {
+	if tail, ok := strings.CutPrefix(path, Dir); ok && filepath.IsLocal(tail) {
+		return "./" + tail
+	}
+	return path
+}
+
+func ChatPath(path string) string {
+	if tail, ok := strings.CutPrefix(path, "./"); ok && filepath.IsLocal(tail) {
+		return Dir + tail
+	}
+	// 旧流水和座位分界只有绝对路径，按原任务名找回任务内的位置。
+	if filepath.IsAbs(path) && !strings.HasPrefix(path, Dir) {
+		base := "/tasks/" + ID + "/"
+		if i := strings.LastIndex(path, base); i >= 0 && filepath.IsLocal(path[i+len(base):]) {
+			return Dir + path[i+len(base):]
+		}
+	}
+	return path
+}
+
 // Git 和客户端只能接收路径。让同名任务的私有目录也不同，迟到的写入不能命中新任务的文件。
 func PrivateDir(name string) string {
 	if id := Instance(); id != "" {
@@ -139,11 +172,25 @@ func PrivateDir(name string) string {
 // 这次比较供进程决定是否退出。文件操作本身走目录描述符，不能靠比较和操作之间没人换目录。
 func Current() bool {
 	now, err := os.Stat(Dir)
-	if err != nil {
-		// 上层目录暂时不可读时，手里的目录仍可用。只有确认消失才放手。
-		return !os.IsNotExist(err)
+	if os.IsNotExist(err) || (err == nil && root != nil && !os.SameFile(original, now)) {
+		return false
 	}
-	return root == nil || os.SameFile(original, now)
+	bound := Instance()
+	if bound == "" {
+		return true
+	}
+	// 清空目录不改变文件号。查不清时仍可用手里的目录收停止，不能据此认领信箱。
+	var id string
+	var saved identity
+	primary := ReadJSON(Dir+"mailbox.json", &id)
+	backup := ReadJSON(Dir+"host.json", &saved)
+	if primary == nil && validInstance(id) && id != bound {
+		return false
+	}
+	if backup == nil && ((saved.Task != "" && saved.Task != ID) || (validInstance(saved.Instance) && saved.Instance != bound)) {
+		return false
+	}
+	return !os.IsNotExist(primary) || !os.IsNotExist(backup)
 }
 
 // 工作树、全局锁等不在任务目录里，仍由调用者指定位置。
@@ -188,12 +235,36 @@ func checkDir(name string) error {
 	return err
 }
 
+var errTaskChanged = errors.New("原任务目录已不存在或已换")
+
+func checkChange(name string) error {
+	if Instance() != "" && !Current() {
+		return fmt.Errorf("%w：%s", errTaskChanged, Dir)
+	}
+	return checkDir(name)
+}
+
 func OpenFile(path string, flags int, mode os.FileMode) (*os.File, error) {
 	if name, ok := relative(path); ok {
-		if err := checkDir(filepath.Dir(name)); err != nil {
+		check := checkDir
+		if flags&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC) != 0 {
+			check = checkChange
+		}
+		if err := check(filepath.Dir(name)); err != nil {
 			return nil, err
 		}
+		// macOS 上并发 openat(O_CREAT) 可能错报 ENOENT。只在确实撞上别人的创建时重开一次。
+		create := flags&os.O_CREATE != 0 && flags&os.O_EXCL == 0
+		if create {
+			flags &^= os.O_CREATE
+		}
 		f, err := root.OpenFile(name, flags, mode)
+		if create && os.IsNotExist(err) {
+			f, err = root.OpenFile(name, flags|os.O_CREATE|os.O_EXCL, mode)
+			if os.IsExist(err) {
+				f, err = root.OpenFile(name, flags, mode)
+			}
+		}
 		if e, ok := err.(*os.PathError); ok {
 			e.Path = path
 		}
@@ -226,7 +297,7 @@ func Lstat(path string) (os.FileInfo, error) {
 
 func Unlink(path string) error {
 	if name, ok := relative(path); ok {
-		if err := checkDir(filepath.Dir(name)); err != nil {
+		if err := checkChange(filepath.Dir(name)); err != nil {
 			return err
 		}
 		return root.Remove(name)
@@ -236,7 +307,10 @@ func Unlink(path string) error {
 
 func RemoveAll(path string) error {
 	if name, ok := relative(path); ok {
-		if err := checkDir(name); err != nil {
+		if err := checkChange(name); err != nil {
+			if errors.Is(err, errTaskChanged) {
+				return nil
+			}
 			return err
 		}
 		return root.RemoveAll(name)
@@ -266,7 +340,7 @@ func FS(dir string) fs.FS {
 
 func chtimes(path string, t time.Time) error {
 	if name, ok := relative(path); ok {
-		if err := checkDir(filepath.Dir(name)); err != nil {
+		if err := checkChange(filepath.Dir(name)); err != nil {
 			return err
 		}
 		return root.Chtimes(name, t, t)
@@ -276,7 +350,7 @@ func chtimes(path string, t time.Time) error {
 
 func Rotate(path string) error {
 	if name, ok := relative(path); ok {
-		if err := checkDir(filepath.Dir(name)); err != nil {
+		if err := checkChange(filepath.Dir(name)); err != nil {
 			return err
 		}
 		return root.Rename(name, name+".1")
