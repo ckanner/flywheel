@@ -60,7 +60,7 @@ func TestOrphanCleanupHandsOff(t *testing.T) {
 			if stop && (!j.stopping || len(task.Files("in")) != 1) {
 				t.Fatal("停止没办完，原件或待办状态丢了")
 			}
-			if _, err := os.Stat(dir + "mailbox.json"); err != nil {
+			if _, err := os.Stat(mailDir() + "mailbox.json"); err != nil {
 				t.Fatal("未收完就放了信箱", err)
 			}
 			if path == task.Dir+"jobs.lock" && len(task.Files("jobs")) != 1 {
