@@ -216,16 +216,30 @@ func r5Verify(t *testing.T) *runner {
 }
 
 // 正在核对申诉，来了一个问题：规格先看问题、再看申诉，核对只是外层自己加的准备，不能挡在问题前面。
-// 问题马上摆出来；核对照跑，结论等题答完再用；中间代码或约定变了，那份结论就不能用。
+// 问题马上摆出来，核对照跑，题没答之前不拿结论推着往下走。
+// 答了题约定就换一版（next_step.py 的 new_version：答题也好，改约定也好，都走这里），旧约定下的申诉由规格退掉，
+// 外层不许替它改版本号：意见 x 跟着回答一起再送给开发，它不服可以照新的一版再申诉。
 func TestQuestionIsAskedDuringVerification(t *testing.T) {
+	answer := func(t *testing.T, j *runner) {
+		if why := ask(t, j, "a.json", task.Message{Op: "answer", Args: []string{task.Num(j.Gate.Wait.ID), "好"}}); why != "" {
+			t.Fatalf("答不上：%s", why)
+		}
+	}
+	contract := func(t *testing.T, j *runner) {
+		if why := ask(t, j, "c.json", task.Message{Op: "contract", Args: []string{"2", "新约定"}}); why != "" {
+			t.Fatalf("没摆成要验的样子：换不了约定：%s", why)
+		}
+	}
+	edit := func(t *testing.T, j *runner) { task.Put(task.Config.Tree+"/code", []byte("B"), 0o600) }
 	for what, c := range map[string]struct {
-		asked, edited bool
-		stage         string
+		asked bool
+		then  func(t *testing.T, j *runner)
+		stage string // 之后该到哪一步；空的是申诉被规格退掉、信再送出去
 	}{
-		"答完接着办申诉":            {true, false, "appeal"},
-		"答题时代码变了，重新核对":       {true, true, "verify"},
-		"没有问题（对照）":           {false, false, "appeal"},
-		"没有问题、代码变了，重新核对（对照）": {false, true, "verify"},
+		"答了题，旧约定下的申诉退掉":  {true, answer, ""},
+		"改了约定，旧申诉退掉（对照）": {false, contract, ""},
+		"没有问题，接着申诉（对照）":  {false, nil, "appeal"},
+		"代码变了，重新核对（对照）":  {false, edit, "verify"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			j := r5Verify(t)
@@ -246,17 +260,25 @@ func TestQuestionIsAskedDuringVerification(t *testing.T) {
 					t.Fatalf("题还没答，核对结论不能推着往下走；实际等的是 %+v", j.Gate.Wait)
 				}
 			}
-			if c.edited {
-				task.Put(task.Config.Tree+"/code", []byte("B"), 0o600)
-			}
-			if c.asked {
-				if why := ask(t, j, "a.json", task.Message{Op: "answer", Args: []string{task.Num(j.Gate.Wait.ID), "好"}}); why != "" {
-					t.Fatalf("答不上：%s", why)
-				}
+			if c.then != nil {
+				c.then(t, j)
 			}
 			r5Look(j)
 			if j.Stage != c.stage {
-				t.Errorf("该到 %q，实际阶段 %q，等的是 %+v", c.stage, j.Stage, j.Gate.Wait)
+				t.Fatalf("该到 %q，实际阶段 %q，等的是 %+v", c.stage, j.Stage, j.Gate.Wait)
+			}
+			if c.stage != "" {
+				return
+			}
+			b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
+			if err != nil || !strings.Contains(string(b), "fix x：待改") {
+				t.Fatalf("旧申诉退掉以后，意见 x 该再送给开发，信里是：\n%s（%v）", b, err)
+			}
+			v := j.snapshot() // 办完这封信，照新的一版再申诉，照样有人核对
+			done := facts{Code: v.Code, Table: v.Table, Receipt: j.Gate.Letter.ID, Dispute: &task.Request{ID: "d2", Contract: 2, Issue: "x", Evidence: "还是不服"}}
+			j.advance(done, v)
+			if j.Stage != "verify" || j.Dispute.ID != "d2" {
+				t.Errorf("照新的一版再申诉，该去核对；实际阶段 %q，申诉 %+v", j.Stage, j.Dispute)
 			}
 		})
 	}
