@@ -186,6 +186,8 @@ func TestMailboxRulesHoldEverywhere(t *testing.T) {
 			bad = "信箱从来不是它的，里面留着什么都不该挡它停"
 		case s.Linked && got != "拒":
 			bad = "来者的目录是链接"
+		case got == "等" && (s.Me == "合并" || s.Me == "停完") && s.Op != "release":
+			bad = "已经走到头的不用改信箱，锁忙不忙都一样"
 		}
 		if bad != "" {
 			if wrong++; wrong <= 20 {
