@@ -15,7 +15,8 @@ import (
 // anotherTree 换到另一棵工作树、另一本流水：接下来开的是另一件事，任务名不变。
 func (l *lab) anotherTree() {
 	l.Helper()
-	l.tree, l.dev = l.dir+"/tree2", l.dir+"/dev2"
+	// 单独一层：假客户端认“同一个工作树里有两个能写的”，靠的是上一层目录里的锁，两件事不能共用
+	l.tree, l.dev = l.dir+"/another/tree", l.dir+"/another/dev"
 	l.ok(os.MkdirAll(l.tree, 0o700))
 	l.ok(os.MkdirAll(l.dev+"/go", 0o700))
 	l.write(l.tree+"/code.txt", "开工")

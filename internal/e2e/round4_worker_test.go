@@ -148,8 +148,8 @@ func TestSeatMustLeadItsSession(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, "codex", "none")
 	l.w4Use(w4Fw(t, "no-setsid", "internal/host/open.go",
-		"\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n",
-		"\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n\t\tif _, e := os.Stat(h.Home + \"/w4-no-setsid\"); e == nil && role != \"run\" {\n\t\t\tc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}\n\t\t}\n"))
+		"\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n\t\tp := issue()\n",
+		"\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n\t\tif _, e := os.Stat(task.Home + \"/w4-no-setsid\"); e == nil && role != \"run\" {\n\t\t\tc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}\n\t\t}\n\t\tp := issue()\n"))
 	l.write(l.home+"/w4-no-setsid", "")
 	// 改好以后座位会报错不起；报错的样子由改的人定，这块场地放过它的报错
 	l.planned, l.plannedTimes = "panic: ", 10
@@ -209,6 +209,7 @@ func w4FindHome(t *testing.T, sim string) (home string, env []string) {
 	}
 	write("run.json", b)
 	write("spec.json", []byte("{}"))
+	write("mailbox.json", []byte(`"1-test"`)) // 开任务时发的编号
 	b, _ = json.Marshal(map[string]any{"Home": home, "Server": "private-test", "Mode": "rex", "Rex": rex, "Session": "orig",
 		"Blocks": map[string]string{"run": "wheel", "dev": "editor"},
 		"Panes":  map[string]any{"run": map[string]any{"Gen": "r1", "Phase": "ready", "Block": "wheel"}}})

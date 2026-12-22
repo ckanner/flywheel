@@ -121,8 +121,8 @@ func outerDuel(t *testing.T, runs int, edit [][3]string) (bool, string) {
 			c.Env = append(os.Environ(), fmt.Sprintf("FW_OUTER_PART=%d %d", p*each, each))
 			out, err := c.CombinedOutput()
 			said[p] = strings.TrimSpace(string(out))
-			good[p] = err == nil && strings.Contains(said[p], "--- PASS: TestOuterPart")
-			if !strings.Contains(said[p], "不一样的在哪种操作上") { // 没走完，不能当成比过了
+			good[p] = strings.Contains(said[p], "--- PASS: TestOuterPart") // 收场核对由外面这一层做；沙箱里列不出进程，不算比出来的
+			if !strings.Contains(said[p], "不一样的在哪种操作上") {                  // 没走完，不能当成比过了
 				t.Errorf("没比完：%v\n%s", err, out)
 			}
 		})
