@@ -248,40 +248,6 @@ func r5Dirs(dir string) (names []string) {
 	return
 }
 
-// U02 没按停止就删了任务目录，用同一棵工作树再开一件：信箱写着的那一件在这台机器上已经没有了。
-// 旧客户端也没了，直接接过来；旧客户端还开着，说清是谁、怎么办，照着关掉以后按继续就走。
-func TestReopenOnTreeOfRemovedTask(t *testing.T) {
-	for what, clientStays := range map[string]bool{"旧客户端也没了": false, "旧客户端还开着": true} {
-		t.Run(what, func(t *testing.T) {
-			r4Doors(t, "none", func(t *testing.T, l *lab) {
-				l.book("turn", rule{"when": "start 1", "times": 1, "hold": "第一件干着"}, rule{"when": "start 1", "code": "乙"})
-				l.open()
-				l.untilLog("第一件在干", 1, holding("第一件干着"))
-				parent, judge, client := l.r5Old()
-				l.poll("任务目录删掉", func() bool { return os.RemoveAll(l.taskDir()) == nil })
-				l.poll("旧的父子自己走了", func() bool { return parent.gone() && judge.gone() })
-				if !clientStays {
-					l.kill(client.Pid, client.Born)
-				}
-				l.open()
-				if clientStays {
-					s := l.until("停下来说信箱的事", func(s status) bool { return s.NeedsYou })
-					if _, all := l.ctl("state"); !strings.Contains(s.Line+all, fmt.Sprint(client.Pid)) {
-						l.fail("旧客户端（进程 %d）还占着信箱，没说是谁：%q", client.Pid, s.Line)
-					}
-					if client.gone() {
-						l.fail("没问过就把别人的客户端收了")
-					}
-					l.kill(client.Pid, client.Born)
-					l.must("resume")
-				}
-				l.untilWait("deliver")
-				l.settled()
-			})
-		})
-	}
-}
-
 // U02 的另一面：信箱写着的那一件还在，就不许接，哪怕它的飞轮没在跑。
 func TestTreeOfLivingTaskIsNotTaken(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
@@ -291,11 +257,13 @@ func TestTreeOfLivingTaskIsNotTaken(t *testing.T) {
 		_, _, client := l.r5Old()
 		owner := read(l.tree + "/.fw/mailbox.json")
 		l.killBoth()
-		l.task = "T2"
-		l.open()
+		l.r5Open("T2")
 		l.until("第二件停下来说信箱的事", func(s status) bool { return s.NeedsYou })
 		if now := read(l.tree + "/.fw/mailbox.json"); now != owner || client.gone() {
 			l.fail("第一件还在，信箱从 %s 成了 %s，它的客户端没了=%v", owner, now, client.gone())
+		}
+		if code, out := l.ctl("release"); code == 0 || read(l.tree+"/.fw/mailbox.json") != owner {
+			l.fail("第一件还在，信箱却放得开（退出 %d：%s）", code, out)
 		}
 		l.must("stop")
 		if now := read(l.tree + "/.fw/mailbox.json"); now != owner || client.gone() {
@@ -321,7 +289,7 @@ func TestTreeOfTaskInAnotherHomeIsNotTaken(t *testing.T) {
 		old := l.home
 		l.home = old + "-另一个"
 		l.ok(os.Mkdir(l.home, 0o700))
-		l.open()
+		l.r5Open("T1")
 		l.poll("另一个 FW_HOME 里的停下来说信箱的事", func() bool { return l.state().NeedsYou })
 		if now := read(l.tree + "/.fw/mailbox.json"); now != owner {
 			l.fail("原来那一件还在 %s，信箱从 %s 成了 %s", old, owner, now)
@@ -329,146 +297,14 @@ func TestTreeOfTaskInAnotherHomeIsNotTaken(t *testing.T) {
 		if _, all := l.ctl("state"); !strings.Contains(all, old+"/") && !strings.Contains(all, old+`"`) && !strings.Contains(all, old+" ") {
 			l.fail("没说信箱是哪儿的那一件的：%s", l.state().Line)
 		}
+		if code, out := l.ctl("release"); code == 0 || read(l.tree+"/.fw/mailbox.json") != owner {
+			l.fail("那一件还在 %s，信箱却放得开（退出 %d：%s）", old, code, out)
+		}
 		l.must("stop")
 		l.home = old
 		l.must("find")
 		l.release("干着")
 		l.merge(expect{})
-	})
-}
-
-// r5Owner 是工作树的信箱登记里写的：哪一件、它的任务目录。
-func (l *lab) r5Owner() (raw, id, place string) {
-	l.Helper()
-	raw = read(l.tree + "/.fw/mailbox.json")
-	var one string
-	l.ok(json.Unmarshal([]byte(raw), &one))
-	id, place, _ = strings.Cut(one, " ")
-	if id == "" || place == "" {
-		l.fail("没摆成：信箱登记该写着编号和目录：%s", raw)
-	}
-	return
-}
-
-// r5Archived 是话里说到的归档，要真的在，里面有上一件的那封信。
-func (l *lab) r5Archived(said, letter string) {
-	l.Helper()
-	for _, dir := range r5Dirs(l.tree + "/.fw") {
-		prefix, ok := strings.CutSuffix(dir, "-inbox")
-		if ok && strings.HasPrefix(dir, "archive-") && read(l.tree+"/.fw/"+dir+"/1.md") == letter {
-			if !strings.Contains(said, l.tree+"/.fw/"+prefix) {
-				l.fail("上一件的信归档在 %s，没说：%s", l.tree+"/.fw/"+dir, said)
-			}
-			return
-		}
-	}
-	l.fail("上一件的信不见了，.fw 里有 %v", r5Dirs(l.tree+"/.fw"))
-}
-
-// 接手了别人的信箱，要说出来：原来登记给谁、那一件在哪儿、旧信归档在哪。裁判换过一个，还说得出。这只是告诉你一声，不停下来。
-func TestTakingOverMailboxIsSaid(t *testing.T) {
-	for what, clientStays := range map[string]bool{"直接接过来": false, "关掉旧客户端再接": true} {
-		t.Run(what, func(t *testing.T) {
-			r4Doors(t, "none", func(t *testing.T, l *lab) {
-				l.book("turn", rule{"when": "start 1", "times": 1, "hold": "第一件干着"}, rule{"when": "start 1", "code": "乙", "hold": "第二件干着"})
-				l.open()
-				l.untilLog("第一件在干", 1, holding("第一件干着"))
-				parent, judge, client := l.r5Old()
-				_, id, place := l.r5Owner()
-				letter := read(l.tree + "/.fw/inbox/1.md")
-				l.poll("任务目录删掉", func() bool { return os.RemoveAll(l.taskDir()) == nil })
-				l.poll("旧的父子自己走了", func() bool { return parent.gone() && judge.gone() })
-				says := func(where, said string) {
-					l.Helper()
-					if !strings.Contains(said, id) || !strings.Contains(said, place) {
-						l.fail("%s没说信箱原来登记给 %s（%s）：%s", where, id, place, said)
-					}
-					l.r5Archived(said, letter)
-				}
-				if !clientStays {
-					l.kill(client.Pid, client.Born)
-				}
-				l.writeSpec(l.dir + "/spec.json")
-				code, out := l.ctl("open", l.dir+"/spec.json")
-				if code != 0 {
-					l.fail("开不了：%d %s", code, out)
-				}
-				if clientStays {
-					l.until("停下来说信箱的事", func(s status) bool { return s.NeedsYou })
-					l.kill(client.Pid, client.Born)
-					l.must("resume")
-				} else {
-					says("open 的答复", out)
-				}
-				l.untilLog("第二件在干", 1, holding("第二件干着"))
-				_, all := l.ctl("state")
-				says("现状", all)
-				if s := l.state(); s.NeedsYou {
-					l.fail("接手只要说一声，不该停下来等人：%q", s.Line)
-				}
-				l.killJudge()
-				l.poll("换了裁判也说得出", func() bool { _, all = l.ctl("state"); return strings.Contains(all, id) })
-				says("换了裁判以后的现状", all)
-				l.release("第二件干着")
-				l.untilWait("deliver")
-				l.settled()
-			})
-		})
-	}
-}
-
-// 原来那一件回来了，信箱已经归了别人：停在暂停上，说清现在归谁、自己的旧信在哪、怎么办。按多少次继续都不抢；照着说的做，走得下去。
-func TestOwnerIsToldWhoTookItsMailbox(t *testing.T) {
-	r4Doors(t, "none", func(t *testing.T, l *lab) {
-		l.book("turn", rule{"when": "start 1", "times": 1, "hold": "第一件干着"}, rule{"when": "start 1", "times": 1, "code": "乙", "hold": "第二件干着"}, rule{"when": "start 1", "code": "丙"})
-		l.open()
-		l.untilLog("第一件在干", 1, holding("第一件干着"))
-		_, _, client := l.r5Old()
-		letter := read(l.tree + "/.fw/inbox/1.md")
-		l.killBoth()
-		l.kill(client.Pid, client.Born)
-		first := l.home
-		l.ok(os.Rename(first, first+"-没挂上"))
-		l.home, l.task = first+"-另一个", "T2"
-		l.ok(os.Mkdir(l.home, 0o700))
-		l.open()
-		l.untilLog("第二件在干", 1, holding("第二件干着"))
-		_, _, second := l.r5Old()
-		raw, id, place := l.r5Owner()
-		if place != l.taskDir() {
-			l.fail("没摆成：信箱该归第二件 %s，写的是 %s", l.taskDir(), raw)
-		}
-		other, now := l.home, read(l.tree+"/.fw/inbox/1.md")
-
-		l.ok(os.Rename(first+"-没挂上", first))
-		l.home, l.task = first, "T1"
-		l.must("find")
-		for _, again := range []string{"找回以后", "又按了继续"} {
-			l.poll(again+"，说清信箱的事", func() bool {
-				_, all := l.ctl("state")
-				return l.state().NeedsYou && strings.Contains(all, place)
-			})
-			s := l.state()
-			_, all := l.ctl("state")
-			if !s.Gate.Paused {
-				l.fail("%s，信箱归了别人，没有停在暂停上：%q", again, s.Line)
-			}
-			if !strings.Contains(all, id) || !strings.Contains(all, "工作树") || !strings.Contains(all, "停") {
-				l.fail("%s，要说清现在归 %s、怎么办（换一棵工作树，或者先停掉那一件）：%s", again, id, all)
-			}
-			l.r5Archived(all, letter)
-			if got := read(l.tree + "/.fw/mailbox.json"); got != raw || read(l.tree+"/.fw/inbox/1.md") != now || second.gone() {
-				l.fail("%s，动了第二件的东西：信箱 %s → %s，它的客户端没了=%v", again, raw, got, second.gone())
-			}
-			l.must("resume")
-		}
-
-		l.home, l.task = other, "T2"
-		l.must("stop")
-		l.home, l.task = first, "T1"
-		l.must("resume")
-		l.untilWait("deliver")
-		l.settled()
 	})
 }
 

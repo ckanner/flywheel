@@ -765,7 +765,17 @@ func (l *lab) killJudge() {
 		l.fail("找不到裁判")
 	}
 	l.kill(judge, born(judge))
-	l.poll("裁判换了一个", func() bool { _, j := l.runs(); return j != 0 && j != judge })
+	// 进程起来了还不算：这时的现状是旧裁判留下的。等新的那一个接过收件、看过一眼，再往下看。
+	// 不等流水里的“重起”：现状没变就不记那一条
+	l.poll("裁判换了一个", func() bool {
+		var now struct {
+			Pid       int
+			Recovered int64
+		}
+		json.Unmarshal([]byte(read(l.home+"/tasks/"+l.task+"/judge.json")), &now)
+		_, j := l.runs()
+		return j != 0 && j != judge && now.Pid == j && now.Recovered != 0
+	})
 }
 
 // killBoth 父子一起强杀，等于飞轮突然没了。两个信号紧挨着发；先确认都是活的、号对得上。
