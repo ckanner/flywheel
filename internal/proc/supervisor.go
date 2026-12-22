@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -58,7 +59,7 @@ func protect(fn func()) (err error) {
 
 func (j *Judge) Enter(phase string) {
 	if j.probe != nil {
-		j.probe.phase.Store(phase)
+		j.probe.phase.Store(probeStage{phase, probeWait()})
 	}
 	now := time.Now()
 	if phase == j.Phase && now.Sub(j.reported) < min(time.Second, task.Config.JudgeWait()/4) {
@@ -77,7 +78,11 @@ func (j *Judge) Report() {
 }
 
 func (j *Judge) TakeInbox() *os.File {
-	lock := MustLock(task.Dir+"in.lock", time.Now().Add(time.Second))
+	lock, err := Lock(task.Dir+"in.lock", time.Now().Add(time.Second))
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	task.Must(err)
 	j.Enter("收件")
 	return lock
 }

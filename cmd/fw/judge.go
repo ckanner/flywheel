@@ -81,7 +81,13 @@ func judge(parent int, status *proc.Judge) {
 	j.record("restart", facts{})
 	status.Enter("清理旧进程")
 	j.recoverGroups()
+	if task.Orphaned() {
+		return
+	}
 	lock := status.TakeInbox()
+	if lock == nil {
+		return
+	}
 	defer lock.Close()
 	var next int64
 	if os.Getppid() != parent {
@@ -138,11 +144,11 @@ func judge(parent int, status *proc.Judge) {
 }
 
 func (j *runner) nextLook() int64 {
-	delay := task.Config.MS.Poll
+	delay := task.PollWait().Milliseconds()
 	if j.failed > 0 {
 		delay = max(delay, 1000)
 	}
-	return task.Now() + int64(delay)
+	return task.Now() + delay
 }
 
 func (j *runner) claim() {
@@ -240,9 +246,14 @@ func (j *runner) receive(p string) {
 		reply, decided = j.decide(filepath.Base(p), m)
 	}
 	if decided {
-		if m.Op == "stop" && reply == "" && j.Cleanup {
-			reply = "停止未能确认：" + j.Problem
-			j.record("stop.failed", facts{ID: filepath.Base(p), Refusal: reply})
+		if m.Op == "stop" && reply == "" {
+			if j.Cleanup {
+				reply = "停止未能确认：" + j.Problem
+				j.record("stop.failed", facts{ID: filepath.Base(p), Refusal: reply})
+			} else if j.stopping {
+				// 停止已经收下，清理被交接打断。原件留给接手的裁判收完再答。
+				return
+			}
 		}
 		task.Reply(p, reply)
 	}
@@ -260,6 +271,9 @@ func (j *runner) find() (string, bool) {
 	}
 	if j.Cleanup {
 		j.retryCleanup()
+		if task.Orphaned() {
+			return "", false
+		}
 		if j.Cleanup {
 			return "找回未能收完进程：" + j.Problem, true
 		}
@@ -271,6 +285,9 @@ func (j *runner) find() (string, bool) {
 	if j.badReceipt != "" || j.issues["认领窗格"].receipt != "" ||
 		j.issues["开窗回执"].receipt != "" || j.issues["轮询"].receipt != "" {
 		if err := j.retryReceipts(); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return "", false
+			}
 			if j.Problem == "" && j.Mailbox == "" {
 				task.Check(err)
 			}
@@ -333,6 +350,9 @@ func (j *runner) prepareResume(d *facts) bool {
 		j.retryCleanup()
 	} else if j.Problem != "" && j.Mailbox == "" && slices.Contains(j.Held, "seat") {
 		j.sweepRoles(false, time.Now().Add(proc.ExitWait))
+	}
+	if task.Orphaned() {
+		return false
 	}
 	if j.Mailbox != "" {
 		d.Refusal = "继续未能领到信箱：" + j.Mailbox
@@ -510,7 +530,7 @@ func (j *runner) panes() map[string]bool {
 	return v
 }
 func (j *runner) result(source string, err error) {
-	if errors.Is(err, context.Canceled) {
+	if task.Orphaned() || errors.Is(err, context.Canceled) {
 		return
 	}
 	r := j.issues[source]
@@ -616,7 +636,7 @@ func (j *runner) poll(v map[string]bool) {
 	if !j.look("对话记录", readChat) {
 		return
 	}
-	if s.Turn != "" && (s.End != 0 && task.Now()-s.End >= int64(task.Config.MS.Grace) || !j.seat("dev", g.Launch).Alive()) {
+	if s.Turn != "" && (s.End != 0 && task.Now()-s.End >= task.GraceWait().Milliseconds() || !j.seat("dev", g.Launch).Alive()) {
 		j.record("timeout", j.observe(j.view))
 	}
 	if s.Session == "grace" && s.Turn == "" && task.Now() >= s.GraceUntil {
@@ -653,7 +673,7 @@ func (j *runner) poll(v map[string]bool) {
 			j.collect()
 		}
 	}
-	if s.Cleanup {
+	if s.Cleanup || task.Orphaned() {
 		return
 	}
 	if j.blocking.PID != 0 && !j.blocking.Alive() {
@@ -666,7 +686,7 @@ func (j *runner) poll(v map[string]bool) {
 		if g.Wait != nil || g.Paused || g.Quota || s.Session != "idle" {
 			d.Question, d.Dispute = nil, nil
 		}
-		d.Lost = j.blocking.PID == 0 && !s.Opening && hook.Pending(s) && g.Letter.Knock == s.Knock && task.Now()-s.Sent >= int64(task.Config.MS.Lost)
+		d.Lost = j.blocking.PID == 0 && !s.Opening && hook.Pending(s) && g.Letter.Knock == s.Knock && task.Now()-s.Sent >= task.LostWait().Milliseconds()
 		switch j.record("step", d) {
 		case "reject":
 			d.Dispute = j.observe(t).Dispute
@@ -744,16 +764,13 @@ func (j *runner) sweepRole(role string, all bool, end time.Time) error {
 }
 
 func (j *runner) checked(source, kind string, err error) bool {
-	if task.Orphaned() {
-		return false
-	}
 	var lock *os.PathError
 	if err != nil && (!errors.As(err, &lock) || lock.Err != os.ErrDeadlineExceeded) {
 		j.report(kind, err)
 		return false
 	}
 	j.result(source, err)
-	return err == nil
+	return err == nil && !task.Orphaned()
 }
 
 func (j *runner) sweepRoles(all bool, end time.Time) bool {
@@ -772,7 +789,7 @@ func (j *runner) sweepRoles(all bool, end time.Time) bool {
 			ready = false
 		}
 	}
-	return ready && !j.Cleanup
+	return ready && !j.Cleanup && !task.Orphaned()
 }
 
 func (j *runner) sweep(all bool, end time.Time) bool {
@@ -781,7 +798,11 @@ func (j *runner) sweep(all bool, end time.Time) bool {
 		return false
 	}
 	if all {
-		if why := mailbox(true, end); why != "" {
+		why := mailbox(true, end)
+		if task.Orphaned() {
+			return false
+		}
+		if why != "" {
 			j.record("cleanup", facts{ID: "seat", Problem: why})
 		}
 	} else if j.Reopen != "" {

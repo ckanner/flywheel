@@ -31,7 +31,8 @@ func (r RunRecord) child() (Judge, bool) {
 }
 
 const Closing = "收尾"
-const probeWait = 300 * time.Millisecond
+
+func probeWait() time.Duration { return max(300*time.Millisecond, task.RunWait()/10) }
 
 type Answer struct {
 	JudgeGen task.Generation
@@ -42,6 +43,10 @@ type Answer struct {
 
 // 登记只用来选收件人。每次询问都有新名字，收到答复还要核实父子身份没换。
 func (r RunRecord) Ask() Answer {
+	return r.ask(probeWait())
+}
+
+func (r RunRecord) ask(wait time.Duration) Answer {
 	j, ok := r.child()
 	if !ok {
 		return Answer{Phase: "等待裁判启动或重启"}
@@ -53,7 +58,7 @@ func (r RunRecord) Ask() Answer {
 	reply := task.ReplyPath(path)
 	defer os.Remove(reply)
 	defer os.Remove(path)
-	for end := time.Now().Add(probeWait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(wait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		var a Answer
 		if !task.Read(reply, &a) {
 			continue
@@ -88,6 +93,12 @@ type responder struct {
 	closing atomic.Bool
 }
 
+// 旁听先于读规格启动，跟着主循环发布的阶段取期限，不并发读正在更新的配置。
+type probeStage struct {
+	name string
+	wait time.Duration
+}
+
 func WatchParent() {
 	unix.CloseOnExec(4)
 	reader := os.NewFile(4, "父进程存活管道")
@@ -105,21 +116,21 @@ func (j *Judge) Listen() func() {
 	s := &responder{offer: make(chan chan Answer), done: make(chan struct{})}
 	j.probe = s
 	gen := j.Gen
-	s.phase.Store("启动裁判")
+	s.phase.Store(probeStage{"启动裁判", probeWait()})
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		t := time.NewTicker(20 * time.Millisecond)
 		defer t.Stop()
 		var previous []string
-		clean := time.After(2 * probeWait)
+		clean := time.After(2 * s.phase.Load().(probeStage).wait)
 		for {
 			select {
 			case <-s.done:
 				return
 			case <-clean:
 				previous = sweepProbes(previous)
-				clean = time.After(2 * probeWait)
+				clean = time.After(2 * s.phase.Load().(probeStage).wait)
 			case <-t.C:
 				s.respond(gen)
 			}
@@ -191,11 +202,11 @@ func (s *responder) answer() Answer {
 		return Answer{Phase: Closing}
 	case s.offer <- result:
 		return <-result
-	case <-time.After(60 * time.Millisecond):
+	case <-time.After(s.phase.Load().(probeStage).wait / 5):
 		if name := task.WaitingFor(); name != "" {
 			return Answer{Phase: "等待 " + name}
 		}
-		return Answer{Phase: s.phase.Load().(string)}
+		return Answer{Phase: s.phase.Load().(probeStage).name}
 	}
 }
 
@@ -224,18 +235,21 @@ type handover struct {
 
 func newHandover() handover {
 	now := time.Now()
-	return handover{now.Add(task.RunWait() / 2), now.Add(task.RunWait())}
+	return handover{now.Add(task.RunWait() / 5), now.Add(task.RunWait())}
 }
 
 func (w *handover) waiting(r RunRecord) bool {
-	if time.Now().Before(w.next) {
+	now := time.Now()
+	if now.Before(w.next) {
 		return true
 	}
-	if a := r.Ask(); a.JudgeGen != "" && a.Phase == Closing {
+	if !now.Before(w.end) {
+		return false
+	}
+	w.next = now.Add(min(task.RunWait()/5, w.end.Sub(now)))
+	if a := r.ask(min(probeWait(), w.end.Sub(now))); a.JudgeGen != "" && a.Phase == Closing {
 		*w = newHandover()
-		return true
 	}
-	w.next = w.end
 	return time.Now().Before(w.end)
 }
 
@@ -318,6 +332,7 @@ func (r RunRecord) NeedsRestart() bool {
 // 自动叫醒先让投递者看原信是否已经办完。找回最多接手一次。
 func WaitReady(restart func()) Answer {
 	var why string
+	var answered task.Generation
 	start := time.Now()
 	for time.Since(start) < task.ReadyWait() {
 		r := Registration()
@@ -327,14 +342,18 @@ func WaitReady(restart func()) Answer {
 			}
 			restart()
 			restart = nil
+			answered = ""
 			why = "等待接手的裁判"
 			continue
 		}
-		a := r.Ask()
+		a := r.ask(min(probeWait(), task.ReadyWait()-time.Since(start)))
 		if a.Ready {
 			return a
 		}
-		why = a.Phase
+		// 最后一问可能只剩几毫秒，没等到不能抹掉这一代真正答过的进度。
+		if a.JudgeGen != "" || !answered.Matches(r.JudgeGen) {
+			why, answered = a.Phase, a.JudgeGen
+		}
 		var f Failure
 		if task.Read(task.Dir+"failure.json", &f) && f.Held {
 			task.Check(errors.New(f.String()))

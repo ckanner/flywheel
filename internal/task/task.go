@@ -28,7 +28,7 @@ type Spec struct {
 	Segments                      int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
-	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake int }
+	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job int }
 }
 
 func Init(role, id string) {
@@ -42,7 +42,8 @@ func Init(role, id string) {
 	Home, _ = filepath.Abs(Home)
 	Self, _ = os.Executable()
 	Dir = filepath.Join(Home, "tasks", ID) + "/"
-	Config.MS.Poll, Config.MS.Grace, Config.MS.Lost, Config.MS.Hook = 1000, 60000, 60000, 10000
+	Config.MS.Poll, Config.MS.Grace, Config.MS.Lost, Config.MS.Hook = defaultPollMS, defaultGraceMS, defaultLostMS, defaultHookMS
+	Config.MS.Job = 0
 	Config.MS.Git, Config.MS.Rex = defaultGitMS, defaultRexMS
 	Config.MS.Judge, Config.MS.Seat = defaultJudgeMS, defaultSeatMS
 	Config.MS.Run, Config.MS.Ready, Config.MS.Wake = defaultRunMS, defaultReadyMS, defaultWakeMS

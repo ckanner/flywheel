@@ -9,6 +9,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
@@ -259,6 +261,29 @@ func (h *Host) CloseLost(j *proc.Judge) {
 	}
 }
 
+func (p Pane) runExited() (exited, known bool) {
+	// 只有 exec 前的号码时，只能证明它已消失。号码被复用也先等，不能凭它发信号。
+	path := p.Gen.ExecPID()
+	b, err := task.ReadFile(path, 32)
+	if !os.IsNotExist(err) {
+		task.Check(err)
+		number, complete := strings.CutSuffix(string(b), "\n")
+		pid, err := strconv.Atoi(number)
+		if err != nil || !complete || pid <= 1 || pid > 1<<31-1 {
+			task.Check(fmt.Errorf("%s：起动进程号不完整", path))
+		}
+		if proc.Lookup(pid).Born != 0 {
+			return false, true
+		}
+		known = true
+	}
+	var starter proc.Record
+	if starter.Read(p.Starting()) || starter.Read(p.Gen.Lost()) {
+		return !starter.Alive(), true
+	}
+	return known, known
+}
+
 func (p Pane) close(h *Host, role string) {
 	p.closeChecked(h, role, nil)
 }
@@ -271,6 +296,15 @@ func (p Pane) closeChecked(h *Host, role string, winner func() bool) {
 	p.check(role)
 	if winner != nil && !winner() {
 		return
+	}
+	if visible && role == "run" {
+		// 等锁或挪格之后才重新看见它，关之前也要有起动者已退的凭据。
+		if exited, _ := p.runExited(); !exited {
+			if winner != nil {
+				return
+			}
+			task.Check(fmt.Errorf("窗格 %s 的飞轮尚未确认退出，请查看 %srun.json", p.Block, task.Dir))
+		}
 	}
 	if p.Phase == "ready" {
 		p.Phase = "closing"

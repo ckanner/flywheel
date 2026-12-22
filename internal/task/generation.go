@@ -55,3 +55,5 @@ func PanePhase(role string, launch int) (string, bool) {
 	}
 	return "", false
 }
+
+func (g Generation) ExecPID() string { return g.Starting() + ".pid" }

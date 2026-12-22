@@ -13,6 +13,10 @@ import (
 )
 
 const (
+	defaultPollMS  = 1000
+	defaultGraceMS = 60000
+	defaultLostMS  = 60000
+	defaultHookMS  = 10000
 	defaultJudgeMS = 600000
 	defaultRunMS   = 5000
 	defaultReadyMS = 10000
@@ -29,11 +33,18 @@ func commandWait(ms, fallback int) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
+func (s Spec) JobWait(fallback time.Duration) time.Duration {
+	return commandWait(s.MS.Job, int(fallback.Milliseconds()))
+}
+
 func (s Spec) JudgeWait() time.Duration { return commandWait(s.MS.Judge, defaultJudgeMS) }
 func RunWait() time.Duration            { return commandWait(Config.MS.Run, defaultRunMS) }
 func ReadyWait() time.Duration          { return commandWait(Config.MS.Ready, defaultReadyMS) }
 func WakeWait() time.Duration           { return commandWait(Config.MS.Wake, defaultWakeMS) }
-func HookWait() time.Duration           { return commandWait(Config.MS.Hook, 10000) }
+func PollWait() time.Duration           { return commandWait(Config.MS.Poll, defaultPollMS) }
+func GraceWait() time.Duration          { return commandWait(Config.MS.Grace, defaultGraceMS) }
+func LostWait() time.Duration           { return commandWait(Config.MS.Lost, defaultLostMS) }
+func HookWait() time.Duration           { return commandWait(Config.MS.Hook, defaultHookMS) }
 func SeatWait() time.Duration           { return commandWait(Config.MS.Seat, defaultSeatMS) }
 func RexWait() time.Duration            { return commandWait(Config.MS.Rex, defaultRexMS) }
 

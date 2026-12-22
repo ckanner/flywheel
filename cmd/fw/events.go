@@ -141,7 +141,7 @@ func (j *runner) apply(e *event) string {
 		if s.Sent == 0 {
 			s.Sent = e.At
 		}
-		if e.Kind != "missing" || e.At-s.Sent >= int64(task.Config.MS.Lost) {
+		if e.Kind != "missing" || e.At-s.Sent >= task.LostWait().Milliseconds() {
 			s.Knock = old.Knock
 		}
 	case "idle":
@@ -150,7 +150,7 @@ func (j *runner) apply(e *event) string {
 		j.confirmStart()
 		s.End, s.Session = e.At, "grace"
 		if e.Kind == "interrupted" {
-			s.GraceUntil = e.At + int64(task.Config.MS.Grace)
+			s.GraceUntil = e.At + task.GraceWait().Milliseconds()
 		}
 	case "grace.done":
 		s.GraceUntil, s.Session = 0, "idle"
@@ -198,7 +198,7 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 		w.Dispute = &gate.Dispute{Issue: r.Issue, Proof: s.Proof, Contract: r.Contract}
 		s.UsedDisputes[r.ID] = true
 	}
-	if s.Opening && at-s.Sent >= int64(task.Config.MS.Hook) {
+	if s.Opening && at-s.Sent >= task.HookWait().Milliseconds() {
 		s.Opening = false
 	}
 	action := g.Step(w)

@@ -159,6 +159,7 @@ func ctl(op string, args []string) string {
 		panic(err)
 	}
 	if op == "state" {
+		task.Config.MS.Run = task.OptionalSpec().MS.Run
 		printState()
 		return ""
 	}

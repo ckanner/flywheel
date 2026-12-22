@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -112,14 +113,16 @@ func (r *JobRecord) spawn(lock, input, output *os.File, args []string, dir strin
 	return c, err
 }
 
-func permitted(f *os.File) bool {
+func permitted(f *os.File, wait time.Duration) bool {
 	fds := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLIN}}
-	for end := time.Now().Add(JobRegistrationWait); time.Now().Before(end); {
-		n, err := unix.Poll(fds, max(0, int(time.Until(end).Milliseconds())))
-		if err == unix.EINTR {
+	for end := time.Now().Add(wait); time.Now().Before(end); {
+		// poll 的毫秒参数只有 32 位。醒来后按单调时钟复核期限。
+		ms := min(time.Until(end).Milliseconds(), math.MaxInt32)
+		n, err := unix.Poll(fds, max(1, int(ms)))
+		if err == unix.EINTR || (err == nil && n == 0) {
 			continue
 		}
-		if err != nil || n == 0 {
+		if err != nil {
 			return false
 		}
 		_, err = f.Read(make([]byte, 1))
@@ -133,7 +136,8 @@ func Job(args []string) {
 	defer output.Close()
 	unix.CloseOnExec(3)
 	ready := os.NewFile(4, "registered")
-	if len(args) < 5 || !permitted(ready) {
+	wait := task.OptionalSpec().JobWait(JobRegistrationWait)
+	if len(args) < 5 || !permitted(ready, wait) {
 		return
 	}
 	ready.Close()
@@ -165,7 +169,7 @@ func Job(args []string) {
 	r.Phase = "ready"
 	task.Save(r.path(), r)
 	lock.Close()
-	if !permitted(os.Stdin) {
+	if !permitted(os.Stdin, wait) {
 		return
 	}
 	lock = MustLock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))

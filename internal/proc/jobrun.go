@@ -38,7 +38,7 @@ func Start(kind string, cmd []string, dir, out string, env []string, key ...stri
 		Kind: kind, Key: r.Key, Out: out, judgeGen: r.JudgeGen, path: r.path(),
 		cancel: make(chan time.Time, 1), done: make(chan struct{}),
 	}
-	wait := time.Duration(task.Config.MS.Hook) * time.Millisecond
+	wait := task.HookWait()
 	go func() {
 		defer close(j.done)
 		if err := protect(func() { j.run(r, cmd, dir, env, wait) }); err != nil {
@@ -104,7 +104,7 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 	default:
 	}
 	args := append([]string{r.Gen, r.JudgeGen, r.Kind, r.Key}, cmd...)
-	registerBy := time.Now().Add(JobRegistrationWait)
+	registerBy := time.Now().Add(task.Config.JobWait(JobRegistrationWait))
 	c, err = r.spawn(lock, input, output, args, dir, env, (*exec.Cmd).Start)
 	output.Close()
 	input.Close()

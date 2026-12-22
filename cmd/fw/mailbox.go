@@ -91,6 +91,9 @@ func mailbox(release bool, end time.Time) string {
 
 func (j *runner) bindMailbox() {
 	if !j.Stopped {
-		j.record("mailbox", facts{ID: mailbox(false, time.Now().Add(time.Second))})
+		why := mailbox(false, time.Now().Add(time.Second))
+		if !task.Orphaned() {
+			j.record("mailbox", facts{ID: why})
+		}
 	}
 }

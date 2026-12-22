@@ -105,7 +105,7 @@ func startWake(find bool, previous task.Generation) wake {
 			w.finish("failed", wakeCrash("找回进程退出："+err.Error()))
 			return w
 		}
-	case <-time.After(time.Until(end)):
+	case <-time.After(task.WakeWait()):
 		task.Check(fmt.Errorf("等待找回超过 %s，尚未确认结果", task.WakeWait()))
 	}
 	result := readWake()

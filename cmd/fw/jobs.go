@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -99,7 +101,7 @@ func (j *runner) collect() {
 	job := j.job
 	ok, err := job.Result()
 	j.cancel()
-	if j.Cleanup {
+	if j.Cleanup || task.Orphaned() {
 		return
 	}
 	if job.Kind == "queue" {
@@ -204,8 +206,25 @@ func removeTree(path string) {
 	task.Point("remove")
 	task.Must(os.RemoveAll(path))
 }
+
+// 各组的错误可能合在一起。交接打断了一把锁，不能抹掉另一组的清理失败。
+func cleanupFailure(err error) error {
+	if !errors.Is(err, context.Canceled) {
+		return err
+	}
+	var joined interface{ Unwrap() []error }
+	if !errors.As(err, &joined) {
+		return nil
+	}
+	var failures []error
+	for _, cause := range joined.Unwrap() {
+		failures = append(failures, cleanupFailure(cause))
+	}
+	return errors.Join(failures...)
+}
+
 func (j *runner) report(kind string, err error) {
-	if err != nil {
+	if err := cleanupFailure(err); err != nil {
 		msg := err.Error()
 		if j.Cleanup {
 			msg = j.Problem + "\n" + msg
@@ -232,12 +251,15 @@ func (j *runner) recoverGroups() {
 			j.sweepRoles(false, end)
 		}
 	}
-	if j.Cleanup {
+	if j.Cleanup || task.Orphaned() {
 		return
 	}
 	paths, err := fs.Glob(os.DirFS(task.Dir), "rounds/*/*/tree")
 	task.Must(err)
 	for _, p := range paths {
+		if j.status != nil {
+			j.status.Enter("删除旧检查副本 " + p)
+		}
 		removeTree(task.Dir + p)
 	}
 }

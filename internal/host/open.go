@@ -33,6 +33,11 @@ func (h *Host) issue(role string, n int) Pane {
 		delete(h.Blocks, role)
 		h.Panes[role] = p
 		h.Save()
+		if role == "run" && old.Gen != "" {
+			// 死在起动登记之前的进程没机会自己撤下临时号码。
+			task.Point("remove")
+			os.Remove(old.Gen.ExecPID())
+		}
 	})
 	return p
 }
@@ -79,7 +84,12 @@ func (h *Host) Open(role string, n int) error {
 		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none",
 			"--env", "FW_HOME="+h.Home, "--env", "REX_SERVER="+h.Server,
 			"--env", "FW_HOST="+h.Mode, "--env", "FW_PANE_GEN="+string(p.Gen),
-			"--json", "--", task.Self)
+			"--json", "--")
+		if role == "run" {
+			// 起动登记本身也可能只写到一半。exec 保留进程号，先给这一格留下线索。
+			cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
+		}
+		cmd = append(cmd, task.Self)
 		_, failed = h.rex(context.Background(), f, append(cmd, args...)...)
 		if interrupted(failed) {
 			task.Check(fmt.Errorf("%s：Rex %s：%w", f.Name(), cmd[0], failed))
@@ -141,13 +151,16 @@ func (h *Host) Wake(force bool) bool {
 			return false
 		}
 		if p.Phase == "ready" || p.Phase == "attached" {
-			var starter proc.Record
-			if starter.Read(p.Starting()) {
-				if starter.Alive() {
-					proc.RequireParent()
-					return true
+			exited, known := p.runExited()
+			if !known {
+				block := p.Block
+				if p.Phase == "attached" {
+					block = id
 				}
-			} else if p.Block != "" && h.HasBlock(p.Block) && proc.WaitParent() {
+				exited = !h.HasBlock(block)
+			}
+			if !exited {
+				proc.RequireParent()
 				return true
 			}
 		}

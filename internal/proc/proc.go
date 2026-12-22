@@ -246,6 +246,9 @@ func Starting(role string, launch int) bool {
 		return false
 	}
 	task.Save(id.Starting(), Self())
+	if role == "run" && os.Getenv("REX_BLOCK") != "" {
+		task.Remove(id.ExecPID())
+	}
 	return true
 }
 
@@ -262,7 +265,12 @@ func reportOtherRun() {
 		alive = run.Alive()
 		g := task.Generation(os.Getenv("FW_PANE_GEN"))
 		if alive && g.Valid() && os.Getenv("REX_BLOCK") != "" && task.CurrentPane("run", 0) {
-			task.Save(g.Lost(), LostRun{Self(), run.Gen})
+			me := Self()
+			task.Save(g.Lost(), LostRun{me, run.Gen})
+			var starter Record
+			if starter.Read(g.Starting()) && starter == me {
+				task.Remove(g.Starting())
+			}
 		}
 	})
 	switch {
@@ -282,6 +290,11 @@ func Run() {
 	if !current {
 		return
 	}
+	// 起动身份只说明进程到过，拿到锁且仍是本代才能登记为父进程。
+	wait := phase == "local" || os.Getenv("REX_BLOCK") != ""
+	if wait && !Starting("run", 0) {
+		return
+	}
 	// 终端消失时交还锁。撤销期内的关格没有挂断信号。
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
@@ -289,14 +302,14 @@ func Run() {
 		<-hup
 		os.Exit(0)
 	}()
-	lock, err := takeRun(phase == "local" || os.Getenv("REX_BLOCK") != "")
+	lock, err := takeRun(wait)
 	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, os.ErrDeadlineExceeded) {
 		reportOtherRun()
 		return
 	}
 	task.Must(err)
 	defer lock.Close()
-	if Starting("run", 0) {
+	if task.CurrentPane("run", 0) {
 		supervise(lock)
 	}
 }
