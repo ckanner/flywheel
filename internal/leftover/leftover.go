@@ -1,0 +1,182 @@
+// Package leftover 是测试收场的核对：这一次跑测试起过的进程，收场时一个都不许剩。只给测试用。
+//
+// 认人，不认名字。Run 给这一次开一个独一的根目录，把 TMPDIR 指过去：测试的临时目录、FW_HOME、场地、编出来的程序
+// 都在它下面，起的子进程命令行或环境里就带着它的名字。收场时，同一个用户的进程里命令行或环境带着这个名字的，
+// 就是这一次留下的：报出来、按进程号加出生时间收掉，这一次算失败。
+//
+// 崩了、超时了走不到收场。根目录的名字里写着是谁开的（进程号、出生时间）；下一次起来先看一遍，
+// 开的人已经不在了，它留下的进程照样报出来、收掉，目录删掉，这一次也算失败。开的人还在（另一半正在跑）的不碰。
+//
+// 认不出的：明确清空了环境、命令行和环境里又都不带这个根目录的进程。
+package leftover
+
+import (
+	"bytes"
+	"encoding/binary"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const prefix = "fwtest-"
+
+// Proc 是认出来的一个进程。
+type Proc struct {
+	Pid  int
+	Born int64
+	Args string
+}
+
+func (p Proc) String() string { return fmt.Sprintf("%d（出生 %d）%s", p.Pid, p.Born, p.Args) }
+
+// Run 在测试包的 TestMain 里包住真正跑测试的那一段（通常是 m.Run），返回退出码。
+func Run(body func() int) int {
+	base := os.TempDir()
+	code := 0
+	if n := Sweep(base, os.Stderr); n > 0 {
+		code = 1
+	}
+	me, born := os.Getpid(), Born(os.Getpid())
+	root, err := os.MkdirTemp(base, fmt.Sprintf("%s%d-%d-", prefix, me, born))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL 收场核对：开不了这一次的根目录：", err)
+		return 1
+	}
+	if err := os.Setenv("TMPDIR", root); err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL 收场核对：", err)
+		return 1
+	}
+	if c := body(); c != 0 {
+		code = c
+	}
+	// 刚收到信号的还在退：等一会儿，还在的才算
+	left := Find(filepath.Base(root))
+	for end := time.Now().Add(5 * time.Second); len(left) > 0 && time.Now().Before(end); left = Find(filepath.Base(root)) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(left) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL 收场核对：这一次跑完还留着 %d 个进程：\n", len(left))
+		for _, p := range left {
+			fmt.Fprintln(os.Stderr, "  ", p)
+		}
+		Kill(left)
+		code = 1
+	}
+	if err := os.RemoveAll(root); err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL 收场核对：删不掉这一次的根目录：", err)
+		code = 1
+	}
+	return code
+}
+
+// Sweep 看 base 下以前开的根目录：开的人已经不在了，它留下的进程报出来、收掉，目录删掉。返回收掉了几个进程。
+func Sweep(base string, out *os.File) int {
+	entries, _ := os.ReadDir(base)
+	n := 0
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		f := strings.SplitN(strings.TrimPrefix(name, prefix), "-", 3)
+		if len(f) < 3 {
+			continue // 不是 Run 开的
+		}
+		pid, err1 := strconv.Atoi(f[0])
+		born, err2 := strconv.ParseInt(f[1], 10, 64)
+		if err1 != nil || err2 != nil || Born(pid) == born {
+			continue // 开的人还在：另一边正在跑
+		}
+		left := Find(name)
+		if len(left) > 0 {
+			fmt.Fprintf(out, "FAIL 收场核对：以前有一次（进程 %d）没走到收场，留下 %d 个进程：\n", pid, len(left))
+			for _, p := range left {
+				fmt.Fprintln(out, "  ", p)
+			}
+			Kill(left)
+			n += len(left)
+		}
+		os.RemoveAll(filepath.Join(base, name))
+	}
+	return n
+}
+
+// Find 是同一个用户的进程里，命令行或环境带着 mark 的（不含自己、不含已经退了等着收的）。
+func Find(mark string) (out []Proc) {
+	all, err := unix.SysctlKinfoProcSlice("kern.proc.uid", os.Getuid())
+	if err != nil {
+		return []Proc{{Pid: -1, Args: "列不出进程：" + err.Error()}} // 列不出不等于没有
+	}
+	for _, k := range all {
+		pid := int(k.Proc.P_pid)
+		if pid == os.Getpid() || k.Proc.P_stat == 5 {
+			continue
+		}
+		raw, err := unix.SysctlRaw("kern.procargs2", pid)
+		if err != nil || !bytes.Contains(raw, []byte(mark)) {
+			continue
+		}
+		out = append(out, Proc{pid, k.Proc.P_starttime.Nano(), args(raw)})
+	}
+	return out
+}
+
+// Kill 按进程号加出生时间收掉：号已经换了人的不碰。
+func Kill(ps []Proc) {
+	for _, p := range ps {
+		if p.Pid > 0 && Born(p.Pid) == p.Born {
+			unix.Kill(p.Pid, unix.SIGKILL)
+		}
+	}
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		alive := false
+		for _, p := range ps {
+			alive = alive || p.Pid > 0 && Born(p.Pid) == p.Born
+		}
+		if !alive {
+			return
+		}
+	}
+}
+
+// Born 是进程的出生时间；不在了是 0。
+func Born(pid int) int64 {
+	k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || k.Proc.P_pid != int32(pid) || k.Proc.P_stat == 5 {
+		return 0
+	}
+	return k.Proc.P_starttime.Nano()
+}
+
+// args 从 kern.procargs2 里取命令行：先是参数个数，再是可执行文件路径，再是各个参数，以 NUL 分开。
+func args(raw []byte) string {
+	if len(raw) < 4 {
+		return ""
+	}
+	n := int(binary.LittleEndian.Uint32(raw))
+	rest := raw[4:]
+	i := bytes.IndexByte(rest, 0)
+	if i < 0 {
+		return ""
+	}
+	rest = bytes.TrimLeft(rest[i:], "\x00")
+	var a []string
+	for ; n > 0 && len(rest) > 0; n-- {
+		j := bytes.IndexByte(rest, 0)
+		if j < 0 {
+			j = len(rest)
+		}
+		a = append(a, string(rest[:j]))
+		rest = rest[min(j+1, len(rest)):]
+	}
+	s := strings.Join(a, " ")
+	if len(s) > 300 {
+		s = s[:300] + "…"
+	}
+	return s
+}

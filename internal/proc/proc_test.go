@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/ckanner/flywheel/internal/leftover"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -114,7 +115,7 @@ func TestMain(m *testing.M) {
 		}
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(leftover.Run(m.Run)) // 收场核对：这一次起过的进程，跑完一个都不许剩
 }
 
 func TestGuardAfterClientKilled(t *testing.T) {

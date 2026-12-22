@@ -1,0 +1,88 @@
+package leftover
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+// start 起一个睡着的进程，环境里带着 mark；测试收场时按进程号收掉，不靠被测的那一段。
+func start(t *testing.T, mark string) Proc {
+	t.Helper()
+	c := exec.Command("sleep", "60")
+	c.Env = append(os.Environ(), "FW_HOME="+mark+"/h")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { c.Wait(); close(done) }()
+	t.Cleanup(func() { c.Process.Kill(); <-done })
+	return Proc{Pid: c.Process.Pid, Born: Born(c.Process.Pid)}
+}
+
+func has(ps []Proc, p Proc) bool {
+	return slices.ContainsFunc(ps, func(q Proc) bool { return q.Pid == p.Pid && q.Born == p.Born })
+}
+
+// 故意留一个不收：带着这一次根目录名字的进程要认得出来，收掉以后就没了。
+func TestFindsWhatCarriesTheMark(t *testing.T) {
+	mark := filepath.Join(t.TempDir(), fmt.Sprintf("%s%d-%d-x", prefix, os.Getpid(), Born(os.Getpid())))
+	p := start(t, mark)
+	if !has(Find(filepath.Base(mark)), p) {
+		t.Fatalf("故意留下的 %d 没认出来", p.Pid)
+	}
+	other := start(t, filepath.Join(t.TempDir(), "别的"))
+	if has(Find(filepath.Base(mark)), other) {
+		t.Errorf("不带这个名字的 %d 也算了进来", other.Pid)
+	}
+	Kill([]Proc{p})
+	if Born(p.Pid) == p.Born || has(Find(filepath.Base(mark)), p) {
+		t.Errorf("收过了还在")
+	}
+	if Born(other.Pid) != other.Born {
+		t.Errorf("没认出来的那个也被收了")
+	}
+}
+
+// 崩了没走到收场的那一次：开的人不在了，它留下的进程下一次照样报出来、收掉，目录删掉；开的人还在的不碰。
+func TestSweepCollectsWhatACrashedRunLeft(t *testing.T) {
+	base := t.TempDir()
+	c := exec.Command("true")
+	if err := c.Run(); err != nil {
+		t.Fatal(err)
+	}
+	dead := filepath.Join(base, fmt.Sprintf("%s%d-%d-x", prefix, c.Process.Pid, 12345))
+	alive := filepath.Join(base, fmt.Sprintf("%s%d-%d-y", prefix, os.Getpid(), Born(os.Getpid())))
+	for _, d := range []string{dead, alive} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orphan, busy := start(t, dead), start(t, alive)
+	out, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := Sweep(base, out); n != 1 {
+		t.Errorf("崩掉那一次留下 1 个，报了 %d 个", n)
+	}
+	if Born(orphan.Pid) == orphan.Born {
+		t.Error("崩掉那一次留下的没收")
+	}
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Error("崩掉那一次的根目录没删")
+	}
+	if Born(busy.Pid) != busy.Born {
+		t.Error("开的人还在，它的进程却被收了")
+	}
+	if _, err := os.Stat(alive); err != nil {
+		t.Error("开的人还在，它的根目录却没了")
+	}
+	b, _ := os.ReadFile(out.Name())
+	if len(b) == 0 {
+		t.Error("收了，却没报出来")
+	}
+}

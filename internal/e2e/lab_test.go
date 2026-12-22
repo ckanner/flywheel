@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ckanner/flywheel/internal/leftover"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +36,11 @@ var built struct {
 }
 
 func TestMain(m *testing.M) {
+	// 收场核对：这一次起过的进程，跑完一个都不许剩（见 internal/leftover）。场地、编出来的程序都在这一次的根目录下
+	os.Exit(leftover.Run(func() int { return runLabs(m) }))
+}
+
+func runLabs(m *testing.M) int {
 	os.Unsetenv("REX_SERVER") // 谁跑测试都一样，绝不沿用外面那个
 	dir, err := os.MkdirTemp("", "fwlab-bin")
 	if err == nil {
@@ -71,7 +77,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.RemoveAll(dir)
-	os.Exit(code)
+	return code
 }
 
 type rule = map[string]any

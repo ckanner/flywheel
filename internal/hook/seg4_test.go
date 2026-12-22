@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"github.com/ckanner/flywheel/internal/leftover"
 	"os"
 	"strings"
 	"testing"
@@ -20,7 +21,7 @@ func TestMain(m *testing.M) {
 		RunWake(task.Generation(os.Args[3]), nil)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(leftover.Run(m.Run)) // 收场核对：这一次起过的进程，跑完一个都不许剩
 }
 
 // 钩子叫醒裁判：格子确实关了，是你关的，安静退出；列不出来是另一回事，要报错、留下原因。两种都不许开格。
