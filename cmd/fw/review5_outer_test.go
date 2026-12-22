@@ -57,9 +57,15 @@ func t3Page(t *testing.T) *runner {
 	return j
 }
 
+var t3Born int64
+
+// t3Hook 递一条钩子。完整的开始、会话消息还等着；停下的、坏了的已经退了，一条比一条晚出生。
 func t3Hook(j *runner, m task.Message) {
 	me := proc.Self()
 	m.Launch, m.SeatGen, m.PID, m.HookPID, m.HookBorn, m.Path = 1, s10Gen, me.PID, me.PID, me.Born, j.Transcript
+	if t3Born++; m.Op == "stop" || m.InputError != "" {
+		m.HookPID, m.HookBorn = 99999999, me.Born+t3Born
+	}
 	if m.Session == "" {
 		m.Session = "s"
 	}

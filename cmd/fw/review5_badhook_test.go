@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ var badHooks = map[string]task.Message{
 	"开始缺原话，报着另一个会话": {Op: "start", Turn: "t1", Session: "s77", InputError: "缺少 prompt"},
 }
 
-// 来没来过这一条，别的都要一模一样：不认轮、不验信、不结轮、不认额度、不停下叫人。
+// 来没来过这一条，别的都要一模一样：不认轮、不验信、不结轮、不认额度。没有收不回来的事要做，也就不停下叫人。
 func TestBadHookIsAsIfItNeverCame(t *testing.T) {
 	scenes := map[string]func(j *runner){
 		"闲着":        func(*runner) {},
@@ -180,5 +181,170 @@ func TestTurnWaitsUntilRequestsCanBeLookedUp(t *testing.T) {
 	v5Looks(j, 3)
 	if len(task.Files("in")) != 0 || j.Turn != "" || j.Gate.Letter.Tries != 0 || !v5Taken(j, "question", "问一句") {
 		t.Errorf("查得出了，该结轮、摆题：收件里剩 %d 条，%s，信 %+v", len(task.Files("in")), v5Show(j), j.Gate.Letter)
+	}
+}
+
+// g5Held 看它是不是因为坏了的开始停着，话里有没有把要紧的说全。
+func g5Held(t *testing.T, j *runner, when string) {
+	t.Helper()
+	j.publish()
+	if !slices.Equal(j.Held, []string{"hook"}) || !j.Gate.Paused {
+		t.Fatalf("%s：该停下来问你，停着 %v：%s", when, j.Held, v5Show(j))
+	}
+	for _, s := range []string{"start", "缺少 prompt", "请看一眼开发那一格", "在忙就等它停", "空着就按继续"} {
+		if all := j.Warning + j.Problem + j.Line; !strings.Contains(all, s) {
+			t.Errorf("%s：话里没有 %q：%q", when, s, all)
+		}
+	}
+	if !j.Needs {
+		t.Errorf("%s：没标成要你管", when)
+	}
+}
+
+func g5Free(t *testing.T, j *runner, when string) {
+	t.Helper()
+	j.publish()
+	if len(j.Held) != 0 || j.Gate.Paused || j.HookProblem != "" || strings.Contains(j.Warning, "缺少 prompt") {
+		t.Errorf("%s：该接着走，提醒也撤掉，停着 %v，提醒 %q", when, j.Held, j.Warning)
+	}
+}
+
+var g5Bad = task.Message{Op: "start", Turn: "t1", InputError: "缺少 prompt"}
+
+// 坏的是一轮开始，交付页摆着：你按合并、点头、返工，先停下来问你一次。它停了，自己接着走；你按继续，也接着走。
+func TestBadStartAsksBeforeYouAct(t *testing.T) {
+	for _, op := range []string{"merge", "ack", "rework"} {
+		for how, ends := range map[string]bool{"按继续": true, "它停了": true, "记录里结束又等够了": true, "停下也坏了": false, "早就结了的那一轮又停一次": false, "换了裁判": false} {
+			t.Run(op+"/"+how, func(t *testing.T) {
+				j := t3Page(t)
+				t3Hook(j, task.Message{Op: "start", Turn: "t0", Prompt: "早先聊的"})
+				t3Hook(j, task.Message{Op: "stop", Turn: "t0"})
+				if op == "ack" {
+					j.Gate.Rework["7"] = nil
+				}
+				press := func() {
+					args := map[string][]string{"merge": {}, "ack": {"7"}, "rework": {"再改改"}}[op]
+					task.Save(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Args: append([]string{task.Num(j.Gate.Wait.ID)}, args...)})
+					j.nextRetry = 0
+					j.input(task.Files("in"))
+				}
+				did := func() bool { return j.Gate.Done || j.Gate.Wait == nil || j.Gate.Rework["7"] != nil }
+				t3Hook(j, g5Bad)
+				v5Looks(j, 2)
+				if len(j.Held) != 0 {
+					t.Fatalf("还没有收不回来的事要做，就停下了：%v", j.Held)
+				}
+				press()
+				if did() {
+					t.Fatalf("没问你就办了：%s", v5Show(j))
+				}
+				g5Held(t, j, "按了 "+op)
+				switch how {
+				case "按继续":
+					t3Ask(t, j, "resume")
+				case "它停了":
+					t3Hook(j, task.Message{Op: "stop", Turn: "t1"})
+				case "记录里结束又等够了":
+					v6Short(t)
+					t3Chat(j, `{"type":"start","turn":"t1","prompt":"聊一句"}`)
+					v5Looks(j, 2)
+					g5Held(t, j, "记录里看到它在忙")
+					t3Chat(j, `{"type":"end","turn":"t1","how":"done"}`)
+					for end := time.Now().Add(3 * time.Second); len(j.Held) != 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+						v5Looks(j, 1)
+					}
+				case "停下也坏了":
+					t3Hook(j, task.Message{Op: "stop", Turn: "t1", InputError: "缺少 session_id"})
+				case "早就结了的那一轮又停一次":
+					t3Hook(j, task.Message{Op: "stop", Turn: "t0"})
+				case "换了裁判":
+					j = r5Next(j)
+				}
+				v5Looks(j, 2)
+				if !ends {
+					g5Held(t, j, how)
+					return
+				}
+				g5Free(t, j, how)
+				if press(); !did() {
+					t.Errorf("%s 以后再按 %s，该收下：%s", how, op, v5Show(j))
+				}
+			})
+		}
+	}
+}
+
+// 场面甲：检查没过、没进展，要换启动号收掉客户端，可是来过一条坏了的开始。先问你，客户端不动。
+func TestBadStartAsksBeforeUpgrade(t *testing.T) {
+	j := v5Seated(t)
+	r5Look(j)
+	t3Hook(j, task.Message{Op: "start", Session: "s1", Turn: "t0", Prompt: hook.Note(j.Gate.Letter)})
+	t3Edit("B")
+	t3Receipt(j)
+	t3Hook(j, task.Message{Op: "stop", Session: "s1", Turn: "t0"})
+	r5Look(j)
+	if j.Stage != "check" {
+		t.Fatalf("没摆成：该在查，实际 %q：%s", j.Stage, v5Show(j))
+	}
+	bad := g5Bad
+	bad.Session = "s2"
+	t3Hook(j, bad)
+	j.record("check.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Fails: []issue{}}})
+	j.record("review.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Open: []issue{{ID: "x", Text: "待改"}}}})
+	r5Look(j)
+	if j.Gate.Launch != 1 || j.Gate.Upgraded {
+		t.Fatalf("没问你就换了启动号：第 %d 次启动", j.Gate.Launch)
+	}
+	g5Held(t, j, "要升档")
+	t3Ask(t, j, "resume")
+	r5Look(j)
+	if j.Gate.Launch != 2 {
+		t.Errorf("你看过、按了继续，该照升：第 %d 次启动，%s", j.Gate.Launch, v5Show(j))
+	}
+}
+
+// 场面乙：交付页摆着，看不见的一轮把代码改到一半，页撤了，这一份也查过了。没问你，不能摆成新的一页。
+func TestBadStartAsksBeforeANewPage(t *testing.T) {
+	j := t3Page(t)
+	t3Hook(j, g5Bad)
+	t3Edit("改到一半")
+	r5Look(j)
+	if j.Stage != "check" || j.Gate.Wait != nil {
+		t.Fatalf("没摆成：旧页该撤、新的一份该在查，实际 %q：%s", j.Stage, v5Show(j))
+	}
+	j.record("check.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Fails: []issue{}}})
+	j.record("review.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Open: []issue{}}})
+	r5Look(j)
+	if j.Gate.Wait != nil {
+		t.Fatalf("半截代码成了新的一页：%s", v5Show(j))
+	}
+	g5Held(t, j, "要出新页")
+	t3Edit("改完了")
+	t3Hook(j, task.Message{Op: "stop", Turn: "t1"})
+	r5Look(j)
+	g5Free(t, j, "它停了")
+	if j.Stage != "check" || j.Gate.Wait != nil {
+		t.Errorf("它停了，该查它最后留下的那一份，实际 %q：%s", j.Stage, v5Show(j))
+	}
+}
+
+// 闸只拦收不回来的：坏了的开始挂着，敲门、问题、你的答案都照走。
+func TestBadStartDoesNotStopTheRest(t *testing.T) {
+	j := v5Seated(t)
+	bad := g5Bad
+	bad.Session = "s2"
+	t3Hook(j, bad)
+	r5Look(j)
+	if l := j.Gate.Letter; l == nil || l.State != "knocked" {
+		t.Errorf("该照样敲门：%s", v5Show(j))
+	}
+	v5Write(j, "question", "q1", "问一句")
+	v5Looks(j, 1)
+	if w := j.Gate.Wait; w == nil || w.Kind != "question" || len(j.Held) != 0 {
+		t.Fatalf("问题该照样摆出来：%s", v5Show(j))
+	}
+	t3Ask(t, j, "answer", task.Num(j.Gate.Wait.ID), "好")
+	if j.Gate.Wait != nil || j.Gate.Contract != 2 || len(j.Held) != 0 {
+		t.Errorf("你的答案该照收：%s", v5Show(j))
 	}
 }
