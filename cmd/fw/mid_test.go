@@ -92,7 +92,7 @@ func TestReopenPastBrokenReceipt(t *testing.T) {
 // M08：“这一眼查不清”是运行时的提醒，不是发生过的事：不记进流水。和检查结果的问题也不是一回事，互相不能抹掉。
 func TestReadWarningsStayOutOfLog(t *testing.T) {
 	j := s4Judge(t)
-	path := task.Config.Tree + "/.fw/question.json"
+	path := mailDir() + "question.json"
 	look := func(broken bool) {
 		if broken {
 			task.Put(path, []byte("{"), 0o600)

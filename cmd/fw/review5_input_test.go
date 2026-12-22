@@ -24,7 +24,7 @@ func TestIncompleteQuestionKeepsItsID(t *testing.T) {
 			if j.Session != "idle" {
 				t.Fatalf("没摆成要验的样子：%s", j.Session)
 			}
-			path := task.Config.Tree + "/.fw/question.json"
+			path := mailDir() + "question.json"
 			task.Put(path, []byte(first), 0o600)
 			j.tick()
 			if first != whole && (len(j.UsedQuestions) != 0 || j.Gate.Wait != nil) {
@@ -52,7 +52,7 @@ func TestIncompleteDisputeKeepsItsID(t *testing.T) {
 			v := j.snapshot()
 			j.record("step", facts{Code: v.Code, Table: v.Table})
 			j.Gate.Open = []string{"p"} // 评审留着一条意见 p
-			path := task.Config.Tree + "/.fw/dispute.json"
+			path := mailDir() + "dispute.json"
 			msg := func(op string) *task.Message {
 				return &task.Message{Op: op, Launch: 1, SeatGen: s10Gen, Turn: "t1", PID: proc.Self().PID, Prompt: hook.Note(j.Gate.Letter)}
 			}

@@ -41,7 +41,7 @@ func (l *lab) letterWith(item string) string {
 	return ""
 }
 
-func (l *lab) inbox(letter string) string { return read(l.tree + "/.fw/inbox/" + letter + ".md") }
+func (l *lab) inbox(letter string) string { return read(l.mail() + "inbox/" + letter + ".md") }
 
 func Test00Plain(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
@@ -133,7 +133,7 @@ func Test02FirstKnockArrivesWhileSecondOnTheWay(t *testing.T) {
 		l.release("路上")
 		for _, stop := range []string{"写到一半", "回执写好了"} {
 			l.untilLog("停在"+stop, 1, holding(stop))
-			inbox := fmt.Sprintf("%s/.fw/inbox/%d.md", l.tree, first.ID)
+			inbox := fmt.Sprintf("%sinbox/%d.md", l.mail(), first.ID)
 			// 要有凭据说明裁判在挡住的这会儿确实整轮看过：两次等它走到座位锁跟前，第二次走到的那一轮整轮都在挡住以后
 			l.fullLook(func() {
 				if text := read(inbox); !strings.Contains(text, "\n状态：有效\n") {

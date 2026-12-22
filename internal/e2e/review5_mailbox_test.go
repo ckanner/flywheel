@@ -25,7 +25,7 @@ import (
 // r5Owner 是工作树的信箱登记里写的：哪一件、它的任务目录。
 func (l *lab) r5Owner() (raw, id, place string) {
 	l.Helper()
-	raw = read(l.tree + "/.fw/mailbox.json")
+	raw = read(l.mail() + "mailbox.json")
 	var one string
 	l.ok(json.Unmarshal([]byte(raw), &one))
 	id, place, _ = strings.Cut(one, " ")
@@ -35,14 +35,14 @@ func (l *lab) r5Owner() (raw, id, place string) {
 	return
 }
 
-// r5Box 是信箱里现在的登记、信、回执、问题、申诉，路径从 .fw 算起。
+// r5Box 是信箱里现在的登记（哪一件的、哪个客户端的）、信、回执、问题、申诉，路径从 l.mail() 算起。
 func (l *lab) r5Box() map[string]string {
 	l.Helper()
 	all := map[string]string{}
 	for path, text := range l.r5Kept() {
-		name, ok := strings.CutPrefix(path, ".fw/")
+		name, ok := strings.CutPrefix(l.tree+"/"+path, l.mail())
 		first, _, _ := strings.Cut(name, "/")
-		if ok && slices.Contains([]string{"mailbox.json", "inbox", "done", "question.json", "dispute.json"}, first) {
+		if ok && slices.Contains([]string{"mailbox.json", "dev.json", "plan.json", "inbox", "done", "question.json", "dispute.json"}, first) {
 			all[name] = text
 		}
 	}
@@ -132,11 +132,21 @@ func (l *lab) r5Free() {
 	box, own := l.r5Box(), l.tree+"/.fw/使用者自己的.txt"
 	l.write(own, "别动")
 	cases := read(l.tree + "/.fw/cases.json")
+	before := r5Released(l)
 	l.must("release")
+	added := slices.DeleteFunc(r5Released(l), func(dir string) bool { return slices.Contains(before, dir) })
+	if len(added) != 1 {
+		l.fail("放开一次，该正好多出一个 .fw/released-…，多出来的是 %v", added)
+	}
+	for name, text := range box {
+		if now := read(added[0] + "/" + name); now != text {
+			l.fail("放开以后，%s/%s 是 %q，原来是 %q", added[0], name, now, text)
+		}
+	}
 	if read(own) != "别动" || read(l.tree+"/.fw/cases.json") != cases {
 		l.fail("放开信箱，动了使用者自己放在 .fw 里的东西：%v", r5Dirs(l.tree+"/.fw"))
 	}
-	if _, err := os.Lstat(l.tree + "/.fw/mailbox.json"); !os.IsNotExist(err) {
+	if _, err := os.Lstat(l.mail() + "mailbox.json"); !os.IsNotExist(err) {
 		l.fail("放开了，登记还在（%v）", err)
 	}
 	l.r5Still("放开信箱", box)
@@ -146,6 +156,13 @@ func (l *lab) r5Free() {
 		_, all := l.ctl("state")
 		return !slices.Contains(s.Held, "mailbox") && !strings.Contains(all, line)
 	})
+}
+
+// r5Released 是放开过的信箱，一次一个目录。
+func r5Released(l *lab) []string {
+	all, err := filepath.Glob(l.tree + "/.fw/released-*")
+	l.ok(err)
+	return all
 }
 
 // r5Lost 这一件没停就没有了：目录照 away 的办法弄走，父子自己走。
@@ -193,7 +210,11 @@ func TestMailboxOfRemovedTaskNeedsAPerson(t *testing.T) {
 				_, id, place := l.r5Owner()
 				box := l.r5Box()
 				l.r5Open("T2")
-				l.r5Refused(box, id, place)
+				want := []string{id, place}
+				if c.stays {
+					want = append(want, strconv.Itoa(client.Pid)) // 不等人按了放开才说
+				}
+				l.r5Refused(box, want...)
 				if c.stays {
 					if code, out := l.ctl("release"); code == 0 || !strings.Contains(out, strconv.Itoa(client.Pid)) {
 						l.fail("旧客户端 %d 还开着，放开信箱退出 %d，没说是谁：%s", client.Pid, code, out)
@@ -361,9 +382,9 @@ func TestUnreadableRegistration(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			r4Doors(t, "none", func(t *testing.T, l *lab) {
 				l.book("turn", rule{"when": "start 1", "code": "乙"})
-				file := l.tree + "/.fw/mailbox.json"
-				l.ok(os.MkdirAll(l.tree+"/.fw/inbox", 0o700))
-				l.write(l.tree+"/.fw/inbox/1.md", "不知道谁的信")
+				file := l.mail() + "mailbox.json"
+				l.ok(os.MkdirAll(l.mail()+"inbox", 0o700))
+				l.write(l.mail()+"inbox/1.md", "不知道谁的信")
 				l.write(file, text)
 				box := l.r5Box()
 				l.r5Open("T1")
@@ -382,8 +403,8 @@ func TestRegistrationChangedWhileWorking(t *testing.T) {
 		l.book("turn", rule{"when": "start 1", "code": "乙", "hold": "一干着"})
 		l.open()
 		l.untilLog("一在干", 1, holding("一干着"))
-		mine, id := read(l.tree+"/.fw/mailbox.json"), "1797966512729609000-82830179f255fe7c"
-		l.write(l.tree+"/.fw/mailbox.json", `"`+id+` `+l.dir+`/没有的/tasks/T9"`)
+		mine, id := read(l.mail()+"mailbox.json"), "1797966512729609000-82830179f255fe7c"
+		l.write(l.mail()+"mailbox.json", `"`+id+` `+l.dir+`/没有的/tasks/T9"`)
 		l.release("一干着")
 		l.untilLog("一写了回执", 1, ev("did"))
 		box, since := l.r5Box(), time.Now()
@@ -395,7 +416,7 @@ func TestRegistrationChangedWhileWorking(t *testing.T) {
 		if n := l.count(func(e entry) bool { return e.Ev == "job" }); n != 0 {
 			l.fail("登记已经是别人的，还收了里面的回执，查了 %d 次", n)
 		}
-		l.write(l.tree+"/.fw/mailbox.json", mine)
+		l.write(l.mail()+"mailbox.json", mine)
 		l.must("resume")
 		l.merge(expect{})
 	})
@@ -448,10 +469,10 @@ func TestEveryReleaseKeepsEverything(t *testing.T) {
 		lose := func(who string) map[string]string {
 			client := l.r5Lost(l.r5Remove)
 			l.kill(client.Pid, client.Born)
-			l.ok(os.MkdirAll(l.tree+"/.fw/done", 0o700))
-			l.write(l.tree+"/.fw/done/9.json", who+"留下的回执")
-			l.write(l.tree+"/.fw/question.json", who+"留下的问题")
-			l.write(l.tree+"/.fw/dispute.json", who+"留下的申诉")
+			l.ok(os.MkdirAll(l.mail()+"done", 0o700))
+			l.write(l.mail()+"done/9.json", who+"留下的回执")
+			l.write(l.mail()+"question.json", who+"留下的问题")
+			l.write(l.mail()+"dispute.json", who+"留下的申诉")
 			return l.r5Box()
 		}
 		l.open()
@@ -478,9 +499,9 @@ func TestStoppedTaskFreesItsMailbox(t *testing.T) {
 		l.book("turn", rule{"when": "start 1", "times": 1, "hold": "一干着"}, rule{"when": "start 1", "code": "乙"})
 		l.open()
 		l.untilLog("一在干", 1, holding("一干着"))
-		letter := map[string]string{"1.md": read(l.tree + "/.fw/inbox/1.md")}
+		letter := map[string]string{"1.md": read(l.mail() + "inbox/1.md")}
 		l.must("stop")
-		if _, err := os.Lstat(l.tree + "/.fw/mailbox.json"); !os.IsNotExist(err) {
+		if _, err := os.Lstat(l.mail() + "mailbox.json"); !os.IsNotExist(err) {
 			l.fail("停掉了，登记还在（%v）", err)
 		}
 		l.task = "T2"
@@ -523,7 +544,7 @@ func TestLettersWithoutRegistration(t *testing.T) {
 		l.untilLog("一在干", 1, holding("一干着"))
 		client := l.r5Lost(l.r5Remove)
 		l.kill(client.Pid, client.Born)
-		l.ok(os.Remove(l.tree + "/.fw/mailbox.json"))
+		l.ok(os.Remove(l.mail() + "mailbox.json"))
 		box := l.r5Box()
 		l.r5Open("T2")
 		l.r5Refused(box, l.tree+"/.fw")
@@ -748,6 +769,189 @@ func TestOpenOnDiskWithoutExclusiveRename(t *testing.T) {
 		l.fw = normal
 		l.book("turn", rule{"when": "start 1", "code": "乙"})
 		l.open()
+		l.untilWait("deliver")
+		l.settled()
+	})
+}
+
+// 登记的那一件还在，编号文件只剩一份：还是它的，放不开；说清缺哪一份。它照样停得掉，停了信箱就空出来。
+func TestOwnerWithOneIdentityFileIsStillThere(t *testing.T) {
+	for _, file := range []string{"mailbox.json", "host.json"} {
+		t.Run(file, func(t *testing.T) {
+			r4Doors(t, "none", func(t *testing.T, l *lab) {
+				l.book("turn", rule{"when": "start 1", "times": 1, "hold": "一干着"}, rule{"when": "start 1", "code": "乙"})
+				l.open()
+				l.untilLog("一在干", 1, holding("一干着"))
+				_, _, client := l.r5Old()
+				lost := l.taskDir() + "/" + file
+				l.killBoth()
+				l.ok(os.Remove(lost))
+				_, id, place := l.r5Owner()
+				box := l.r5Box()
+				l.r5Open("T2")
+				l.r5Refused(box, id, place, file, "fw ctl stop T1")
+				if code, out := l.ctl("release"); code == 0 || !strings.Contains(out, place) {
+					l.fail("第一件还在，信箱却放得开（退出 %d：%s）", code, out)
+				}
+				if l.r5Same("第一件还在，按了放开", box); client.gone() {
+					l.fail("把第一件的客户端收了")
+				}
+				l.task = "T1"
+				if file == "mailbox.json" {
+					if code, out := l.ctl("find"); code == 0 || !strings.Contains(out, lost) {
+						l.fail("自己的编号文件没了，按 find 退出 %d，没说是哪个文件：%s", code, out)
+					}
+				}
+				l.must("stop")
+				if !client.gone() {
+					l.fail("停掉了，客户端还在")
+				}
+				l.task = "T2"
+				l.must("resume")
+				l.untilWait("deliver")
+				l.settled()
+			})
+		})
+	}
+}
+
+// 原任务没了，它的客户端登记也读不出：不知道客户端退了没有，不放。说清是哪个文件；人核实以后把它挪到信箱外面，再放得开。
+func TestUnreadableClientIsNotReleased(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "times": 1, "hold": "一干着"}, rule{"when": "start 1", "code": "乙"})
+		l.open()
+		l.untilLog("一在干", 1, holding("一干着"))
+		client := l.r5Lost(l.r5Remove)
+		file := l.mail() + "dev.json"
+		l.write(file, `{"pid": 1`)
+		_, id, place := l.r5Owner()
+		box := l.r5Box()
+		l.r5Open("T2")
+		l.r5Refused(box, id, place)
+		if code, out := l.ctl("release"); code == 0 || !strings.Contains(out, file) || !strings.Contains(out, "挪") {
+			l.fail("客户端登记读不出，放开信箱退出 %d，没说清是哪个文件、怎么办：%s", code, out)
+		}
+		if l.r5Same("客户端登记读不出，按了放开", box); client.gone() {
+			l.fail("没问过就把别人的客户端收了")
+		}
+		l.kill(client.Pid, client.Born)
+		l.ok(os.Rename(file, l.dir+"/坏了的客户端登记.json"))
+		l.r5Free()
+		l.untilWait("deliver")
+		l.settled()
+	})
+}
+
+// 登记写的那个任务目录换成了链接：说的是“链接，不支持”，不是笼统一句核对不了。
+func TestOwnerBehindALinkIsSaid(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "times": 1, "hold": "一干着"}, rule{"when": "start 1", "code": "乙"})
+		l.open()
+		l.untilLog("一在干", 1, holding("一干着"))
+		_, _, client := l.r5Old()
+		_, id, place := l.r5Owner()
+		l.killBoth()
+		away := l.dir + "/挪走的T1"
+		l.ok(os.Rename(place, away))
+		l.ok(os.Symlink(away, place))
+		box := l.r5Box()
+		l.r5Open("T2")
+		l.r5Refused(box, id, place, "链接", "不支持")
+		l.ok(os.Remove(place)) // 摘掉的只是链接
+		l.ok(os.Rename(away, place))
+		l.task = "T1"
+		if client.gone() {
+			l.fail("把第一件的客户端收了")
+		}
+		l.must("stop")
+		l.task = "T2"
+		l.must("resume")
+		l.untilWait("deliver")
+		l.settled()
+	})
+}
+
+// 已经合并的那一件，信箱早归了别人：它不去领、不停在信箱上，停得掉，也不碰别人的。
+func TestMergedTaskDoesNotNeedAMailbox(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "times": 1, "code": "甲"}, rule{"when": "start 1", "code": "乙", "hold": "二干着"})
+		l.open()
+		page := l.untilWait("deliver")
+		l.must("merge", strconv.Itoa(page))
+		l.until("合并了", func(s status) bool { return s.Gate.Done })
+		first := l.taskDir()
+		client := l.r5Lost(func() error { return os.Rename(first, l.dir+"/挪走的T1") })
+		l.kill(client.Pid, client.Born)
+		l.r5Open("T2")
+		l.r5Refused(l.r5Box())
+		l.r5Free()
+		l.untilLog("二在干", 1, holding("二干着"))
+		box := l.r5Box()
+		l.ok(os.Rename(l.dir+"/挪走的T1", first))
+		l.task = "T1"
+		l.must("find")
+		if s := l.state(); !s.Gate.Done || slices.Contains(s.Held, "mailbox") {
+			l.fail("已经合并的，找回来停在 %v：%q", s.Held, s.Line)
+		}
+		l.must("stop")
+		l.r5Same("停掉已经合并的那一件", box)
+		l.task = "T2"
+		l.release("二干着")
+		l.untilWait("deliver")
+		l.settled()
+	})
+}
+
+// 认领要写盘。写不进去：停在信箱上，说清是哪一处、为什么；裁判不崩。毛病去掉，按继续就走。
+func TestClaimThatCannotBeWritten(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "乙"})
+		dir := l.tree + "/.fw"
+		l.ok(os.MkdirAll(dir, 0o700))
+		for _, lock := range []string{"mailbox.lock", "dev.lock", "plan.lock"} {
+			l.write(dir+"/"+lock, "") // 先建好，拦住的就只有登记
+		}
+		l.write(dir+"/.gitignore", "*\n")
+		l.Cleanup(func() { unix.Chflags(dir, 0) })
+		l.ok(unix.Chflags(dir, unix.UF_IMMUTABLE))
+		l.r5Open("T1")
+		l.until("停在信箱上", func(s status) bool { return s.NeedsYou && slices.Contains(s.Held, "mailbox") })
+		_, judge := l.runs()
+		since := born(judge)
+		if _, all := l.ctl("state"); !strings.Contains(all, dir) || !strings.Contains(all, "not permitted") {
+			l.fail("没说清哪一处写不进去、为什么：%s", l.state().Line)
+		}
+		if code, out := l.ctl("resume"); code != 4 {
+			l.fail("还写不进去，按继续退出 %d，该是 4：%s", code, out)
+		}
+		if _, now := l.runs(); now != judge || born(now) != since {
+			l.fail("裁判崩过：原来 %d，现在 %d", judge, now)
+		}
+		l.ok(unix.Chflags(dir, 0))
+		l.must("resume")
+		l.untilWait("deliver")
+		l.settled()
+	})
+}
+
+// 干到一半登记坏了，这时停：照样停得掉、收干净，说清信箱没放开、是哪个文件；坏的那份原样留着，下一件要人放开才接得了。
+func TestStopWithBrokenRegistration(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "times": 1, "hold": "一干着"}, rule{"when": "start 1", "code": "乙"})
+		l.open()
+		l.untilLog("一在干", 1, holding("一干着"))
+		_, _, client := l.r5Old()
+		file := l.mail() + "mailbox.json"
+		l.write(file, `"17979`)
+		box := l.r5Box()
+		if code, out := l.ctl("stop"); code != 0 || !client.gone() || !strings.Contains(out, file) {
+			l.fail("登记坏了，停止退出 %d，客户端没了=%v，没说信箱没放开、是哪个文件：%s", code, client.gone(), out)
+		}
+		l.poll("都退了", l.noRun)
+		l.r5Same("登记坏了，停掉", box)
+		l.r5Open("T2")
+		l.r5Refused(box, file)
+		l.r5Free()
 		l.untilWait("deliver")
 		l.settled()
 	})

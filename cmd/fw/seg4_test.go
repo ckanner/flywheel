@@ -76,8 +76,8 @@ func TestUnreadableObservationDoesNotAdvance(t *testing.T) {
 			j := s4Judge(t)
 			j.record("step", facts{Code: j.snapshot().Code})
 			id := task.Num(j.Gate.Letter.ID)
-			path := task.Config.Tree + "/.fw/" + strings.Replace(name, "1", id, 1)
-			task.Mk(task.Config.Tree + "/.fw/done")
+			path := mailDir() + strings.Replace(name, "1", id, 1)
+			task.Mk(mailDir() + "done")
 			task.Put(path, []byte("{"), 0o600)
 			gate := string(task.JSON(j.Gate))
 			for n := 1; n < readLimit; n++ {
@@ -102,7 +102,7 @@ func TestUnreadableObservationDoesNotAdvance(t *testing.T) {
 // 头一眼查不清、下一眼好了：提醒要自己消掉，不用人管。
 func TestWarningClearsByItself(t *testing.T) {
 	j := s4Judge(t)
-	path := task.Config.Tree + "/.fw/question.json"
+	path := mailDir() + "question.json"
 	task.Put(path, []byte("{"), 0o600)
 	j.tick()
 	if j.Warning == "" {
@@ -148,7 +148,7 @@ func TestOneBadReadDuringHookDoesNotPause(t *testing.T) {
 	j := s4Judge(t)
 	me := proc.Self()
 	me = s10Seat(j, me)
-	path := task.Config.Tree + "/.fw/question.json"
+	path := mailDir() + "question.json"
 	task.Put(path, []byte("{"), 0o600)
 	task.Save(task.Dir+"in/h.json", task.Message{Op: "session", Session: "abc", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
 	j.input(task.Files("in"))
@@ -170,7 +170,7 @@ func TestOneBadReadDuringHookDoesNotPause(t *testing.T) {
 func TestFlushKeepsUnreadableLetter(t *testing.T) {
 	j := s4Judge(t)
 	j.record("step", facts{Code: j.snapshot().Code})
-	path := task.Config.Tree + "/.fw/inbox/" + task.Num(j.Gate.Letter.ID) + ".md"
+	path := mailDir() + "inbox/" + task.Num(j.Gate.Letter.ID) + ".md"
 	task.Must(os.Remove(path))
 	task.Must(os.Mkdir(path, 0o700))
 	j.publish()

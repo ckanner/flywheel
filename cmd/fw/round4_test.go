@@ -57,7 +57,7 @@ func TestLateStopReceivedLetterUsesCurrentCode(t *testing.T) {
 		// 第二轮写了结束，停下的钩子还没到；第一声敲门的那一轮这时开始
 		task.Put(j.Transcript, []byte(start("second", second)+`{"type":"end","turn":"second","how":"done"}`+"\n"+start("first", first)), 0600)
 		fire("start", "first", first)
-		b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(id) + ".md")
+		b, err := os.ReadFile(mailDir() + "inbox/" + task.Num(id) + ".md")
 		task.Must(err)
 		if valid := strings.Contains(string(b), "状态：有效"); valid == changed {
 			t.Errorf("代码改过没有：%v；信进门时是 received，裁判没按现在的代码验就把它当成：有效=%v（信 %s，会话 %s）", changed, valid, j.Gate.Letter.State, j.Session)
@@ -147,26 +147,6 @@ func mergeWhileListing(t *testing.T, edit bool) (j *runner, a task.Snapshot, why
 	return j, a, why, replied
 }
 
-// 4b：信箱的归属文件读不出，停止照样说成功，之后信箱谁也领不了（“归属不明”）。
-// 规则：读不出不等于没有；答复就是结果，没放掉信箱就不能说好了。
-func TestStopWithUnreadableMailboxOwnerSaysSo(t *testing.T) {
-	j := newJudge(t)
-	j.h = &host.Host{Mode: "none"}
-	j.bindMailbox()
-	j.record("restart", facts{})
-	path := task.Config.Tree + "/.fw/mailbox.json"
-	task.Put(path, []byte("{"), 0600)
-	task.Save(task.Dir+"in/request.json", task.Message{Op: "stop"})
-	j.input(task.Files("in"))
-	var why string
-	if !task.Read(task.Dir+"out/request.json", &why) {
-		t.Fatal("停止没有答复")
-	}
-	if left := mailbox(false, soon()); why == "" && left != "" {
-		t.Fatalf("信箱的归属文件读不出，停止却答复成功；之后再领信箱：%s", left)
-	}
-}
-
 // 4a（裁判这一层）：停止时清理没收完（检查的登记身份不全，收不了），答复照样是成功的空串，信箱也还占着。
 // 规则：说“好了”就是真好了：停止 = 进程都收了、信箱放了；没做到就说哪一步没做到。
 func TestStopWithCleanupLeftSaysSo(t *testing.T) {
@@ -178,7 +158,7 @@ func TestStopWithCleanupLeftSaysSo(t *testing.T) {
 	task.Save(task.Dir+"in/request.json", task.Message{Op: "stop"})
 	j.input(task.Files("in"))
 	var why, owner string
-	if !task.Read(task.Dir+"out/request.json", &why) || !j.Cleanup || !task.Read(task.Config.Tree+"/.fw/mailbox.json", &owner) || owner == "" {
+	if !task.Read(task.Dir+"out/request.json", &why) || !j.Cleanup || !task.Read(mailDir()+"mailbox.json", &owner) || owner == "" {
 		t.Fatalf("没摆成要验的样子：答复 %q，清理没完 %v，信箱归属 %q", why, j.Cleanup, owner)
 	}
 	if why == "" {

@@ -95,7 +95,7 @@ func v5Write(j *runner, kind, id, text string) {
 	if kind == "dispute" {
 		r = task.Request{ID: id, Contract: j.Gate.Contract, Issue: "x", Evidence: text}
 	}
-	task.Save(task.Config.Tree+"/.fw/"+kind+".json", r)
+	task.Save(mailDir()+kind+".json", r)
 }
 
 // V02：同一格里换了会话（/clear、开新的），旧会话没办的问题、申诉和换了座位一样作废；新会话用同一个编号写自己的，照办。
@@ -190,7 +190,7 @@ func TestFreshDoesNotReadOldFiles(t *testing.T) {
 		for _, side := range []string{"fresh", "keep"} {
 			t.Run(what+"/"+side, func(t *testing.T) {
 				j := v5Stuck(t)
-				spoil(j, task.Config.Tree+"/.fw/question.json")
+				spoil(j, mailDir()+"question.json")
 				launch := j.Gate.Launch
 				if why := ask(t, j, "f.json", task.Message{Op: "decide", Args: []string{task.Num(j.Gate.Wait.ID), side}}); why != "" {
 					t.Fatalf("没收下：%s", why)
@@ -209,7 +209,7 @@ func TestBadOldFileDoesNotBlockNewSeat(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			j := v5Stuck(t)
 			t3Ask(t, j, "decide", task.Num(j.Gate.Wait.ID), "fresh")
-			path := task.Config.Tree + "/.fw/question.json"
+			path := mailDir() + "question.json"
 			spoil(j, path)
 			for range 6 {
 				if v5Looks(j, 1); j.Seats["dev"].Gen != "" {
@@ -249,7 +249,7 @@ func TestSameWordsFromNewSessionCount(t *testing.T) {
 	t3Ask(t, j, "decide", task.Num(j.Gate.Wait.ID), "fresh")
 	r5Look(j)
 	j.record("launch", facts{ID: "dev", Gen: "devN"})
-	task.Must(os.RemoveAll(task.Config.Tree + "/.fw/dispute.json"))
+	task.Must(os.RemoveAll(mailDir() + "dispute.json"))
 	r5Look(j)
 	v5Write(j, "dispute", "d1", "见 a_test.go")
 	r5Look(j)

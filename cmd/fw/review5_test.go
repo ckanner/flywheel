@@ -33,9 +33,9 @@ func TestAppealSurvivesDroppedQuestion(t *testing.T) {
 	if j.Gate.Contract != 2 || len(j.Gate.Open) != 1 {
 		t.Fatalf("没摆成要验的样子：该换到第 2 版、x 还开着，实际第 %d 版，开着 %v", j.Gate.Contract, j.Gate.Open)
 	}
-	task.Save(task.Config.Tree+"/.fw/question.json", task.Request{Contract: 1, ID: "q", Question: "旧题"})
-	task.Save(task.Config.Tree+"/.fw/dispute.json", task.Request{Contract: 2, ID: "d", Issue: "x", Evidence: "新证据"})
-	inbox := task.Config.Tree + "/.fw/inbox"
+	task.Save(mailDir()+"question.json", task.Request{Contract: 1, ID: "q", Question: "旧题"})
+	task.Save(mailDir()+"dispute.json", task.Request{Contract: 2, ID: "d", Issue: "x", Evidence: "新证据"})
+	inbox := mailDir() + "inbox"
 	letters, err := os.ReadDir(inbox)
 	task.Must(err)
 	t0 := task.Snapshot{Code: "a"}
@@ -89,7 +89,7 @@ func TestSameIDItemsInOneReviewNotSilentlyMerged(t *testing.T) {
 	j.advance(facts{Code: v.Code}, v)
 	var got []string
 	for n := before + 1; n <= j.Gate.Letter.ID; n++ {
-		if b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(n) + ".md"); err == nil {
+		if b, err := os.ReadFile(mailDir() + "inbox/" + task.Num(n) + ".md"); err == nil {
 			got = append(got, string(b))
 		}
 	}

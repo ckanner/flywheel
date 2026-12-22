@@ -39,7 +39,7 @@ func TestQuestionComesFirstWhenPageExpires(t *testing.T) {
 	j := r5Page(t)
 	rounds := j.Rounds
 	task.Put(task.Config.Tree+"/code", []byte("B"), 0o600)
-	task.Save(task.Config.Tree+"/.fw/question.json", task.Request{ID: "q", Contract: 1, Question: "B 对不对？"})
+	task.Save(mailDir()+"question.json", task.Request{ID: "q", Contract: 1, Question: "B 对不对？"})
 	v := j.snapshot()
 	d := j.observe(v)
 	if d.Question == nil {
@@ -68,7 +68,7 @@ func TestQuestionSeenAgainAfterRejectedDispute(t *testing.T) {
 	letters := j.Gate.Letter.ID
 	d := at
 	d.Dispute = &task.Request{ID: "d", Contract: 1, Issue: "没有这一条", Evidence: "见测试"} // 这一眼先读到的
-	task.Save(task.Config.Tree+"/.fw/question.json", task.Request{ID: "q", Contract: 1, Question: "先问一句"})
+	task.Save(mailDir()+"question.json", task.Request{ID: "q", Contract: 1, Question: "先问一句"})
 	j.advance(d, v)
 	if w := j.Gate.Wait; w == nil || w.Kind != "question" || j.Gate.Letter.ID != letters {
 		t.Errorf("申诉退掉以后重新看到了问题，该先问你；实际等的是 %+v，信从第 %d 封到了第 %d 封", w, letters, j.Gate.Letter.ID)
@@ -82,7 +82,7 @@ func TestReusedRequestIDIsReported(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			j := s4Judge(t)
 			j.record("step", facts{Code: j.snapshot().Code})
-			path := task.Config.Tree + "/.fw/question.json"
+			path := mailDir() + "question.json"
 			put := func(text string) { task.Save(path, task.Request{ID: "q1", Contract: 1, Question: text}) }
 			put("留哪一份？")
 			j.tick()
@@ -110,7 +110,7 @@ func TestControlDoesNotSwallowWhatYouSaid(t *testing.T) {
 	question := func(t *testing.T) *runner {
 		j := s4Judge(t)
 		j.record("step", facts{Code: j.snapshot().Code})
-		task.Put(task.Config.Tree+"/.fw/question.json", []byte(`{"id":"q1","contract":1,"question":"留哪一份？","options":[{"key":"1","kind":"choice","text":"旧的"}]}`), 0o600)
+		task.Put(mailDir()+"question.json", []byte(`{"id":"q1","contract":1,"question":"留哪一份？","options":[{"key":"1","kind":"choice","text":"旧的"}]}`), 0o600)
 		j.tick()
 		if w := j.Gate.Wait; w == nil || w.Kind != "question" {
 			t.Fatalf("没摆成要验的样子：%+v", w)
@@ -169,7 +169,7 @@ func TestControlDoesNotSwallowWhatYouSaid(t *testing.T) {
 func TestDuplicateKeysInRequestAreRefused(t *testing.T) {
 	j := s4Judge(t)
 	j.record("step", facts{Code: j.snapshot().Code})
-	path := task.Config.Tree + "/.fw/question.json"
+	path := mailDir() + "question.json"
 	task.Put(path, []byte(`{"id":"q1","contract":1,"question":"删旧的？","question":"删新的？"}`), 0o600)
 	j.tick()
 	if len(j.UsedQuestions) != 0 || j.Gate.Wait != nil {
@@ -215,7 +215,7 @@ func r5Next(old *runner) *runner {
 func r5Verify(t *testing.T) *runner {
 	t.Helper()
 	j, _ := r5Open(t)
-	task.Save(task.Config.Tree+"/.fw/dispute.json", task.Request{ID: "d", Contract: 1, Issue: "x", Evidence: "见测试"})
+	task.Save(mailDir()+"dispute.json", task.Request{ID: "d", Contract: 1, Issue: "x", Evidence: "见测试"})
 	r5Look(j)
 	if j.Stage != "verify" || j.Gate.Wait != nil {
 		t.Fatalf("没摆成要验的样子：该在核对，实际阶段 %q，等的是 %+v", j.Stage, j.Gate.Wait)
@@ -252,7 +252,7 @@ func TestQuestionIsAskedDuringVerification(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			j := r5Verify(t)
 			if c.asked {
-				task.Save(task.Config.Tree+"/.fw/question.json", task.Request{ID: "q", Contract: 1, Question: "先问一句"})
+				task.Save(mailDir()+"question.json", task.Request{ID: "q", Contract: 1, Question: "先问一句"})
 				r5Look(j)
 				if w := j.Gate.Wait; w == nil || w.Kind != "question" || j.Question.Question != "先问一句" {
 					t.Fatalf("核对中来了问题，该马上问你；实际等的是 %+v，阶段 %q", w, j.Stage)
@@ -278,7 +278,7 @@ func TestQuestionIsAskedDuringVerification(t *testing.T) {
 			if c.stage != "" {
 				return
 			}
-			b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
+			b, err := os.ReadFile(mailDir() + "inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
 			if err != nil || !strings.Contains(string(b), "fix x：待改") {
 				t.Fatalf("旧申诉退掉以后，意见 x 该再送给开发，信里是：\n%s（%v）", b, err)
 			}
@@ -309,7 +309,7 @@ func TestDecisionSentenceIsDelivered(t *testing.T) {
 		return j
 	}
 	letter := func(t *testing.T, j *runner) string {
-		b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
+		b, err := os.ReadFile(mailDir() + "inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,7 +342,7 @@ func TestDecisionSentenceIsDelivered(t *testing.T) {
 			if n := strings.Count(mail, say); n != want || want == 1 && !strings.Contains(mail, "x") {
 				t.Errorf("裁定以后第 %d 封信里，那句话该有 %d 次，实际 %d 次：\n%s", i+1, want, n, mail)
 			}
-			task.Save(task.Config.Tree+"/.fw/done/"+task.Num(j.Gate.Letter.ID)+".json", map[string]any{"letter": j.Gate.Letter.ID, "how": "changed", "note": "改了"})
+			task.Save(mailDir()+"done/"+task.Num(j.Gate.Letter.ID)+".json", map[string]any{"letter": j.Gate.Letter.ID, "how": "changed", "note": "改了"})
 			r5Look(j)
 		}
 	})
@@ -463,7 +463,7 @@ func TestRequestIDBelongsToItsSession(t *testing.T) {
 					if kind == "dispute" {
 						r = task.Request{ID: "same", Contract: contract, Issue: "x", Evidence: text}
 					}
-					task.Save(task.Config.Tree+"/.fw/"+kind+".json", r)
+					task.Save(mailDir()+kind+".json", r)
 				}
 				put("旧会话问的", 1)
 				r5Look(j)
@@ -544,7 +544,7 @@ func TestDecisionSentenceDoesNotFollowAReusedID(t *testing.T) {
 			j.record("review.result", facts{Code: v.Code, Table: v.Table, Result: &result{Open: []issue{{ID: "x", Text: "另一件事"}}}})
 			at.Receipt = 0
 			j.advance(at, v)
-			b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
+			b, err := os.ReadFile(mailDir() + "inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
 			if err != nil || !strings.Contains(string(b), "另一件事") {
 				t.Fatalf("没摆成要验的样子：新的 x 该送给开发，信里是：\n%s（%v）", b, err)
 			}

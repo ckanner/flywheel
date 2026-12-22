@@ -109,7 +109,7 @@ func outerMid(j *runner) {
 	}
 }
 
-func (o *outerWorld) box() string  { return task.Config.Tree + "/.fw/" }
+func (o *outerWorld) box() string  { return mailDir() }
 func (o *outerWorld) chat() string { return task.Dir + "chat-" + o.session }
 
 func (o *outerWorld) receipt() {

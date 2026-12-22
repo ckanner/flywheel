@@ -333,7 +333,7 @@ func TestStopSaysWhenCleanupFails(t *testing.T) {
 		unkillable("refused", check)
 		code, out, _ := l.r4Timed("stop")
 		l.poll("飞轮退了", l.noRun)
-		_, err := os.Stat(l.tree + "/.fw/mailbox.json")
+		_, err := os.Stat(l.mail() + "mailbox.json")
 		owned, jobs, alive := err == nil, l.r4Jobs(), len(remains(check)) > 0
 		if !alive || jobs == 0 {
 			l.fail("没摆成：收不动的那一组该还活着（%v）、登记该留着（%d 份）", alive, jobs)

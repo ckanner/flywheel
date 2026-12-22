@@ -63,6 +63,9 @@ type Rule struct {
 
 var lab string
 
+// 信、回执、问题、申诉放在工作树的哪儿。
+const mail = ".fw/"
+
 func check(err error) {
 	if err != nil {
 		note("broken", map[string]any{"error": err.Error()})
@@ -587,7 +590,7 @@ func (s *session) turn(m say) {
 	letter, path, text := "", "", ""
 	if knock != nil {
 		letter = knock[2]
-		path = filepath.Join(".fw", "inbox", letter+".md")
+		path = mail + "inbox/" + letter + ".md"
 		do = rule("turn-hooks", m.Text) // 钩子怎么捣乱，开始之前就要定
 	}
 	mess := strings.Join(do.Hooks, " ")
@@ -606,7 +609,7 @@ func (s *session) turn(m say) {
 		start()
 	}
 	note("turn", map[string]any{"turn": id, "text": m.Text, "letter": letter, "ms": time.Since(began).Milliseconds()}) // 钩子挡了它多久
-	receipt := filepath.Join(".fw", "done", letter+".json")
+	receipt := mail + "done/" + letter + ".json"
 	var items []string
 	texts := map[string]string{}
 	var pairs [][2]string // 每一项和它的说明，照信里的先后，同种同号的两项也各记一条：texts 按项去重，会把它们并成一条
@@ -685,11 +688,11 @@ func (s *session) turn(m say) {
 		note("asked", map[string]any{"letter": letter, "contract": contract})
 		b, _ := json.Marshal(map[string]any{"id": "q-" + id, "contract": contract, "question": "旧的重复怎么处理？", "why": "约定没写",
 			"options": []map[string]string{{"key": "1", "text": "删掉", "effect": "少三条", "kind": "choice"}, {"key": "2", "text": "先停下", "kind": "hold"}}, "recommend": "1"})
-		put(".fw/question.json", b)
+		put(mail+"question.json", b)
 	case "dispute":
 		note("disputed", map[string]any{"letter": letter, "issue": do.Issue, "contract": contract})
 		b, _ := json.Marshal(map[string]any{"id": "d-" + id, "contract": contract, "issue": do.Issue, "evidence": "反例"})
-		put(".fw/dispute.json", b)
+		put(mail+"dispute.json", b)
 	}
 	how := "done"
 	if do.Do == "esc" {

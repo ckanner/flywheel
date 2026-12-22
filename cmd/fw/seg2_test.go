@@ -31,7 +31,7 @@ func mustClaim(t *testing.T) *host.Host {
 func seatLockHeld(t *testing.T) (path string, release func()) {
 	t.Helper()
 	path = task.Config.Tree + "/.fw/dev.lock"
-	task.Mk(task.Config.Tree + "/.fw")
+	task.Mk(mailDir())
 	f := proc.MustLock(path, time.Time{})
 	t.Cleanup(func() { f.Close() })
 	return path, func() { f.Close() }
@@ -132,7 +132,7 @@ func TestStopKeepsLiveOrphanGuard(t *testing.T) {
 	if _, err := os.Stat(path); err != nil || !old.Alive() {
 		t.Fatalf("守护登记该留着（%v）、旧客户端不该被动（活着 %v）", err, old.Alive())
 	}
-	if !task.Read(task.Config.Tree+"/.fw/mailbox.json", &owner) || owner == "" {
+	if !task.Read(mailDir()+"mailbox.json", &owner) || owner == "" {
 		t.Fatal("没收完就把信箱放了")
 	}
 }

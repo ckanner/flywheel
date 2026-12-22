@@ -14,15 +14,18 @@ import (
 
 // 第一轮返工里程序要改的那几处，各一个测试。改之前不过，改之后过。编号对着 docs/steps/1a-1.md。
 
-// P1 工作树里还留着上一件事的回执：新开的事不能拿它当自己的。
+// P1 工作树里还留着上一件事的信和回执，没有登记：说不清是谁的，停下等人放开；放开以后，新开的事不能拿旧回执当自己的。
 func TestP01LeftoverReceipt(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		l.oneReturn()
-		l.ok(os.MkdirAll(l.tree+"/.fw/done", 0o700))
-		l.ok(os.MkdirAll(l.tree+"/.fw/inbox", 0o700))
-		l.write(l.tree+"/.fw/done/1.json", `{"letter": 1, "how": "changed", "note": "上一件事的"}`)
-		l.write(l.tree+"/.fw/inbox/1.md", "# 第 1 封信\n状态：已办\n约定：第 1 版\n")
+		l.ok(os.MkdirAll(l.mail()+"done", 0o700))
+		l.ok(os.MkdirAll(l.mail()+"inbox", 0o700))
+		l.write(l.mail()+"done/1.json", `{"letter": 1, "how": "changed", "note": "上一件事的"}`)
+		l.write(l.mail()+"inbox/1.md", "# 第 1 封信\n状态：已办\n约定：第 1 版\n")
+		box := l.r5Box()
 		l.open()
+		l.r5Refused(box, l.tree+"/.fw")
+		l.r5Free()
 		l.merge(expect{}) // 开工那件事要真的有人办过
 	})
 }
@@ -79,7 +82,7 @@ func TestP02SeatCannotRegister(t *testing.T) {
 // 马上停下来说是哪个文件，一次都不开；修好以后按继续，照常干活。
 func TestP02UnreadableSeatOwnerStopsAtOnce(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
-		owner := l.tree + "/.fw/dev.json"
+		owner := l.mail() + "dev.json"
 		l.ok(os.MkdirAll(owner+"/占着", 0o700))
 		l.open()
 		s := l.until("停下来找你", func(s status) bool { return s.NeedsYou })

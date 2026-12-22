@@ -267,18 +267,18 @@ func TestTreeOfLivingTaskIsNotTaken(t *testing.T) {
 		l.open()
 		l.untilLog("在干", 1, holding("干着"))
 		_, _, client := l.r5Old()
-		owner := read(l.tree + "/.fw/mailbox.json")
+		owner := read(l.mail() + "mailbox.json")
 		l.killBoth()
 		l.r5Open("T2")
 		l.until("第二件停下来说信箱的事", func(s status) bool { return s.NeedsYou })
-		if now := read(l.tree + "/.fw/mailbox.json"); now != owner || client.gone() {
+		if now := read(l.mail() + "mailbox.json"); now != owner || client.gone() {
 			l.fail("第一件还在，信箱从 %s 成了 %s，它的客户端没了=%v", owner, now, client.gone())
 		}
-		if code, out := l.ctl("release"); code == 0 || read(l.tree+"/.fw/mailbox.json") != owner {
+		if code, out := l.ctl("release"); code == 0 || read(l.mail()+"mailbox.json") != owner {
 			l.fail("第一件还在，信箱却放得开（退出 %d：%s）", code, out)
 		}
 		l.must("stop")
-		if now := read(l.tree + "/.fw/mailbox.json"); now != owner || client.gone() {
+		if now := read(l.mail() + "mailbox.json"); now != owner || client.gone() {
 			l.fail("停第二件，第一件的信箱从 %s 成了 %s，它的客户端没了=%v", owner, now, client.gone())
 		}
 		l.task = "T1"
@@ -295,7 +295,7 @@ func TestTreeOfTaskInAnotherHomeIsNotTaken(t *testing.T) {
 		l.open()
 		l.untilLog("在干", 1, holding("干着"))
 		_, _, client := l.r5Old()
-		owner := read(l.tree + "/.fw/mailbox.json")
+		owner := read(l.mail() + "mailbox.json")
 		l.killBoth()
 		l.kill(client.Pid, client.Born)
 		old := l.home
@@ -303,13 +303,13 @@ func TestTreeOfTaskInAnotherHomeIsNotTaken(t *testing.T) {
 		l.ok(os.Mkdir(l.home, 0o700))
 		l.r5Open("T1")
 		l.poll("另一个 FW_HOME 里的停下来说信箱的事", func() bool { return l.state().NeedsYou })
-		if now := read(l.tree + "/.fw/mailbox.json"); now != owner {
+		if now := read(l.mail() + "mailbox.json"); now != owner {
 			l.fail("原来那一件还在 %s，信箱从 %s 成了 %s", old, owner, now)
 		}
 		if _, all := l.ctl("state"); !strings.Contains(all, old+"/") && !strings.Contains(all, old+`"`) && !strings.Contains(all, old+" ") {
 			l.fail("没说信箱是哪儿的那一件的：%s", l.state().Line)
 		}
-		if code, out := l.ctl("release"); code == 0 || read(l.tree+"/.fw/mailbox.json") != owner {
+		if code, out := l.ctl("release"); code == 0 || read(l.mail()+"mailbox.json") != owner {
 			l.fail("那一件还在 %s，信箱却放得开（退出 %d：%s）", old, code, out)
 		}
 		l.must("stop")
@@ -378,7 +378,7 @@ func TestCopiedTaskDirIsNotTheTask(t *testing.T) {
 		l.open()
 		l.untilLog("在干", 1, holding("干着"))
 		_, _, client := l.r5Old()
-		owner := read(l.tree + "/.fw/mailbox.json")
+		owner := read(l.mail() + "mailbox.json")
 		l.killBoth()
 		copied := l.home + "/tasks/T1-备份"
 		if out, err := exec.Command("cp", "-Rp", l.taskDir(), copied).CombinedOutput(); err != nil {
@@ -387,8 +387,8 @@ func TestCopiedTaskDirIsNotTheTask(t *testing.T) {
 		l.task = "T1-备份"
 		code, out := l.ctl("stop")
 		l.task = "T1"
-		if client.gone() || read(l.tree+"/.fw/mailbox.json") != owner {
-			l.fail("停的是备份，原件的客户端没了=%v，信箱从 %s 成了 %s", client.gone(), owner, read(l.tree+"/.fw/mailbox.json"))
+		if client.gone() || read(l.mail()+"mailbox.json") != owner {
+			l.fail("停的是备份，原件的客户端没了=%v，信箱从 %s 成了 %s", client.gone(), owner, read(l.mail()+"mailbox.json"))
 		}
 		if code == 0 || !strings.Contains(out, "T1") {
 			l.fail("停一份备份，退出 %d，没说清它不是那一件：%s", code, out)

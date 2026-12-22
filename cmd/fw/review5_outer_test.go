@@ -14,7 +14,7 @@ import (
 // 原则三的第二次分段评审（T01 到 T13）。现场是评审给的，摆法照旧，断言改成了“该怎样”。
 
 func t3Mail(j *runner) string {
-	b, _ := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
+	b, _ := os.ReadFile(mailDir() + "inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
 	return string(b)
 }
 
@@ -31,7 +31,7 @@ func t3Edit(code string) { task.Put(task.Config.Tree+"/code", []byte(code), 0o60
 
 func t3Receipt(j *runner) {
 	id := j.Gate.Letter.ID
-	task.Save(task.Config.Tree+"/.fw/done/"+task.Num(id)+".json", map[string]any{"letter": id, "how": "changed", "note": "改了"})
+	task.Save(mailDir()+"done/"+task.Num(id)+".json", map[string]any{"letter": id, "how": "changed", "note": "改了"})
 }
 
 // t3Dispute 走到等你裁定 x。
@@ -294,7 +294,7 @@ func TestFreshSessionDropsOldRequests(t *testing.T) {
 					if kind == "dispute" {
 						r = task.Request{ID: "q1", Contract: j.Gate.Contract, Issue: "x", Evidence: text}
 					}
-					task.Save(task.Config.Tree+"/.fw/"+kind+".json", r)
+					task.Save(mailDir()+kind+".json", r)
 				}
 				write("旧会话聊天时留下的")
 				r5Look(j)
@@ -354,7 +354,7 @@ func TestNewSessionInSameSeatStartsOver(t *testing.T) {
 				if kind == "dispute" {
 					r = task.Request{ID: "q1", Contract: j.Gate.Contract, Issue: "x", Evidence: text}
 				}
-				task.Save(task.Config.Tree+"/.fw/"+kind+".json", r)
+				task.Save(mailDir()+kind+".json", r)
 			}
 			write("一")
 			r5Look(j)
@@ -390,7 +390,7 @@ func TestAppealKeepsWaitingAcrossEdits(t *testing.T) {
 				t.Fatalf("没摆成要验的样子：该等评审答复，实际 %+v", w)
 			}
 			id, before := w.ID, strings.Join(j.jobKey(), "/")
-			task.Save(task.Config.Tree+"/.fw/question.json", task.Request{ID: "q", Contract: 1, Question: "先问一句"})
+			task.Save(mailDir()+"question.json", task.Request{ID: "q", Contract: 1, Question: "先问一句"})
 			if edit {
 				t3Edit("B")
 			}

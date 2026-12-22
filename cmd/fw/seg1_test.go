@@ -145,8 +145,8 @@ func TestDuplicateRetireLeavesSuccessorWorking(t *testing.T) {
 func TestDuplicateResumeDoesNotClaimMailbox(t *testing.T) {
 	j := newJudge(t)
 	j.record("restart", facts{})
-	box := task.Config.Tree + "/.fw/mailbox.json"
-	task.Mk(task.Config.Tree + "/.fw")
+	box := mailDir() + "mailbox.json"
+	task.Mk(mailDir())
 	task.Save(box, "另一件事")
 	j.bindMailbox()
 	if j.Mailbox == "" {
@@ -173,14 +173,14 @@ func TestSameIDQuestionAndDispute(t *testing.T) {
 	j := newJudge(t)
 	j.record("restart", facts{})
 	j.record("step", facts{Code: "c"})
-	task.Mk(task.Config.Tree + "/.fw")
-	task.Save(task.Config.Tree+"/.fw/question.json", task.Request{ID: "same", Question: "先问一句", Contract: 1})
+	task.Mk(mailDir())
+	task.Save(mailDir()+"question.json", task.Request{ID: "same", Question: "先问一句", Contract: 1})
 	d := j.observe(task.Snapshot{Code: "c"})
 	if d.Question == nil {
 		t.Fatal("没摆成要验的样子：问题该读到")
 	}
 	j.record("step", d)
-	task.Save(task.Config.Tree+"/.fw/dispute.json", task.Request{ID: "same", Issue: "p", Contract: 1, Evidence: "见测试"})
+	task.Save(mailDir()+"dispute.json", task.Request{ID: "same", Issue: "p", Contract: 1, Evidence: "见测试"})
 	if d = j.observe(task.Snapshot{Code: "c"}); d.Dispute == nil {
 		t.Fatal("问题用过编号 same，同号的申诉就被当成办过了：问题和申诉该各自去重")
 	}
@@ -199,3 +199,6 @@ func TestDisputePageShowsReviewText(t *testing.T) {
 		t.Fatalf("申诉页上该是评审的原话，看到的是：\n%s", out)
 	}
 }
+
+// 信、回执、问题、申诉、登记放在哪儿。
+func mailDir() string { return task.Config.Tree + "/.fw/" }

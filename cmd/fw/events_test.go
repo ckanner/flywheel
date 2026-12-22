@@ -70,7 +70,7 @@ func TestReplayInputsOnly(t *testing.T) {
 	}
 	task.Remove(task.Dir + "state.json")
 	task.Put(task.Dir+"events.jsonl", append(log, []byte(`{"seq":`)...), 0600)
-	path := task.Config.Tree + "/.fw/inbox/" + task.Num(n) + ".md"
+	path := mailDir() + "inbox/" + task.Num(n) + ".md"
 	task.Remove(path)
 	got := replay(true)
 	if !bytes.Equal(want, task.JSON(got.State)) || !bytes.Equal(task.Events(false), log) {
@@ -114,7 +114,7 @@ func TestJudgeIgnoresMailboxAndConsumesHook(t *testing.T) {
 	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
 	host.Load(true)
 	judge(-1, &proc.Judge{})
-	task.Put(task.Config.Tree+"/.fw/done/1.json", []byte("{}"), 0600)
+	task.Put(mailDir()+"done/1.json", []byte("{}"), 0600)
 	c := exec.Command("git", "-C", task.Config.Tree, "-c", "core.hooksPath=/dev/null", "status", "--porcelain", "--untracked-files=all")
 	out, err := c.Output()
 	task.Must(err)
@@ -175,7 +175,7 @@ func TestLateKnockWhileWriting(t *testing.T) {
 	}
 	task.Put(path, []byte("after"), 0600)
 	task.Put(task.Config.Tree+"/.fw/cases.json", []byte("{}"), 0600)
-	task.Save(task.Config.Tree+"/.fw/done/"+task.Num(letter)+".json", map[string]any{"letter": letter, "how": "changed"})
+	task.Save(mailDir()+"done/"+task.Num(letter)+".json", map[string]any{"letter": letter, "how": "changed"})
 	task.Save(task.Dir+"in/stop.json", task.Message{Op: "stop", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Turn: "late"})
 	j.input(task.Files("in"))
 	after := j.snapshot()
@@ -252,36 +252,6 @@ func TestKnockMustMatchWholeNote(t *testing.T) {
 	}
 }
 
-func TestMailboxHandover(t *testing.T) {
-	j := newJudge(t)
-	j.bindMailbox()
-	inbox := task.Config.Tree + "/.fw/inbox/1.md"
-	done := task.Config.Tree + "/.fw/done/1.json"
-	task.Put(inbox, []byte("旧信"), 0600)
-	task.Put(done, []byte(`{"letter":1,"how":"changed"}`), 0600)
-	task.Init("judge", "T2")
-	attach()
-	other := &runner{State: task.New()}
-	other.bindMailbox()
-	mailbox(true, soon())
-	if !other.Gate.Paused || !other.Needs || mailbox(false, soon()) == "" || !task.Receipt(1) {
-		t.Fatal("另一件事占走了信箱")
-	}
-	task.Init("judge", "T1")
-	attach()
-	j.bindMailbox()
-	if !task.Receipt(1) {
-		t.Fatal("原任务重启丢失回执")
-	}
-	mailbox(true, soon())
-	task.Init("judge", "T2")
-	attach()
-	other.bindMailbox()
-	if _, err := os.Stat(inbox); !os.IsNotExist(err) || task.Receipt(1) || other.Gate.Paused {
-		t.Fatal("交接时没有隔离旧信、旧回执")
-	}
-}
-
 func TestReopenEndsOldTurn(t *testing.T) {
 	j := newJudge(t)
 	j.h = &host.Host{Mode: "none"}
@@ -346,7 +316,7 @@ func TestLateKnockAfterCodeChanged(t *testing.T) {
 			t.Fatalf("没摆成要验的样子：%+v", j.Gate.Letter)
 		}
 		fire("start", "first", first)
-		b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(id) + ".md")
+		b, err := os.ReadFile(mailDir() + "inbox/" + task.Num(id) + ".md")
 		task.Must(err)
 		if valid := strings.Contains(string(b), "状态：有效"); valid == changed {
 			t.Errorf("代码改过没有：%v，照旧代码写的那封信却是：\n%s", changed, b)

@@ -66,7 +66,7 @@ func TestFindWaitsForSlowParent(t *testing.T) {
 func TestResumeRefusesOccupiedMailbox(t *testing.T) {
 	j := s4Judge(t)
 	s6Post(j, "p", task.Message{Op: "pause"})
-	path := task.Config.Tree + "/.fw/mailbox.json"
+	path := mailDir() + "mailbox.json"
 	ours, _ := os.ReadFile(path)
 	task.Save(path, "别的任务")
 	j.bindMailbox()
@@ -149,7 +149,7 @@ func TestUnreadableRegistrationDirectoryStillAnswers(t *testing.T) {
 			if !ok || !strings.Contains(why, dir) {
 				t.Errorf("%s 列不出来，停止答的是 %q", dir, why)
 			}
-			if _, err := os.Stat(task.Config.Tree + "/.fw/mailbox.json"); err != nil {
+			if _, err := os.Stat(mailDir() + "mailbox.json"); err != nil {
 				t.Error("没收干净，信箱却放了")
 			}
 		})

@@ -477,6 +477,9 @@ func (l *lab) env() []string {
 	return append(env, "FW_HOST=none")
 }
 
+// mail 是信、回执、问题、申诉、登记放在哪儿。锁、对应表、.gitignore 和使用者自己的东西在外面一层。
+func (l *lab) mail() string { return l.tree + "/.fw/" }
+
 func (l *lab) ctl(args ...string) (int, string) {
 	l.Helper()
 	c := exec.Command(l.fw, append([]string{"ctl", args[0], l.task}, args[1:]...)...)
