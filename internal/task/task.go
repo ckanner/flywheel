@@ -163,9 +163,59 @@ func ReadAfter(path string, offset, limit int64) ([]byte, error) {
 	return b, err
 }
 
+// 结构字段的大小写别名会写到同一处。用例表的键则是用户起的名字。
+func DecodeInput(b []byte, v any) error {
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		return fmt.Errorf("内容为 null")
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return err
+	}
+	_, table := v.(*map[string]string)
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var value func() error
+	value = func() error {
+		t, err := d.Token()
+		if err != nil {
+			return err
+		}
+		if t == nil && table {
+			return fmt.Errorf("内容为 null")
+		}
+		if t != json.Delim('{') && t != json.Delim('[') {
+			return nil
+		}
+		seen := map[string]bool{}
+		for d.More() {
+			if t == json.Delim('{') {
+				k, err := d.Token()
+				if err != nil {
+					return err
+				}
+				name := k.(string)
+				if !table {
+					name = strings.ToUpper(name)
+				}
+				if seen[name] {
+					return fmt.Errorf("重复的键 %q", k)
+				}
+				seen[name] = true
+			}
+			if err := value(); err != nil {
+				return err
+			}
+		}
+		_, err = d.Token()
+		return err
+	}
+	return value()
+}
+
 // 只有确认不存在才能返回 false。
-func Read(path string, v any) bool {
-	err := ReadJSON(path, v)
+func Read(path string, v any) bool      { return present(ReadJSON(path, v)) }
+func ReadInput(path string, v any) bool { return present(readJSON(path, v, true)) }
+func present(err error) bool {
 	if os.IsNotExist(err) {
 		return false
 	}
@@ -174,14 +224,22 @@ func Read(path string, v any) bool {
 }
 
 func ReadJSON(path string, v any) error {
+	_, spec := v.(*Spec)
+	return readJSON(path, v, spec)
+}
+func readJSON(path string, v any, strict bool) error {
 	b, err := ReadFile(path, 16<<20)
 	if err != nil {
 		return err
 	}
-	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
-		return &os.PathError{Op: "解析", Path: path, Err: fmt.Errorf("内容为 null")}
+	if strict {
+		err = DecodeInput(b, v)
+	} else if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		err = fmt.Errorf("内容为 null")
+	} else {
+		err = json.Unmarshal(b, v)
 	}
-	if err := json.Unmarshal(b, v); err != nil {
+	if err != nil {
 		return &os.PathError{Op: "解析", Path: path, Err: err}
 	}
 	return nil
@@ -306,6 +364,8 @@ func Reply(request string, result any) {
 }
 
 type Message struct {
+	InputError string `json:",omitempty"`
+
 	SeatGen  Generation `json:",omitempty"`
 	JudgeGen Generation `json:",omitempty"`
 
@@ -320,14 +380,19 @@ type Message struct {
 	Prompt   string   `json:",omitempty"`
 	Error    string   `json:",omitempty"`
 	Turn     string   `json:"turn_id,omitempty"`
-	PromptID string   `json:"prompt_id,omitempty"`
 }
 type Request struct {
+	Gen                           Generation `json:",omitempty"`
 	ID, Issue, Evidence, Question string
 	Contract                      int
 	Options                       []struct{ Key, Kind, Text, Effect string }
 	Why, Recommend                string
 }
+
+func (q Request) Key() string {
+	return string(q.Gen) + "/" + q.ID
+}
+
 type SeatStart struct {
 	Gen   Generation
 	Phase string
@@ -357,7 +422,16 @@ type Cursor struct {
 	NoLF     bool `json:",omitempty"`
 }
 
+type Ruling struct {
+	Issue, Side, Text string
+	Letter            int
+	Withdrawn         bool `json:",omitempty"`
+}
+
 type State struct {
+	HookProblem string   `json:",omitempty"`
+	Rulings     []Ruling `json:",omitempty"`
+
 	Seq        int               `json:"seq"`
 	Gate       *gate.State       `json:"gate"`
 	Held       []string          `json:"held"`

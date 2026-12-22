@@ -137,6 +137,7 @@ func (j *runner) apply(e *event) string {
 		s.Problem, s.Cleanup = d.Problem, true
 	case "unreadable":
 		if !s.Cleanup {
+			j.hookHold = j.unclear != nil && d.Gen.Matches(j.unclear.SeatGen)
 			s.Problem = d.ID
 			j.badReceipt = d.BadReceipt
 			j.broken = d.Broken
@@ -149,7 +150,7 @@ func (j *runner) apply(e *event) string {
 		// 申诉还没裁定就换了版本，旧的核对结论也不能沿用。
 		if s.Stage == "appeal" && g.Wait != nil && g.Wait.Kind == "appeal" {
 			g.Wait = nil
-			delete(s.UsedDisputes, s.Dispute.ID)
+			delete(s.UsedDisputes, s.Dispute.Key())
 			s.Proof = ""
 		}
 		g.Check = nil
@@ -165,12 +166,27 @@ func (j *runner) apply(e *event) string {
 		}
 	case "idle":
 		s.Sent = e.At
+	case "hook.unclear":
+		m := d.Message
+		j.unclear, s.HookProblem = m, d.Problem
+		if m.Path != "" {
+			s.Transcript = m.Path
+		}
+		if m.Op == "stop" && j.End != 0 && j.TurnGen.Matches(m.SeatGen) {
+			// 对话记录已经确认这一轮结束，仍按原来的宽限等停止。
+			j.clearHook(m.SeatGen)
+		} else if s.Session == "idle" {
+			s.Session = "unknown"
+		}
+	case "hook.closed":
+		j.clearHook(d.Gen)
 	case "transcript.read":
 	case "end", "interrupted":
 		if !j.sameTurn(d.Gen, d.ID) {
 			break
 		}
 		j.confirmStart()
+		j.clearHook(d.Gen)
 		s.End, s.Session = e.At, "grace"
 		if e.Kind == "interrupted" {
 			s.GraceUntil = e.At + task.GraceWait().Milliseconds()
@@ -196,11 +212,24 @@ func (j *runner) apply(e *event) string {
 			return "reject"
 		}
 	}
+	if m := j.unclear; m != nil {
+		replaced := e.Kind == "launch" && d.ID == "dev" && d.Gen != m.SeatGen
+		if replaced || launch != g.Launch {
+			j.clearHook(m.SeatGen)
+		}
+	}
 	if launch != g.Launch {
 		j.stopped(false, e.At, d, w)
 		s.Seats["dev"] = &task.SeatStart{}
 		s.Thread, s.Transcript, s.Session = "", "", "idle"
 		s.End, s.GraceUntil = 0, 0
+	}
+	// 意见撤销后编号可以复用，未送出的裁定原话只留作记录。
+	for i := range s.Rulings {
+		r := &s.Rulings[i]
+		if r.Side == "review" && r.Letter == 0 && !r.Withdrawn && !slices.Contains(g.Open, r.Issue) {
+			r.Withdrawn = true
+		}
 	}
 	hook.Mail(s, old)
 	hook.Mail(s, g.Letter)
@@ -211,29 +240,42 @@ func (j *runner) apply(e *event) string {
 func (j *runner) step(d facts, w gate.Seen, at int64) string {
 	s, g := j.State, j.Gate
 	j.view = task.Snapshot{Code: d.Code, Table: d.Table}
-	if q := d.Question; q != nil {
-		s.Question = *q
+	if j.pendingDispute() && !j.sameEvidence(j.view) {
+		s.Proof = ""
+	}
+	q, r := d.Question, d.Dispute
+	if q != nil && !s.UsedQuestions[q.Key()] {
 		w.Question = &gate.Question{Contract: q.Contract}
-		s.UsedQuestions[q.ID] = true
-	} else if r := d.Dispute; r != nil {
-		if r.ID != s.Dispute.ID || !j.sameEvidence(j.view) {
+	} else if r != nil && !s.UsedDisputes[r.Key()] && g.Wait == nil &&
+		!g.Done && !g.Paused && !g.Quota && s.Session == "idle" {
+		if r.Key() != s.Dispute.Key() || !j.sameEvidence(j.view) {
 			key := j.version(j.view)
+			key.Contract = r.Contract
 			s.Dispute, s.DisputeKey, s.Proof = *r, &key, ""
 		}
-		if r.Contract != g.Contract || !slices.Contains(g.Open, r.Issue) || slices.Contains(g.Ruled, r.Issue) {
-			s.Proof = "不成立"
-		}
-		if s.Proof == "" {
+		if r.Contract == g.Contract && slices.Contains(g.Open, r.Issue) && !slices.Contains(g.Ruled, r.Issue) && s.Proof == "" {
+			// 核对期间先让规格收回执、撤旧信，不能越过申诉先敲门。
+			w.Session = "grace"
+			g.Step(w)
+			j.remember("dispute", *r)
 			g.Check, s.Stage = nil, "verify"
 			return "verify"
 		}
 		w.Dispute = &gate.Dispute{Issue: r.Issue, Proof: s.Proof, Contract: r.Contract}
-		s.UsedDisputes[r.ID] = true
 	}
 	if s.Opening && at-s.Sent >= task.HookWait().Milliseconds() {
 		s.Opening = false
 	}
 	action := g.Step(w)
+	if w.Question != nil && (action == "ask" || action == "drop") {
+		s.Question = *q
+		j.remember("question", *q)
+		s.UsedQuestions[q.Key()] = true
+	}
+	if w.Dispute != nil && (action == "ask" || action == "appeal" || action == "reject") {
+		j.remember("dispute", *r)
+		s.UsedDisputes[r.Key()] = true
+	}
 	switch action {
 	case "check":
 		s.Stage, s.Failures = "check", 0

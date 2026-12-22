@@ -30,19 +30,23 @@ type result struct {
 func (r result) valid(stage string) bool {
 	switch stage {
 	case "verify":
-		return slices.Contains([]string{"成立", "不成立", "核对不了"}, r.Proof)
+		return r.Fails == nil && r.Open == nil && r.Kept == nil && slices.Contains([]string{"成立", "不成立", "核对不了"}, r.Proof)
 	case "appeal":
-		return r.Kept != nil
+		return r.Fails == nil && r.Open == nil && r.Proof == "" && r.Kept != nil
 	}
-	if stage == "check" && r.Fails == nil {
+	check := stage == "check" && r.Fails != nil && r.Open == nil
+	review := stage == "review" && r.Open != nil && r.Fails == nil
+	if (!check && !review) || r.Kept != nil || r.Proof != "" {
 		return false
 	}
-	if stage == "review" && r.Open == nil {
-		return false
-	}
+	seen := map[string]bool{}
 	for _, i := range slices.Concat(r.Fails, r.Open) {
+		if seen[i.ID] {
+			return false
+		}
+		seen[i.ID] = true
 		// 编号原样占信里的一格，不能含分隔符或换行。
-		if i.ID == "" || i.Text == "" || strings.ContainsRune(i.ID, '：') ||
+		if i.ID == "" || strings.TrimSpace(i.Text) == "" || strings.ContainsRune(i.ID, '：') ||
 			strings.ContainsFunc(i.ID, unicode.IsSpace) || strings.ContainsFunc(i.ID, unicode.IsControl) {
 			return false
 		}
@@ -63,7 +67,7 @@ func (j *runner) jobKey() []string {
 	case "check", "review":
 		key, id = g.Check.Key, task.Num(g.Check.N)
 	case "verify":
-		key, id = *j.DisputeKey, j.Dispute.ID
+		key, id = *j.DisputeKey, j.Dispute.Key()
 	case "appeal":
 		key, id = *j.DisputeKey, task.Num(g.Wait.ID)
 	}
@@ -127,10 +131,13 @@ func (j *runner) completed() *facts {
 	var d facts
 	if ok {
 		var r result
-		err = task.ReadJSON(job.Out+"/result.json", &r)
-		if err == nil && r.valid(job.Kind) {
+		path := job.Out + "/result.json"
+		err = task.Try(func() {
+			if !task.ReadInput(path, &r) || !r.valid(job.Kind) {
+				task.Check(fmt.Errorf("%s：%s 结果缺失、字段无效或编号重复", path, job.Kind))
+			}
 			d.Result = &r
-		}
+		})
 	}
 	if err != nil && !os.IsNotExist(err) {
 		d.Problem = err.Error()
@@ -213,7 +220,7 @@ func (j *runner) active(t task.Snapshot) bool {
 	case "appeal":
 		return g.Wait != nil && g.Wait.Kind == "appeal" && j.sameEvidence(t)
 	case "verify":
-		return j.pendingDispute() && g.Wait == nil && j.sameEvidence(t)
+		return j.pendingDispute() && (g.Wait == nil || g.Wait.Kind == "question") && j.sameEvidence(t)
 	}
 	return false
 }

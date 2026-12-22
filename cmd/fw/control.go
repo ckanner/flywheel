@@ -9,9 +9,16 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
+func noArgs(op string) bool {
+	return slices.Contains([]string{"find", "state", "pause", "resume", "stop", "retire"}, op)
+}
+
 func (j *runner) applyControl(d *facts, w gate.Seen) bool {
 	if why, decided := j.Decisions[d.ID]; decided {
 		return why == ""
+	}
+	if m := d.Message; d.Refusal == "" && noArgs(m.Op) && len(m.Args) != 0 {
+		d.Refusal = "未收下，" + m.Op + " 不接受额外参数"
 	}
 	// 交付页当时可能不可用。重放时若再验一次，本来拒绝的命令就可能生效。
 	if d.Refusal == "" && !j.control(*d.Message, w) {
@@ -56,6 +63,7 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 		s.Failures = 0
 		s.Problem, s.JobWarning, s.Cleanup = "", "", false
 		j.badReceipt = ""
+		j.hookHold = false
 		clear(j.issues)
 		j.failed, j.nextRetry = 0, 0
 		if b := j.broken; b != nil && b.ResetGen != "" {
@@ -101,12 +109,12 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 		return known && g.Ack(id, a[1], w)
 	case "rework":
 		rid := task.Num(s.Seq + 1)
-		if len(a) != 2 || !g.AskRework(id, rid, w) {
+		if len(a) != 2 || strings.TrimSpace(a[1]) == "" || !g.AskRework(id, rid, w) {
 			return false
 		}
 		s.Texts["rework "+rid] = a[1]
 	case "answer":
-		if len(a) != 2 {
+		if len(a) != 2 || strings.TrimSpace(a[1]) == "" {
 			return false
 		}
 		how, text := "ok", a[1]
@@ -124,32 +132,43 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 			s.Texts["answer "+task.Num(id)] = text
 		}
 	case "decide":
-		if len(a) < 2 || len(a) > 3 || g.Wait == nil {
+		if len(a) < 2 || len(a) > 3 || (len(a) == 3 && strings.TrimSpace(a[2]) == "") || g.Wait == nil {
 			return false
 		}
 		kind := map[string]string{"dev": "dispute", "review": "dispute", "keep": "stuck", "fresh": "stuck"}[a[1]]
 		if kind == "" || g.Wait.Kind != kind {
 			return false
 		}
+		issue := g.Wait.Arg
 		word := task.Num(s.Seq + 1)
 		if !g.Unstick(id, a[1], word, w) {
 			return false
 		}
 		if kind == "stuck" {
 			s.Texts["word "+word] = strings.Join(a[2:], " ")
+		} else if len(a) == 3 {
+			s.Rulings = append(s.Rulings, task.Ruling{Issue: issue, Side: a[1], Text: a[2]})
 		}
 	case "contract":
 		if len(a) != 2 && (len(a) != 4 || a[2] != "--drop") {
 			return false
 		}
-		if id != g.Contract+1 {
+		if id != g.Contract+1 || strings.TrimSpace(a[1]) == "" {
 			return false
 		}
 		var drop []string
 		if len(a) == 4 {
 			drop = strings.Split(a[3], ",")
+			for i, p := range drop {
+				if p == "" || slices.Contains(drop[:i], p) || !slices.Contains(g.Open, p) {
+					return false
+				}
+			}
 		}
 		g.ContractChanged(drop, w)
+		if s.Stage == "appeal" {
+			s.Stage = ""
+		}
 		s.Texts["contract "+task.Num(id)] = a[1]
 	default:
 		return false

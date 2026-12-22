@@ -141,6 +141,10 @@ func (s *supervisor) requests(retry bool) (start bool) {
 			} else if replied {
 				continue
 			}
+			if len(m.Args) != 0 {
+				task.Reply(p, "未收下，"+m.Op+" 不接受额外参数")
+				continue
+			}
 			if retry && m.Op != "stop" && s.f.Held && name != s.f.Retry {
 				var saved Failure
 				if err := task.ReadJSON(task.Dir+"failure.json", &saved); err != nil && !os.IsNotExist(err) {

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
@@ -15,20 +17,67 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-func readRequest(name string, used map[string]bool) *task.Request {
+func (j *runner) readRequest(name string, used map[string]bool) *task.Request {
 	var q task.Request
 	path := task.Config.Tree + "/.fw/" + name + ".json"
-	if !task.Read(path, &q) || used[q.ID] {
+	if !task.ReadInput(path, &q) {
 		return nil
 	}
-	if q.ID == "" {
-		task.Check(&os.PathError{Op: "读取", Path: path, Err: fmt.Errorf("缺少编号")})
+	invalid := func(why string) {
+		task.Check(&os.PathError{Op: "读取", Path: path, Err: fmt.Errorf("编号 %q：%s", q.ID, why)})
+	}
+	if strings.TrimSpace(q.ID) == "" {
+		invalid("缺少 id")
+	}
+	if q.Contract < 1 {
+		invalid("缺少有效的 contract")
+	}
+	if name == "question" {
+		if strings.TrimSpace(q.Question) == "" {
+			invalid("缺少 question")
+		}
+		keys := map[string]bool{}
+		for _, o := range q.Options {
+			if strings.TrimSpace(o.Key) == "" || keys[o.Key] || strings.TrimSpace(o.Text) == "" || (o.Kind != "choice" && o.Kind != "contract" && o.Kind != "hold") {
+				invalid("选项缺少有效的 key、text、kind 或 key 重复")
+			}
+			keys[o.Key] = true
+		}
+		if q.Recommend != "" && !keys[q.Recommend] {
+			invalid("recommend 对不上选项")
+		}
+	} else if strings.TrimSpace(q.Issue) == "" {
+		invalid("缺少 issue")
+	} else if strings.TrimSpace(q.Evidence) == "" {
+		invalid("缺少 evidence")
+	}
+	q.Gen = j.Seats["dev"].Gen
+	if prev, ok := j.requests[name+"/"+q.ID]; ok {
+		// 换座位不清空信箱。文件原样留着时，不能算新座位又提了一次。
+		sameSource := prev.Gen == q.Gen || prev.Gen == ""
+		prev.Gen = q.Gen
+		if reflect.DeepEqual(prev, q) {
+			return nil
+		}
+		if sameSource {
+			invalid("同一编号的内容已改变，请使用新编号")
+		}
+	}
+	if used[q.Key()] {
+		return nil
 	}
 	return &q
 }
 
+func (j *runner) remember(name string, q task.Request) {
+	if j.requests == nil {
+		j.requests = make(map[string]task.Request)
+	}
+	j.requests[name+"/"+q.ID] = q
+}
+
 func (j *runner) pendingDispute() bool {
-	return j.Dispute.ID != "" && !j.UsedDisputes[j.Dispute.ID]
+	return j.Dispute.ID != "" && !j.UsedDisputes[j.Dispute.Key()]
 }
 
 func (j *runner) observe(t task.Snapshot) facts {
@@ -36,13 +85,12 @@ func (j *runner) observe(t task.Snapshot) facts {
 	if l := j.Gate.Letter; l != nil && l.State != "done" && l.State != "void" && task.Receipt(l.ID) {
 		d.Receipt = l.ID
 	}
+	d.Question = j.readRequest("question", j.UsedQuestions)
+	d.Dispute = j.readRequest("dispute", j.UsedDisputes)
 	// 文件可能已被下一条申诉替换，先把核对中的这一条办完。
 	if j.pendingDispute() {
 		current := j.Dispute
 		d.Dispute = &current
-	} else {
-		d.Question = readRequest("question", j.UsedQuestions)
-		d.Dispute = readRequest("dispute", j.UsedDisputes)
 	}
 	return d
 }
@@ -85,6 +133,21 @@ func (j *runner) stopped(quota bool, at int64, d facts, w gate.Seen) {
 	}
 }
 
+func (j *runner) clearHook(gen task.Generation) {
+	if j.unclear == nil || !gen.Matches(j.unclear.SeatGen) {
+		return
+	}
+	if j.hookHold && !j.Cleanup {
+		j.Problem = ""
+		j.Hold("read", false)
+	}
+	delete(j.issues, "钩子")
+	j.HookProblem, j.unclear, j.hookHold = "", nil, false
+	if j.Session == "unknown" {
+		j.Session = "idle"
+	}
+}
+
 func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 	if m.Op == "plan" {
 		j.PlanThread = m.Session
@@ -107,6 +170,7 @@ func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 	}
 	if m.Op == "stop" {
 		j.stopped(m.Error == "quota", at, d, w)
+		j.clearHook(m.SeatGen)
 	}
 	if m.Op != "start" {
 		return
@@ -117,6 +181,9 @@ func (j *runner) accept(m task.Message, at int64, d facts, w gate.Seen) {
 	j.view = task.Snapshot{Code: d.Code, Table: d.Table}
 	j.Redelivery = false
 	j.prompt, j.TurnGen, j.Turn, j.Session = m.Prompt, m.SeatGen, m.Turn, "busy"
+	if j.HookProblem != "" {
+		return
+	}
 	if m.PID != 0 {
 		w.Session = "grace"
 		j.Gate.Step(w)
@@ -130,6 +197,10 @@ func (j *runner) confirmStart() {
 		return
 	}
 	j.Turns[key] = true
+	// 轮号仍要去重，缺字段时不能把信记成已收到。
+	if j.HookProblem != "" {
+		return
+	}
 	if l := j.Gate.Letter; l != nil && l.Launch == j.Gate.Launch {
 		for _, knock := range l.Knocks {
 			if j.prompt == hook.Note(&gate.Letter{ID: l.ID, Knock: knock}) {

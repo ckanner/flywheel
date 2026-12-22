@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,6 +39,15 @@ func main() {
 	if role == "--wake" {
 		role = "wake"
 	} else if role == "ctl" {
+		if len(a) < 3 {
+			panic("缺少任务编号")
+		}
+		if a[1] == "open" && len(a) != 4 {
+			panic("open 需要一份规格文件")
+		}
+		if noArgs(a[1]) && len(a) != 3 {
+			panic(a[1] + " 不接受额外参数")
+		}
 		id = a[2]
 	} else if role == "hook" {
 		id = os.Getenv("FW_TASK")
@@ -139,7 +147,8 @@ func open(path string) {
 func create(path string) {
 	b, e := task.ReadFile(path, 16<<20)
 	task.Must(e)
-	if json.Unmarshal(b, &task.Config) != nil || !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
+	task.Must(task.DecodeInput(b, &task.Config))
+	if !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
 		panic("规格不完整")
 	}
 	task.Mk(filepath.Dir(filepath.Clean(task.Dir)))

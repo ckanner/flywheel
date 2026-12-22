@@ -91,7 +91,12 @@ func (cache *Cache) Tree() Snapshot {
 	Check(os.Chtimes(cache.index, started, started))
 	cache.paths = paths
 	var cases map[string]string
-	if Read(Config.Tree+"/.fw/cases.json", &cases) {
+	if ReadInput(Config.Tree+"/.fw/cases.json", &cases) {
+		for key, test := range cases {
+			if strings.TrimSpace(key) == "" || strings.TrimSpace(test) == "" {
+				Check(fmt.Errorf("%s/.fw/cases.json：用例名和测试名不能为空", Config.Tree))
+			}
+		}
 		t.Table = string(JSON(cases))
 	}
 	return t
@@ -102,7 +107,7 @@ func Receipt(n int) bool {
 		How    string
 	}
 	path := Config.Tree + "/.fw/done/" + Num(n) + ".json"
-	if !Read(path, &r) {
+	if !ReadInput(path, &r) {
 		return false
 	}
 	if r.Letter != n || (r.How != "changed" && r.How != "explained") {

@@ -3,7 +3,9 @@ package hook
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +59,27 @@ func Mail(s *task.State, l *gate.Letter) {
 			multiline = multiline || strings.Contains(desc, "\n")
 			text += fmt.Sprintf("- %s %s：%s\n", i.Kind, i.ID, strings.ReplaceAll(desc, "\n", "\n  "))
 		}
+		// 一封信重敲时沿用已写的正文。只有新信才领走还没送出的原话。
+		for i := range s.Rulings {
+			r := &s.Rulings[i]
+			if r.Letter != 0 || r.Withdrawn {
+				continue
+			}
+			if r.Side == "review" && !slices.ContainsFunc(l.Items, func(item gate.Item) bool {
+				return (item.Kind == "ruled" || item.Kind == "fix") && item.ID == r.Issue
+			}) {
+				continue
+			}
+			// 续行和正文用同一规则，防止原话里的列表被误读为另一条待办。
+			multiline = multiline || strings.Contains(r.Text, "\n")
+			words := strings.ReplaceAll(r.Text, "\n", "\n  ")
+			if r.Side == "review" {
+				text += "\n" + r.Issue + " 这条听评审的，使用者说：" + words + "\n"
+			} else {
+				text += "\n" + r.Issue + " 这条你申诉成立，使用者说：" + words + "\n"
+			}
+			r.Letter = l.ID
+		}
 		if multiline {
 			text += "\n多行说明从第二行起，行首加了两个空格用于对齐，其余一字未改。\n"
 		}
@@ -99,16 +122,55 @@ func currentClient(r proc.Record, launch int) bool {
 	return r.SeatGen.Valid() && proc.ClientAt("dev", launch).Record == r && r.Alive()
 }
 
+// 原始消息里 prompt 可以是空串，转成收件夹里的 Message 后就无法区分空串和缺字段了。
+func readHook(m *task.Message, kind string) string {
+	var in struct {
+		Session  string `json:"session_id"`
+		Path     string `json:"transcript_path"`
+		Turn     string `json:"turn_id"`
+		PromptID string `json:"prompt_id"`
+		Prompt   *string
+		Error    string
+		Event    string `json:"hook_event_name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(os.Stdin, 16<<20)).Decode(&in); err != nil {
+		return err.Error()
+	}
+	m.Session, m.Path, m.Error, m.Turn = in.Session, in.Path, in.Error, in.Turn
+	if m.Turn == "" {
+		m.Turn = in.PromptID
+	} else if in.PromptID != "" && in.PromptID != m.Turn {
+		return "turn_id 和 prompt_id 不一致"
+	}
+	if in.Prompt != nil {
+		m.Prompt = *in.Prompt
+	}
+	if (kind == "start" || kind == "stop") && strings.TrimSpace(m.Turn) == "" {
+		return "缺少 turn_id 或 prompt_id"
+	}
+	if kind == "session" || kind == "start" {
+		if strings.TrimSpace(in.Session) == "" {
+			return "缺少 session_id"
+		}
+		if strings.TrimSpace(in.Path) == "" {
+			return "缺少 transcript_path"
+		}
+		if kind == "start" && in.Prompt == nil {
+			return "缺少 prompt"
+		}
+	}
+	if in.Event == "StopFailure" && in.Error == "" {
+		return "缺少 error"
+	}
+	return ""
+}
+
 func Hook(kind string) {
 	var m task.Message
-	task.Must(json.NewDecoder(os.Stdin).Decode(&m))
 	m.SeatGen = task.Generation(os.Getenv("FW_SEAT_GEN"))
 	m.PID, _ = strconv.Atoi(os.Getenv("FW_PID"))
 	m.Launch, _ = strconv.Atoi(os.Getenv("FW_LAUNCH"))
 	m.Op = kind
-	if m.Turn == "" {
-		m.Turn = m.PromptID
-	}
 	role := os.Getenv("FW_SEAT")
 	if (role != "dev" && role != "plan") || m.Launch < 1 {
 		return
@@ -117,6 +179,7 @@ func Hook(kind string) {
 	if client.PID != m.PID || !client.SeatGen.Matches(m.SeatGen) || !client.Alive() {
 		return
 	}
+	m.InputError = readHook(&m, kind)
 	if role == "plan" {
 		if kind != "session" && kind != "start" {
 			return
