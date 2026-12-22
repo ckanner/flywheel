@@ -493,6 +493,7 @@ type State struct {
 	Problem, Proof, Stage, Reopen        string
 	Stopped, Cleanup                     bool
 	JobWarning, Mailbox                  string
+	MailboxNotice                        string `json:",omitempty"`
 	Seats                                map[string]*SeatStart
 	Redelivery                           bool
 }

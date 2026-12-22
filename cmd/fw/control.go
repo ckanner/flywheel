@@ -52,6 +52,10 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	case "pause":
 		s.Hold("user", true)
 	case "resume":
+		// 已确认别人仍在用，这次只复核归属，不解除其他暂停。
+		if s.Mailbox != "" {
+			return true
+		}
 		for _, seat := range s.Seats {
 			seat.Early = 0
 			seat.Since = time.Time{}

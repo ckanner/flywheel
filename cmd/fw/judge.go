@@ -129,7 +129,7 @@ func judge(parent int, status *proc.Judge) {
 				j.claim()
 			}
 			if j.h != nil && !task.Orphaned() {
-				status.Answer(proc.Answer{Ready: true}, time.Millisecond)
+				status.Answer(proc.Answer{Ready: true, MailboxNotice: j.MailboxNotice}, time.Millisecond)
 				status.Enter("轮询")
 				j.tick()
 			}
@@ -143,7 +143,7 @@ func judge(parent int, status *proc.Judge) {
 		} else if status.Recovered == 0 {
 			status.Recover()
 		}
-		status.Answer(proc.Answer{Ready: ready, Phase: why, Cleanup: j.Cleanup}, 15*time.Millisecond)
+		status.Answer(proc.Answer{Ready: ready, MailboxNotice: j.MailboxNotice, Phase: why, Cleanup: j.Cleanup}, 15*time.Millisecond)
 	}
 }
 
@@ -405,13 +405,17 @@ func (j *runner) prepareResume(d *facts) bool {
 		return false
 	}
 	// 清组和等锁期间归属可能改变，不能沿用暂停前的认领结果。
+	var occupied bool
 	if j.Mailbox == "" {
-		j.confirmMailbox()
+		occupied = j.confirmMailbox()
 	} else {
-		j.bindMailbox()
+		occupied = j.bindMailbox()
 	}
 	if task.Orphaned() {
 		return false
+	}
+	if occupied && !j.Cleanup {
+		return true
 	}
 	if j.Mailbox != "" {
 		d.Refusal = "继续未能领到信箱：" + j.Mailbox

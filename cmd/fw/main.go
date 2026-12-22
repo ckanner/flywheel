@@ -141,7 +141,11 @@ func main() {
 }
 func open(path string) {
 	create(path)
-	if note := readyNote(proc.WaitReady(nil)); note != "" {
+	a := proc.WaitReady(nil)
+	if a.MailboxNotice != "" {
+		fmt.Fprintln(os.Stderr, a.MailboxNotice)
+	}
+	if note := readyNote(a); note != "" {
 		fmt.Fprintln(os.Stderr, note)
 	}
 }
@@ -194,6 +198,9 @@ func ctl(op string, args []string) string {
 		ms := task.OptionalSpec().MS
 		task.Config.MS.Rex, task.Config.MS.Run = ms.Rex, ms.Run
 		await(task.Message{Op: op}, nil)
+		if op == "resume" {
+			reportPending()
+		}
 		return ""
 	}
 	h := host.Load(false)
@@ -206,6 +213,11 @@ func ctl(op string, args []string) string {
 		panic(failure.String() + "，修复后执行 fw ctl find " + task.ID)
 	}
 	await(task.Message{Op: op, Args: args}, nil)
+	reportPending()
+	return ""
+}
+
+func reportPending() {
 	// 暂停或用完额度可以已经生效，而这次取消的检查还没有收干净。
 	var state struct {
 		Cleanup          bool
@@ -221,7 +233,6 @@ func ctl(op string, args []string) string {
 	} else if !os.IsNotExist(err) {
 		fmt.Fprintln(os.Stderr, "请求已收下，读取现状失败：", err)
 	}
-	return ""
 }
 
 func readyNote(a proc.Answer) string {

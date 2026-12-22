@@ -29,6 +29,7 @@ type facts struct {
 	Lost       bool            `json:",omitempty"`
 	ID         string          `json:",omitempty"`
 	Problem    string          `json:",omitempty"`
+	Notice     string          `json:",omitempty"`
 	BadReceipt string          `json:",omitempty"`
 	Broken     *badLine        `json:",omitempty"`
 	Refusal    string          `json:",omitempty"`
@@ -111,6 +112,9 @@ func (j *runner) apply(e *event) string {
 	switch e.Kind {
 	case "mailbox":
 		s.Mailbox = d.ID
+		if d.Notice != "" {
+			s.MailboxNotice = d.Notice
+		}
 		s.Hold("mailbox", d.ID != "")
 	case "launch":
 		if d.ID == "dev" && j.betweenSessions() {
