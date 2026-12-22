@@ -409,6 +409,9 @@ func TestCrashOutputKept(t *testing.T) {
 				l.oneReturn()
 				l.write(l.home+"/kill.json", fmt.Sprintf(`{"inst": %q, "n": 1, "do": "panic"}`, inst))
 				l.planned = "panic: 故意崩一次 " + inst
+				if inst == "guard:dev#1" { // 守着的那个在说“就绪”之前崩了，等它的座位照实报一句，也退掉
+					l.knockOn = "panic: 等待 dev 守护进程 "
+				}
 				l.open()
 				l.untilWait("deliver") // 崩一次不耽误事：重来就是
 				if !l.killed() {

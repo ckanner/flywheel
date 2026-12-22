@@ -152,6 +152,7 @@ type lab struct {
 	gone                                       []entry // 收场时的流水：场地删了以后，总查还要按组再看一遍
 	planned                                    string  // 这个测试自己安排的崩法：它的第一句话。只放过它
 	plannedTimes                               int     // 安排了几次，0 当 1
+	knockOn                                    string  // 安排的那一下顺带引出的报错（第一句话），出不出都行，不算次数
 	scanned                                    bool    // 收掉之前扫过崩溃和竞态报告
 }
 
@@ -1389,8 +1390,14 @@ func (l *lab) excuse(text string) (rest string, times int) {
 	if l.planned == "" {
 		return text, 0
 	}
-	scene := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(l.planned) + `.*\n?(?:\s*\[recovered\].*\n?)?(?:\n?goroutine \d+ \[[^\]\n]*\]:\n(?:` + stackLine + `(?:\n|$))*)*`)
-	return scene.ReplaceAllString(text, ""), len(scene.FindAllString(text, -1))
+	scene := func(first string) *regexp.Regexp {
+		return regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(first) + `.*\n?(?:\s*\[recovered\].*\n?)?(?:\n?goroutine \d+ \[[^\]\n]*\]:\n(?:` + stackLine + `(?:\n|$))*)*`)
+	}
+	if l.knockOn != "" {
+		text = scene(l.knockOn).ReplaceAllString(text, "")
+	}
+	planned := scene(l.planned)
+	return planned.ReplaceAllString(text, ""), len(planned.FindAllString(text, -1))
 }
 
 // crashedPanes 是各个格子里看得到的崩溃和竞态报告：裁判的报错打在自己那一格里。

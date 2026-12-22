@@ -30,12 +30,12 @@ var runtimeMutants = []mutant{
 	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env, j.jobKey()...)`, `proc.Start(s.Stage, cmd, c.Tree, out, env, j.jobKey()...)`, "Test07CodeChangesWhileChecking", [2]string{}, "查到一半，副本被改了"},
 	{"写不出合格的结果也收", "cmd/fw/jobs.go", "func (r result) valid(stage string) bool {\n", "func (r result) valid(stage string) bool {\n\tif stage != \"\" {\n\t\treturn true\n\t}\n", "Test36BrokenCheck", [2]string{}, "等不到：停下来找你"},
 	{"换会话时不关旧的", "cmd/fw/judge.go", `r.Terminate(end); err != nil`, `error(nil); err != nil`, "Test32NoProgress", [2]string{}, "等不到：在等 stuck"},
-	{"锁漏给了子进程", "cmd/fw/main.go", `unix.CloseOnExec(3)`, ``, "Test13BothKilled", [2]string{}, "等不到：在等 deliver"},
+	{"锁漏给了子进程", "cmd/fw/main.go", `unix.CloseOnExec(3)`, `_ = unix.CloseOnExec`, "Test13BothKilled", [2]string{}, "找不回来"},
 	{"挂着等的钩子越攒越多", "internal/hook/hook.go", "\t\tif old != \"\" {\n\t\t\ttask.Remove(old)\n\t\t}\n", "\t\t_ = old\n", "TestOnlyLastHookWaits", [2]string{}, "上一轮的钩子一直没退"},
 	{"父的没了，裁判接着跑", "cmd/fw/main.go", "\t\tproc.WatchParent()\n", "", "Test12OnlyParentKilled", [2]string{}, "等不到：裁判发现父的没了"},
 	// 第一轮返工改的
 	{"检查没过只比编号，不比错在哪", "cmd/fw/jobs.go", `i.ID += "\x00" + i.Text`, `_ = i.Text`, "TestP03SameCheckNewError", [2]string{}, "新开了 2 个会话"},
-	{"客户端起不来就一直重开", "cmd/fw/events.go", `if seat.Early >= 3 {`, `if false {`, "TestP02ClientDiesAtStart", [2]string{}, "一共重开了"},
+	{"客户端起不来就一直重开", "cmd/fw/events.go", `if seat.Early >= 3 {`, `if false {`, "TestP02ClientDiesAtStart", [2]string{}, "等不到：停下来找你"},
 	{"接过上一件事留下的信箱", "cmd/fw/mailbox.go", `for _, name := range []string{"inbox", "done", "question.json", "dispute.json"} {`, `for _, name := range []string{} {`, "TestP01LeftoverReceipt", [2]string{}, "start 该办 1 件，办了 0 件"},
 	{"环境不清就交给检查和客户端", "internal/hook/seat.go", `if strings.HasPrefix(k, "FW_") ||`, `if true ||`, "TestP06JobEnvironment", [2]string{}, "拿到了"},
 	// 第二轮返工改的
@@ -66,8 +66,8 @@ var runtimeMutants = []mutant{
 	{"没放行过的登记留着", "internal/proc/job.go", "\ttask.Remove(path)\n", "\tif r.Phase != \"ready\" {\n\t\ttask.Remove(path)\n\t}\n", "TestUnreleasedJobLeavesNoRecord", [2]string{}, "没放行过的登记还留着"},
 	{"收不动也一直收", "internal/proc/proc.go", `if (attempted || err != nil) && time.Now().After(end) {
 			return fmt.Errorf("组`, `if end.IsZero() {
-			return fmt.Errorf("组`, "TestR5GroupThatWillNotDie", [2]string{}, "还没收到裁判的答复"},
-	{"收不动，照样删了登记", "internal/proc/proc.go", "\tif err := r.Kill(true, end); err != nil {\n\t\treturn err\n\t}\n\ttask.Remove(path)\n\treturn nil\n", "\terr := r.Kill(true, end)\n\ttask.Remove(path)\n\treturn err\n", "TestR5GroupThatWillNotDie", [2]string{}, "没收干净，登记却有 0 份"},
+			return fmt.Errorf("组`, "TestR5GroupThatWillNotDie", [2]string{}, "暂停：二十秒了还没停下来重新说"},
+	{"收不动，照样删了登记", "internal/proc/proc.go", "\tif err := r.Kill(true, end); err != nil {\n\t\treturn err\n\t}\n\ttask.Remove(path)\n\treturn nil\n", "\terr := r.Kill(true, end)\n\ttask.Remove(path)\n\treturn err\n", "TestR5GroupThatWillNotDie", [2]string{}, "客户端退了：二十秒了还没停下来重新说"},
 	{"信里多行的原话压成一行", "internal/hook/hook.go", `strings.ReplaceAll(desc, "\n", "\n  ")`, `strings.ReplaceAll(desc, "\n", " ")`, "TestR6ExactWords", [2]string{}, "信里送到的是"},
 	{"没点头的返工，合并时替你点了", "cmd/fw/control.go", "\tcase \"merge\":\n", "\tcase \"merge\":\n\t\tfor r := range g.Rework {\n\t\t\tg.Ack(id, r, w)\n\t\t}\n", "TestKillLongWay", [2]string{}, "还没点头，合并就收下了"},
 	{"待关的旧格不算", "internal/host/pane.go", `visible := h.HasBlock(p.Block)`, `visible := p.Phase == "ready" && h.HasBlock(p.Block)`, "TestWakeLeavesNoSecondPane/moved", [2]string{}, "旧格没关就开了新的"},
