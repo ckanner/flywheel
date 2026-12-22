@@ -98,8 +98,13 @@ func TestMain(m *testing.M) {
 		case "guard":
 			Guard("dev")
 		case "seat":
-			task.Save(".fw/dev.json", Self())
-			GuardClient("dev")
+			r := Client{Record: Self(), Launch: 1}
+			r.SeatGen = "dev1"
+			task.Must(os.Setenv("FW_SEAT_GEN", string(r.SeatGen)))
+			task.Save(".fw/dev.json", r)
+			task.Save(SeatPath("dev", 1), r)
+			untilExec := GuardClient("dev")
+			untilExec.Close() // 测试程序在这里替客户端接手
 			task.Must(exec.Command(task.Self, "service", task.ID).Run())
 		case "service":
 			signal.Ignore(unix.SIGTERM)

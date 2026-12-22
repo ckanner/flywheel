@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -36,9 +37,9 @@ func TestLateStopReceivedLetterUsesCurrentCode(t *testing.T) {
 		j.record("step", d)
 		second := hook.Note(j.Gate.Letter)
 		me := proc.Self()
-		task.Save(hook.Path("dev", 1), me)
+		me = s10Seat(j, me)
 		fire := func(op, turn, note string) {
-			task.Save(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
+			task.Save(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
 			j.input(task.Files("in"))
 		}
 		j.Transcript = task.Dir + "chat"
@@ -177,25 +178,33 @@ func TestUnrecordedThirdStartStillCounts(t *testing.T) {
 	j.record("restart", facts{})
 	me := proc.Self()
 	dead := func(n int64) proc.Record { return proc.Record{PID: me.PID, Born: me.Born - n} } // 号对得上、出生时间对不上：已经没了
-	for i := range int64(2) {                                                                // 前两次：开了、登记了、一起来就崩
-		j.record("launch", facts{ID: "dev"})
-		task.Save(hook.Path("dev", j.Gate.Launch), dead(i+1))
-		j.record("early.exit", facts{ID: "dev", Born: dead(i + 1).Born})
+	for i := 1; i <= 3; i++ {                                                                // 三次：先记下开了，客户端登记了自己、一起来就崩
+		gen := task.Generation(task.Num(i))
+		j.h.Panes["dev"] = host.Pane{Gen: gen, Phase: "local", Launch: 1}
+		j.h.Save()
+		j.record("launch", facts{ID: "dev", Gen: gen})
+		r := dead(int64(i))
+		r.SeatGen = gen
+		task.Save(hook.Path("dev", 1), proc.Client{Record: r, Launch: 1})
+		if i < 3 {
+			j.record("early.exit", facts{ID: "dev", Gen: gen})
+		}
 	}
-	if j.Starts["dev"] != 2 || len(j.AwaitingSeat) != 0 {
-		t.Fatalf("没摆成要验的样子：启动 %v，等登记 %v", j.Starts, j.AwaitingSeat)
-	}
-	// 第三次：开出来了，客户端登记了自己、又崩了；裁判在记 launch 之前被杀。重放一遍，像重启以后那样接着看
-	task.Save(hook.Path("dev", j.Gate.Launch), dead(3))
-	j = replay(true)
-	j.h = host.Load(false)
-	before := len(task.Events(false))
-	j.clients(map[string]bool{})
-	log := string(task.Events(false)[before:])
-	if strings.Contains(log, `"kind":"launch"`) {
-		t.Fatalf("第三次启动开出来了（登记在、人已经没了），没记下就断了；重放后漏数这次早退（启动 %d 次），又开了第四次：\n%s", j.Starts["dev"], log)
+	// 第三次：开出来了、客户端也崩了，裁判还没结算这次早退就被杀。重放一遍，像重启以后那样接着看
+	for range 2 { // 重放两回，也只算一次
+		j = replay(true)
+		j.h = host.Load(false)
+		before := len(task.Events(false))
+		j.clients(map[string]bool{})
+		log := string(task.Events(false)[before:])
+		if seat := j.Seats["dev"]; seat == nil || seat.Early != 3 || !slices.Contains(j.Held, "startup") || strings.Contains(log, `"kind":"launch"`) {
+			t.Fatalf("第三次启动开出来了、人已经没了，还没结算就断了；重放后该算三次早退、停下来找你，实际 %+v，停着 %v：\n%s", seat, j.Held, log)
+		}
 	}
 }
+
+// same 是同一个进程：号和出生时间都对得上（登记里多出来的座位代号、格号不算）。
+func same(a, b proc.Record) bool { return a.PID == b.PID && a.Born == b.Born }
 
 // 1b：先开的那个座位在拿锁之前慢了，后开的已经接了信、办到一半崩了；先开的那个这时才醒，盖掉登记。
 // 它手里没信，旧的那一轮一直是在忙、已收到。
@@ -261,7 +270,7 @@ exec "$MY_BIN" "$@"
 		t.Fatal("第二个客户端没登记")
 	}
 	// 第二个接了信、开始一轮，办到一半崩了
-	j.record("hook.start", facts{Code: j.view.Code, Message: &task.Message{Op: "start", Turn: "busy1", PID: r.PID, Launch: 1, Prompt: hook.Note(j.Gate.Letter)}})
+	j.record("hook.start", facts{Code: j.view.Code, Message: &task.Message{Op: "start", Turn: "busy1", PID: r.PID, Launch: 1, SeatGen: s10Gen, Prompt: hook.Note(j.Gate.Letter)}})
 	for r.Alive() {
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -274,12 +283,12 @@ exec "$MY_BIN" "$@"
 		t.Fatal("没摆成要验的样子：先开的那个座位不在了")
 	}
 	// 它要么认出自己是旧一代、自己退了，要么（毛病还在）登记上去、起了客户端
-	for end := time.Now().Add(10 * time.Second); first.Alive() && j.seat("dev", 1) != first; time.Sleep(10 * time.Millisecond) {
+	for end := time.Now().Add(10 * time.Second); first.Alive() && !same(proc.ClientAt("dev", 1).Record, first); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatal("先开的那个座位一直没动静")
 		}
 	}
-	late := j.seat("dev", 1) == first // 当场就看：过一会儿它退了、换了人，就看不出来了
+	late := same(proc.ClientAt("dev", 1).Record, first) // 看登记本身，不经裁判按代过滤；当场就看：过一会儿它退了、换了人，就看不出来了
 	for end := time.Now().Add(5 * time.Second); j.Turn == "busy1" && time.Now().Before(end); time.Sleep(40 * time.Millisecond) {
 		j.tick()
 	}

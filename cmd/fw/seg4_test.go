@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -120,7 +119,7 @@ func TestWarningClearsByItself(t *testing.T) {
 func TestHalfWrittenTranscriptLineIsNotAFault(t *testing.T) {
 	j := s4Judge(t)
 	j.record("step", facts{Code: j.snapshot().Code})
-	task.Save(hook.Path("dev", 1), proc.Self()) // 客户端活着
+	s10Seat(j, proc.Self()) // 客户端活着
 	j.Transcript = task.Dir + "chat"
 	whole := `{"type":"start","turn":"t1","prompt":"你帮我看看"}` + "\n"
 	task.Put(j.Transcript, []byte(whole+`{"type":"end","tu`), 0o600)
@@ -146,10 +145,10 @@ func TestHalfWrittenTranscriptLineIsNotAFault(t *testing.T) {
 func TestOneBadReadDuringHookDoesNotPause(t *testing.T) {
 	j := s4Judge(t)
 	me := proc.Self()
-	task.Save(hook.Path("dev", 1), me)
+	me = s10Seat(j, me)
 	path := task.Config.Tree + "/.fw/question.json"
 	task.Put(path, []byte("{"), 0o600)
-	task.Save(task.Dir+"in/h.json", task.Message{Op: "session", Session: "abc", Launch: 1, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
+	task.Save(task.Dir+"in/h.json", task.Message{Op: "session", Session: "abc", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
 	j.input(task.Files("in"))
 	if j.Gate.Paused {
 		t.Errorf("头一回读不明就停了：%q", j.Problem)

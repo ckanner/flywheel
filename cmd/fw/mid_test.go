@@ -19,14 +19,14 @@ func TestStartHookDoesNotBurnRetries(t *testing.T) {
 	j := s4Judge(t)
 	j.record("step", facts{Code: j.snapshot().Code})
 	me := proc.Self()
-	task.Save(hook.Path("dev", 1), me)
+	me = s10Seat(j, me)
 	real, err := exec.LookPath("git")
 	task.Must(err)
 	bin := t.TempDir()
 	task.Put(bin+"/git", []byte("#!/bin/sh\ntest -e "+bin+"/broken && { echo 'fatal: Unable to process path x' >&2; exit 128; }\nexec "+real+" \"$@\"\n"), 0o700)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	task.Put(bin+"/broken", nil, 0o600)
-	task.Save(task.Dir+"in/h.json", task.Message{Op: "start", Launch: 1, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: "t1", Prompt: hook.Note(j.Gate.Letter)})
+	task.Save(task.Dir+"in/h.json", task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: "t1", Prompt: hook.Note(j.Gate.Letter)})
 	j.nextRetry = task.Now() + 60000
 	for range 10 { // 主循环十五毫秒一圈
 		j.input(task.Files("in"))
@@ -47,7 +47,7 @@ func TestStartHookDoesNotBurnRetries(t *testing.T) {
 func TestResumeSkipsBrokenTranscriptLine(t *testing.T) {
 	j := s4Judge(t)
 	j.record("step", facts{Code: j.snapshot().Code})
-	task.Save(hook.Path("dev", 1), proc.Self())
+	s10Seat(j, proc.Self())
 	j.Transcript = task.Dir + "chat"
 	task.Put(j.Transcript, []byte(`{"type":"start","turn":"t1","prompt":"你帮我看看"}`+"\n{坏了}\n"+`{"type":"end","turn":"t1","how":"done"}`+"\n"), 0o600)
 	for range readLimit {

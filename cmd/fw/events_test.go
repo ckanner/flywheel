@@ -23,6 +23,19 @@ func newJudge(t *testing.T) *runner {
 	task.Config.Tree = t.TempDir()
 	return &runner{State: task.New()}
 }
+
+// s10Seat 让测试自己当这一代开发座位里的客户端：先记下开了这一代，再登记。投进收件夹的钩子消息要带 s10Gen。
+const s10Gen = task.Generation("dev1")
+
+func s10Seat(j *runner, r proc.Record) proc.Record {
+	r.SeatGen = s10Gen
+	if s := j.Seats["dev"]; s == nil || !s.Gen.Matches(s10Gen) {
+		j.record("launch", facts{ID: "dev", Gen: s10Gen})
+	}
+	task.Save(hook.Path("dev", 1), proc.Client{Record: r, Launch: 1})
+	return r
+}
+
 func TestReplayInputsOnly(t *testing.T) {
 	j := newJudge(t)
 	j.record("restart", facts{})
@@ -99,8 +112,8 @@ func TestJudgeIgnoresMailboxAndConsumesHook(t *testing.T) {
 	if len(out) != 0 {
 		t.Fatal(string(out))
 	}
-	task.Save(hook.Path("dev", 1), proc.Self())
-	m := task.Message{Op: "session", Launch: 1, PID: os.Getpid(), Session: "abc"}
+	s10Seat(j, proc.Self())
+	m := task.Message{Op: "session", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Session: "abc"}
 	task.Save(task.Dir+"in/hook.json", m)
 	j.input(task.Files("in"))
 	if j.Thread != "abc" || len(task.Files("in")) != 0 || len(task.Files("out")) != 0 {
@@ -140,13 +153,13 @@ func TestLateKnockWhileWriting(t *testing.T) {
 		t.Fatal("没有重敲")
 	}
 	d.Lost = false
-	d.Message = &task.Message{Op: "start", Launch: 1, PID: os.Getpid(), Turn: "late", Prompt: old}
+	d.Message = &task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Turn: "late", Prompt: old}
 	j.record("hook.start", d)
 	task.Put(path, []byte("half"), 0600)
 	task.Put(task.Config.Tree+"/.fw/cases.json", []byte("{"), 0600)
 	j = replay(true)
 	j.h = &host.Host{Mode: "none"}
-	task.Save(hook.Path("dev", 1), proc.Self())
+	s10Seat(j, proc.Self())
 	j.tick()
 	if j.failed != 0 || j.view != start || j.Gate.Letter.State != "received" || j.Gate.Letter.Used[0] != j.Gate.Letter.Knocks[0] {
 		t.Fatalf("忙时读了半截代码或作废信件 %+v", j.Gate.Letter)
@@ -154,7 +167,7 @@ func TestLateKnockWhileWriting(t *testing.T) {
 	task.Put(path, []byte("after"), 0600)
 	task.Put(task.Config.Tree+"/.fw/cases.json", []byte("{}"), 0600)
 	task.Save(task.Config.Tree+"/.fw/done/"+task.Num(letter)+".json", map[string]any{"letter": letter, "how": "changed"})
-	task.Save(task.Dir+"in/stop.json", task.Message{Op: "stop", Launch: 1, PID: os.Getpid(), Turn: "late"})
+	task.Save(task.Dir+"in/stop.json", task.Message{Op: "stop", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Turn: "late"})
 	j.input(task.Files("in"))
 	after := j.snapshot()
 	if after.Code == start.Code || j.record("step", j.observe(after)) != "check" || j.Gate.Letter.ID != letter || j.Gate.Letter.State != "done" {
@@ -171,8 +184,8 @@ func TestTranscriptBeforeHook(t *testing.T) {
 			snap := j.snapshot()
 			j.record("step", facts{Code: snap.Code, Table: snap.Table})
 			me := proc.Self()
-			task.Save(hook.Path("dev", 1), me)
-			m := task.Message{Op: "session", PID: me.PID, Launch: 1, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: task.Dir + "chat"}
+			me = s10Seat(j, me)
+			m := task.Message{Op: "session", PID: me.PID, Launch: 1, SeatGen: s10Gen, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: task.Dir + "chat"}
 			post := func(op string) {
 				m.Op = op
 				task.Save(task.Dir+"in/hook.json", m)
@@ -263,7 +276,7 @@ func TestReopenEndsOldTurn(t *testing.T) {
 	j.h = &host.Host{Mode: "none"}
 	j.record("restart", facts{})
 	j.record("step", facts{Code: "A"})
-	j.record("hook.start", facts{Code: "A", Message: &task.Message{Op: "start", Launch: 1, Turn: "a", PID: 1, Prompt: hook.Note(j.Gate.Letter)}})
+	j.record("hook.start", facts{Code: "A", Message: &task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, Turn: "a", PID: 1, Prompt: hook.Note(j.Gate.Letter)}})
 	j.record("hold", facts{ID: "dev"})
 	j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}}})
 	if !j.sweep(false, soon()) {
@@ -278,13 +291,13 @@ func TestReopenEndsOldTurn(t *testing.T) {
 func TestGraceSurvivesChat(t *testing.T) {
 	j := newJudge(t)
 	start := func(turn string) {
-		j.record("hook.start", facts{Message: &task.Message{Op: "start", Turn: turn, Launch: 1, PID: 1}})
+		j.record("hook.start", facts{Message: &task.Message{Op: "start", Turn: turn, Launch: 1, SeatGen: s10Gen, PID: 1}})
 	}
 	start("first")
 	j.record("interrupted", facts{ID: "first"})
 	until := j.GraceUntil
 	start("second")
-	j.record("hook.stop", facts{Message: &task.Message{Op: "stop", Turn: "second", Launch: 1}})
+	j.record("hook.stop", facts{Message: &task.Message{Op: "stop", Turn: "second", Launch: 1, SeatGen: s10Gen}})
 	got := replay(true)
 	if got.Session != "grace" || got.Turn != "" || got.GraceUntil != until || until == 0 {
 		t.Fatal("聊天结束提前解除了等待")
@@ -308,9 +321,9 @@ func TestLateKnockAfterCodeChanged(t *testing.T) {
 		j.record("step", d)
 		second := hook.Note(j.Gate.Letter)
 		me := proc.Self()
-		task.Save(hook.Path("dev", 1), me)
+		me = s10Seat(j, me)
 		fire := func(op, turn, note string) {
-			task.Save(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
+			task.Save(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
 			j.input(task.Files("in"))
 		}
 		fire("start", "second", second)

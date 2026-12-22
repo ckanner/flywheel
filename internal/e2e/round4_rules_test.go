@@ -199,8 +199,8 @@ func TestStartWrittenByDeadClientEnds(t *testing.T) {
 // 1d “活过启动期”从客户端真正起来算，不从 fw seat 出生算。座位进程等锁、重放、等旧组收完花掉三秒，
 // 客户端一起来就崩，也是起不来：不能算健康、把计数清零。测试版让座位在起客户端之前慢 3.5 秒。
 func TestStartupCountsFromClientNotSeat(t *testing.T) {
-	fw := r4OverlayFw(t, "r4-seat-slow", "../hook/seat.go", "\tproc.GuardClient(role)\n",
-		"\tif _, e := os.Stat(task.Home + \"/r4-seat-slow\"); e == nil {\n\t\ttime.Sleep(3500 * time.Millisecond)\n\t}\n\tproc.GuardClient(role)\n", `"time"`)
+	fw := r4OverlayFw(t, "r4-seat-slow", "../hook/seat.go", "\tuntilExec := proc.GuardClient(role)\n",
+		"\tif _, e := os.Stat(task.Home + \"/r4-seat-slow\"); e == nil {\n\t\ttime.Sleep(3500 * time.Millisecond)\n\t}\n\tuntilExec := proc.GuardClient(role)\n", `"time"`)
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		l.r4Use(fw)
 		l.oneReturn()
