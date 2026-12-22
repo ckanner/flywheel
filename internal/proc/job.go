@@ -30,12 +30,17 @@ type JobRecord struct {
 
 func (r JobRecord) path() string { return task.Dir + "jobs/" + r.Gen + ".json" }
 
+var errJobChanged = errors.New("任务归属已变")
+
 func readJob(path string) (JobRecord, error) {
 	var r JobRecord
 	if err := task.ReadJSON(path, &r); err != nil {
 		return r, err
 	}
-	valid := r.Gen != "" && r.path() == path && r.JudgeGen != "" && r.Key != "" && filepath.IsAbs(r.Out)
+	if r.Gen != "" && r.path() != path {
+		return r, fmt.Errorf("%s：%w", path, errJobChanged)
+	}
+	valid := r.Gen != "" && r.JudgeGen != "" && r.Key != "" && filepath.IsAbs(r.Out)
 	switch r.Kind {
 	case "check", "review", "verify", "appeal", "queue":
 	default:
@@ -48,6 +53,8 @@ func readJob(path string) (JobRecord, error) {
 		valid = valid && r.Leader == (Record{}) && r.Worker == (Record{})
 	case "leader", "ready":
 		valid = valid && leader && r.Worker == (Record{})
+	case "stopping":
+		valid = valid && leader && (worker || r.Worker == (Record{}))
 	case "worker", "running", "success", "failed":
 		valid = valid && leader && worker
 	default:
@@ -63,7 +70,7 @@ func (r JobRecord) current() (JobRecord, error) {
 	got, err := readJob(r.path())
 	if err == nil && (got.JudgeGen != r.JudgeGen || got.Kind != r.Kind || got.Key != r.Key || got.Out != r.Out ||
 		(r.Leader.PID != 0 && got.Leader != r.Leader) || (r.Worker.PID != 0 && got.Worker != r.Worker)) {
-		err = fmt.Errorf("%s：任务归属已变", r.path())
+		err = fmt.Errorf("%s：%w", r.path(), errJobChanged)
 	}
 	return got, err
 }
@@ -79,7 +86,8 @@ func (r *JobRecord) spawn(lock, input, output *os.File, args []string, dir strin
 	defer release.Close()
 	role, group := "job", &syscall.SysProcAttr{Setsid: true}
 	if r.Phase == "ready" {
-		role, group = "worker", &syscall.SysProcAttr{Setpgid: true}
+		// 先留在组长的会话里起命令。自己不能先当组长，否则随后无法 setsid。
+		role, group = "worker", nil
 		args = append([]string{"worker"}, args...)
 	}
 	var log *os.File
@@ -206,39 +214,75 @@ func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.C
 		fmt.Fprintln(os.Stderr, err)
 		return
 	}
+	// 仍持启动锁，清理者还不能收组。只另建进程组时，组长一退，
+	// 系统会给停住的孤儿组发 HUP 和 CONT，收组到一半就会失去后备。
+	if _, err := unix.Setsid(); err != nil {
+		task.Must(unix.Setpgid(0, 0))
+		fmt.Fprintln(os.Stderr, err)
+	}
 	r.Phase = "running"
-	task.Save(r.path(), r)
+	// 命令已经起了。即使登记 running 时出错，也要放开登记锁再收组。
+	var outcome string
+	defer func() { r.finishCommand(outcome) }()
+	err = protect(func() { task.Save(r.path(), r) })
 	lock.Close()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
 	disconnected := make(chan struct{})
 	go func() {
 		os.Stdin.Read(make([]byte, 1))
 		close(disconnected)
 	}()
-	var success bool
 	select {
-	case err := <-c.Done:
-		success = err == nil
+	case result := <-c.Done:
+		outcome = "failed"
+		if result == nil {
+			outcome = "success"
+		}
 	case <-disconnected:
 	}
+}
+
+func (r JobRecord) finishCommand(outcome string) {
 	// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。
-	lock = MustLock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))
-	defer lock.Close()
+	end := time.Now().Add(ExitWait)
 	current, err := r.current()
-	if err != nil || current != r {
+	// 收组会让组长退出，裁判随即来取结果。只有本代 worker 写结果。
+	// 断线没有可交付的结果，直接收组。
+	if outcome != "" && err == nil && current == r {
+		r.Phase = outcome
+		if e := protect(func() { task.Save(r.path(), r) }); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+		}
+		_, err = r.current()
+	}
+	// 断线时可能只剩自己。登记损坏不能撤掉这个后备，明确换了归属则不能动。
+	if errors.Is(err, errJobChanged) || os.IsNotExist(err) {
 		return
 	}
-	r.Phase = "failed"
-	if success {
-		r.Phase = "success"
-	}
-	task.Save(r.path(), r)
-	lock.Close()
-	if err := r.Leader.Kill(true, time.Now().Add(ExitWait)); err != nil {
+	if err := r.Leader.Kill(true, end); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 	}
 }
 
-// 锁住交接再收，防止刚确认 worker 不在，组长又起了一个。
+func (r JobRecord) stopProcesses(end time.Time) error {
+	// 清理者随时可能被杀。组还没空时必须留下组外的 worker 接手。
+	if err := r.Leader.Kill(true, end); err != nil {
+		return err
+	}
+	if r.Leader.Alive() {
+		return fmt.Errorf("组长 %d 仍在运行", r.Leader.PID)
+	}
+	if r.Worker.PID != 0 {
+		if err := r.Worker.Kill(false, end); err != nil {
+			return fmt.Errorf("worker：%w", err)
+		}
+	}
+	return nil
+}
+
 func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
 	lock, err := Lock(task.Dir+"jobs.lock", end)
 	if err != nil {
@@ -257,21 +301,29 @@ func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
 		}
 		return false, err
 	}
-	var workerErr, groupErr error
-	if r.Worker.PID != 0 {
-		if err := r.Worker.Kill(false, end); err != nil {
-			workerErr = fmt.Errorf("worker：%w", err)
-		}
-	}
-	// 期限耗尽时组长那一组也要收到信号。任何一方还在都保留登记。
 	if r.Leader.PID != 0 {
-		groupErr = r.Leader.Kill(true, end)
-		if groupErr == nil && r.Leader.Alive() {
-			groupErr = fmt.Errorf("组长 %d 仍在运行", r.Leader.PID)
+		// 还在启动时先撤掉放行资格，避免放锁后组长再起 worker 或 worker 再起命令。
+		switch r.Phase {
+		case "leader", "ready", "worker":
+			stopping := r
+			stopping.Phase = "stopping"
+			task.Save(path, stopping)
 		}
-	}
-	if err := errors.Join(workerErr, groupErr); err != nil {
-		return false, fmt.Errorf("%s：%w", path, err)
+		lock.Close()
+		if err := r.stopProcesses(end); err != nil {
+			return false, fmt.Errorf("%s：%w", path, err)
+		}
+		lock, err = Lock(task.Dir+"jobs.lock", end)
+		if err != nil {
+			return false, err
+		}
+		defer lock.Close()
+		if _, err := r.current(); err != nil {
+			if os.IsNotExist(err) && expected == nil {
+				return false, nil
+			}
+			return false, err
+		}
 	}
 	task.Remove(path)
 	return r.Phase == "success", nil
