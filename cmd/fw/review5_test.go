@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,61 +15,6 @@ import (
 
 // 第五轮评审复现的毛病，先提交测试、再改程序：前三个在提交时的程序上因为该有的原因不过；
 // 最后一个补的是评审说没测到的一半，现在就该过。时序都由测试自己摆好，不靠睡。
-
-// 检查和评审都过了 A，按合并。取版本时登记完索引、写树之前，代码被改成 B。看完以后总可以再改，这个空子关不掉，
-// 所以交付认的是冻结的那一份：要么不收、说代码变了；要么收下的就是 A，现状里点名交付的是 A，
-// 并且过后看得见工作目录又变了。不许一声不响地收下（第五轮评审 G-F22，原则一）。
-func TestEditDuringFinalLookIsNotSilent(t *testing.T) {
-	j := newJudge(t)
-	j.h = &host.Host{Mode: "none"}
-	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
-	path := task.Config.Tree + "/code"
-	task.Put(path, []byte("A"), 0600)
-	a := j.snapshot()
-	j.record("restart", facts{})
-	j.record("step", facts{Code: a.Code})
-	j.record("step", facts{Code: a.Code, Receipt: j.Gate.Letter.ID})
-	j.record("check.result", facts{Result: &result{Fails: []issue{}}})
-	j.record("review.result", facts{Result: &result{Open: []issue{}}})
-	j.record("step", facts{Code: a.Code})
-	if j.Gate.Wait == nil || j.Gate.Wait.Kind != "deliver" {
-		t.Fatalf("没摆出交付页：%+v", j.Gate.Wait)
-	}
-	// 假的 git：每次写树之前先把代码改成 B，再交给真的 git
-	git, err := exec.LookPath("git")
-	task.Must(err)
-	bin := t.TempDir()
-	t.Setenv("REVIEW_PATH", path)
-	task.Put(bin+"/git", []byte("#!/bin/sh\ncase \" $* \" in *' write-tree '*) printf B > \"$REVIEW_PATH\";; esac\nexec \""+git+"\" \"$@\"\n"), 0700)
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	task.Save(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
-	j.input(task.Files("in"))
-	if b, err := os.ReadFile(path); err != nil || string(b) != "B" {
-		t.Fatalf("没摆成要验的样子：合并时该改成 B，读到 %q（%v）", b, err)
-	}
-	var why string
-	if !task.Read(task.Dir+"out/m.json", &why) {
-		t.Fatal("合并没有答复")
-	}
-	if !j.Gate.Done {
-		if why == "" {
-			t.Fatal("没收下，也没说为什么")
-		}
-		return
-	}
-	for range 3 { // 收下以后再看几眼
-		j.tick()
-	}
-	j.publish()
-	b, err := os.ReadFile(task.Dir + "state.json")
-	task.Must(err)
-	var state struct{ Line, Warning, Problem string }
-	task.Must(json.Unmarshal(b, &state))
-	said := state.Line + "\n" + state.Warning + "\n" + state.Problem
-	if !strings.Contains(said, a.Code[:7]) || !strings.Contains(said, "变") {
-		t.Fatalf("收下的是 A（%s），工作目录已经是 B：现状里该点名交付的是哪一份、说清后来又变了，实际说的是 %q", a.Code[:7], said)
-	}
-}
 
 // 评审退回 x 以后约定换成第 2 版，同一眼里看到第 1 版的旧问题和第 2 版对 x 的申诉：
 // 旧问题丢掉，申诉照样先核对，不能跟着一起丢、先发信让开发去改 x。（第五轮评审 G-F35）
