@@ -249,6 +249,7 @@ func TestLateSeatDoesNotAdoptOldTurn(t *testing.T) {
 	task.Self = task.Home + "/delay"
 	t.Setenv("MY_BIN", fw)
 	task.Put(task.Self, []byte(`#!/bin/sh
+echo $$ >> "$FW_HOME/seats"
 if mkdir "$FW_HOME/firstattempt" 2>/dev/null; then
     echo $$ > "$FW_HOME/firstpid"
     for i in $(seq 1 1500); do
@@ -300,13 +301,13 @@ exec "$MY_BIN" "$@"
 		time.Sleep(10 * time.Millisecond)
 	}
 	proc.MustLock(task.Dir+"dev.group.lock", soon()).Close()
-	task.Put(task.Home+"/permit", nil, 0600) // 第一个这时才醒，拿到锁，登记自己
 	b, _ := os.ReadFile(task.Home + "/firstpid")
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	first := proc.Lookup(pid)
+	first := proc.Lookup(pid) // 放行之前就认好：放行以后它可能很快认出自己过时、自己退了，那正是对的
 	if !first.Alive() {
 		t.Fatal("没摆成要验的样子：先开的那个座位不在了")
 	}
+	task.Put(task.Home+"/permit", nil, 0600) // 第一个这时才醒，拿到锁，登记自己
 	// 它要么认出自己是旧一代、自己退了，要么（毛病还在）登记上去、起了客户端
 	for end := time.Now().Add(10 * time.Second); first.Alive() && !same(proc.ClientAt("dev", 1).Record, first); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {
@@ -319,7 +320,21 @@ exec "$MY_BIN" "$@"
 	}
 	turn, state := j.Turn, j.Gate.Letter.State
 	j.record("ctl.pause", facts{ID: "收场", Message: &task.Message{Op: "pause"}})
-	for n := j.seat("dev", 1); n.Alive(); time.Sleep(10 * time.Millisecond) {
+	// 最后那几眼可能刚又开了一个座位，还没登记：开过几个，就等几个都报过到、都走了，再收临时目录。
+	opened := strings.Count(string(task.Events(false)), `"kind":"launch"`)
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		b, _ := os.ReadFile(task.Home + "/seats")
+		pids := strings.Fields(string(b))
+		if len(pids) >= opened && !slices.ContainsFunc(pids, func(s string) bool {
+			pid, _ := strconv.Atoi(s)
+			r := proc.Lookup(pid)
+			return r.Alive()
+		}) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("收场：开过 %d 个座位，报到的 %v，还没走完", opened, pids)
+		}
 	}
 	proc.MustLock(task.Dir+"dev.group.lock", soon()).Close()
 	if late || turn == "busy1" {

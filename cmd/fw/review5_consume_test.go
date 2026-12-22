@@ -204,6 +204,13 @@ func r5Look(j *runner) {
 	j.advance(j.observe(v), v)
 }
 
+// r5Next 接班的裁判：只有流水里有的，它才知道。
+func r5Next(old *runner) *runner {
+	j := replay(true)
+	j.h = old.h
+	return j
+}
+
 // r5Verify 递上对 x 的申诉，走到正在核对。
 func r5Verify(t *testing.T) *runner {
 	t.Helper()
@@ -399,6 +406,24 @@ func TestIncompleteHookIsNotTakenAsIdle(t *testing.T) {
 			t.Errorf("后来一轮好好开始、好好停下了，还是不能合并：会话 %s，%q", j.Session, j.Warning+j.Problem)
 		}
 	})
+	// 那份缺轮号的钩子收下就删了：裁判这时候换人，接班的只能从流水里知道还有这件事没弄清。
+	t.Run("记录里也没有，裁判换了人", func(t *testing.T) {
+		old := page(t)
+		hookSays(old, "start", "")
+		j := r5Next(old)
+		if done := merge(t, j, "m.json"); done || !strings.Contains(string(task.JSON(j.State)), "turn_id") {
+			t.Errorf("接班的裁判不知道有个开始的钩子没弄清：合并收下了=%v（不该收），现状：%s", done, task.JSON(j.State))
+			return
+		}
+		hookSays(j, "start", "t3")
+		hookSays(j, "stop", "t3")
+		for range 4 {
+			j.tick()
+		}
+		if !merge(t, j, "m2.json") {
+			t.Errorf("后来一轮好好开始、好好停下了，接班的还是不让合并：会话 %s，%q", j.Session, j.Warning+j.Problem)
+		}
+	})
 	t.Run("停下的缺轮号", func(t *testing.T) {
 		j := page(t)
 		hookSays(j, "start", "t3")
@@ -485,38 +510,48 @@ func TestRequestIDBelongsToItsSession(t *testing.T) {
 // 那句话不能跟着新的这一条送出去，说成是你裁定过的（原则三，编号按来源认）。
 func TestDecisionSentenceDoesNotFollowAReusedID(t *testing.T) {
 	const say = "照评审说的改"
-	j := r5Verify(t)
-	j.record("verify.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Proof: "核对不了"}})
-	r5Look(j)
-	if w := j.Gate.Wait; w == nil || w.Kind != "dispute" {
-		t.Fatalf("没摆成要验的样子：该等你裁定，实际 %+v", w)
-	}
-	for _, m := range []task.Message{
-		{Op: "decide", Args: []string{task.Num(j.Gate.Wait.ID), "review", say}},
-		{Op: "contract", Args: []string{"2", "那条不要了", "--drop", "x"}},
-	} {
-		if why := ask(t, j, m.Op+".json", m); why != "" {
-			t.Fatalf("没摆成要验的样子：%s 没收下：%s", m.Op, why)
-		}
-	}
-	v := j.snapshot()
-	at := facts{Code: v.Code, Table: v.Table}
-	j.advance(at, v)
-	at.Receipt = j.Gate.Letter.ID
-	j.advance(at, v) // 办完换约定那封信，去查
-	if j.Stage != "check" {
-		t.Fatalf("没摆成要验的样子：该去查了，实际 %q，等的是 %+v", j.Stage, j.Gate.Wait)
-	}
-	j.record("check.result", facts{Code: v.Code, Table: v.Table, Result: &result{Fails: []issue{}}})
-	j.record("review.result", facts{Code: v.Code, Table: v.Table, Result: &result{Open: []issue{{ID: "x", Text: "另一件事"}}}})
-	at.Receipt = 0
-	j.advance(at, v)
-	b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
-	if err != nil || !strings.Contains(string(b), "另一件事") {
-		t.Fatalf("没摆成要验的样子：新的 x 该送给开发，信里是：\n%s（%v）", b, err)
-	}
-	if strings.Contains(string(b), say) {
-		t.Errorf("你那句话说的是撤掉的那一条，却跟着新的 x 送出去了：\n%s", b)
+	for what, successor := range map[string]bool{"同一个裁判": false, "撤掉以后裁判换了人": true} {
+		t.Run(what, func(t *testing.T) {
+			j := r5Verify(t)
+			j.record("verify.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Proof: "核对不了"}})
+			r5Look(j)
+			if w := j.Gate.Wait; w == nil || w.Kind != "dispute" {
+				t.Fatalf("没摆成要验的样子：该等你裁定，实际 %+v", w)
+			}
+			for _, m := range []task.Message{
+				{Op: "decide", Args: []string{task.Num(j.Gate.Wait.ID), "review", say}},
+				{Op: "contract", Args: []string{"2", "那条不要了", "--drop", "x"}},
+			} {
+				if why := ask(t, j, m.Op+".json", m); why != "" {
+					t.Fatalf("没摆成要验的样子：%s 没收下：%s", m.Op, why)
+				}
+			}
+			if successor {
+				j = r5Next(j)
+				if !strings.Contains(string(task.JSON(j.State)), say) {
+					t.Error("裁判换了人，你那句话从现状里没了")
+				}
+			}
+			v := j.snapshot()
+			at := facts{Code: v.Code, Table: v.Table}
+			j.advance(at, v)
+			at.Receipt = j.Gate.Letter.ID
+			j.advance(at, v) // 办完换约定那封信，去查
+			if j.Stage != "check" {
+				t.Fatalf("没摆成要验的样子：该去查了，实际 %q，等的是 %+v", j.Stage, j.Gate.Wait)
+			}
+			j.record("check.result", facts{Code: v.Code, Table: v.Table, Result: &result{Fails: []issue{}}})
+			j.record("review.result", facts{Code: v.Code, Table: v.Table, Result: &result{Open: []issue{{ID: "x", Text: "另一件事"}}}})
+			at.Receipt = 0
+			j.advance(at, v)
+			b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
+			if err != nil || !strings.Contains(string(b), "另一件事") {
+				t.Fatalf("没摆成要验的样子：新的 x 该送给开发，信里是：\n%s（%v）", b, err)
+			}
+			if strings.Contains(string(b), say) {
+				t.Errorf("你那句话说的是撤掉的那一条，却跟着新的 x 送出去了：\n%s", b)
+			}
+		})
 	}
 }
 
