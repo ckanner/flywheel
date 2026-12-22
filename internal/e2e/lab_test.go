@@ -1111,17 +1111,23 @@ func (l *lab) settled() {
 	if len(copies) > 0 { // 每次检查铺的副本，用完就该删
 		l.fail("停掉以后还留着 %d 份检查用的副本", len(copies))
 	}
-	for _, dir := range []string{"jobs", "seats"} { // 登记过的，进程都要不在
-		files, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/" + dir + "/*.json")
-		for _, f := range files {
-			var r struct {
-				Pid  int
-				Born int64
-			}
-			json.Unmarshal([]byte(read(f)), &r)
-			if r.Pid != 0 && born(r.Pid) != 0 && born(r.Pid) == r.Born {
-				l.fail("登记着的 %s 还活着", f)
-			}
+	// 停妥了，检查的登记就该一份不剩：收完才删登记，留着就是没收完（登记里的身份是两层的：组长、worker，见 job.go）
+	if jobs, err := filepath.Glob(l.home + "/tasks/" + l.task + "/jobs/*.json"); err != nil || len(jobs) > 0 {
+		l.fail("停妥了，检查的登记还留着 %d 份：%v %v", len(jobs), jobs, err)
+	}
+	seats, err := filepath.Glob(l.home + "/tasks/" + l.task + "/seats/*.json")
+	if err != nil {
+		l.fail("列不出座位登记：%v", err)
+	}
+	for _, f := range seats { // 座位的登记留着是对的（换代要用），登记着的进程要不在
+		var r struct {
+			Pid  int   `json:"pid"`
+			Born int64 `json:"born"`
+		}
+		if err := json.Unmarshal([]byte(read(f)), &r); err != nil || r.Pid == 0 || r.Born == 0 {
+			l.fail("座位登记 %s 读不出是谁：%v", f, err)
+		} else if born(r.Pid) == r.Born {
+			l.fail("登记着的 %s 还活着", f)
 		}
 	}
 }
