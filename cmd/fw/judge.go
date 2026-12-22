@@ -203,7 +203,7 @@ func (j *runner) receive(p string) {
 		if m.Op == "plan" {
 			role, launch = "plan", 1
 		}
-		r := proc.Record{PID: m.HookPID, Born: m.HookBorn}
+		r := proc.Record{PID: m.HookPID, Born: m.HookBorn, SeatGen: m.SeatGen}
 		// 开始钩子已退出时，客户端可能写到一半，交给对话记录补。
 		current := func() bool {
 			if j.Mailbox != "" || m.Launch != launch {
@@ -213,20 +213,21 @@ func (j *runner) receive(p string) {
 			return m.PID == client.PID && client.SeatGen.Matches(m.SeatGen) && client.Alive() && (m.Op != "start" || r.Alive())
 		}
 		if current() {
-			// 排队的信可能紧跟着另一次改动，趁客户端还没读信先验版本。
-			if l := j.Gate.Letter; m.Op == "start" && !j.Turns[m.Turn] &&
-				l != nil && l.Launch == launch && (l.State == "new" || l.State == "knocked") {
-				t = j.tree()
-				if !r.Alive() {
-					return
+			if role == "dev" {
+				j.transcript(t)
+				if j.Turn != "" && !j.TurnGen.Matches(m.SeatGen) && current() {
+					j.timeout()
 				}
 			}
-			if m.Op == "stop" || m.Op == "start" && j.Turn != "" && j.Turn != m.Turn {
-				j.transcript(t)
-			}
 			d := j.observe(t)
+			// 上一轮的停止钩子可能还在路上。先补记录，等到最后再验信。
+			if l := j.Gate.Letter; m.Op == "start" && !j.Turns[turnKey(m.SeatGen, m.Turn)] &&
+				l != nil && l.Launch == launch && l.State != "done" && l.State != "void" && current() {
+				t = j.tree()
+				d.Code, d.Table = t.Code, t.Table
+			}
 			if current() {
-				if (j.Opening && m.Op != "plan") || (m.Op == "stop" && j.Turn == m.Turn) {
+				if (j.Opening && m.Op != "plan") || (m.Op == "stop" && j.sameTurn(m.SeatGen, m.Turn)) {
 					j.blocking = r
 				}
 				d.Message = &m
@@ -660,8 +661,11 @@ func (j *runner) poll(v map[string]bool) {
 	if !j.look("对话记录", readChat) {
 		return
 	}
-	if s.Turn != "" && (s.End != 0 && task.Now()-s.End >= task.GraceWait().Milliseconds() || !j.seat("dev", g.Launch).Alive()) {
-		j.record("timeout", j.observe(j.view))
+	if s.Turn != "" {
+		client := j.seat("dev", g.Launch)
+		if !s.TurnGen.Matches(client.SeatGen) || !client.Alive() || (s.End != 0 && task.Now()-s.End >= task.GraceWait().Milliseconds()) {
+			j.timeout()
+		}
 	}
 	if s.Session == "grace" && s.Turn == "" && task.Now() >= s.GraceUntil {
 		j.record("grace.done", facts{})
@@ -699,6 +703,9 @@ func (j *runner) poll(v map[string]bool) {
 	}
 	if s.Cleanup || task.Orphaned() {
 		return
+	}
+	if j.blocking.PID != 0 && !j.blocking.SeatGen.Matches(j.seat("dev", g.Launch).SeatGen) {
+		j.blocking = proc.Record{}
 	}
 	if j.blocking.PID != 0 && !j.blocking.Alive() {
 		j.blocking = proc.Record{}
@@ -832,8 +839,9 @@ func (j *runner) sweep(all bool, end time.Time) bool {
 			j.record("cleanup", facts{ID: "seat", Problem: why})
 		}
 	} else if j.Reopen != "" {
-		if j.Reopen == "dev" && j.Turn != "" {
-			j.record("timeout", j.observe(j.view))
+		if j.Reopen == "dev" {
+			j.transcript(j.view)
+			j.timeout()
 		}
 		role := j.Reopen
 		n := 1
@@ -870,7 +878,7 @@ func (j *runner) clients(visible map[string]bool) {
 		r := j.seat(role, n)
 		if !r.Alive() {
 			if role == "dev" && s.Turn != "" {
-				j.record("timeout", j.observe(j.view))
+				j.timeout()
 				return
 			}
 			j.replaceSeat(role, n, role == reopen, end)
@@ -888,7 +896,7 @@ func (j *runner) clients(visible map[string]bool) {
 			if task.Config.Dev.Door == "codex" {
 				if s.Thread == "" {
 					j.knocked(false)
-				} else {
+				} else if r == j.seat(role, n) && r.Alive() {
 					j.job = hook.Queue(s, r)
 				}
 				continue
@@ -914,6 +922,15 @@ func (j *runner) adopt(role string, n int, r proc.Record) bool {
 func (j *runner) checkHealth(role string, c proc.Client) {
 	seat := j.Seats[role]
 	if c.Manual && !seat.Gen.Matches(c.SeatGen) && c.Alive() {
+		if role == "dev" {
+			j.transcript(j.view)
+			if c.Record != proc.ClientAt(role, c.Launch).Record || !c.Alive() {
+				return
+			}
+			if !c.SeatGen.Matches(j.TurnGen) {
+				j.timeout()
+			}
+		}
 		j.record("launch", facts{ID: role, Gen: c.SeatGen})
 	}
 	if seat.Phase != "starting" || !seat.Gen.Matches(c.SeatGen) {
@@ -947,6 +964,11 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 	}
 	// 健康登记可能在等旧组收完的期间才落盘。
 	c = proc.ClientAt(role, n)
+	if role == "dev" {
+		// 旧客户端可能在裁判等座位锁期间才写下开始，换代之前读完最后这段。
+		j.transcript(j.view)
+		j.timeout()
+	}
 	j.checkHealth(role, c)
 	if j.Gate.Paused && !(reopen && slices.Equal(j.Held, []string{"run"})) {
 		return

@@ -18,6 +18,7 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
+	Cursor     *task.Cursor    `json:",omitempty"`
 	Gen        task.Generation `json:",omitempty"`
 	Letter     int             `json:",omitempty"`
 	Knock      int             `json:",omitempty"`
@@ -75,6 +76,10 @@ func (j *runner) apply(e *event) string {
 	s, g, d := j.State, j.Gate, e.Data
 	w := gate.Seen{Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
 	old, launch := g.Letter, g.Launch
+	if c := d.Cursor; c != nil {
+		s.Chats[c.Path] = *c
+		s.Transcript = c.Path
+	}
 	action := ""
 	switch e.Kind {
 	case "mailbox":
@@ -120,6 +125,7 @@ func (j *runner) apply(e *event) string {
 		}
 		s.Reopen = ""
 	case "stopped":
+		j.stopped(false, e.At, d, w)
 		j.stopping = false
 	case "stop.failed":
 		s.Decisions[d.ID] = d.Refusal
@@ -152,7 +158,11 @@ func (j *runner) apply(e *event) string {
 		}
 	case "idle":
 		s.Sent = e.At
+	case "transcript.read":
 	case "end", "interrupted":
+		if !j.sameTurn(d.Gen, d.ID) {
+			break
+		}
 		j.confirmStart()
 		s.End, s.Session = e.At, "grace"
 		if e.Kind == "interrupted" {
@@ -161,7 +171,9 @@ func (j *runner) apply(e *event) string {
 	case "grace.done":
 		s.GraceUntil, s.Session = 0, "idle"
 	case "timeout":
-		j.stopped(false, e.At, d, w)
+		if j.sameTurn(d.Gen, d.ID) {
+			j.stopped(false, e.At, d, w)
+		}
 	case "check.result", "review.result", "verify.result", "appeal.result":
 		j.finish(d.Result, w)
 		s.JobWarning = d.Problem
@@ -178,8 +190,10 @@ func (j *runner) apply(e *event) string {
 		}
 	}
 	if launch != g.Launch {
+		j.stopped(false, e.At, d, w)
 		s.Seats["dev"] = &task.SeatStart{}
-		s.Thread, s.Transcript, s.Turn, s.Session = "", "", "", "idle"
+		s.Thread, s.Transcript, s.Session = "", "", "idle"
+		s.End, s.GraceUntil = 0, 0
 	}
 	hook.Mail(s, old)
 	hook.Mail(s, g.Letter)

@@ -23,8 +23,9 @@ const startupWindow = 3 * time.Second
 type Client struct {
 	Record
 	Launch  int
-	Manual  bool `json:",omitempty"`
-	Healthy bool `json:",omitempty"`
+	Manual  bool          `json:",omitempty"`
+	Healthy bool          `json:",omitempty"`
+	History []task.Cursor `json:",omitempty"`
 }
 
 func SeatPath(role string, n int) string {

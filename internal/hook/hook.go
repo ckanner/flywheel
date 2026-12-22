@@ -91,6 +91,14 @@ type waiter struct {
 	Client int
 }
 
+func (w waiter) matches(r proc.Record) bool {
+	return w.Client == r.PID && r.SeatGen.Matches(w.SeatGen) && w.Alive()
+}
+
+func currentClient(r proc.Record, launch int) bool {
+	return r.SeatGen.Valid() && proc.ClientAt("dev", launch).Record == r && r.Alive()
+}
+
 func Hook(kind string) {
 	var m task.Message
 	task.Must(json.NewDecoder(os.Stdin).Decode(&m))
@@ -101,7 +109,15 @@ func Hook(kind string) {
 	if m.Turn == "" {
 		m.Turn = m.PromptID
 	}
-	if os.Getenv("FW_SEAT") == "plan" {
+	role := os.Getenv("FW_SEAT")
+	if (role != "dev" && role != "plan") || m.Launch < 1 {
+		return
+	}
+	client := proc.ClientAt(role, m.Launch).Record
+	if client.PID != m.PID || !client.SeatGen.Matches(m.SeatGen) || !client.Alive() {
+		return
+	}
+	if role == "plan" {
 		if kind != "session" && kind != "start" {
 			return
 		}
@@ -109,20 +125,29 @@ func Hook(kind string) {
 	}
 	if kind == "wait" {
 		lock := proc.MustLock(task.Dir+"wait.lock", time.Now().Add(time.Second))
-		r := proc.ClientAt("dev", m.Launch).Record
-		if r.PID != m.PID || !r.SeatGen.Matches(m.SeatGen) || !r.Alive() {
+		if !currentClient(client, m.Launch) {
 			lock.Close()
 			return
 		}
 		p := task.Dir + "wait/" + task.Token() + ".json"
 		self := proc.Self()
 		self.SeatGen = m.SeatGen
-		task.Save(p, waiter{self, m.PID})
-		latestWaiter(r)
+		w := waiter{self, m.PID}
+		// 持锁新登记的排在最后，不能让文件名里的墙钟决定先后。
+		old := latestWaiter(client)
+		task.Save(p, w)
+		if old != "" {
+			task.Remove(old)
+		}
 		lock.Close()
 		defer task.Remove(p)
-		for end := time.Now().Add(7 * 24 * time.Hour); time.Now().Before(end) && r.Alive(); time.Sleep(50 * time.Millisecond) {
+		for end := time.Now().Add(7 * 24 * time.Hour); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 			if b, e := task.ReadFile(p+".wake", 1<<20); e == nil {
+				var saved waiter
+				if !task.Read(p, &saved) || saved != w || !currentClient(client, m.Launch) {
+					task.Remove(p + ".wake")
+					return
+				}
 				task.Point("knock")
 				fmt.Fprintln(os.Stderr, string(b))
 				task.Remove(p)
@@ -130,6 +155,9 @@ func Hook(kind string) {
 				os.Exit(2)
 			} else if !os.IsNotExist(e) {
 				task.Check(e)
+			}
+			if !currentClient(client, m.Launch) {
+				return
 			}
 			if _, e := os.Stat(p); os.IsNotExist(e) {
 				return
@@ -179,11 +207,12 @@ func Knock(s *task.State, r proc.Record) (bool, error) {
 		return false, err
 	}
 	defer lock.Close()
-	if !r.Alive() || proc.ClientAt("dev", s.Gate.Launch).Record != r {
+	if !currentClient(r, s.Gate.Launch) {
 		return false, nil
 	}
 	newest := latestWaiter(r)
-	if newest == "" {
+	var w waiter
+	if newest == "" || !task.Read(newest, &w) || !w.matches(r) || !currentClient(r, s.Gate.Launch) {
 		return false, nil
 	}
 	task.Point("knock")
@@ -193,7 +222,9 @@ func Knock(s *task.State, r proc.Record) (bool, error) {
 
 func latestWaiter(r proc.Record) string {
 	newest := ""
-	for _, path := range task.Files("wait") {
+	paths, err := task.List("wait")
+	task.Check(err)
+	for _, path := range paths {
 		var w waiter
 		if !task.Read(path, &w) {
 			continue
@@ -201,7 +232,7 @@ func latestWaiter(r proc.Record) string {
 		if w.PID <= 1 || w.Born <= 0 || w.Client <= 1 || !w.SeatGen.Valid() {
 			task.Check(fmt.Errorf("%s：等待钩子登记不全", path))
 		}
-		if w.Client == r.PID && r.SeatGen.Matches(w.SeatGen) && w.Alive() {
+		if w.matches(r) {
 			if _, e := os.Stat(path + ".wake"); e == nil {
 				continue
 			} else if !os.IsNotExist(e) {

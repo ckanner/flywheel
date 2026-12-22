@@ -81,6 +81,20 @@ func WaitingFor() string {
 	return name
 }
 
+func ControlPending(inbox string) bool {
+	files, err := os.ReadDir(inbox)
+	if err != nil {
+		return false
+	}
+	for _, f := range files {
+		var m Message
+		if strings.HasSuffix(f.Name(), ".json") && ReadJSON(inbox+f.Name(), &m) == nil && m.Launch == 0 && (m.Op == "stop" || m.Op == "pause") {
+			return true
+		}
+	}
+	return false
+}
+
 // 就绪询问由裁判单独答复。这里只中断等待，控制请求仍归主循环处理。
 func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string) {
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -93,16 +107,9 @@ func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string) {
 			cancel()
 			return
 		case <-ticker.C:
-			files, err := os.ReadDir(inbox)
-			if err != nil {
-				continue
-			}
-			for _, f := range files {
-				var m Message
-				if strings.HasSuffix(f.Name(), ".json") && ReadJSON(inbox+f.Name(), &m) == nil && m.Launch == 0 && (m.Op == "stop" || m.Op == "pause") {
-					cancel()
-					return
-				}
+			if ControlPending(inbox) {
+				cancel()
+				return
 			}
 		}
 	}

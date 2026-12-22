@@ -116,13 +116,35 @@ func readPath[T any](path string, read func(string) (T, error)) (T, error) {
 }
 
 func ReadFile(path string, limit int64) ([]byte, error) {
+	return ReadAfter(path, 0, limit)
+}
+
+func ReadAfter(path string, offset, limit int64) ([]byte, error) {
+	if offset < 0 || offset > limit {
+		return nil, fmt.Errorf("%s：无效的已读位置 %d", path, offset)
+	}
 	f, err := readPath(path, os.Open)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if int64(len(b)) > limit {
+	if offset != 0 {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if info.Size() < offset {
+			return nil, fmt.Errorf("%s 短于已读位置 %d，请核对对话记录", path, offset)
+		}
+		if info.Size() == offset {
+			return nil, nil
+		}
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return nil, err
+		}
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit-offset+1))
+	if int64(len(b))+offset > limit {
 		return nil, fmt.Errorf("%s 超过 %d 字节", path, limit)
 	}
 	return b, err
@@ -266,6 +288,26 @@ type SeatStart struct {
 	Since time.Time `json:"-"`
 }
 
+const ChatLimit = 64 << 20
+
+func ChatSize(path string) int64 {
+	info, err := readPath(path, os.Stat)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	Check(err)
+	return info.Size()
+}
+
+type Cursor struct {
+	Path    string
+	Gen     Generation
+	Offset  int64
+	Line    int
+	Partial bool `json:",omitempty"`
+	NoLF    bool `json:",omitempty"`
+}
+
 type State struct {
 	Seq        int               `json:"seq"`
 	Gate       *gate.State       `json:"gate"`
@@ -282,6 +324,8 @@ type State struct {
 
 	Mail                                 map[int]string
 	Turns                                map[string]bool
+	TurnGen                              Generation
+	Chats                                map[string]Cursor
 	Turn, Transcript, Thread, PlanThread string
 	Knock, Rounds, Failures              int
 	Opening                              bool
@@ -346,6 +390,7 @@ func New() *State {
 		UsedQuestions: map[string]bool{},
 		UsedDisputes:  map[string]bool{},
 		Turns:         map[string]bool{},
+		Chats:         map[string]Cursor{},
 	}
 }
 func Append(data []byte) {

@@ -87,10 +87,25 @@ func Seat(role string, n int, load func() *task.State) {
 	}
 	// 旧守护放开组锁以后才可以替换它还会更新的健康登记。
 	task.Check(proc.GroupFree(role, true, time.Now().Add(proc.ExitWait)))
-	if !current(load()) {
+	s = load()
+	if !current(s) {
 		return
 	}
 	r := proc.Client{Record: proc.Self(), Launch: n, Manual: gen == ""}
+	// 旧组已收完，新客户端还没写过。手动接手时裁判可能不在，未消费的分界也要交给下一任。
+	if role == "dev" && s.Transcript != "" && prior.SeatGen != "" {
+		path := s.Transcript
+		offset := s.Chats[path].Offset
+		for _, cut := range prior.History {
+			if cut.Path == path && cut.Offset > offset {
+				r.History = append(r.History, cut)
+				offset = cut.Offset
+			}
+		}
+		if size := task.ChatSize(path); size > offset {
+			r.History = append(r.History, task.Cursor{Path: path, Gen: prior.SeatGen, Offset: size})
+		}
+	}
 	register := func(id task.Generation) {
 		r.SeatGen = id
 		task.Save(owner, r)
