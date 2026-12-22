@@ -1,0 +1,181 @@
+package e2e
+
+import (
+	"encoding/json"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// 交回前五遍整套里撞上的一次（裁判父子都被杀，300 次里漏了 2 次），和顺着它查出来的同一类（J01–J03）：
+// 裁判父子都没了、也没人去叫，检查的那一组谁来收。worker 是这时候唯一能自己收的那一位；
+// 它被别人先撤掉、或者自己没收就退了，检查和它起的子进程就一直跑到下次有人叫起飞轮。
+// 下面每一个都不叫 find，三秒内那一组要空，和 TestBusyBothKilled 一样（三秒见 docs/steps/1a-1.md）。
+// 停点都钉在事件上（worker 没了、检查命令没了、拿到了锁），不睡；改完的程序走不到旧的先后，也照样要过。
+
+// orphanRuns 在两扇门上各来 tries 次：检查正忙着起子进程、worker 在跑的时候，用 strike 弄没父子裁判。
+// strike 返回以后父子都该没了；它可以返回一个收场的函数，核对完再调。
+func orphanRuns(t *testing.T, tries int, strike func(l *lab, g entry, w s5Job) (after func())) {
+	t.Helper()
+	c := new(tally)
+	t.Run("门", func(t *testing.T) { // 两扇门一起跑，都跑完再算
+		for _, door := range []string{"claude", "codex"} {
+			t.Run(door, func(t *testing.T) {
+				t.Parallel()
+				l := newLab(t, door, "none")
+				l.book("check", rule{"when": "", "busy": "self", "hold": "一直不放"})
+				l.open()
+				for i := range tries {
+					g := l.busyGroup("job", i+1)
+					w := l.runningWorker(g)
+					after := strike(l, g, w)
+					c.empty(g, func() string { return l.jobTrail(g) })
+					if after != nil {
+						after()
+					}
+					l.must("find")
+				}
+				l.settled()
+			})
+		}
+	})
+	c.report(t, 2*tries)
+}
+
+// runningWorker 是组长为 g 的那件检查的登记，等到 worker 说“在跑”。
+func (l *lab) runningWorker(g entry) (w s5Job) {
+	l.Helper()
+	l.poll("worker 在跑", func() bool {
+		for _, j := range l.s5Jobs("check") {
+			if j.Leader.Pid == g.Pgid {
+				w = j
+			}
+		}
+		return w.Phase == "running"
+	})
+	return w
+}
+
+func workerGone(g entry, w s5Job) bool  { return born(w.Worker.Pid) != w.Worker.Born }
+func commandGone(g entry, w s5Job) bool { return born(g.Pid) != g.Born }
+
+// cleanerKilled 先杀父子里的一个（first），剩下那个就去收检查；盯着 now，那一下一到就杀它（收的那个）。
+// 打中（那一下已经到了、组里还有人、收的那个也没了）记一次。
+func cleanerKilled(parentFirst bool, now func(g entry, w s5Job) bool, hits *atomic.Int32) func(l *lab, g entry, w s5Job) func() {
+	return func(l *lab, g entry, w s5Job) func() {
+		parent, judge := l.runs()
+		pb, jb := born(parent), born(judge)
+		if parent <= 0 || judge <= 0 || pb == 0 || jb == 0 {
+			l.fail("父子没有都在：%d %d", parent, judge)
+		}
+		first, cleaner, cb := judge, parent, pb
+		if parentFirst {
+			first, cleaner, cb = parent, judge, jb
+		}
+		unix.Kill(first, unix.SIGKILL)
+		for end := time.Now().Add(5 * time.Second); !now(g, w) && time.Now().Before(end); { // 盯着看，不睡
+		}
+		if born(cleaner) == cb {
+			unix.Kill(cleaner, unix.SIGKILL)
+		}
+		if now(g, w) && len(remains(g)) > 0 {
+			hits.Add(1)
+		}
+		l.poll("父子都没了", func() bool { return born(parent) != pb && born(judge) != jb })
+		return nil
+	}
+}
+
+func cleanerTest(t *testing.T, parentFirst bool, now func(g entry, w s5Job) bool, what string) {
+	var hits atomic.Int32
+	orphanRuns(t, 10, cleanerKilled(parentFirst, now, &hits))
+	t.Logf("20 次里打中%s %d 次", what, hits.Load())
+}
+
+// J01：父的先没了，子的发现自己成了孤儿，退出前去收检查：现在是先收 worker；worker 刚没，子的也被杀了。
+func TestCleanerKilledAfterWorkerSignal(t *testing.T) {
+	cleanerTest(t, true, workerGone, "“worker 刚没、组里还有人”")
+}
+
+// J01：同上，杀在检查命令刚没的那一下：先收组的话，正是收组的半中间，worker 还该在。
+func TestCleanerKilledDuringGroupDrain(t *testing.T) {
+	cleanerTest(t, true, commandGone, "“检查命令刚没、组里还有人”")
+}
+
+// J01：子的先没了，父的重启以前去扫组（Sweep），走的是同一段收尾；收到一半，父的也被杀了。两种时机都来。
+func TestParentSweepKilledDuringHandover(t *testing.T) {
+	t.Run("worker刚没", func(t *testing.T) { cleanerTest(t, false, workerGone, "“worker 刚没、组里还有人”") })
+	t.Run("检查命令刚没", func(t *testing.T) { cleanerTest(t, false, commandGone, "“检查命令刚没、组里还有人”") })
+}
+
+// J02：父子都没了，worker 要收组，可登记锁正被别人拿着（另一件事的组长、另一个清理者都会拿）。
+// 等这把锁不能把收组的期限都花掉、最后还撤了自己：锁一直不放，三秒内那一组也要空。
+func TestWorkerDisconnectDoesNotWaitForOtherJob(t *testing.T) {
+	orphanRuns(t, 3, func(l *lab, g entry, w s5Job) func() {
+		f, err := os.OpenFile(l.home+"/tasks/"+l.task+"/jobs.lock", os.O_RDWR, 0)
+		l.ok(err)
+		l.poll("拿到登记锁", func() bool { return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil })
+		l.killBoth()
+		return func() { f.Close() } // 核对完才放
+	})
+}
+
+// J03：父子都没了，worker 要收组，可结果写不进登记（登记目录写不了）。收组不以写盘成功为前提。
+func TestWorkerCleansBeforeSavingFailure(t *testing.T) {
+	orphanRuns(t, 3, func(l *lab, g entry, w s5Job) func() {
+		dir := l.home + "/tasks/" + l.task + "/jobs"
+		st, err := os.Stat(dir)
+		l.ok(err)
+		l.ok(os.Chmod(dir, 0o500))
+		l.killBoth()
+		return func() { l.ok(os.Chmod(dir, st.Mode().Perm())) } // 核对完再还原，让下一任照常收登记
+	})
+}
+
+// J03：父子都没了，worker 要收组，可它那份登记读不出来。读不出不等于没有：它知道自己收的是哪一组。
+func TestWorkerCleansUnreadableRecord(t *testing.T) {
+	orphanRuns(t, 3, func(l *lab, g entry, w s5Job) func() {
+		path := l.home + "/tasks/" + l.task + "/jobs/" + w.Gen + ".json"
+		l.ok(os.Chmod(path, 0))
+		l.killBoth()
+		return func() { l.ok(os.Chmod(path, 0o600)) }
+	})
+}
+
+// 读得出、但已经换了人：worker 不许凭旧身份去收（和 TestWorkerDoesNotCleanReplacedJob 一样，这里走的是裁判没了、
+// worker 断了线的那条路）。改完的程序先拿收组的依据，也不能拿它去动已经换了归属的组。
+func TestWorkerDoesNotDrainReplacement(t *testing.T) {
+	t.Parallel()
+	for _, door := range []string{"claude", "codex"} {
+		t.Run(door, func(t *testing.T) {
+			t.Parallel()
+			l := newLab(t, door, "none")
+			l.book("check", rule{"when": "", "busy": "self", "hold": "一直不放"})
+			l.open()
+			for i := range 2 {
+				g := l.busyGroup("job", i+1)
+				w := l.runningWorker(g)
+				path := l.home + "/tasks/" + l.task + "/jobs/" + w.Gen + ".json"
+				was := read(path)
+				var r map[string]any
+				l.ok(json.Unmarshal([]byte(was), &r))
+				r["key"] = "别的一次"
+				b, err := json.Marshal(r)
+				l.ok(err)
+				l.write(path, string(b))
+				l.killBoth()
+				l.poll("worker 退了", func() bool { return workerGone(g, w) })
+				if len(remains(g)) == 0 {
+					l.fail("登记换了人，断了线的 worker 还是按旧身份把那一组收了")
+				}
+				clearGroup(g)
+				l.write(path, was) // 还原，让下一任照常收登记
+				l.must("find")
+			}
+			l.settled()
+		})
+	}
+}

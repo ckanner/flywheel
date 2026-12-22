@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"os"
@@ -32,7 +33,8 @@ type tally struct {
 }
 
 // empty 等原来那一组空掉；三秒还有人，记成漏了一次，收掉，接着来。
-func (c *tally) empty(g entry) {
+// 给了 trail，漏的时候把它说的也记下来（比如那件检查的登记、组长和 worker 自己的输出），好查是谁没收。
+func (c *tally) empty(g entry, trail ...func() string) {
 	var left []int
 	start := time.Now()
 	for end := time.Now().Add(3 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -55,6 +57,9 @@ func (c *tally) empty(g entry) {
 	if len(left) > 0 || late > 0 {
 		if c.leaks++; len(c.examples) < 3 {
 			c.examples = append(c.examples, fmt.Sprintf("%s 那一组 %d 里还有 %v（看过以后又冒出来 %d 个：%s）", g.Ev+g.Kind, g.Pgid, left, late, strings.Join(who, "；")))
+			for _, f := range trail {
+				c.examples = append(c.examples, f())
+			}
 		}
 	}
 	if len(left) > 0 {
@@ -211,7 +216,7 @@ func TestBusyBothKilled(t *testing.T) {
 		for i := range n {
 			g := l.busyGroup("job", i+1)
 			l.killBoth()
-			c.empty(g)
+			c.empty(g, func() string { return l.jobTrail(g) })
 			l.must("find")
 		}
 		l.settled()
@@ -479,4 +484,28 @@ func (l *lab) find(text string) (where string) {
 		return nil
 	})
 	return where
+}
+
+// jobTrail 是这块场地里组长是 g 的那件检查留下的：登记，组长和 worker 自己的输出。没收干净时看是谁、走到哪一步停下的。
+func (l *lab) jobTrail(g entry) string {
+	var b strings.Builder
+	paths, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/jobs/*.json")
+	for _, path := range paths {
+		var r struct {
+			Phase, Out     string
+			Leader, Worker struct{ PID int }
+		}
+		if json.Unmarshal([]byte(read(path)), &r) != nil || r.Leader.PID != g.Pgid {
+			continue
+		}
+		fmt.Fprintf(&b, "登记 %s：%s；", filepath.Base(path), read(path))
+		for _, role := range []string{"job", "worker"} {
+			fmt.Fprintf(&b, "%s 的输出：%q；", role, read(r.Out+"/"+role+".out"))
+		}
+		fmt.Fprintf(&b, "worker %d 现在出生 %d", r.Worker.PID, born(r.Worker.PID))
+	}
+	if b.Len() == 0 {
+		return fmt.Sprintf("组长是 %d 的登记找不到了（%d 份登记）", g.Pgid, len(paths))
+	}
+	return b.String()
 }
