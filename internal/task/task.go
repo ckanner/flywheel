@@ -33,6 +33,7 @@ type Spec struct {
 }
 
 func Init(role, id string) {
+	FixedTree, openingID = "", Token()
 	Role, ID, Home = role, id, os.Getenv("FW_HOME")
 	// 客户端环境已去掉 FW_PANE_GEN。自动启动的 run 总会传它，停机专用的那份传空值。
 	_, launched := os.LookupEnv("FW_PANE_GEN")
@@ -363,9 +364,29 @@ func ReplyPath(request string) string {
 	return Dir + "out/" + filepath.Base(request)
 }
 
+// 已判的请求沿用原来的字符串。没等到决定的只带等待原因，不能当成拒绝。
+type ControlReply struct {
+	Waiting string
+	Reason  string `json:"-"`
+}
+
+func (r *ControlReply) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '{' {
+		type pending ControlReply
+		if err := json.Unmarshal(b, (*pending)(r)); err != nil {
+			return err
+		}
+		if r.Waiting == "" {
+			return errors.New("答复缺少等待原因")
+		}
+		return nil
+	}
+	return json.Unmarshal(b, &r.Reason)
+}
+
 // 父子交接时可能只差删原件。读不清原答复就保留两边，不能另判一次。
 func Replied(request string) (bool, error) {
-	var reply string
+	var reply ControlReply
 	err := ReadJSON(ReplyPath(request), &reply)
 	if os.IsNotExist(err) {
 		// 读原件和查答复之间，来问的人可能已经把两者一起取走了。
@@ -492,9 +513,9 @@ type State struct {
 	Question, Dispute                    Request
 	DisputeKey                           *gate.Key `json:",omitempty"`
 	Problem, Proof, Stage, Reopen        string
-	Stopped, Cleanup                     bool
+	Stopped, StopComplete, Cleanup       bool
 	JobWarning, Mailbox                  string
-	MailboxNotice                        string `json:",omitempty"`
+	ReleaseWarning                       string `json:",omitempty"`
 	Seats                                map[string]*SeatStart
 	Redelivery                           bool
 }

@@ -208,9 +208,13 @@ func w4FindHome(t *testing.T, sim string) (home string, env []string) {
 		}
 	}
 	write("run.json", b)
-	write("spec.json", []byte("{}"))
-	write("mailbox.json", []byte(`"1-test"`)) // 开任务时发的编号
-	b, _ = json.Marshal(map[string]any{"Home": home, "Server": "private-test", "Mode": "rex", "Rex": rex, "Session": "orig",
+	tree, id := home+"/tree", "1797966512729609000-82830179f255fe7c" // 开任务时发的编号
+	if err := os.Mkdir(tree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write("spec.json", fmt.Appendf(nil, `{"tree": %q}`, tree))
+	write("mailbox.json", fmt.Appendf(nil, "%q", id))
+	b, _ = json.Marshal(map[string]any{"Home": home, "Task": "T1", "Instance": id, "Tree": tree, "Server": "private-test", "Mode": "rex", "Rex": rex, "Session": "orig",
 		"Blocks": map[string]string{"run": "wheel", "dev": "editor"},
 		"Panes":  map[string]any{"run": map[string]any{"Gen": "r1", "Phase": "ready", "Block": "wheel"}}})
 	write("host.json", b)

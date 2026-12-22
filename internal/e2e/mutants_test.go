@@ -36,7 +36,7 @@ var runtimeMutants = []mutant{
 	// 第一轮返工改的
 	{"检查没过只比编号，不比错在哪", "cmd/fw/jobs.go", `i.ID += "\x00" + i.Text`, `_ = i.Text`, "TestP03SameCheckNewError", [2]string{}, "新开了 2 个会话"},
 	{"客户端起不来就一直重开", "cmd/fw/events.go", `if seat.Early >= 3 {`, `if false {`, "TestP02ClientDiesAtStart", [2]string{}, "等不到：停下来找你"},
-	{"接过上一件事留下的信箱", "cmd/fw/mailbox.go", `for _, name := range []string{"inbox", "done", "question.json", "dispute.json"} {`, `for _, name := range []string{} {`, "TestP01LeftoverReceipt", [2]string{}, "start 该办 1 件，办了 0 件"},
+	{"接过上一件事留下的信箱", "internal/proc/mailbox.go", `m.Box, m.Issue = "有信", "有通信文件，却没有信箱登记。"`, `m.Box = "空的"`, "TestP01LeftoverReceipt", [2]string{}, "等不到：停在信箱上"},
 	{"环境不清就交给检查和客户端", "internal/hook/seat.go", `if strings.HasPrefix(k, "FW_") ||`, `if true ||`, "TestP06JobEnvironment", [2]string{}, "拿到了"},
 	// 第二轮返工改的
 	// 停止现在自己就会说“没停成：组长仍在运行”（退出 4），走不到数漏了几组那一步：在更早的地方不过，不是漏了

@@ -91,7 +91,7 @@ func (cache *Cache) Tree() Snapshot {
 	Check(chtimes(cache.index, started))
 	cache.paths = paths
 	var cases map[string]string
-	if ReadInput(Config.Tree+"/.fw/cases.json", &cases) {
+	if ReadInput(Work("cases.json"), &cases) {
 		for key, test := range cases {
 			if strings.TrimSpace(key) == "" || strings.TrimSpace(test) == "" {
 				Check(fmt.Errorf("%s/.fw/cases.json：用例名和测试名不能为空", Config.Tree))
@@ -113,7 +113,7 @@ func Receipt(n int) bool {
 		Letter int
 		How    string
 	}
-	path := Config.Tree + "/.fw/done/" + Num(n) + ".json"
+	path := Mail("done/" + Num(n) + ".json")
 	if !ReadInput(path, &r) {
 		return false
 	}

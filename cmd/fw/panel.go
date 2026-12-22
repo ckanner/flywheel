@@ -29,10 +29,10 @@ func (j *runner) panel() {
 	switch {
 	case s.Cleanup:
 		s.Line, s.Needs = "进程组未收完，请检查", true
-	case j.stopping:
-		s.Line = "正在停止"
-	case s.Stopped:
+	case s.StopComplete:
 		s.Line = "已停止"
+	case s.Stopped:
+		s.Line = "正在停止"
 	case g.Done:
 		s.Line = "已合并"
 	case s.Mailbox != "":
@@ -72,6 +72,9 @@ func (j *runner) draw() {
 	}
 	if j.Problem != "" {
 		line(j.Problem)
+	}
+	if j.StopComplete && j.ReleaseWarning != "" {
+		line(j.ReleaseWarning)
 	}
 	if j.Stopped || g.Done {
 		return

@@ -53,8 +53,7 @@ func Seat(role string, n int, load func() *task.State) {
 		return
 	}
 	task.Must(os.Chdir(task.Config.Tree))
-	task.Mk(".fw")
-	defer proc.MustLock(".fw/"+role+".lock", time.Now().Add(task.SeatWait())).Close()
+	defer proc.MustLock(task.Work(role+".lock"), time.Now().Add(task.SeatWait())).Close()
 	gen := task.Generation(os.Getenv("FW_PANE_GEN"))
 	current := func(s *task.State) bool {
 		if s.Stopped || s.Gate.Done || !s.LaunchOpen || s.Gate.Paused || (role == "dev" && n != s.Gate.Launch) {
@@ -73,7 +72,7 @@ func Seat(role string, n int, load func() *task.State) {
 		return
 	}
 	var old proc.Record
-	owner := ".fw/" + role + ".json"
+	owner := task.Mail(role + ".json")
 	if old.Read(owner) && old.Alive() {
 		return
 	}
@@ -111,8 +110,11 @@ func Seat(role string, n int, load func() *task.State) {
 	}
 	register := func(id task.Generation) {
 		r.SeatGen = id
-		task.Save(owner, r)
+		lock, err := proc.UseMail()
+		task.Check(err)
+		defer lock.Close()
 		task.Save(path, r)
+		task.Save(owner, r)
 	}
 	if r.Manual {
 		gen.Next(nil, register)
@@ -156,6 +158,8 @@ func Seat(role string, n int, load func() *task.State) {
 	if !task.Current() {
 		return
 	}
-	task.Check(task.CheckInstance(false))
+	lock, err := proc.UseMail()
+	task.Check(err)
+	defer lock.Close()
 	task.Must(syscall.Exec(exe, args, append(env(role, n), "FW_SEAT_GEN="+string(r.SeatGen))))
 }

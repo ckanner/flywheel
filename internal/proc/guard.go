@@ -65,7 +65,7 @@ func Guard(role string) {
 	}
 	limitOutput()
 	var owner Client
-	if !task.Read(".fw/"+role+".json", &owner) || owner.PID != os.Getppid() || !owner.Alive() {
+	if !task.Read(task.MailPath+role+".json", &owner) || owner.PID != os.Getppid() || !owner.Alive() {
 		return
 	}
 	leader := owner.Record

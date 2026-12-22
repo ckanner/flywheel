@@ -15,7 +15,7 @@ import (
 )
 
 type Host struct {
-	Home, Server, Mode, Rex, Session, Instance, Task string
+	Home, Server, Mode, Rex, Session, Instance, Task, Tree string
 	// Blocks 只记使用位置。手动认领会改变位置，不会改变开窗归属。
 	Blocks  map[string]string
 	Panes   map[string]Pane
@@ -25,7 +25,7 @@ type Host struct {
 
 func Load(open bool) *Host {
 	h := &Host{
-		Instance: task.Instance(),
+		Instance: task.MailID(),
 		Server:   os.Getenv("REX_SERVER"),
 		Mode:     os.Getenv("FW_HOST"),
 		Rex:      os.Getenv("FW_REX"),
@@ -41,6 +41,7 @@ func Load(open bool) *Host {
 			path, _ := exec.LookPath("rex")
 			h.Rex = cmp.Or(path, "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
 		}
+		h.initialize()
 		h.Save()
 	} else {
 		var saved Host
@@ -53,7 +54,6 @@ func Load(open bool) *Host {
 	h.validate()
 	return h
 }
-
 func (h *Host) claimBlock() {
 	block := os.Getenv("REX_BLOCK")
 	if h.Mode == "none" || block == "" {
@@ -234,6 +234,11 @@ func (h *Host) visible(target string) map[string]bool {
 	return visible
 }
 
+func (h *Host) initialize() {
+	h.Tree = task.Config.Tree
+	task.Save(task.Dir+"mailbox.json", h.Instance)
+}
+
 func (h *Host) Save() {
 	h.Home, h.Task = task.Home, task.ID
 	task.Save(task.Dir+"host.json", h)
@@ -241,7 +246,5 @@ func (h *Host) Save() {
 
 func (h *Host) Matches() bool {
 	mode, server := os.Getenv("FW_HOST"), os.Getenv("REX_SERVER")
-	// FW_HOME 可以随任务迁移，接手时已经核过任务编号。服务和界面仍须相同。
-	homeOK := h.Home == task.Home || (h.Home != "" && task.Instance() != "")
-	return homeOK && (mode == "" || mode == h.Mode) && (server == "" || server == h.Server)
+	return h.Home != "" && h.Task == task.ID && (mode == "" || mode == h.Mode) && (server == "" || server == h.Server)
 }

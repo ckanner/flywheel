@@ -201,4 +201,4 @@ func TestDisputePageShowsReviewText(t *testing.T) {
 }
 
 // 信、回执、问题、申诉、登记放在哪儿。
-func mailDir() string { return task.Config.Tree + "/.fw/" }
+func mailDir() string { return task.Config.Tree + "/.fw/mail/" }

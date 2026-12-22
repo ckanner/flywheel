@@ -186,7 +186,8 @@ func RunWake(gen task.Generation, find func() string) {
 	if !ownsWake(lock) || !w.Gen.Matches(gen) || w.Phase != "starting" {
 		return
 	}
-	task.Config = task.OptionalSpec()
+	spec := task.OptionalSpec()
+	task.Config.Name, task.Config.MS = spec.Name, spec.MS
 	limit := task.WakeWait()
 	done := make(chan wake, 1)
 	go func(work wake) { done <- work.run(find) }(w)
@@ -217,11 +218,11 @@ func (w wake) run(find func() string) (out wake) {
 	out.Phase = "ready"
 	if w.Find {
 		task.Check(task.CheckInstance(false))
-		task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
+		task.LoadSpec()
 		out.Reason = find()
 		return out
 	}
-	if !host.Load(false).Wake(false) {
+	if !(&host.Host{}).Wake(false) {
 		out.Phase = "closed"
 		return out
 	}

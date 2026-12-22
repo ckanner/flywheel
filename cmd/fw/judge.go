@@ -65,6 +65,11 @@ type runner struct {
 	skipped              map[badLine]bool
 	nextRetry            int64
 	retire, stopping     bool
+
+	mailTries                int
+	mailWarning, lockTimeout string
+	mailOp                   string
+	mailRetry                time.Time
 }
 
 func judge(parent int, status *proc.Judge) {
@@ -75,7 +80,11 @@ func judge(parent int, status *proc.Judge) {
 	defer j.cancel()
 	defer status.Leaving()
 	status.Enter("认领信箱")
-	j.bindMailbox()
+	if task.PendingStop() {
+		j.mailOp = "stop"
+	} else {
+		j.bindMailbox()
+	}
 	status.Enter("发布现状")
 	j.publish()
 	j.record("restart", facts{})
@@ -102,14 +111,25 @@ func judge(parent int, status *proc.Judge) {
 		} else {
 			status.Enter("收件")
 		}
-		// 任务编号也可能在接手后丢失。停止仍要收件，其余原件等编号恢复再处理。
-		if !j.Stopped && (len(paths) > 0 || (j.Mailbox == "" && task.Now() >= next)) {
+		// 任务编号丢失时仍要收停止。系统一时读不出则随信箱一起重看。
+		if !j.Stopped && j.mailWarning == "" && (len(paths) > 0 || (j.Mailbox == "" && task.Now() >= next)) {
 			if err := task.CheckInstance(false); err != nil && j.Mailbox != err.Error() {
-				j.record("mailbox", facts{ID: err.Error()})
-				j.cancel()
+				if proc.MailIO(err) {
+					j.mail("复核", nil)
+				} else {
+					j.record("mailbox", facts{ID: err.Error()})
+					j.cancel()
+				}
 			}
 		}
 		j.input(paths)
+		if j.mailWarning != "" && !j.Stopped && !time.Now().Before(j.mailRetry) {
+			// find 和 resume 的原件还在收件夹，只能由那条请求自己重试。
+			if j.mailOp != "find" && j.mailOp != "resume" {
+				j.mail(j.mailOp, nil)
+			}
+			j.refresh()
+		}
 		if j.failed > 0 && task.Now() >= j.nextRetry {
 			j.nextRetry = j.nextLook()
 		}
@@ -123,27 +143,31 @@ func judge(parent int, status *proc.Judge) {
 			status.Recover()
 			return
 		}
-		if j.Mailbox == "" && j.Problem == "" && task.Now() >= next {
+		if j.mailRetry.IsZero() && j.Mailbox == "" && j.Problem == "" && task.Now() >= next {
 			if j.h == nil {
 				status.Enter("认领窗格")
 				j.claim()
 			}
 			if j.h != nil && !task.Orphaned() {
-				status.Answer(proc.Answer{Ready: true, MailboxNotice: j.MailboxNotice}, time.Millisecond)
+				status.Answer(proc.Answer{Ready: true}, time.Millisecond)
 				status.Enter("轮询")
 				j.tick()
 			}
 			next = j.nextLook()
 		}
-		// 明确停下来等人处理时仍能收件。认领未决时只能报告进度。
+		// 等信箱时已能收件。open 可以报告进度，find 仍要等认领的答复。
 		why := cmp.Or(j.Mailbox, j.Problem)
+		waiting := j.mailWait()
+		if waiting != "" {
+			why = waiting
+		}
 		ready := j.h != nil || why != ""
 		if !ready {
 			why = cmp.Or(j.Warning, "等待认领窗格")
 		} else if status.Recovered == 0 {
 			status.Recover()
 		}
-		status.Answer(proc.Answer{Ready: ready, MailboxNotice: j.MailboxNotice, Phase: why, Cleanup: j.Cleanup}, 15*time.Millisecond)
+		status.Answer(proc.Answer{Ready: ready, Mailbox: j.Mailbox != "" || waiting != "", Waiting: waiting != "", Phase: why, Cleanup: j.Cleanup}, 15*time.Millisecond)
 	}
 }
 
@@ -172,12 +196,10 @@ func (j *runner) claimFor(retry string) {
 }
 
 func (j *runner) publish() {
-	if j.Mailbox == "" && !j.Stopped {
-		if err := hook.Flush(j.State); err != nil {
-			j.record("mailbox", facts{ID: err.Error()})
-			return
-		}
+	if j.mailOp == "" && !j.Stopped && !j.Gate.Done {
+		j.bindMailbox()
 	}
+	j.flush()
 	j.Warning = j.warnings()
 	task.Save(task.Dir+"state.json", published{j.State, j.Warning})
 	j.draw()
@@ -230,6 +252,11 @@ func (j *runner) receive(p string) {
 		reply, decided = j.find()
 	} else {
 		reply, decided = j.decide(filepath.Base(p), m)
+	}
+	if j.lockTimeout != "" {
+		task.Reply(p, task.ControlReply{Waiting: j.lockTimeout})
+		j.lockTimeout = ""
+		return
 	}
 	if decided {
 		if m.Op == "stop" && reply == "" {
@@ -316,6 +343,9 @@ func (j *runner) find() (string, bool) {
 	if j.Stopped {
 		return proc.Stopped, true
 	}
+	if j.Gate.Done {
+		return "", true
+	}
 	j.clearNotice()
 	// 首轮轮询也可能崩。等恢复记录落盘再答复，不把找回记成业务指令。
 	var f proc.Failure
@@ -347,6 +377,12 @@ func (j *runner) find() (string, bool) {
 			}
 			return "找回未能确认：" + err.Error(), true
 		}
+	}
+	switch j.mail("find", nil) {
+	case "等":
+		return "", false
+	case "搬停":
+		return "", true
 	}
 	if j.Mailbox != "" {
 		return "找回后信箱仍不可用：" + j.Mailbox, true
@@ -405,17 +441,8 @@ func (j *runner) prepareResume(d *facts) bool {
 		return false
 	}
 	// 清组和等锁期间归属可能改变，不能沿用暂停前的认领结果。
-	var occupied bool
-	if j.Mailbox == "" {
-		occupied = j.confirmMailbox()
-	} else {
-		occupied = j.bindMailbox()
-	}
-	if task.Orphaned() {
+	if j.mail("resume", nil) == "等" {
 		return false
-	}
-	if occupied && !j.Cleanup {
-		return true
 	}
 	if j.Mailbox != "" {
 		d.Refusal = "继续未能领到信箱：" + j.Mailbox
@@ -532,6 +559,9 @@ func (j *runner) paneWait() string {
 	if j.WaitingLock != "" {
 		return "等待锁 " + j.WaitingLock
 	}
+	if why := j.mailWait(); why != "" {
+		return why
+	}
 	if j.h == nil {
 		return "等待认领窗格"
 	}
@@ -625,7 +655,7 @@ func (j *runner) waitingForLock(r *observation) bool {
 		return elapsed < task.RexWait()+task.RunWait()
 	}
 	for role, seat := range j.Seats {
-		if seat.Phase != "starting" || r.path != task.Config.Tree+"/.fw/"+role+".lock" {
+		if seat.Phase != "starting" || r.path != task.Work(role+".lock") {
 			continue
 		}
 		if seat.Gen.Valid() {
@@ -701,6 +731,9 @@ func (j *runner) refresh() {
 
 func (j *runner) warnings() string {
 	var reasons []string
+	if why := j.mailWait(); why != "" {
+		reasons = append(reasons, why)
+	}
 	j.failed = len(j.issues)
 	j.WaitingLock = ""
 	for _, r := range j.issues {
@@ -765,6 +798,9 @@ func (j *runner) poll(v map[string]bool) {
 	s, g := j.State, j.Gate
 	if g.Done || s.Cleanup {
 		return
+	}
+	if s.Turn != "" || j.unclear != nil {
+		j.withMail(func() {})
 	}
 	readChat := func() { j.transcript(j.view) }
 	if !j.look("对话记录", readChat) {
@@ -919,11 +955,16 @@ func (j *runner) sweepRole(role string, all bool, end time.Time) error {
 		return nil
 	}
 	lockEnd := time.Now().Add(min(2*time.Second, time.Until(end)))
-	lock, err := proc.Lock(task.Config.Tree+"/.fw/"+role+".lock", lockEnd)
-	if err != nil {
+	lock, err := proc.Lock(task.Work(role+".lock"), lockEnd)
+	if err == nil {
+		defer lock.Close()
+	} else if !all || errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return err
 	}
-	defer lock.Close()
+	// 等座位锁时原件可能刚恢复。备份里 seats/ 的进程号仍指向原件。
+	if err := proc.CheckOriginal(); err != nil {
+		return err
+	}
 
 	paths, failed := task.List("seats")
 	for _, p := range paths {
@@ -948,13 +989,6 @@ func (j *runner) sweepRole(role string, all bool, end time.Time) error {
 	}
 	if clearRole {
 		failed = errors.Join(failed, proc.GroupFree(role, true, end))
-	}
-	if !all && failed == nil {
-		var owner proc.Record
-		// 本任务旧代仍活着，由换座位的路径收掉。只有别的占用者才需要人来确认。
-		if owner.Read(task.Config.Tree+"/.fw/"+role+".json") && owner.Alive() && owner != proc.ClientAt(role, j.Gate.Launch).Record {
-			j.record("hold", facts{ID: "seat"})
-		}
 	}
 	return failed
 }
@@ -989,19 +1023,10 @@ func (j *runner) sweepRoles(all bool, end time.Time) bool {
 }
 
 func (j *runner) sweep(all bool, end time.Time) bool {
-	task.Mk(task.Config.Tree + "/.fw")
 	if !j.sweepRoles(all, end) {
 		return false
 	}
-	if all {
-		why := mailbox(true, end)
-		if task.Orphaned() {
-			return false
-		}
-		if why != "" {
-			j.record("cleanup", facts{ID: "seat", Problem: why})
-		}
-	} else if j.Reopen != "" {
+	if !all && j.Reopen != "" {
 		if j.Reopen == "dev" {
 			j.transcript(j.view)
 			j.timeout()
@@ -1081,15 +1106,20 @@ func (j *runner) knock(r proc.Record) bool {
 		if s.Thread == "" {
 			j.knocked(false)
 		} else {
-			j.job = hook.Queue(s, r)
+			j.withMail(func() { j.job = hook.Queue(s, r) })
 		}
 		return true
 	}
-	ok, err := hook.Knock(s, r)
-	if !j.checked("敲门", "jobs", err) || !current() {
+	var sent bool
+	var failure error
+	j.withMail(func() {
+		ok, err := hook.Knock(s, r)
+		sent, failure = ok, err
+	})
+	if !j.checked("敲门", "jobs", failure) || !current() {
 		return false
 	}
-	j.knocked(ok)
+	j.knocked(sent)
 	return true
 }
 
@@ -1126,13 +1156,14 @@ func (j *runner) checkHealth(role string, c proc.Client) {
 }
 
 func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
-	lock, err := proc.Lock(task.Config.Tree+"/.fw/"+role+".lock", end)
+	lock, err := proc.Lock(task.Work(role+".lock"), end)
 	if err == nil {
 		defer lock.Close()
 	}
 	if !j.checked("启动座位 "+role, "seat", err) {
 		return
 	}
+	j.withMail(func() {})
 	// 等锁以前看到的空座位可能已被手动接手。
 	c := proc.ClientAt(role, n)
 	seat := j.Seats[role]
@@ -1154,11 +1185,6 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 	}
 	j.checkHealth(role, c)
 	if j.Gate.Paused && !(reopen && slices.Equal(j.Held, []string{"run"})) {
-		return
-	}
-	var owner proc.Record
-	if owner.Read(task.Config.Tree+"/.fw/"+role+".json") && owner.Alive() {
-		j.record("hold", facts{ID: "seat"})
 		return
 	}
 	p := j.h.Panes[role]

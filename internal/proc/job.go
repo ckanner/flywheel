@@ -214,6 +214,14 @@ func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.C
 		return
 	}
 	task.Check(task.CheckInstance(false))
+	var box *os.File
+	if r.Kind == "queue" {
+		box, err = UseMail()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return
+		}
+	}
 	c, err := task.Launch(context.Background(), args[0], args[1:], func(c *exec.Cmd) {
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: r.Leader.PID}
 		c.Stdout, c.Stderr = output, output
@@ -221,6 +229,9 @@ func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.C
 			c.Env = task.CheckEnv()
 		}
 	}, start)
+	if box != nil {
+		box.Close()
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return

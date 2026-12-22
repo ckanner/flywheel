@@ -16,7 +16,7 @@ func rebuild() (s *task.State, err error) {
 			err = fmt.Errorf("重放 events.jsonl：%v", e)
 		}
 	}()
-	task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
+	task.LoadSpec()
 	return replay(false).State, nil
 }
 
@@ -60,6 +60,10 @@ func printState() {
 	} else if fault != nil && !os.IsNotExist(fault) {
 		result.Snapshot = true
 		result.Line, result.Needs = fault.Error(), true
+	}
+	// 复制品允许看快照，但不能拿拷来的父子登记去投询问。
+	if !task.Current() || proc.CheckOriginal() != nil {
+		result.Snapshot = true
 	}
 	if !result.Snapshot {
 		err := task.Try(func() {

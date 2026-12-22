@@ -35,11 +35,12 @@ const Closing = "收尾"
 func probeWait() time.Duration { return max(300*time.Millisecond, task.RunWait()/10) }
 
 type Answer struct {
-	JudgeGen      task.Generation
-	Ready         bool
-	Cleanup       bool
-	MailboxNotice string `json:",omitempty"`
-	Phase         string
+	JudgeGen task.Generation
+	Ready    bool
+	Cleanup  bool
+	Mailbox  bool
+	Waiting  bool
+	Phase    string
 }
 
 // 登记只用来选收件人。每次询问都有新名字，收到答复还要核实父子身份没换。

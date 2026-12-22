@@ -29,7 +29,6 @@ type facts struct {
 	Lost       bool            `json:",omitempty"`
 	ID         string          `json:",omitempty"`
 	Problem    string          `json:",omitempty"`
-	Notice     string          `json:",omitempty"`
 	BadReceipt string          `json:",omitempty"`
 	Broken     *badLine        `json:",omitempty"`
 	Refusal    string          `json:",omitempty"`
@@ -112,9 +111,6 @@ func (j *runner) apply(e *event) string {
 	switch e.Kind {
 	case "mailbox":
 		s.Mailbox = d.ID
-		if d.Notice != "" {
-			s.MailboxNotice = d.Notice
-		}
 		s.Hold("mailbox", d.ID != "")
 	case "launch":
 		if d.ID == "dev" && j.betweenSessions() {
@@ -137,7 +133,7 @@ func (j *runner) apply(e *event) string {
 		}
 	case "restart":
 		g.Restart()
-		j.stopping = s.Stopped
+		s.StopComplete = false
 		s.RetryCleanup()
 		s.LaunchOpen = !s.Stopped && !g.Done
 		s.Stage = ""
@@ -159,8 +155,11 @@ func (j *runner) apply(e *event) string {
 		}
 		s.Reopen = ""
 	case "stopped":
+		s.ReleaseWarning = d.Problem
+		s.Mailbox = ""
+		s.Held = slices.DeleteFunc(s.Held, func(h string) bool { return h == "mailbox" })
 		j.stopped(false, e.At, d, w)
-		j.stopping = false
+		s.StopComplete = true
 	case "stop.failed":
 		s.Decisions[d.ID] = d.Refusal
 	case "cleanup.retry":
@@ -278,6 +277,7 @@ func (j *runner) apply(e *event) string {
 	}
 	hook.Mail(s, old)
 	hook.Mail(s, g.Letter)
+	j.stopping = s.Stopped && !s.StopComplete
 	j.panel()
 	return action
 }

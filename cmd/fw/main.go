@@ -61,12 +61,22 @@ func main() {
 		if !task.Attach() || !task.BindInstance(a[1]) {
 			return
 		}
+		task.Config.Tree = task.FixedTree
+		if task.Config.Tree == "" {
+			task.Config.Tree = task.OptionalSpec().Tree
+		}
+		// 看现状不要求有操作权。放开会在锁内核对原件，不提前动进程。
+		if role != "ctl" || (a[1] != "state" && a[1] != "release") {
+			if err := proc.CheckOriginal(); err != nil {
+				panic(hook.Exit{Code: 4, Reason: err.Error()})
+			}
+		}
 	}
-	if role == "run" || (role == "ctl" && (a[1] == "stop" || a[1] == "state" || a[1] == "resume")) {
+	if role == "run" || (role == "ctl" && (a[1] == "stop" || a[1] == "resume")) {
 		var saved host.Host
 		path := task.Dir + "host.json"
 		info, err := task.Stat(path)
-		if err == nil && info.Mode().IsRegular() && task.ReadJSON(path, &saved) == nil && saved.Home != "" && !saved.Matches() {
+		if err == nil && info.Mode().IsRegular() && task.ReadJSON(path, &saved) == nil && !saved.Matches() {
 			panic("任务服务不匹配")
 		}
 	}
@@ -84,10 +94,19 @@ func main() {
 	case "wake":
 		hook.RunWake(task.Generation(a[2]), func() string { return ctl("find", nil) })
 	case "ctl":
-		if a[1] != "state" && a[1] != "stop" && a[1] != "resume" {
-			task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
+		if a[1] == "release" {
+			v, why := releaseMail("release", time.Time{})
+			switch v {
+			case "放", "空":
+				return
+			case "等":
+				panic(hook.Exit{Code: 5, Reason: why})
+			default:
+				panic(hook.Exit{Code: 4, Reason: why})
+			}
 		}
 		if a[1] == "find" {
+			task.Config.MS = task.OptionalSpec().MS
 			hook.Find()
 			return
 		}
@@ -119,15 +138,17 @@ func main() {
 		defer status.Listen()()
 		defer status.Report()
 		status.Enter("读取规格")
-		task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
+		task.LoadSpec()
 		if !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
 			panic("规格不完整：" + task.Dir + "spec.json")
 		}
 		status.Enter("核对 host.json")
-		host.Load(false)
+		if task.FixedTree != "" {
+			host.Load(false)
+		}
 		judge(parent, &status)
 	default:
-		task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
+		task.LoadSpec()
 		switch role {
 		case "guard":
 			proc.Guard(a[2])
@@ -143,15 +164,12 @@ func main() {
 func open(path string) {
 	create(path)
 	a := proc.WaitReady(nil)
-	if a.MailboxNotice != "" {
-		fmt.Fprintln(os.Stderr, a.MailboxNotice)
-	}
 	if note := readyNote(a); note != "" {
 		fmt.Fprintln(os.Stderr, note)
 	}
 }
 
-// 发布任务和归档信件都不能用先查后改代替独占改名。
+// 发布任务和放开信箱都不能用先查后改代替独占改名。
 func renameExclusive(from, to string) error {
 	err := unix.RenamexNp(from, to, unix.RENAME_EXCL)
 	if err == nil {
@@ -180,7 +198,7 @@ func create(path string) {
 	defer proc.MustLock(task.Home+"/open.lock", end).Close()
 	// 只发布备齐了编号、规格和空流水的新目录。中途退出不会留下半件同名任务。
 	final := task.Dir
-	if _, err := os.Lstat(filepath.Clean(final)); !os.IsNotExist(err) {
+	if err := task.CheckTaskDir(); !os.IsNotExist(err) {
 		task.Check(err)
 		panic("任务目录已存在：" + final)
 	}
@@ -188,9 +206,8 @@ func create(path string) {
 	task.Mk(task.Dir)
 	task.Attach()
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
-	task.Save(task.Dir+"mailbox.json", task.Token())
-	task.BindInstance("open")
 	h := host.Load(true)
+	task.BindInstance("open")
 	task.Put(task.Dir+"spec.json", b, 0600)
 	if err := renameExclusive(filepath.Clean(task.Dir), filepath.Clean(final)); err != nil {
 		if task.Current() {
@@ -203,13 +220,13 @@ func create(path string) {
 	proc.RequireParent()
 }
 func ctl(op string, args []string) string {
-	if !task.Current() {
-		panic("原任务目录已不存在或已换：" + task.Dir)
-	}
 	if op == "state" {
 		task.Config.MS.Run = task.OptionalSpec().MS.Run
 		printState()
 		return ""
+	}
+	if !task.Current() {
+		panic("原任务目录已不存在或已换：" + task.Dir)
 	}
 	if op == "stop" || op == "resume" {
 		if issue := task.CheckInstance(false); issue != nil {
@@ -223,6 +240,11 @@ func ctl(op string, args []string) string {
 		await(task.Message{Op: op}, nil)
 		if op == "resume" {
 			reportPending()
+		} else {
+			var state struct{ ReleaseWarning string }
+			if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.ReleaseWarning != "" {
+				fmt.Fprintln(os.Stderr, state.ReleaseWarning)
+			}
 		}
 		return ""
 	}
@@ -259,10 +281,25 @@ func reportPending() {
 }
 
 func readyNote(a proc.Answer) string {
+	if a.Waiting {
+		return "裁判已接管收件，" + a.Phase
+	}
 	if a.Phase != "" {
 		return "裁判已接管收件，任务暂停：" + a.Phase
 	}
 	return ""
+}
+
+// 就绪答话可能先于本轮轮询。找回不能沿用上一眼的归属。
+func needsClaim() bool {
+	if task.Instance() == "" {
+		return false
+	}
+	switch proc.InspectMail("find", nil).Verdict() {
+	case "合", "已停", "用", "同":
+		return false
+	}
+	return true
 }
 
 func find(h *host.Host, held bool) string {
@@ -290,7 +327,7 @@ func find(h *host.Host, held bool) string {
 		await(task.Message{Op: "find"}, restart)
 	}
 	a := proc.WaitReady(restart)
-	if a.Cleanup && !retried {
+	if !retried && (a.Cleanup || a.Mailbox || needsClaim()) {
 		await(task.Message{Op: "find"}, restart)
 		a = proc.WaitReady(restart)
 	}
@@ -306,8 +343,8 @@ func await(m task.Message, restart func()) {
 	var delivery hook.Delivery
 	var issue string
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		var why string
-		if task.Read(path, &why) {
+		var reply task.ControlReply
+		if task.Read(path, &reply) {
 			// 答复可能刚写完，裁判还没删原件。先撤原件才能取走答复。
 			for _, file := range []string{task.Dir + "in/" + filepath.Base(path), path} {
 				task.Point("remove")
@@ -316,8 +353,11 @@ func await(m task.Message, restart func()) {
 					break
 				}
 			}
-			if why != "" {
-				panic(hook.Exit{Code: 4, Reason: why})
+			if reply.Waiting != "" {
+				panic(hook.Exit{Code: 5, Reason: reply.Waiting})
+			}
+			if reply.Reason != "" {
+				panic(hook.Exit{Code: 4, Reason: reply.Reason})
 			}
 			return
 		}

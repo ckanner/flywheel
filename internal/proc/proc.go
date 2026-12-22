@@ -235,6 +235,10 @@ func MustLock(path string, end time.Time) *os.File {
 }
 
 func Sweep(end time.Time) (jobs, seat error) {
+	// 子裁判运行期间原盘可能重新挂载。父进程重启前也会按旧登记收组。
+	if err := CheckOriginal(); err != nil {
+		return nil, err
+	}
 	for _, role := range []string{"dev", "plan"} {
 		seat = errors.Join(seat, GroupFree(role, false, end))
 	}

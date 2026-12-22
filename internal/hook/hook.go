@@ -20,7 +20,7 @@ func Pending(s *task.State) bool {
 	return l != nil && l.State == "knocked" && l.Launch == s.Gate.Launch
 }
 func Note(l *gate.Letter) string {
-	return fmt.Sprintf("[飞轮 %s-%d-k%x] 有信，看 .fw/inbox/%d.md，照现在写的做", task.ID, l.ID, l.Knock, l.ID)
+	return fmt.Sprintf("[飞轮 %s-%d-k%x] 有信，看 %sinbox/%d.md，照现在写的做", task.ID, l.ID, l.Knock, task.MailPath, l.ID)
 }
 func Mail(s *task.State, l *gate.Letter) {
 	if l == nil {
@@ -96,13 +96,13 @@ func Mail(s *task.State, l *gate.Letter) {
 		if multiline {
 			text += "\n多行说明从第二行起，行首加了两个空格用于对齐，其余一字未改。\n"
 		}
-		text += fmt.Sprintf("\n办完以后写 .fw/done/%[1]d.json：{\"letter\": %[1]d, \"how\": \"changed 或 explained\", \"note\": \"一句话\"}。\n.fw/done/%[1]d.json 已经在了，就是办过了，什么都不用做。\n", l.ID)
+		text += fmt.Sprintf("\n办完以后写 %[2]sdone/%[1]d.json：{\"letter\": %[1]d, \"how\": \"changed 或 explained\", \"note\": \"一句话\"}。\n%[2]sdone/%[1]d.json 已经在了，就是办过了，什么都不用做。\n", l.ID, task.MailPath)
 	}
 	s.Mail[l.ID] = text
 }
 func Flush(s *task.State) error {
 	for id, text := range s.Mail {
-		path := task.Config.Tree + "/.fw/inbox/" + task.Num(id) + ".md"
+		path := task.Mail("inbox/" + task.Num(id) + ".md")
 		b, err := task.ReadFile(path, 32<<20)
 		if err != nil && !os.IsNotExist(err) {
 			return err

@@ -262,12 +262,24 @@ func (j *runner) report(kind string, err error) {
 }
 func (j *runner) recoverGroups() {
 	if j.Stopped {
+		// 进门时离线的原盘可能已挂回。不能照备份里的 jobs/ 收原件的检查。
+		if err := proc.CheckOriginal(); err != nil {
+			j.report("seat", err)
+			return
+		}
 		end := time.Now().Add(8 * time.Second)
 		j.report("jobs", proc.StopJobs(j.job, end))
 		j.job = nil
 		// 先把信号发完，删副本不能占掉后面座位的清理时间。
 		if j.sweep(true, end) {
-			j.record("stopped", facts{})
+			_, why := releaseMail("stop", end)
+			if task.Orphaned() {
+				return
+			}
+			if why != "" {
+				why = "任务已停止，信箱没放开。" + why
+			}
+			j.record("stopped", facts{Problem: why})
 			// 重放停止时还没认领窗格。回收不是收组的前提。
 			task.Try(func() {
 				h := j.h

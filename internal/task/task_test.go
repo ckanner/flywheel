@@ -101,7 +101,7 @@ func TestPrivateIndex(t *testing.T) {
 	Put(dir+"/.gitignore", []byte("tracked\n"), 0600)
 	Put(dir+"/tracked", []byte("live"), 0600)
 	Put(dir+"/new\nfile", []byte("untracked"), 0600)
-	Put(dir+"/.fw/inbox/1.md", []byte("private"), 0600)
+	Put(dir+"/.fw/mail/inbox/1.md", []byte("private"), 0600)
 	Put(dir+"/.git/hooks/post-index-change", []byte("#!/bin/sh\necho called > hook-ran\n"), 0700)
 	index, e := os.ReadFile(dir + "/.git/index")
 	Must(e)

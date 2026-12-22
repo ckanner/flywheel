@@ -20,7 +20,7 @@ import (
 
 func (j *runner) readRequest(name string, used map[string]bool) *task.Request {
 	var q task.Request
-	path := task.Config.Tree + "/.fw/" + name + ".json"
+	path := task.Mail(name + ".json")
 	if !task.ReadInput(path, &q) {
 		return nil
 	}
@@ -83,8 +83,16 @@ func (j *runner) pendingDispute() bool {
 
 func (j *runner) observe(t task.Snapshot) facts {
 	d := facts{Code: t.Code, Table: t.Table}
-	if l := j.Gate.Letter; l != nil && l.State != "done" && l.State != "void" && task.Receipt(l.ID) {
-		d.Receipt = l.ID
+	// 离线补记对话时仍可结旧轮，信箱停着不能采入信和回执。
+	if j.Mailbox != "" {
+		return d
+	}
+	if l := j.Gate.Letter; l != nil && l.State != "done" && l.State != "void" {
+		j.withMail(func() {
+			if task.Receipt(l.ID) {
+				d.Receipt = l.ID
+			}
+		})
 	}
 	j.readRequests(&d)
 	return d
@@ -121,8 +129,10 @@ func (j *runner) readRequests(d *facts) {
 }
 
 func (j *runner) readFiles(d *facts) {
-	d.Question = j.readRequest("question", j.UsedQuestions)
-	d.Dispute = j.readRequest("dispute", j.UsedDisputes)
+	j.withMail(func() {
+		d.Question = j.readRequest("question", j.UsedQuestions)
+		d.Dispute = j.readRequest("dispute", j.UsedDisputes)
+	})
 }
 
 func turnKey(gen task.Generation, turn string, session ...string) string {

@@ -91,6 +91,20 @@ func (l *lab) r5Still(what string, box map[string]string) {
 	}
 }
 
+// r5Says 现状里现在说的话。以前每个请求判成什么（Decisions）也在里面，那是旧账，不算现在说的。
+func (l *lab) r5Says() string {
+	l.Helper()
+	_, all := l.ctl("state")
+	var s map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(all), &s); err != nil {
+		l.fail("现状读不懂：%v：%s", err, all)
+	}
+	delete(s, "Decisions")
+	b, err := json.Marshal(s)
+	l.ok(err)
+	return string(b)
+}
+
 // r5Open 开一件，不管退出码是几：信箱是别人的，开出来停着。
 func (l *lab) r5Open(task string) {
 	l.Helper()
@@ -105,7 +119,7 @@ func (l *lab) r5Refused(box map[string]string, want ...string) string {
 	l.until("停在信箱上", func(s status) bool {
 		return s.NeedsYou && s.Gate.Paused && slices.Contains(s.Held, "mailbox")
 	})
-	_, all := l.ctl("state")
+	all := l.r5Says()
 	code, out := l.ctl("resume")
 	if code != 4 {
 		l.fail("信箱不是它的，按继续退出 %d，该是 4：%s", code, out)
@@ -126,7 +140,7 @@ func (l *lab) r5Refused(box map[string]string, want ...string) string {
 func (l *lab) r5Free() {
 	l.Helper()
 	line := "fw ctl release " + l.task
-	if _, all := l.ctl("state"); !strings.Contains(all, line) {
+	if !strings.Contains(l.r5Says(), line) {
 		l.fail("没给出放开信箱能照抄的那一句 %q：%s", line, l.state().Line)
 	}
 	box, own := l.r5Box(), l.tree+"/.fw/使用者自己的.txt"
@@ -152,9 +166,7 @@ func (l *lab) r5Free() {
 	l.r5Still("放开信箱", box)
 	l.must("resume")
 	l.poll("领到以后，停着的话就没有了", func() bool {
-		s := l.state()
-		_, all := l.ctl("state")
-		return !slices.Contains(s.Held, "mailbox") && !strings.Contains(all, line)
+		return !slices.Contains(l.state().Held, "mailbox") && !strings.Contains(l.r5Says(), line)
 	})
 }
 
@@ -406,7 +418,7 @@ func TestRegistrationChangedWhileWorking(t *testing.T) {
 		mine, id := read(l.mail()+"mailbox.json"), "1797966512729609000-82830179f255fe7c"
 		l.write(l.mail()+"mailbox.json", `"`+id+` `+l.dir+`/没有的/tasks/T9"`)
 		l.release("一干着")
-		l.untilLog("一写了回执", 1, ev("did"))
+		l.poll("回执落了盘", func() bool { return read(l.mail()+"done/1.json") != "" })
 		box, since := l.r5Box(), time.Now()
 		l.until("停在信箱上", func(s status) bool { return s.NeedsYou && slices.Contains(s.Held, "mailbox") })
 		if took := time.Since(since); took > 4*time.Second {
@@ -980,5 +992,36 @@ func TestStoppingIgnoresWhatOthersLeft(t *testing.T) {
 			l.fail("把别人的客户端收了")
 		}
 		l.kill(client.Pid, client.Born)
+	})
+}
+
+// 信箱锁一直被别人占着，这时停：任务停得掉、收干净，退出 0，说清信箱没放开、在等哪把锁、之后怎么放。
+// 退出 5 是“还没得到决定”，停止已经有决定了。
+func TestStopWhileMailboxLockIsHeld(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "hold": "一干着"})
+		l.open()
+		l.untilLog("一在干", 1, holding("一干着"))
+		_, _, client := l.r5Old()
+		file := l.tree + "/.fw/mailbox.lock"
+		lock, err := os.OpenFile(file, os.O_CREATE|os.O_RDWR, 0o600)
+		l.ok(err)
+		defer lock.Close()
+		l.poll("占住信箱锁", func() bool { return unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil })
+		box := l.r5Box()
+		code, out := l.ctl("stop")
+		if code != 0 || !client.gone() || !strings.Contains(out, file) || !strings.Contains(out, "fw ctl release T1") {
+			l.fail("信箱锁被占着，停止退出 %d，客户端没了=%v：%s", code, client.gone(), out)
+		}
+		l.poll("都退了", l.noRun)
+		l.r5Same("信箱锁被占着，停掉", box)
+		if code, out := l.ctl("release"); code != 5 || !strings.Contains(out, file) {
+			l.fail("锁还占着，放开退出 %d，该是 5、点名是哪把锁：%s", code, out)
+		}
+		lock.Close()
+		l.must("release")
+		if _, err := os.Stat(l.mail() + "mailbox.json"); !os.IsNotExist(err) {
+			l.fail("放开以后登记还在：%v", err)
+		}
 	})
 }

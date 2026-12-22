@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +18,34 @@ var original os.FileInfo
 // 子进程可能在同名任务重建以后才开始执行。先核对打开的目录，再交给它使用。
 const instanceEnv = "FW_TASK_ROOT"
 
+var FixedTree, openingID string
+
+const WorkPath = ".fw/"
+const MailPath = WorkPath + "mail/"
+
+func Work(file string) string       { return Config.Tree + "/" + WorkPath + file }
+func Mail(file string) string       { return Config.Tree + "/" + MailPath + file }
+func SameDir(info os.FileInfo) bool { return original != nil && os.SameFile(original, info) }
+
+func MailID() string {
+	if id := Instance(); id != "" {
+		return id
+	}
+	return openingID
+}
+
+func CheckTaskDir() error {
+	info, err := os.Lstat(filepath.Clean(Dir))
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s：任务目录是链接，不支持", Dir)
+	}
+	return err
+}
+
 func Attach() bool {
+	if err := CheckTaskDir(); !os.IsNotExist(err) {
+		Check(err)
+	}
 	r, err := os.OpenRoot(Dir)
 	if os.IsNotExist(err) {
 		if Role == "hook" {
@@ -42,18 +70,16 @@ func ReadInstance() (string, error) {
 		}
 		return "", fmt.Errorf("无法确认任务编号 %s：%w", path, err)
 	}
-	if !validInstance(id) {
+	if !ValidInstance(id) {
 		return "", fmt.Errorf("%s：任务编号无效", path)
 	}
 	return id, nil
 }
 
-func validInstance(id string) bool {
-	return Generation(id).Valid() && !strings.ContainsAny(id, "\x00 \t\r\n")
-}
+var ValidInstance = regexp.MustCompile(`^[0-9]+-[0-9a-f]{16}$`).MatchString
 
 // 只有收件夹里确实有待办的停止，才能用备用编号叫起父进程。
-func pendingStop() bool {
+func PendingStop() bool {
 	for _, p := range Files("in") {
 		var m Message
 		if ReadJSON(p, &m) == nil && m.Launch == 0 && m.Op == "stop" && len(m.Args) == 0 {
@@ -70,7 +96,7 @@ func mayUseBackup(op, want string) bool {
 	case "ctl":
 		return op == "state" || op == "stop"
 	case "wake", "run":
-		return want != "" && pendingStop()
+		return want != "" && PendingStop()
 	case "judge":
 		// 已在场的父进程也可能重启裁判。仍须核对继承的锁和父子登记。
 		return want != ""
@@ -78,30 +104,44 @@ func mayUseBackup(op, want string) bool {
 	return false
 }
 
-type identity struct{ Instance, Task string }
+type identity struct{ Instance, Task, Tree string }
 
 func BindInstance(op string) bool {
 	id, err := ReadInstance()
 	want := os.Getenv(instanceEnv)
 	var saved identity
-	if ReadJSON(Dir+"host.json", &saved) != nil {
+	hostErr := ReadJSON(Dir+"host.json", &saved)
+	if hostErr != nil {
 		saved = identity{}
 	}
-	if saved.Task != "" && saved.Task != ID {
-		Check(fmt.Errorf("%s 是任务 %s 的复制品，不能当作 %s 使用", Dir, saved.Task, ID))
+	if hostErr == nil && saved.Task != ID && !(Role == "ctl" && op == "state") {
+		if saved.Task == "" {
+			Check(fmt.Errorf("%shost.json 缺少 Task（任务名）", Dir))
+		}
+		Check(fmt.Errorf("目录名是 %s，里面登记的是 %s，请改回原名", ID, saved.Task))
 	}
 	// 备用编号只能补缺，不能推翻读得到的编号。
 	if err != nil {
-		if !validInstance(saved.Instance) || !mayUseBackup(op, want) {
+		if !ValidInstance(saved.Instance) || !mayUseBackup(op, want) {
 			Check(err)
 		}
 		id = saved.Instance
 	}
-	if (want != "" && want != id) || (saved.Instance != "" && saved.Instance != id) {
+	if hostErr == nil && !ValidInstance(saved.Instance) {
+		Check(fmt.Errorf("%shost.json 缺少有效的 Instance（任务编号）", Dir))
+	}
+	if (want != "" && want != id) || (hostErr == nil && saved.Instance != id) {
 		if Role == "hook" {
 			return false
 		}
 		Check(fmt.Errorf("原任务目录已换或任务编号不符：%smailbox.json", Dir))
+	}
+	FixedTree = saved.Tree
+	if !filepath.IsAbs(FixedTree) {
+		if !mayUseBackup(op, want) {
+			Check(fmt.Errorf("%shost.json：缺少有效的 Tree（建立任务时的工作树）", Dir))
+		}
+		FixedTree = ""
 	}
 	Must(os.Setenv(instanceEnv, id))
 	return true
@@ -184,10 +224,10 @@ func Current() bool {
 	var saved identity
 	primary := ReadJSON(Dir+"mailbox.json", &id)
 	backup := ReadJSON(Dir+"host.json", &saved)
-	if primary == nil && validInstance(id) && id != bound {
+	if primary == nil && ValidInstance(id) && id != bound {
 		return false
 	}
-	if backup == nil && ((saved.Task != "" && saved.Task != ID) || (validInstance(saved.Instance) && saved.Instance != bound)) {
+	if backup == nil && (saved.Task != ID || (ValidInstance(saved.Instance) && saved.Instance != bound)) {
 		return false
 	}
 	return !os.IsNotExist(primary) || !os.IsNotExist(backup)
@@ -356,4 +396,11 @@ func Rotate(path string) error {
 		return root.Rename(name, name+".1")
 	}
 	return os.Rename(path, path+".1")
+}
+
+func LoadSpec() {
+	Must(ReadJSON(Dir+"spec.json", &Config))
+	if FixedTree != "" {
+		Config.Tree = FixedTree
+	}
 }

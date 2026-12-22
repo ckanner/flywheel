@@ -159,8 +159,7 @@ func (h *Host) Wake(force bool) bool {
 	if r.Alive() {
 		return true
 	}
-	h = Load(false)
-	if issue := task.CheckInstance(false); issue != nil {
+	if issue := task.CheckInstance(false); issue != nil || (!force && task.FixedTree == "" && task.PendingStop()) {
 		// 只为停机接手，不依赖原来的 Rex 格子还在，也不给收尾进程开新格。
 		if force || task.CheckInstance(true) != nil {
 			task.Check(issue)
@@ -175,6 +174,7 @@ func (h *Host) Wake(force bool) bool {
 		proc.RequireParent()
 		return true
 	}
+	h = Load(false)
 	if h.Mode == "none" {
 		p := h.Panes["run"]
 		if p.Phase == "local" {

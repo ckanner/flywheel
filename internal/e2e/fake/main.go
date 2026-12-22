@@ -64,7 +64,7 @@ type Rule struct {
 var lab string
 
 // 信、回执、问题、申诉放在工作树的哪儿。
-const mail = ".fw/"
+const mail = ".fw/mail/"
 
 func check(err error) {
 	if err != nil {

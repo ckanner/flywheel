@@ -103,7 +103,7 @@ func TestMain(m *testing.M) {
 			r := Client{Record: Self(), Launch: 1}
 			r.SeatGen = "dev1"
 			task.Must(os.Setenv("FW_SEAT_GEN", string(r.SeatGen)))
-			task.Save(".fw/dev.json", r)
+			task.Save(".fw/mail/dev.json", r)
 			task.Save(SeatPath("dev", 1), r)
 			untilExec := GuardClient("dev")
 			untilExec.Close() // 测试程序在这里替客户端接手
@@ -134,7 +134,7 @@ func TestGuardAfterClientKilled(t *testing.T) {
 		c.Wait()
 	}()
 	waitFor(t, func() bool {
-		return task.Read(task.Dir+".fw/dev.json", &client) && client.Alive() &&
+		return task.Read(task.Dir+".fw/mail/dev.json", &client) && client.Alive() &&
 			task.Read(task.Dir+"service", &service) && service.Alive() &&
 			task.Read(task.Dir+"dev-guard.json", &guard) && guard.Alive()
 	})
