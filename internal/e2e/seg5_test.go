@@ -168,6 +168,16 @@ func TestStopNamesUnkillableWorker(t *testing.T) {
 			return j.Phase == "running"
 		})
 		unkillable("refused", entry{Pgid: j.Worker.Pid}) // worker 自成一组
+		// worker 是先在登记锁里写下“在跑”、写完才放锁。趁它还拿着锁停住它，停止只能报等锁超时，说不出剩的是 worker：
+		// 那是另一种卡法，这里要的是卡在锁外面。等锁空出来再停
+		l.poll("worker 放开登记锁", func() bool {
+			f, err := os.OpenFile(l.home+"/tasks/"+l.task+"/jobs.lock", os.O_RDWR, 0)
+			if err != nil {
+				return false
+			}
+			defer f.Close()
+			return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil // 关掉文件就放开了
+		})
 		// worker 平时一断线就自己退：让它停在那里，像卡在盘上一样
 		l.s5Freeze(j.Worker.Pid, j.Worker.Born)
 		code, out, _ := l.r4Timed("stop")
