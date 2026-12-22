@@ -14,12 +14,13 @@ import (
 // 钩子缺了该有的字段，就等于它没来，外加一句提醒。会话只有闲着、忙、刚停下三种，没有“说不清”。
 
 var badHooks = map[string]task.Message{
-	"开始缺轮号":       {Op: "start", InputError: "缺少 turn_id 或 prompt_id"},
-	"开始缺原话":       {Op: "start", Turn: "t1", InputError: "缺少 prompt"},
-	"开始缺会话号":      {Op: "start", Turn: "t1", InputError: "缺少 session_id"},
-	"停下缺轮号":       {Op: "stop", InputError: "缺少 turn_id 或 prompt_id"},
-	"停下缺会话号":      {Op: "stop", Turn: "t1", InputError: "缺少 session_id"},
-	"停下缺轮号，说额度用完": {Op: "stop", Error: "quota", InputError: "缺少 turn_id 或 prompt_id"},
+	"开始缺轮号":         {Op: "start", InputError: "缺少 turn_id 或 prompt_id"},
+	"开始缺原话":         {Op: "start", Turn: "t1", InputError: "缺少 prompt"},
+	"开始缺会话号":        {Op: "start", Turn: "t1", InputError: "缺少 session_id"},
+	"停下缺轮号":         {Op: "stop", InputError: "缺少 turn_id 或 prompt_id"},
+	"停下缺会话号":        {Op: "stop", Turn: "t1", InputError: "缺少 session_id"},
+	"停下缺轮号，说额度用完":   {Op: "stop", Error: "quota", InputError: "缺少 turn_id 或 prompt_id"},
+	"开始缺原话，报着另一个会话": {Op: "start", Turn: "t1", Session: "s77", InputError: "缺少 prompt"},
 }
 
 // 来没来过这一条，别的都要一模一样：不认轮、不验信、不结轮、不认额度、不停下叫人。
@@ -60,6 +61,12 @@ func TestBadHookIsAsIfItNeverCame(t *testing.T) {
 				}
 				// 提醒：点名是哪种钩子、缺了什么；停下的另写一句要是真停了怎么办
 				says := []string{bad.Op, bad.InputError}
+				if bad.Error != "" { // 它带着的也原样写出来：人来看的时候，真正的原因可能就在这里
+					says = append(says, bad.Error)
+				}
+				if bad.Session != "" {
+					says = append(says, bad.Session)
+				}
 				if bad.Op == "stop" {
 					says = append(says, "再说一句")
 				}
@@ -90,6 +97,19 @@ func TestBadHookIsAsIfItNeverCame(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// 坏钩子接连来，后一条不能把前一条带着的话顶掉；一模一样的只写一次。
+func TestHookRemindersDoNotReplaceEachOther(t *testing.T) {
+	j := t3Page(t)
+	t3Hook(j, badHooks["停下缺轮号，说额度用完"])
+	for range 2 {
+		t3Hook(j, badHooks["开始缺原话，报着另一个会话"])
+	}
+	j.publish()
+	if !strings.Contains(j.Warning, "quota") || strings.Count(j.Warning, "s77") != 1 {
+		t.Errorf("该看得到额度用完，和另一个会话号一次：%q", j.Warning)
 	}
 }
 
