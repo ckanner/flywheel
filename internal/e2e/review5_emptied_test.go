@@ -308,6 +308,35 @@ func TestTreeOfLivingTaskIsNotTaken(t *testing.T) {
 	})
 }
 
+// 那一件在另一个 FW_HOME 里，也是还在：飞轮和客户端都关着，信箱照样是它的。拒绝的时候要说得出在哪儿。
+func TestTreeOfTaskInAnotherHomeIsNotTaken(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "乙", "hold": "干着"})
+		l.open()
+		l.untilLog("在干", 1, holding("干着"))
+		_, _, client := l.r5Old()
+		owner := read(l.tree + "/.fw/mailbox.json")
+		l.killBoth()
+		l.kill(client.Pid, client.Born)
+		old := l.home
+		l.home = old + "-另一个"
+		l.ok(os.Mkdir(l.home, 0o700))
+		l.open()
+		l.poll("另一个 FW_HOME 里的停下来说信箱的事", func() bool { return l.state().NeedsYou })
+		if now := read(l.tree + "/.fw/mailbox.json"); now != owner {
+			l.fail("原来那一件还在 %s，信箱从 %s 成了 %s", old, owner, now)
+		}
+		if _, all := l.ctl("state"); !strings.Contains(all, old+"/") && !strings.Contains(all, old+`"`) && !strings.Contains(all, old+" ") {
+			l.fail("没说信箱是哪儿的那一件的：%s", l.state().Line)
+		}
+		l.must("stop")
+		l.home = old
+		l.must("find")
+		l.release("干着")
+		l.merge(expect{})
+	})
+}
+
 // U03 在一件事的客户端或检查里管另一件：你点了名的是哪一件，就是哪一件。
 func TestCtlFromInsideAnotherTask(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
