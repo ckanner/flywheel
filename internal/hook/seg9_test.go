@@ -3,12 +3,14 @@ package hook
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/leftover"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -228,5 +230,43 @@ func s9Gone(t *testing.T, what, path string) {
 			proc.Record{PID: pid, Born: was}.Kill(false, time.Now().Add(time.Second))
 			return
 		}
+	}
+}
+
+// 任务目录被删了（事情收掉了），还在路上的叫醒进程办完以后不能把它又建出来：写结论不建父目录，
+// 目录、锁、这一趟的编号对不上就不写（第五轮评审 G-F09；整套里每一遍都留下一个只有 wake.json 的目录）。
+func TestWakeDoesNotRecreateRemovedTask(t *testing.T) {
+	s9Home(t, `echo '{"blocks":[{"block_id":"wheel"}]}'`)
+	spec := task.Spec{}
+	spec.MS.Wake = 600
+	task.Save(task.Dir+"spec.json", spec)
+	held := proc.MustLock(task.Dir+"host.lock", time.Time{}) // 叫醒的那一趟卡在这把锁上
+	d := new(Delivery)
+	if _, err := d.Check(); err != nil {
+		t.Fatal(err)
+	}
+	var waker []leftover.Proc
+	for end := time.Now().Add(10 * time.Second); len(waker) == 0; time.Sleep(10 * time.Millisecond) {
+		if gen := readWake().Gen; gen != "" {
+			waker = leftover.Find(string(gen))
+		}
+		if time.Now().After(end) {
+			t.Fatalf("没摆成：叫醒的那一趟没起来（%+v）", readWake())
+		}
+	}
+	if err := os.RemoveAll(task.Dir); err != nil {
+		t.Fatal(err)
+	}
+	held.Close()
+	for end := time.Now().Add(10 * time.Second); slices.ContainsFunc(waker, func(p leftover.Proc) bool { return leftover.Born(p.Pid) == p.Born }); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			leftover.Kill(waker)
+			t.Fatal("叫醒的那一趟十秒还没走")
+		}
+	}
+	if _, err := os.Stat(task.Dir); !os.IsNotExist(err) {
+		var left []string
+		filepath.Walk(task.Dir, func(path string, _ os.FileInfo, _ error) error { left = append(left, path); return nil })
+		t.Errorf("任务目录删了，叫醒的那一趟办完又建出来：%v", left)
 	}
 }
