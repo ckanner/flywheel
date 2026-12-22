@@ -397,3 +397,55 @@ func TestIncompleteHookIsNotTakenAsIdle(t *testing.T) {
 		}
 	})
 }
+
+// 编号由客户端自己起，换了一个会话，新的那个不知道旧的用过什么：真的 Codex 在两个会话里起过一样的编号。
+// 新会话拿同一个编号问了别的，是新问题，要问你；旧会话留下的那份文件原样还在，不是新问题，不能再问一遍（原则三，规则一）。
+func TestRequestIDBelongsToItsSession(t *testing.T) {
+	for what, c := range map[string]struct {
+		text  string
+		asked bool
+	}{"新会话问了别的": {"新会话问的", true}, "旧文件原样留着（对照）": {"旧会话问的", false}} {
+		for _, kind := range []string{"question", "dispute"} {
+			t.Run(kind+"/"+what, func(t *testing.T) {
+				j, _ := r5Open(t)
+				s10Seat(j, proc.Self())
+				put := func(text string) {
+					r := task.Request{ID: "same", Contract: 1, Question: text}
+					if kind == "dispute" {
+						r = task.Request{ID: "same", Contract: 1, Issue: "x", Evidence: text}
+					}
+					task.Save(task.Config.Tree+"/.fw/"+kind+".json", r)
+				}
+				put("旧会话问的")
+				r5Look(j)
+				if kind == "question" {
+					if w := j.Gate.Wait; w == nil || w.Kind != "question" {
+						t.Fatalf("没摆成要验的样子：旧会话的问题该问你，实际 %+v", w)
+					}
+					if why := ask(t, j, "a.json", task.Message{Op: "answer", Args: []string{task.Num(j.Gate.Wait.ID), "好"}}); why != "" {
+						t.Fatalf("没摆成要验的样子：答不上：%s", why)
+					}
+				} else {
+					if j.Stage != "verify" {
+						t.Fatalf("没摆成要验的样子：旧会话的申诉该去核对，实际 %q", j.Stage)
+					}
+					j.record("verify.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Proof: "不成立"}})
+					r5Look(j)
+				}
+				if j.Gate.Wait != nil || j.Stage != "" {
+					t.Fatalf("没摆成要验的样子：旧的那一条该办完了，实际等的是 %+v，阶段 %q", j.Gate.Wait, j.Stage)
+				}
+				j.record("launch", facts{ID: "dev", Gen: "dev2"}) // 换了一个会话
+				put(c.text)
+				r5Look(j)
+				asked := j.Gate.Wait != nil && j.Gate.Wait.Kind == "question" && j.Question.Question == c.text
+				if kind == "dispute" {
+					asked = j.Stage == "verify" && j.Dispute.Evidence == c.text
+				}
+				if asked != c.asked {
+					t.Errorf("新会话那一份编号也叫 same：当成新的办了=%v，该是 %v（等的是 %+v，阶段 %q，提醒 %q）", asked, c.asked, j.Gate.Wait, j.Stage, j.Warning)
+				}
+			})
+		}
+	}
+}
