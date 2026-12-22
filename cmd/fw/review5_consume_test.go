@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -424,21 +425,22 @@ func TestIncompleteHookIsNotTakenAsIdle(t *testing.T) {
 // 新会话拿同一个编号问了别的，是新问题，要问你；旧会话留下的那份文件原样还在，不是新问题，不能再问一遍（原则三，规则一）。
 func TestRequestIDBelongsToItsSession(t *testing.T) {
 	for what, c := range map[string]struct {
-		text  string
-		asked bool
-	}{"新会话问了别的": {"新会话问的", true}, "旧文件原样留着（对照）": {"旧会话问的", false}} {
+		text    string
+		current bool // 照现在这一版约定写的；不然还是第 1 版
+		asked   bool
+	}{"新会话问了别的": {"新会话问的", true, true}, "旧文件原样留着（对照）": {"旧会话问的", false, false}} {
 		for _, kind := range []string{"question", "dispute"} {
 			t.Run(kind+"/"+what, func(t *testing.T) {
 				j, _ := r5Open(t)
 				s10Seat(j, proc.Self())
-				put := func(text string) {
-					r := task.Request{ID: "same", Contract: 1, Question: text}
+				put := func(text string, contract int) {
+					r := task.Request{ID: "same", Contract: contract, Question: text}
 					if kind == "dispute" {
-						r = task.Request{ID: "same", Contract: 1, Issue: "x", Evidence: text}
+						r = task.Request{ID: "same", Contract: contract, Issue: "x", Evidence: text}
 					}
 					task.Save(task.Config.Tree+"/.fw/"+kind+".json", r)
 				}
-				put("旧会话问的")
+				put("旧会话问的", 1)
 				r5Look(j)
 				if kind == "question" {
 					if w := j.Gate.Wait; w == nil || w.Kind != "question" {
@@ -458,16 +460,75 @@ func TestRequestIDBelongsToItsSession(t *testing.T) {
 					t.Fatalf("没摆成要验的样子：旧的那一条该办完了，实际等的是 %+v，阶段 %q", j.Gate.Wait, j.Stage)
 				}
 				j.record("launch", facts{ID: "dev", Gen: "dev2"}) // 换了一个会话
-				put(c.text)
+				contract := 1
+				if c.current { // 答过题，约定已经换了一版
+					contract = j.Gate.Contract
+				}
+				put(c.text, contract)
 				r5Look(j)
 				asked := j.Gate.Wait != nil && j.Gate.Wait.Kind == "question" && j.Question.Question == c.text
 				if kind == "dispute" {
 					asked = j.Stage == "verify" && j.Dispute.Evidence == c.text
+				}
+				if live, again := j.UsedQuestions, replay(false).UsedQuestions; !reflect.DeepEqual(live, again) || !reflect.DeepEqual(j.UsedDisputes, replay(false).UsedDisputes) {
+					t.Errorf("办过了哪些，重放以后不一样：当场 %v %v，重放 %v", live, j.UsedDisputes, again)
 				}
 				if asked != c.asked {
 					t.Errorf("新会话那一份编号也叫 same：当成新的办了=%v，该是 %v（等的是 %+v，阶段 %q，提醒 %q）", asked, c.asked, j.Gate.Wait, j.Stage, j.Warning)
 				}
 			})
 		}
+	}
+}
+
+// 裁定时带的话跟着那一次裁定，不跟着编号：话还没送出去，你把那条意见撤了；后来评审又用同一个编号提了另一条，
+// 那句话不能跟着新的这一条送出去，说成是你裁定过的（原则三，编号按来源认）。
+func TestDecisionSentenceDoesNotFollowAReusedID(t *testing.T) {
+	const say = "照评审说的改"
+	j := r5Verify(t)
+	j.record("verify.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Proof: "核对不了"}})
+	r5Look(j)
+	if w := j.Gate.Wait; w == nil || w.Kind != "dispute" {
+		t.Fatalf("没摆成要验的样子：该等你裁定，实际 %+v", w)
+	}
+	for _, m := range []task.Message{
+		{Op: "decide", Args: []string{task.Num(j.Gate.Wait.ID), "review", say}},
+		{Op: "contract", Args: []string{"2", "那条不要了", "--drop", "x"}},
+	} {
+		if why := ask(t, j, m.Op+".json", m); why != "" {
+			t.Fatalf("没摆成要验的样子：%s 没收下：%s", m.Op, why)
+		}
+	}
+	v := j.snapshot()
+	at := facts{Code: v.Code, Table: v.Table}
+	j.advance(at, v)
+	at.Receipt = j.Gate.Letter.ID
+	j.advance(at, v) // 办完换约定那封信，去查
+	if j.Stage != "check" {
+		t.Fatalf("没摆成要验的样子：该去查了，实际 %q，等的是 %+v", j.Stage, j.Gate.Wait)
+	}
+	j.record("check.result", facts{Code: v.Code, Table: v.Table, Result: &result{Fails: []issue{}}})
+	j.record("review.result", facts{Code: v.Code, Table: v.Table, Result: &result{Open: []issue{{ID: "x", Text: "另一件事"}}}})
+	at.Receipt = 0
+	j.advance(at, v)
+	b, err := os.ReadFile(task.Config.Tree + "/.fw/inbox/" + task.Num(j.Gate.Letter.ID) + ".md")
+	if err != nil || !strings.Contains(string(b), "另一件事") {
+		t.Fatalf("没摆成要验的样子：新的 x 该送给开发，信里是：\n%s（%v）", b, err)
+	}
+	if strings.Contains(string(b), say) {
+		t.Errorf("你那句话说的是撤掉的那一条，却跟着新的 x 送出去了：\n%s", b)
+	}
+}
+
+// 对话记录是客户端自己的格式：同一行里别的键写了两遍，不是我们的事，轮次照样认。
+func TestTranscriptAllowsDuplicateClientKeys(t *testing.T) {
+	j := s4Judge(t)
+	j.record("step", facts{Code: j.snapshot().Code})
+	s10Seat(j, proc.Self())
+	j.Transcript = task.Dir + "chat"
+	task.Put(j.Transcript, []byte(`{"type":"start","turn":"t1","prompt":"","meta":1,"meta":2}`+"\n"), 0o600)
+	j.transcript(j.view)
+	if j.Session != "busy" || j.Turn != "t1" {
+		t.Errorf("客户端自己的键写了两遍，这一轮就认不出来了：会话 %s，轮 %q", j.Session, j.Turn)
 	}
 }
