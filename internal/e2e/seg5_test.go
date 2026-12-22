@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -183,8 +184,9 @@ func TestStopNamesUnkillableWorker(t *testing.T) {
 		// worker 平时一断线就自己退：让它停在那里，像卡在盘上一样
 		l.s5Freeze(j.Worker.Pid, j.Worker.Born)
 		code, out, _ := l.r4Timed("stop")
-		if code == 0 || !strings.Contains(out, "worker") {
-			l.fail("worker 收不掉，按停止却退出 %d：%s", code, out)
+		// 要点名是这个 worker（号），一句笼统的“等 worker 收尾超时”不算（第五轮评审 G-F34）
+		if code != 4 || !strings.Contains(out, "worker") || !strings.Contains(out, strconv.Itoa(j.Worker.Pid)) {
+			l.fail("worker %d 收不掉，按停止答的是退出 %d：%s", j.Worker.Pid, code, out)
 		}
 		if len(l.s5Jobs("check")) != 1 {
 			l.fail("worker 还在，登记却没了")

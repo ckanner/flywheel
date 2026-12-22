@@ -333,9 +333,14 @@ func (l *lab) saysWhy(group, pid int, how string) bool {
 		Cleanup bool
 	}
 	json.Unmarshal([]byte(read(l.home+"/tasks/"+l.task+"/state.json")), &s)
+	return s.Cleanup && saysWhyIn(s.Problem, group, pid, how)
+}
+
+// saysWhyIn 是这段话里有没有说清：哪一组、剩下的里有谁、为什么收不动。停止的答复也要这样说，不能只留在现状里。
+func saysWhyIn(text string, group, pid int, how string) bool {
 	why := map[string]string{"refused": "operation not permitted", "ignored": "已发信号，进程未退出"}[how]
 	line := regexp.MustCompile(fmt.Sprintf(`组 %d 清理超时，剩余进程 \[[^\]]*\b%d\b[^\]]*\]：[^\n]*`, group, pid) + regexp.QuoteMeta(why))
-	return s.Cleanup && line.MatchString(s.Problem)
+	return line.MatchString(text)
 }
 
 // cleanups 是事件里记过几次“收不动”。找回以后要看到新记的那一次，不能拿旧的那份报告当数。
@@ -419,8 +424,12 @@ func TestR5GroupThatWillNotDie(t *testing.T) {
 				l.untilLog("又查上了", 1, holding("再查着"))
 				check = l.find1(func(e entry) bool { return e.Ev == "job" && e.Code == "你改的" })
 				stuck(check)
-				l.ctl("stop")
+				code, out := l.ctl("stop")
 				l.poll("飞轮退了", l.noRun)
+				// 答复本身要说清（退出 4、哪一组、剩谁、为什么），不能只留在现状里（第五轮评审 G-F34）
+				if code != 4 || !saysWhyIn(out, check.Pgid, check.Pid, how) {
+					l.fail("停的时候收不动，停止答的是退出 %d：%q，没说清第 %d 组剩 %d、为什么", code, out, check.Pgid, check.Pid)
+				}
 				if !l.saysWhy(check.Pgid, check.Pid, how) || jobs() != 1 {
 					l.fail("停的时候没收干净，既没说清楚，登记也没留（%d 份）", jobs())
 				}

@@ -335,11 +335,12 @@ func TestStopSaysWhenCleanupFails(t *testing.T) {
 		l.poll("飞轮退了", l.noRun)
 		_, err := os.Stat(l.tree + "/.fw/mailbox.json")
 		owned, jobs, alive := err == nil, l.r4Jobs(), len(remains(check)) > 0
-		if code == 0 && (owned || jobs > 0 || alive) {
-			l.fail("停止答复成功（退出 0，说了 %q），可检查那一组还活着=%v、登记还有 %d 份、信箱还占着=%v", out, alive, jobs, owned)
+		if !alive || jobs == 0 {
+			l.fail("没摆成：收不动的那一组该还活着（%v）、登记该留着（%d 份）", alive, jobs)
 		}
-		if code != 0 && out == "" {
-			l.fail("停止退出 %d，没说哪一步没做到", code)
+		// 收不动是已经核实的失败：答复要是“没做到”（退出 4），说清哪一组、剩谁、为什么（第五轮评审 G-F34）
+		if code != 4 || !saysWhyIn(out, check.Pgid, check.Pid, "refused") {
+			l.fail("检查那一组收不动，停止答的是退出 %d：%q（信箱还占着=%v）", code, out, owned)
 		}
 		l.ok(os.Remove(l.home + "/unkillable"))
 		l.release("查着")
@@ -364,11 +365,9 @@ func TestUnreadableJobRecordStillAnswers(t *testing.T) {
 			l.fail("检查的登记读不出，按停止等了 %v 没有答复（退出 5：%s）；run.out 里崩了 %d 次：%s",
 				took.Round(time.Second), out, strings.Count(runOut, "无法读取进程登记"), firstLine(runOut, "panic"))
 		}
-		if code != 0 && out == "" {
-			l.fail("停止退出 %d，没说为什么", code)
-		}
-		if code != 0 && !strings.Contains(out, "r4-bad.json") {
-			l.fail("停止退出 %d，说的是 %q，没说是哪份登记读不出", code, out)
+		// 读不出不等于没有：不能答“停好了”。答“没做到”（退出 4），说清是哪份登记（第五轮评审 G-F34）
+		if code != 4 || !strings.Contains(out, "r4-bad.json") {
+			l.fail("检查的登记读不出，停止答的是退出 %d：%q，该是退出 4、说清是哪份登记", code, out)
 		}
 		if n := strings.Count(runOut, "无法读取进程登记"); n > 0 {
 			l.fail("登记读不出就崩了 %d 次", n)
