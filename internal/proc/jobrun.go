@@ -6,18 +6,31 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/task"
 )
 
 type JobRun struct {
-	Kind, Key, Out   string
-	judgeGen, path   string
-	cancel           chan time.Time
-	done             chan struct{}
-	success          bool
-	failure, cleanup error
+	Kind, Key, Out string
+	judgeGen, path string
+	cancel         chan time.Time
+	done           chan struct{}
+	success        bool
+	failure        error
+	cleanup        atomic.Pointer[error]
+}
+
+// 只有后台协程追加错误。Stop 可能在输出落盘前到期，已经查明的原因要立即可读。
+func (j *JobRun) noteCleanup(err error) {
+	if err == nil {
+		return
+	}
+	if prev := j.cleanup.Load(); prev != nil {
+		err = errors.Join(*prev, err)
+	}
+	j.cleanup.Store(&err)
 }
 
 func currentJudgeGen() string {
@@ -42,7 +55,7 @@ func Start(kind string, cmd []string, dir, out string, env []string, key ...stri
 	go func() {
 		defer close(j.done)
 		if err := protect(func() { j.run(r, cmd, dir, env, wait) }); err != nil {
-			j.cleanup = fmt.Errorf("%s：%w", r.path(), err)
+			j.noteCleanup(fmt.Errorf("%s：%w", r.path(), err))
 		}
 	}()
 	return j
@@ -67,16 +80,16 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 			end = time.Now().Add(ExitWait)
 		}
 		ok, err := cleanJob(r.path(), &r, end)
-		j.cleanup = err
+		j.noteCleanup(err)
 		if c.Done != nil {
 			select {
 			case <-c.Done:
 			case <-time.After(time.Until(end)):
-				j.cleanup = errors.Join(err, fmt.Errorf("等待 %s 组长 %d 退出超时", j.Kind, c.PID))
+				j.noteCleanup(fmt.Errorf("等待 %s 组长 %d 退出超时", j.Kind, c.PID))
 			}
 		}
 		save()
-		j.success = ok && j.failure == nil && j.cleanup == nil
+		j.success = ok && j.failure == nil && j.cleanup.Load() == nil
 	}()
 	select {
 	case end = <-j.cancel:
@@ -188,6 +201,7 @@ func (j *JobRun) Result() (bool, error) {
 }
 
 func (j *JobRun) Stop(end time.Time) error {
+	var timeout error
 	if !j.Done() {
 		task.Point("cancel")
 		// 清组用完期限也要留出回传具体错误和收尾输出的时间。
@@ -199,8 +213,14 @@ func (j *JobRun) Stop(end time.Time) error {
 		select {
 		case <-j.done:
 		case <-time.After(time.Until(end)):
-			return fmt.Errorf("%s：等待 %s 组长、worker 和输出收尾超时：%w", j.path, j.Kind, os.ErrDeadlineExceeded)
+			timeout = fmt.Errorf("%s：等待 %s 组长、worker 和输出收尾超时：%w", j.path, j.Kind, os.ErrDeadlineExceeded)
 		}
 	}
-	return j.cleanup
+	if err := j.cleanup.Load(); err != nil {
+		if timeout == nil {
+			return *err
+		}
+		return errors.Join(*err, timeout)
+	}
+	return timeout
 }
