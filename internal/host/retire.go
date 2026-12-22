@@ -41,7 +41,10 @@ func (h *Host) Collect(stopped bool) {
 		if h.Mode == "none" {
 			return block == ""
 		}
-		if block == "" || stopped || queried {
+		if block == "" {
+			return true
+		}
+		if stopped || queried {
 			return false
 		}
 		queried = true
@@ -94,10 +97,17 @@ func (h *Host) discard(g task.Generation, block string, localRun bool, gone func
 	}
 	h.checkCurrent()
 	// Rex 交回回执后，格子里的 shell 可能到列格期间才写下号码。
-	if info, err := os.Lstat(g.ExecPID()); !os.IsNotExist(err) {
-		if err != nil || !info.Mode().IsRegular() || proc.Lookup(execPID(g)).Born != 0 {
-			return false
+	for _, path := range []string{g.ExecPID(), g.ExecPID() + ".tmp"} {
+		if info, err := os.Lstat(path); !os.IsNotExist(err) {
+			if err != nil || !info.Mode().IsRegular() || block == "" {
+				return false
+			}
 		}
+	}
+	// 确认格子已关才能丢弃残缺的临时号码。真正的读取错误仍由外层保留现场。
+	pid, _ := execPID(g)
+	if proc.Lookup(pid).Born != 0 {
+		return false
 	}
 	// 列格时进程也可能已把临时号码换成正式登记。
 	if current, idle := h.retiredBlock(g, block, localRun); !idle || current != block {
@@ -121,6 +131,9 @@ func (h *Host) retiredBlock(g task.Generation, block string, localRun bool) (str
 		}
 		// 本地模式已停妥，只剩答复后才退的父进程，没有要靠这份登记去关的格子。
 		if r.Alive() && !(localRun && path == g.Starting() && r.PID == os.Getppid() && r.Record == proc.Registration().Record) {
+			return "", false
+		}
+		if h.Mode != "none" && r.Block == "" && block == "" {
 			return "", false
 		}
 		if h.Mode != "none" && r.Block != "" {

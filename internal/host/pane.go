@@ -263,31 +263,36 @@ func (h *Host) CloseLost(j *proc.Judge) {
 }
 
 // 只有 exec 前的号码时，只能证明它已消失。号码被复用也先等，不能凭它发信号。
-func execPID(g task.Generation) int {
+func execPID(g task.Generation) (int, error) {
 	path := g.ExecPID()
 	b, err := task.ReadFile(path, 32)
 	if os.IsNotExist(err) {
-		return 0
+		// shell 可能写完号码、还没改名就退出，格子却仍然留着。
+		path += ".tmp"
+		b, err = task.ReadFile(path, 32)
+	}
+	if os.IsNotExist(err) {
+		return 0, nil
 	}
 	task.Check(err)
 	number, complete := strings.CutSuffix(string(b), "\n")
 	pid, err := strconv.Atoi(number)
 	if err != nil || !complete || pid <= 1 || pid > 1<<31-1 {
-		task.Check(fmt.Errorf("%s：起动进程号不完整", path))
+		return 0, fmt.Errorf("%s：起动进程号不完整", path)
 	}
-	return pid
+	return pid, nil
 }
 
-func (p Pane) StarterExited() (exited, known bool) {
-	pid := execPID(p.Gen)
+func (p Pane) StarterExited() (exited, known bool, err error) {
+	pid, err := execPID(p.Gen)
 	if proc.Lookup(pid).Born != 0 {
-		return false, true
+		return false, true, nil
 	}
 	var starter proc.Record
 	if starter.Read(p.Starting()) || starter.Read(p.Gen.Lost()) {
-		return !starter.Alive(), true
+		return !starter.Alive(), true, nil
 	}
-	return pid != 0, pid != 0
+	return pid != 0, pid != 0, err
 }
 
 func (p Pane) close(h *Host, role string) {
@@ -309,7 +314,9 @@ func (p Pane) closeChecked(h *Host, role string, winner func() bool) {
 			return
 		}
 		// 等锁或挪格之后才重新看见它，关之前也要有起动者已退的凭据。
-		if exited, _ := p.StarterExited(); !exited {
+		exited, _, err := p.StarterExited()
+		task.Check(err)
+		if !exited {
 			if winner != nil {
 				return
 			}

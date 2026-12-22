@@ -37,6 +37,10 @@ func (s Spec) JobWait(fallback time.Duration) time.Duration {
 	return commandWait(s.MS.Job, int(fallback.Milliseconds()))
 }
 
+func (s Spec) StartupWait(fallback time.Duration) time.Duration {
+	return commandWait(s.MS.Startup, int(fallback.Milliseconds()))
+}
+
 func (s Spec) JudgeWait() time.Duration { return commandWait(s.MS.Judge, defaultJudgeMS) }
 func RunWait() time.Duration            { return commandWait(Config.MS.Run, defaultRunMS) }
 func ReadyWait() time.Duration          { return commandWait(Config.MS.Ready, defaultReadyMS) }
@@ -81,22 +85,34 @@ func WaitingFor() string {
 	return name
 }
 
-func ControlPending(inbox string) bool {
+// 只在裁判主循环设置，旁听协程拿走当次扫描的值。
+var PausedPoll bool
+
+func ControlPending(inbox string, paused bool) bool {
 	files, err := os.ReadDir(inbox)
 	if err != nil {
 		return false
 	}
 	for _, f := range files {
 		var m Message
-		if strings.HasSuffix(f.Name(), ".json") && ReadJSON(inbox+f.Name(), &m) == nil && m.Launch == 0 && (m.Op == "stop" || m.Op == "pause") {
+		if !strings.HasSuffix(f.Name(), ".json") || ReadJSON(inbox+f.Name(), &m) != nil || m.Launch != 0 {
+			continue
+		}
+		switch m.Op {
+		case "stop", "pause", "resume":
 			return true
+		case "merge", "ack", "rework", "answer", "decide", "contract", "quota":
+			// 暂停时可直接答复。平常交付请求自己也要跑 Git，不能打断自己。
+			if paused {
+				return true
+			}
 		}
 	}
 	return false
 }
 
 // 就绪询问由裁判单独答复。这里只中断等待，控制请求仍归主循环处理。
-func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string) {
+func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string, paused bool) {
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -107,7 +123,7 @@ func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string) {
 			cancel()
 			return
 		case <-ticker.C:
-			if ControlPending(inbox) {
+			if ControlPending(inbox, paused) {
 				cancel()
 				return
 			}
@@ -119,7 +135,7 @@ func waiting(ctx context.Context, wait time.Duration, name string) (context.Cont
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	if Role == "judge" {
 		command.Store(name)
-		go interrupt(ctx, cancel, Dir+"in/")
+		go interrupt(ctx, cancel, Dir+"in/", PausedPoll)
 		return ctx, func() {
 			cancel()
 			command.Store("")

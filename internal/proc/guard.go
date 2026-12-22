@@ -28,6 +28,19 @@ type Client struct {
 	History []task.Cursor `json:",omitempty"`
 }
 
+// 从头读过的新文件没有旧分界。换座位后仍要保留重读那一代自己的尾部。
+func (c Client) Cuts(pos task.Cursor) []task.Cursor {
+	if pos.ResetGen.Matches(c.SeatGen) {
+		return nil
+	}
+	for i, cut := range c.History {
+		if cut.Path == pos.Path && pos.ResetGen.Matches(cut.Gen) {
+			return c.History[i:]
+		}
+	}
+	return c.History
+}
+
 func SeatPath(role string, n int) string {
 	return task.Dir + "seats/" + role + "-" + task.Num(n) + ".json"
 }
@@ -66,9 +79,10 @@ func Guard(role string) {
 	_, err := started.Read(make([]byte, 1))
 	started.Close()
 	if err == io.EOF {
+		window := task.Config.StartupWait(startupWindow)
 		since := time.Now()
 		for leader.Alive() {
-			if time.Since(since) >= startupWindow {
+			if time.Since(since) >= window {
 				// 仍持组锁，后继者还不能改写登记。写不成也得留下来收组。
 				if err := protect(func() {
 					c := ClientAt(role, owner.Launch)

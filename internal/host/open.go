@@ -103,7 +103,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 			"--env", "FW_HOST="+h.Mode, "--env", "FW_PANE_GEN="+string(p.Gen),
 			"--json", "--")
 		// 起动登记本身也可能只写到一半。exec 保留进程号，先给这一格留下线索。
-		cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
+		cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0.tmp" && /bin/mv -f "$0.tmp" "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
 		cmd = append(cmd, task.Self)
 		_, failed = h.rex(context.Background(), f, append(cmd, args...)...)
 		if interrupted(failed) {
@@ -160,7 +160,17 @@ func (h *Host) Wake(force bool) bool {
 		return true
 	}
 	h = Load(false)
-	if h.Mode != "none" {
+	if h.Mode == "none" {
+		p := h.Panes["run"]
+		if p.Phase == "local" {
+			exited, known, err := p.StarterExited()
+			task.Check(err)
+			if known && !exited {
+				proc.RequireParent()
+				return true
+			}
+		}
+	} else {
 		h.Panes["run"].reconcile(h, "run", end, force)
 		p := h.Panes["run"]
 		id := h.Blocks["run"]
@@ -169,13 +179,16 @@ func (h *Host) Wake(force bool) bool {
 			return proc.Registration().Alive()
 		}
 		if p.Phase == "ready" || p.Phase == "attached" {
-			exited, known := p.StarterExited()
+			exited, known, err := p.StarterExited()
 			if !known {
 				block := p.Block
 				if p.Phase == "attached" {
 					block = id
 				}
 				exited = !h.HasBlock(block)
+				if !exited {
+					task.Check(err)
+				}
 			}
 			if !exited {
 				proc.RequireParent()

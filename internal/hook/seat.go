@@ -96,7 +96,7 @@ func Seat(role string, n int, load func() *task.State) {
 	if role == "dev" && s.Transcript != "" && prior.SeatGen != "" {
 		path := s.Transcript
 		offset := s.Chats[path].Offset
-		for _, cut := range prior.History {
+		for _, cut := range prior.Cuts(s.Chats[path]) {
 			if cut.Path == path && cut.Offset > offset {
 				r.History = append(r.History, cut)
 				offset = cut.Offset

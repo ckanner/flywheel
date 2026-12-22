@@ -28,7 +28,7 @@ type Spec struct {
 	Segments                      int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
-	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job int }
+	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job, Startup int }
 }
 
 func Init(role, id string) {
@@ -43,7 +43,7 @@ func Init(role, id string) {
 	Self, _ = os.Executable()
 	Dir = filepath.Join(Home, "tasks", ID) + "/"
 	Config.MS.Poll, Config.MS.Grace, Config.MS.Lost, Config.MS.Hook = defaultPollMS, defaultGraceMS, defaultLostMS, defaultHookMS
-	Config.MS.Job = 0
+	Config.MS.Job, Config.MS.Startup = 0, 0
 	Config.MS.Git, Config.MS.Rex = defaultGitMS, defaultRexMS
 	Config.MS.Judge, Config.MS.Seat = defaultJudgeMS, defaultSeatMS
 	Config.MS.Run, Config.MS.Ready, Config.MS.Wake = defaultRunMS, defaultReadyMS, defaultWakeMS
@@ -116,11 +116,16 @@ func readPath[T any](path string, read func(string) (T, error)) (T, error) {
 }
 
 func ReadFile(path string, limit int64) ([]byte, error) {
-	return ReadAfter(path, 0, limit)
+	b, err := ReadAfter(path, 0, limit)
+	if err == io.ErrShortBuffer {
+		return nil, fmt.Errorf("%s 超过 %d 字节", path, limit)
+	}
+	return b, err
 }
 
+// 只有对话记录允许分批消费。多读一个字节用来区分批次边界和真正的文件末尾。
 func ReadAfter(path string, offset, limit int64) ([]byte, error) {
-	if offset < 0 || offset > limit {
+	if offset < 0 {
 		return nil, fmt.Errorf("%s：无效的已读位置 %d", path, offset)
 	}
 	f, err := readPath(path, os.Open)
@@ -134,7 +139,7 @@ func ReadAfter(path string, offset, limit int64) ([]byte, error) {
 			return nil, err
 		}
 		if info.Size() < offset {
-			return nil, fmt.Errorf("%s 短于已读位置 %d，请核对对话记录", path, offset)
+			return nil, io.ErrUnexpectedEOF
 		}
 		if info.Size() == offset {
 			return nil, nil
@@ -143,9 +148,9 @@ func ReadAfter(path string, offset, limit int64) ([]byte, error) {
 			return nil, err
 		}
 	}
-	b, err := io.ReadAll(io.LimitReader(f, limit-offset+1))
-	if int64(len(b))+offset > limit {
-		return nil, fmt.Errorf("%s 超过 %d 字节", path, limit)
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err == nil && int64(len(b)) > limit {
+		return b[:limit], io.ErrShortBuffer
 	}
 	return b, err
 }
@@ -300,12 +305,13 @@ func ChatSize(path string) int64 {
 }
 
 type Cursor struct {
-	Path    string
-	Gen     Generation
-	Offset  int64
-	Line    int
-	Partial bool `json:",omitempty"`
-	NoLF    bool `json:",omitempty"`
+	ResetGen Generation `json:",omitempty"`
+	Path     string
+	Gen      Generation
+	Offset   int64
+	Line     int
+	Partial  bool `json:",omitempty"`
+	NoLF     bool `json:",omitempty"`
 }
 
 type State struct {

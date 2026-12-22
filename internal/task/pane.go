@@ -18,7 +18,7 @@ func (g Generation) DiscardPane() bool {
 	if !g.Valid() {
 		return false
 	}
-	for _, path := range []string{g.Lost(), g.ExecPID(), g.Starting(), g.Receipt()} {
+	for _, path := range []string{g.Lost(), g.ExecPID() + ".tmp", g.ExecPID(), g.Starting(), g.Receipt()} {
 		Point("remove")
 		err := os.Remove(path)
 		if err != nil && !os.IsNotExist(err) {

@@ -58,13 +58,20 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 		j.badReceipt = ""
 		clear(j.issues)
 		j.failed, j.nextRetry = 0, 0
-		if j.broken != nil {
+		if b := j.broken; b != nil && b.ResetGen != "" {
+			s.Chats[b.Path] = task.Cursor{Path: b.Path, ResetGen: b.ResetGen}
+			for line := range j.skipped {
+				if line.Path == b.Path {
+					delete(j.skipped, line)
+				}
+			}
+		} else if b != nil {
 			if j.skipped == nil {
 				j.skipped = make(map[badLine]bool)
 			}
-			j.skipped[*j.broken] = true
-			j.broken = nil
+			j.skipped[*b] = true
 		}
+		j.broken = nil
 	case "quota":
 		switch {
 		case len(a) == 1 && a[0] == "out":

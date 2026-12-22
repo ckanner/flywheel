@@ -226,7 +226,8 @@ func find(h *host.Host, held bool) string {
 		tookOver = true
 		h.Wake(true)
 	}
-	retried := held || h.Unsettled() || host.Load(false).Unsettled()
+	current := host.Load(false)
+	retried := held || h.Unsettled() || current.Unsettled() || current.Notice != ""
 	if retried {
 		await(task.Message{Op: "find"}, restart)
 	}

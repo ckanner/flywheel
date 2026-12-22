@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -140,12 +141,17 @@ func (j *runner) confirmStart() {
 }
 
 type badLine struct {
-	Path   string
-	Number int
-	Text   string
+	ResetGen task.Generation `json:",omitempty"`
+	Offset   int64           `json:",omitempty"`
+	Path     string
+	Number   int
+	Text     string
 }
 
 func (b *badLine) Error() string {
+	if b.ResetGen != "" {
+		return fmt.Sprintf("%s 短于已读位置或换代分界 %d，继续将从头读", b.Path, b.Offset)
+	}
 	return fmt.Sprintf("%s 第 %d 行损坏，继续将跳过该行", b.Path, b.Number)
 }
 
@@ -165,22 +171,48 @@ func (j *runner) transcript(t task.Snapshot) {
 	if os.IsNotExist(err) {
 		return
 	}
-	task.Check(err)
+	more := err == io.ErrShortBuffer
+	if err != nil && !more && err != io.ErrUnexpectedEOF {
+		task.Check(err)
+	}
 	if c.Record != proc.ClientAt("dev", j.Gate.Launch).Record {
 		task.Check(fmt.Errorf("%s：座位已换代，等待核对对话记录", path))
 	}
-	for _, cut := range c.History {
+	short := func(offset int64) {
+		task.Check(&badLine{Path: path, ResetGen: c.SeatGen, Offset: offset})
+	}
+	if err == io.ErrUnexpectedEOF {
+		short(pos.Offset)
+	}
+	gen := c.SeatGen
+	for _, cut := range c.Cuts(pos) {
 		if cut.Path != path || cut.Offset <= pos.Offset {
 			continue
 		}
 		n := cut.Offset - pos.Offset
-		if n > int64(len(b)) || !cut.Gen.Valid() {
+		if !cut.Gen.Valid() {
 			task.Check(fmt.Errorf("%s：无法核对旧座位的对话分界 %d", path, cut.Offset))
+		}
+		if n > int64(len(b)) {
+			if !more {
+				short(cut.Offset)
+			}
+			gen = cut.Gen
+			break
 		}
 		j.lines(t, &pos, cut.Gen, b[:n], true)
 		b = b[n:]
 	}
-	j.lines(t, &pos, c.SeatGen, b, !c.Alive())
+	if more {
+		// 批次末尾不等于换代或文件末尾。半行留给下一眼，追上以前不能放行。
+		n := bytes.LastIndexByte(b, '\n') + 1
+		if n == 0 && len(b) == task.ChatLimit {
+			task.Check(fmt.Errorf("%s 第 %d 行超过 %d 字节", path, pos.Line+1, task.ChatLimit))
+		}
+		j.lines(t, &pos, gen, b[:n], false)
+		task.Check(context.Canceled)
+	}
+	j.lines(t, &pos, gen, b, !c.Alive())
 }
 
 // 位置和这一行的决定一起进流水。中途退出，既不跳过未处理的行，也不重算已处理的行。
@@ -192,7 +224,7 @@ func (j *runner) lines(t task.Snapshot, pos *task.Cursor, gen task.Generation, b
 	last := time.Now()
 	for line := range bytes.Lines(b) {
 		if time.Since(last) >= 100*time.Millisecond {
-			if task.Orphaned() || task.ControlPending(task.Dir+"in/") {
+			if task.Orphaned() || task.ControlPending(task.Dir+"in/", task.PausedPoll) {
 				task.Check(context.Canceled)
 			}
 			last = time.Now()
@@ -229,7 +261,7 @@ func (j *runner) lines(t task.Snapshot, pos *task.Cursor, gen task.Generation, b
 			}
 		}
 		if err != nil {
-			bad := badLine{pos.Path, pos.Line, string(line)}
+			bad := badLine{Path: pos.Path, Number: pos.Line, Text: string(line)}
 			if j.skipped[bad] {
 				continue
 			}
