@@ -52,6 +52,9 @@ func mailReason(m proc.MailEvidence, v string) string {
 	if m.Issue != "" {
 		detail = strings.TrimSuffix(m.Issue, "。") + "。" + detail
 	}
+	if m.Box == "读不出" && !m.Busy && !m.Moved && (v == "疑" || v == "活" || v == "停") {
+		return detail + "请修复权限或磁盘问题后再试。"
+	}
 	owner := filepath.Base(m.Path)
 	if m.Box == "本号" || m.Box == "别号" {
 		where := map[string]string{
@@ -72,7 +75,7 @@ func mailReason(m proc.MailEvidence, v string) string {
 		switch m.Box {
 		case "本号":
 			return detail + find
-		case "坏的", "读不出", "有信":
+		case "坏的", "有信":
 			return task.Mail("mailbox.json") + "：无法确认归属。" + detail + release
 		}
 	case "占", "拒":
@@ -170,10 +173,6 @@ func mailAction(op string, end time.Time, state *task.State, use func()) (string
 		if v != "停" && v != "停留" {
 			return failure(err)
 		}
-	}
-	// 明确放开能处理坏登记。系统连登记都没交给我们时，先保留现场。
-	if v == "放" && m.Box == "读不出" {
-		return "疑", m.Issue + "。请恢复读取后再放开。"
 	}
 	if auto && m.Retry && (v == "疑" || v == "拒" || v == "先找") {
 		return "重看", m.Issue + m.ClientIssue

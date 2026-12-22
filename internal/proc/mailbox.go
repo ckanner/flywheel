@@ -76,7 +76,7 @@ func (s MailScene) Verdict() string {
 			return "拒"
 		case s.Client == "活着":
 			return "活"
-		case s.Client != "没了":
+		case s.Box == "读不出" || s.Client != "没了":
 			return "疑"
 		case away:
 			return "拒"
