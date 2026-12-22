@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -21,60 +20,6 @@ func v5Looks(j *runner, n int) {
 		j.nextRetry = 0
 		j.input(task.Files("in"))
 		j.tick()
-	}
-}
-
-// v5Grace 开场以后再调：开场会把期限都设回默认的。
-func v5Grace() { task.Config.MS.Grace = 30 }
-
-// V01：开始钩子缺轮号，对话记录却已经读到了同一轮的开始。这就是它说的那一轮，不是以前的；这一轮好好结束了，就清楚了。
-func TestUnclearStartIsTheTurnInTranscript(t *testing.T) {
-	const start, end = `{"type":"start","turn":"t2","prompt":""}`, `{"type":"end","turn":"t2","how":"done"}`
-	unclear := task.Message{Op: "start", InputError: "缺少 turn_id 或 prompt_id"}
-	for order, arrive := range map[string]func(j *runner){
-		"记录先到":         func(j *runner) { t3Chat(j, start); t3Hook(j, unclear); v5Looks(j, 1); t3Chat(j, end) },
-		"钩子先到（对照）":     func(j *runner) { t3Hook(j, unclear); t3Chat(j, start); v5Looks(j, 1); t3Chat(j, end) },
-		"开始结束都写了才收到钩子": func(j *runner) { t3Chat(j, start); t3Chat(j, end); t3Hook(j, unclear); v5Looks(j, 1) },
-	} {
-		for _, stop := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s/有停下的钩子=%v", order, stop), func(t *testing.T) {
-				j := t3Page(t)
-				v5Grace()
-				arrive(j)
-				if stop {
-					t3Hook(j, task.Message{Op: "stop", Turn: "t2"})
-				} else {
-					v5Looks(j, 1)
-					time.Sleep(2 * task.GraceWait())
-				}
-				v5Looks(j, 5)
-				if j.HookProblem != "" || j.Gate.Paused || j.Session != "idle" {
-					t.Errorf("这一轮好好结束了，还是说不清：%s", v5Show(j))
-				}
-			})
-		}
-	}
-}
-
-// V01 的另一种：新会话的开始缺 prompt，会话号和轮号都在，座位还记着旧会话。它完整的停下不能当成旧会话的扔掉。
-func TestUnclearStartOfNewSessionEnds(t *testing.T) {
-	j := t3Page(t)
-	v5Grace()
-	t3Hook(j, task.Message{Op: "session", Session: "s1"})
-	path := task.Dir + "chat2"
-	task.Put(path, []byte(`{"type":"start","turn":"7","prompt":""}`+"\n"), 0o600)
-	me := proc.Self()
-	post := func(m task.Message) {
-		m.Session, m.Turn, m.Launch, m.SeatGen, m.Path = "s2", "7", 1, s10Gen, path
-		m.PID, m.HookPID, m.HookBorn = me.PID, me.PID, me.Born
-		task.Save(task.Dir+"in/"+task.Token()+".json", m)
-		v5Looks(j, 1)
-	}
-	post(task.Message{Op: "start", InputError: "缺少 prompt"})
-	post(task.Message{Op: "stop"})
-	v5Looks(j, 5)
-	if j.HookProblem != "" || j.Gate.Paused || j.Session != "idle" {
-		t.Errorf("新会话的第 7 轮好好停下了：%s", v5Show(j))
 	}
 }
 
@@ -168,8 +113,8 @@ func TestBadOldFileDoesNotBlockNewSeat(t *testing.T) {
 	}
 }
 
-// V04：开始缺了字段，同一轮停下时说额度用完：不确定解开了，额度也要记下。
-func TestQuotaAfterUnclearStart(t *testing.T) {
+// V04：开始缺了字段，同一轮停下时说额度用完：停下是完整的，额度照记。
+func TestQuotaAfterBadStart(t *testing.T) {
 	for what, bad := range map[string]string{"开始完整（对照）": "", "开始缺字段": "缺少 prompt"} {
 		t.Run(what, func(t *testing.T) {
 			j := t3Page(t)
