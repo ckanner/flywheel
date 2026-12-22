@@ -9,8 +9,15 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-func mailboxIDs(key, path string) (ours, owner string, err error) {
+func mailboxIDs(key, path string, release bool) (ours, owner string, err error) {
 	for file, id := range map[string]*string{key: &ours, path: &owner} {
+		if file == key && task.Instance() != "" {
+			if err := task.CheckInstance(release); err != nil {
+				return "", "", err
+			}
+			ours = task.Instance()
+			continue
+		}
 		if err := task.ReadJSON(file, id); err != nil {
 			if !os.IsNotExist(err) {
 				return "", "", err
@@ -29,7 +36,7 @@ func (j *runner) confirmMailbox() {
 	task.Check(err)
 	defer lock.Close()
 	path := dir + "mailbox.json"
-	ours, owner, err := mailboxIDs(task.Dir+"mailbox.json", path)
+	ours, owner, err := mailboxIDs(task.Dir+"mailbox.json", path, false)
 	task.Check(err)
 	if (ours == "" || owner != ours) && !task.Orphaned() {
 		j.record("mailbox", facts{ID: path + "：信箱归属已变"})
@@ -47,7 +54,7 @@ func mailbox(release bool, end time.Time) string {
 	}
 	defer lock.Close()
 	key, path := task.Dir+"mailbox.json", dir+"mailbox.json"
-	ours, owner, err := mailboxIDs(key, path)
+	ours, owner, err := mailboxIDs(key, path, release)
 	if err != nil {
 		return err.Error()
 	}

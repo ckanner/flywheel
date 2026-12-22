@@ -92,7 +92,7 @@ func judge(parent int, status *proc.Judge) {
 	if os.Getppid() != parent {
 		return
 	}
-	for !task.Orphaned() {
+	for !task.Orphaned() && task.Current() {
 		paths := task.Files("in")
 		if len(paths) > 0 {
 			status.Enter(cmp.Or(j.requestWait, "处理请求"))
@@ -100,6 +100,13 @@ func judge(parent int, status *proc.Judge) {
 			status.Enter("轮询")
 		} else {
 			status.Enter("收件")
+		}
+		// 任务编号也可能在接手后丢失。停止仍要收件，其余原件等编号恢复再处理。
+		if !j.Stopped && (len(paths) > 0 || (j.Mailbox == "" && task.Now() >= next)) {
+			if err := task.CheckInstance(false); err != nil && j.Mailbox != err.Error() {
+				j.record("mailbox", facts{ID: err.Error()})
+				j.cancel()
+			}
 		}
 		j.input(paths)
 		if j.failed > 0 && task.Now() >= j.nextRetry {
@@ -116,9 +123,6 @@ func judge(parent int, status *proc.Judge) {
 			return
 		}
 		if j.Mailbox == "" && j.Problem == "" && task.Now() >= next {
-			if _, e := os.Stat(task.Dir); os.IsNotExist(e) {
-				return
-			}
 			if j.h == nil {
 				status.Enter("认领窗格")
 				j.claim()
@@ -202,6 +206,9 @@ func (j *runner) input(paths []string) {
 func (j *runner) receive(p string) {
 	var m task.Message
 	if !task.Read(p, &m) {
+		return
+	}
+	if j.Mailbox != "" && (m.Op != "stop" || m.Launch != 0) && task.CheckInstance(false) != nil {
 		return
 	}
 	if m.Launch != 0 {

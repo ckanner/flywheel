@@ -37,9 +37,12 @@ func readWake() wake {
 }
 
 func ownsWake(lock *os.File) bool {
+	if !task.Current() {
+		return false
+	}
 	info, err := lock.Stat()
 	task.Must(err)
-	current, err := os.Stat(task.Dir + "wake.lock")
+	current, err := task.Stat(task.Dir + "wake.lock")
 	if os.IsNotExist(err) {
 		return false
 	}
@@ -53,11 +56,36 @@ func (w *wake) finish(lock *os.File, phase string, result Exit) {
 		if !ownsWake(lock) {
 			return false
 		}
-		old := readWake()
-		return w.Gen.Matches(old.Gen) && old.Phase == "starting"
+		var old wake
+		return task.ReadJSON(task.Dir+"wake.json", &old) == nil && w.Gen.Matches(old.Gen) && old.Phase == "starting"
 	})
-	if !committed {
-		w.Phase, w.Exit = "failed", Exit{1, "叫醒登记或锁已变，未提交结果"}
+	if committed {
+		return
+	}
+	// 子进程可能已经交回结论，随后才以非零状态退出。
+	var saved wake
+	err := task.ReadJSON(task.Dir+"wake.json", &saved)
+	if err == nil && w.Gen.Matches(saved.Gen) {
+		switch saved.Phase {
+		case "ready", "failed", "held", "closed":
+			*w = saved
+			return
+		}
+	}
+	why := "叫醒登记或锁已变，未提交结果"
+	if !task.Current() {
+		why = "原任务目录已不存在或已换：" + task.Dir
+	}
+	if err != nil && !os.IsNotExist(err) {
+		why += "：" + err.Error()
+	}
+	if result.Reason != "" {
+		why = result.Reason + "，" + why
+	}
+	w.Phase, w.Exit = "failed", Exit{1, why}
+	if task.Role == "wake" {
+		// 不能覆盖接手者的登记，仍可通过继承的输出文件留下这次失败的原因。
+		fmt.Fprintln(os.Stderr, why)
 	}
 }
 
@@ -132,7 +160,10 @@ func startWake(find bool, previous task.Generation) wake {
 	}
 	result := readWake()
 	if !w.Gen.Matches(result.Gen) || (result.Phase != "ready" && result.Phase != "failed") || (result.Phase == "failed" && result.Code == 0) {
-		task.Check(errors.New("未收到本次找回结果"))
+		if !task.Current() {
+			task.Check(fmt.Errorf("原任务目录已不存在或已换：%s", task.Dir))
+		}
+		task.Check(wakeCrash("未收到本次找回结果"))
 	}
 	return result
 }
@@ -185,6 +216,7 @@ func (w wake) run(find func() string) (out wake) {
 	}()
 	out.Phase = "ready"
 	if w.Find {
+		task.Check(task.CheckInstance(false))
 		task.Must(task.ReadJSON(task.Dir+"spec.json", &task.Config))
 		out.Reason = find()
 		return out

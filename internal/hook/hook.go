@@ -222,7 +222,7 @@ func Hook(kind string) {
 			if !currentClient(client, m.Launch) {
 				return
 			}
-			if _, e := os.Stat(p); os.IsNotExist(e) {
+			if _, e := task.Stat(p); os.IsNotExist(e) {
 				return
 			} else {
 				task.Check(e)
@@ -235,7 +235,7 @@ func Hook(kind string) {
 	path := Post(m)
 	var delivery Delivery
 	for end := time.Now().Add(task.HookWait()); ; time.Sleep(15 * time.Millisecond) {
-		if _, e := os.Stat(path); os.IsNotExist(e) {
+		if _, e := task.Stat(path); os.IsNotExist(e) {
 			return
 		} else {
 			task.Check(e)
@@ -279,6 +279,9 @@ func Knock(s *task.State, r proc.Record) (bool, error) {
 		return false, nil
 	}
 	task.Point("knock")
+	if err := task.CheckInstance(false); err != nil {
+		return false, err
+	}
 	task.Put(newest+".wake", []byte(msg), 0600)
 	return true, nil
 }
@@ -296,7 +299,7 @@ func latestWaiter(r proc.Record) string {
 			task.Check(fmt.Errorf("%s：等待钩子登记不全", path))
 		}
 		if w.matches(r) {
-			if _, e := os.Stat(path + ".wake"); e == nil {
+			if _, e := task.Stat(path + ".wake"); e == nil {
 				continue
 			} else if !os.IsNotExist(e) {
 				task.Check(e)
@@ -306,7 +309,7 @@ func latestWaiter(r proc.Record) string {
 			}
 			newest = path
 		} else {
-			if _, err := os.Stat(path + ".wake"); err == nil {
+			if _, err := task.Stat(path + ".wake"); err == nil {
 				task.Remove(path + ".wake")
 			} else if !os.IsNotExist(err) {
 				task.Check(err)

@@ -53,16 +53,18 @@ func main() {
 		id = os.Getenv("FW_TASK")
 	}
 	task.Init(role, id)
-	if role != "ctl" || a[1] != "open" {
-		task.Attach()
-	}
 	if (role == "run" || role == "ctl") && os.Getenv("FW_HOST") != "none" && os.Getenv("REX_SERVER") == "" {
 		panic("请设置 REX_SERVER")
+	}
+	if role != "ctl" || a[1] != "open" {
+		if !task.Attach() || !task.BindInstance(a[1]) {
+			return
+		}
 	}
 	if role == "run" || (role == "ctl" && (a[1] == "stop" || a[1] == "state" || a[1] == "resume")) {
 		var saved host.Host
 		path := task.Dir + "host.json"
-		info, err := os.Stat(path)
+		info, err := task.Stat(path)
 		if err == nil && info.Mode().IsRegular() && task.ReadJSON(path, &saved) == nil && saved.Home != "" && !saved.Matches() {
 			panic("任务服务不匹配")
 		}
@@ -97,7 +99,7 @@ func main() {
 		defer fd.Close()
 		info, e := fd.Stat()
 		task.Must(e)
-		lock, e := os.Stat(task.Dir + "run.lock")
+		lock, e := task.Stat(task.Dir + "run.lock")
 		task.Must(e)
 		if !os.SameFile(info, lock) {
 			panic("裁判锁无效")
@@ -154,22 +156,33 @@ func create(path string) {
 	task.Mk(filepath.Dir(filepath.Clean(task.Dir)))
 	end := time.Now().Add(3 * time.Second)
 	defer proc.MustLock(task.Home+"/open.lock", end).Close()
-	if _, e = os.Lstat(task.Dir + "spec.json"); e == nil {
+	task.Mk(task.Dir)
+	task.Attach()
+	if _, e = task.Lstat(task.Dir + "spec.json"); e == nil {
 		panic("任务已经存在")
 	} else if !os.IsNotExist(e) {
 		task.Check(e)
 	}
-	task.Mk(task.Dir)
-	task.Attach()
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
+	// 开任务时先建好空流水。接手后缺流水一律报错，不能从断处重新编号。
+	log, err := task.OpenFile(task.Dir+"events.jsonl", os.O_WRONLY|os.O_CREATE, 0600)
+	task.Must(err)
+	info, err := log.Stat()
+	log.Close()
+	task.Must(err)
+	if info.Size() != 0 {
+		panic("任务已有流水：" + task.Dir + "events.jsonl")
+	}
+	task.Save(task.Dir+"mailbox.json", task.Token())
+	task.BindInstance("open")
 	h := host.Load(true)
 	task.Put(task.Dir+"spec.json", b, 0600)
 	task.Must(h.Open("run", 0))
 	proc.RequireParent()
 }
 func ctl(op string, args []string) string {
-	if _, err := os.Stat(task.Dir); err != nil {
-		panic(err)
+	if !task.Current() {
+		panic("原任务目录已不存在或已换：" + task.Dir)
 	}
 	if op == "state" {
 		task.Config.MS.Run = task.OptionalSpec().MS.Run
@@ -177,6 +190,9 @@ func ctl(op string, args []string) string {
 		return ""
 	}
 	if op == "stop" || op == "resume" {
+		if issue := task.CheckInstance(false); issue != nil {
+			fmt.Fprintln(os.Stderr, issue)
+		}
 		if err := task.Try(func() { proc.Registration() }); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
@@ -266,7 +282,7 @@ func await(m task.Message, restart func()) {
 			// 答复可能刚写完，裁判还没删原件。先撤原件才能取走答复。
 			for _, file := range []string{task.Dir + "in/" + filepath.Base(path), path} {
 				task.Point("remove")
-				if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+				if err := task.Unlink(file); err != nil && !os.IsNotExist(err) {
 					fmt.Fprintln(os.Stderr, err)
 					break
 				}

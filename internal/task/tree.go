@@ -42,13 +42,13 @@ func git(index, input string, args ...string) string {
 func (cache *Cache) Tree() Snapshot {
 	started := time.Now().Truncate(time.Second)
 	if cache.index == "" {
-		Mk(Dir + "indexes")
-		old, e := fs.Glob(os.DirFS(Dir), "indexes/fw-*")
+		dir := indexDir()
+		old, e := fs.Glob(FS(dir), "fw-*")
 		Must(e)
 		for _, file := range old {
-			Remove(Dir + file)
+			Remove(filepath.Join(dir, file))
 		}
-		cache.index = Dir + "indexes/fw-" + Token()
+		cache.index = filepath.Join(dir, "fw-"+Token())
 	}
 	// 已跟踪的文件即使被忽略也要看。
 	list := git("", "", "ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard", "--", ".", ":(exclude,icase).fw")
@@ -79,16 +79,16 @@ func (cache *Cache) Tree() Snapshot {
 	}
 	if gone.Len() > 0 {
 		// 删路径也可能重写索引。其余文件还没核对，先沿用上次扫描的时间。
-		if index, err := os.Stat(cache.index); !os.IsNotExist(err) {
+		if index, err := Stat(cache.index); !os.IsNotExist(err) {
 			Check(err)
 			git(cache.index, gone.String(), "update-index", "--force-remove", "-z", "--stdin")
-			Check(os.Chtimes(cache.index, index.ModTime(), index.ModTime()))
+			Check(chtimes(cache.index, index.ModTime()))
 		}
 	}
 	git(cache.index, names.String(), "update-index", "--add", "--replace", "-z", "--stdin")
 	t := Snapshot{Code: strings.TrimSpace(git(cache.index, "", "write-tree"))}
 	// 有的 Git 只比整秒。让下次扫描对本次扫描开始那一秒及以后改过的文件再比内容。
-	Check(os.Chtimes(cache.index, started, started))
+	Check(chtimes(cache.index, started))
 	cache.paths = paths
 	var cases map[string]string
 	if ReadInput(Config.Tree+"/.fw/cases.json", &cases) {
@@ -101,6 +101,13 @@ func (cache *Cache) Tree() Snapshot {
 	}
 	return t
 }
+
+func indexDir() string {
+	dir := PrivateDir("indexes")
+	Mk(dir)
+	return dir
+}
+
 func Receipt(n int) bool {
 	var r struct {
 		Letter int
@@ -123,11 +130,13 @@ func (t Snapshot) Freeze(dir string) error {
 	index := filepath.Join(dir, ".fw", "index")
 	Mk(filepath.Dir(index))
 	git(index, "", "read-tree", t.Code)
-	git(index, "", "checkout-index", "--all", "--prefix="+dir+"/")
+	// 绝对前缀会让 Git 在原目录被删后沿旧路径重新建目录。先进入本次独占的副本再铺文件。
+	repo := strings.TrimSuffix(git("", "", "rev-parse", "--absolute-git-dir"), "\n")
+	git(index, "", "-C", dir, "--git-dir="+repo, "--work-tree=.", "checkout-index", "--all", "--prefix=./")
 	Remove(index)
 	Put(dir+"/.fw/cases.json", []byte(t.Table), 0600)
 	// 外部链接会让检查在副本中读到仍在改动的原件。
-	tree := os.DirFS(dir)
+	tree := FS(dir)
 	return fs.WalkDir(tree, ".", func(p string, f fs.DirEntry, err error) error {
 		if err != nil || f.Type()&os.ModeSymlink == 0 {
 			return err

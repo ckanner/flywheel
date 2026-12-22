@@ -65,12 +65,12 @@ func (h *Host) Collect(stopped bool) {
 }
 
 func (h *Host) discard(g task.Generation, block string, localRun bool, gone func(string) bool) bool {
-	dir, err := os.Lstat(g.PaneDir())
+	dir, err := task.Lstat(g.PaneDir())
 	if err != nil || !dir.IsDir() {
 		return os.IsNotExist(err)
 	}
 	path := g.Receipt()
-	if info, err := os.Lstat(path); !os.IsNotExist(err) {
+	if info, err := task.Lstat(path); !os.IsNotExist(err) {
 		if err != nil || !info.Mode().IsRegular() {
 			return false
 		}
@@ -98,7 +98,7 @@ func (h *Host) discard(g task.Generation, block string, localRun bool, gone func
 	h.checkCurrent()
 	// Rex 交回回执后，格子里的 shell 可能到列格期间才写下号码。
 	for _, path := range []string{g.ExecPID(), g.ExecPID() + ".tmp"} {
-		if info, err := os.Lstat(path); !os.IsNotExist(err) {
+		if info, err := task.Lstat(path); !os.IsNotExist(err) {
 			if err != nil || !info.Mode().IsRegular() || block == "" {
 				return false
 			}
@@ -118,7 +118,7 @@ func (h *Host) discard(g task.Generation, block string, localRun bool, gone func
 
 func (h *Host) retiredBlock(g task.Generation, block string, localRun bool) (string, bool) {
 	for _, path := range []string{g.Starting(), g.Lost()} {
-		info, err := os.Lstat(path)
+		info, err := task.Lstat(path)
 		if os.IsNotExist(err) {
 			continue
 		}

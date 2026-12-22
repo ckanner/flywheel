@@ -185,11 +185,11 @@ func supervise(lock *os.File) {
 			s.show(err.Error() + "\n")
 		}
 	}
-	for {
+	for task.Current() {
 		if s.f.Held {
 			s.show(s.f.String() + "，已暂停重启。修复后执行 fw ctl find " + task.ID + "\n")
 			for !s.requests(true) {
-				if _, err := os.Stat(task.Dir); os.IsNotExist(err) {
+				if !task.Current() {
 					return
 				}
 				time.Sleep(100 * time.Millisecond)
@@ -198,7 +198,7 @@ func supervise(lock *os.File) {
 		if s.run() {
 			return
 		}
-		if _, err := os.Stat(task.Dir); os.IsNotExist(err) {
+		if !task.Current() {
 			return
 		}
 		if !s.f.Held && s.requests(false) {
@@ -288,6 +288,9 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 		case err = <-done:
 			exited = true
 		case <-ticker.C:
+		}
+		if !task.Current() {
+			return true
 		}
 		var j Judge
 		readErr := task.ReadJSON(task.Dir+"judge.json", &j)

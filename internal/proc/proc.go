@@ -199,10 +199,10 @@ func (r Record) clean(path string, end time.Time) error {
 // 零值只试一次，锁忙时返回 EWOULDBLOCK。给了期限就明确报告超时和锁的路径。
 func Lock(path string, end time.Time) (*os.File, error) {
 	gone := task.ParentGone()
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	if _, err := task.Stat(path); os.IsNotExist(err) {
 		task.Point("lock")
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	f, err := task.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
 	}

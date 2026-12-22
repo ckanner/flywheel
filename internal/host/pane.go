@@ -87,7 +87,7 @@ func (p Pane) check(role string) {
 
 func (p Pane) lock(role string, end time.Time) *os.File {
 	if p.awaitingReceipt() {
-		_, err := os.Stat(p.Receipt())
+		_, err := task.Stat(p.Receipt())
 		task.Check(err)
 	} else {
 		task.Mk(filepath.Dir(p.Receipt()))

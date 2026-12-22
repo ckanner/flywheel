@@ -75,6 +75,9 @@ func printState() {
 			result.Problem = strings.TrimSpace(result.Problem + "\n" + err.Error())
 		}
 	}
+	if issue := task.CheckInstance(false); issue != nil {
+		result.Warning = strings.TrimSpace(result.Warning + "\n" + issue.Error())
+	}
 	_, err = fmt.Println(string(task.JSON(result)))
 	task.Must(err)
 }

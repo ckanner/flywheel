@@ -213,6 +213,7 @@ func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.C
 	if r.Phase != "worker" || r.Leader.PID != os.Getppid() || !r.Leader.Alive() || !r.judgeAlive() {
 		return
 	}
+	task.Check(task.CheckInstance(false))
 	c, err := task.Launch(context.Background(), args[0], args[1:], func(c *exec.Cmd) {
 		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: r.Leader.PID}
 		c.Stdout, c.Stderr = output, output
@@ -313,14 +314,17 @@ func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
 		r, err = readJob(path)
 	}
 	if err != nil {
-		if expected == nil && os.IsNotExist(err) {
-			return false, nil
-		}
+		// 登记已丢时只认自己手里的身份。清理可以成功，执行结果不能采信。
 		if expected != nil && expected.Leader.PID != 0 && !errors.Is(err, errJobChanged) {
 			if lock != nil {
 				lock.Close()
 			}
-			err = errors.Join(err, expected.stopProcesses(end))
+			if stopErr := expected.stopProcesses(end); stopErr != nil {
+				return false, errors.Join(lockErr, err, stopErr)
+			}
+		}
+		if os.IsNotExist(err) {
+			return false, nil
 		}
 		return false, errors.Join(lockErr, err)
 	}
@@ -345,7 +349,7 @@ func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
 		defer lock.Close()
 		current, err := r.current()
 		if err != nil {
-			if os.IsNotExist(err) && expected == nil {
+			if os.IsNotExist(err) {
 				return false, nil
 			}
 			return false, err

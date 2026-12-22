@@ -15,7 +15,7 @@ import (
 )
 
 type Host struct {
-	Home, Server, Mode, Rex, Session string
+	Home, Server, Mode, Rex, Session, Instance string
 	// Blocks 只记使用位置。手动认领会改变位置，不会改变开窗归属。
 	Blocks  map[string]string
 	Panes   map[string]Pane
@@ -25,12 +25,12 @@ type Host struct {
 
 func Load(open bool) *Host {
 	h := &Host{
-		Home:   task.Home,
-		Server: os.Getenv("REX_SERVER"),
-		Mode:   os.Getenv("FW_HOST"),
-		Rex:    os.Getenv("FW_REX"),
-		Blocks: map[string]string{},
-		Panes:  map[string]Pane{},
+		Instance: task.Instance(),
+		Server:   os.Getenv("REX_SERVER"),
+		Mode:     os.Getenv("FW_HOST"),
+		Rex:      os.Getenv("FW_REX"),
+		Blocks:   map[string]string{},
+		Panes:    map[string]Pane{},
 	}
 	if open {
 		h.Mode = cmp.Or(h.Mode, "rex")
@@ -234,9 +234,14 @@ func (h *Host) visible(target string) map[string]bool {
 	return visible
 }
 
-func (h *Host) Save() { task.Save(task.Dir+"host.json", h) }
+func (h *Host) Save() {
+	h.Home = task.Home
+	task.Save(task.Dir+"host.json", h)
+}
 
 func (h *Host) Matches() bool {
 	mode, server := os.Getenv("FW_HOST"), os.Getenv("REX_SERVER")
-	return h.Home == task.Home && (mode == "" || mode == h.Mode) && (server == "" || server == h.Server)
+	// FW_HOME 可以随任务迁移，接手时已经核过任务编号。服务和界面仍须相同。
+	homeOK := h.Home == task.Home || (h.Home != "" && task.Instance() != "")
+	return homeOK && (mode == "" || mode == h.Mode) && (server == "" || server == h.Server)
 }

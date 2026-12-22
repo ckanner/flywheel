@@ -56,8 +56,8 @@ func (r RunRecord) ask(wait time.Duration) Answer {
 		path = task.Post("in/probe/", task.Message{Op: "probe", JudgeGen: j.Gen})
 	}))
 	reply := task.ReplyPath(path)
-	defer os.Remove(reply)
-	defer os.Remove(path)
+	defer task.Unlink(reply)
+	defer task.Unlink(path)
 	for end := time.Now().Add(wait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		var a Answer
 		if !task.Read(reply, &a) {
@@ -146,11 +146,11 @@ func (j *Judge) Listen() func() {
 // 也不依赖上一代裁判留下的内存记录。答复的临时文件只有本协程会写。
 func sweepProbes(previous []string) []string {
 	for _, path := range previous {
-		os.Remove(path)
+		task.Unlink(path)
 	}
 	paths, _ := task.List("in/probe")
 	dir := task.Dir + "out/probe/"
-	entries, _ := os.ReadDir(dir)
+	entries, _ := task.ReadDir(dir)
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			paths = append(paths, dir+entry.Name())
@@ -171,7 +171,7 @@ func (s *responder) respond(gen task.Generation) {
 			continue
 		}
 		if !gen.Matches(m.JudgeGen) {
-			os.Remove(p)
+			task.Unlink(p)
 			continue
 		}
 		batch = append(batch, p)
@@ -183,7 +183,7 @@ func (s *responder) respond(gen task.Generation) {
 	a := s.answer()
 	a.JudgeGen = gen
 	for _, p := range batch {
-		if _, err := os.Stat(p); err == nil {
+		if _, err := task.Stat(p); err == nil {
 			if task.Orphaned() || s.closing.Load() {
 				a.Ready, a.Phase = false, Closing
 			}

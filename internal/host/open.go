@@ -64,7 +64,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 			name = "seat-" + role + ".out"
 		}
 		task.Point("output")
-		log, err := os.OpenFile(task.Dir+name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		log, err := task.OpenFile(task.Dir+name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 		task.Must(err)
 		defer log.Close()
 		c := exec.Command(task.Self, args...)
@@ -74,7 +74,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		if p.Gen == "" {
 			return nil
 		}
-		c.Env = append(os.Environ(), "FW_HOME="+h.Home, "FW_HOST=none", "FW_PANE_GEN="+string(p.Gen))
+		c.Env = append(os.Environ(), "FW_HOME="+task.Home, "FW_HOST=none", "FW_PANE_GEN="+string(p.Gen))
 		task.Point(role)
 		task.Must(c.Start())
 		go c.Wait()
@@ -99,8 +99,8 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		f := p.lock(role, time.Now().Add(time.Second))
 		defer f.Close()
 		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none",
-			"--env", "FW_HOME="+h.Home, "--env", "REX_SERVER="+h.Server,
-			"--env", "FW_HOST="+h.Mode, "--env", "FW_PANE_GEN="+string(p.Gen),
+			"--env", "FW_HOME="+task.Home, "--env", "REX_SERVER="+h.Server,
+			"--env", task.InstanceEnv(), "--env", "FW_HOST="+h.Mode, "--env", "FW_PANE_GEN="+string(p.Gen),
 			"--json", "--")
 		// 起动登记本身也可能只写到一半。exec 保留进程号，先给这一格留下线索。
 		cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0.tmp" && /bin/mv -f "$0.tmp" "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
@@ -160,6 +160,21 @@ func (h *Host) Wake(force bool) bool {
 		return true
 	}
 	h = Load(false)
+	if issue := task.CheckInstance(false); issue != nil {
+		// 只为停机接手，不依赖原来的 Rex 格子还在，也不给收尾进程开新格。
+		if force || task.CheckInstance(true) != nil {
+			task.Check(issue)
+		}
+		task.Point("run")
+		_, err := task.Launch(context.Background(), task.Self, []string{"run", task.ID}, func(c *exec.Cmd) {
+			c.Env = append(os.Environ(), "FW_PANE_GEN=", "REX_BLOCK=")
+			c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		}, (*exec.Cmd).Start)
+		task.Check(err)
+		proc.RequireParent()
+		return true
+	}
 	if h.Mode == "none" {
 		p := h.Panes["run"]
 		if p.Phase == "local" {

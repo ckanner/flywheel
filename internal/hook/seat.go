@@ -14,8 +14,8 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-func key(role string, n int) string  { return role + "-" + task.Num(n) }
-func Path(role string, n int) string { return proc.SeatPath(role, n) }
+func clientDir(role string, n int) string { return task.PrivateDir(role + "-" + task.Num(n)) }
+func Path(role string, n int) string      { return proc.SeatPath(role, n) }
 func settings(door string) any {
 	hooks := map[string]any{}
 	base := task.HookEnv + "exec '" + strings.ReplaceAll(task.Self, "'", "'\\''") + "' hook " + door + " "
@@ -42,7 +42,7 @@ func CleanEnv() []string {
 	return clean
 }
 func env(role string, n int) []string {
-	return append(CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_LAUNCH="+task.Num(n), "FW_SEAT="+role, "FW_PID="+task.Num(os.Getpid()), "CODEX_HOME="+task.Dir+key(role, n))
+	return append(CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_LAUNCH="+task.Num(n), "FW_SEAT="+role, "FW_PID="+task.Num(os.Getpid()), "CODEX_HOME="+clientDir(role, n))
 }
 func Seat(role string, n int, load func() *task.State) {
 	if role != "dev" && role != "plan" {
@@ -130,7 +130,7 @@ func Seat(role string, n int, load func() *task.State) {
 		id = s.PlanThread
 	}
 	args := slices.Clone(client.Command)
-	file := task.Dir + key(role, n) + "/hooks.json"
+	file := clientDir(role, n) + "/hooks.json"
 	task.Save(file, settings(client.Door))
 	if client.Door == "claude" {
 		if id == "" {
@@ -150,5 +150,9 @@ func Seat(role string, n int, load func() *task.State) {
 		args = append(args, Note(s.Gate.Letter))
 	}
 	task.Point("client")
+	if !task.Current() {
+		return
+	}
+	task.Check(task.CheckInstance(false))
 	task.Must(syscall.Exec(exe, args, append(env(role, n), "FW_SEAT_GEN="+string(r.SeatGen))))
 }

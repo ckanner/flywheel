@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -96,7 +95,7 @@ func WaitingFor() string {
 var PausedPoll bool
 
 func ControlPending(inbox string, paused bool) bool {
-	files, err := os.ReadDir(inbox)
+	files, err := ReadDir(inbox)
 	if err != nil {
 		return false
 	}
@@ -193,6 +192,9 @@ func Launch(ctx context.Context, name string, args []string, setup func(*exec.Cm
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = 150 * time.Millisecond
 	setup(cmd)
+	if root != nil && !Current() {
+		return Command{}, fmt.Errorf("原任务目录已不存在或已换：%s", Dir)
+	}
 	if err := start(cmd); err != nil {
 		return Command{}, err
 	}

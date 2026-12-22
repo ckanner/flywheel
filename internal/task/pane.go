@@ -20,13 +20,13 @@ func (g Generation) DiscardPane() bool {
 	}
 	for _, path := range []string{g.Lost(), g.ExecPID() + ".tmp", g.ExecPID(), g.Starting(), g.Receipt()} {
 		Point("remove")
-		err := os.Remove(path)
+		err := Unlink(path)
 		if err != nil && !os.IsNotExist(err) {
 			return false
 		}
 	}
 	Point("remove")
-	err := os.Remove(g.PaneDir())
+	err := Unlink(g.PaneDir())
 	return err == nil || os.IsNotExist(err) || errors.Is(err, syscall.ENOTEMPTY)
 }
 

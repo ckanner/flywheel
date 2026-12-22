@@ -18,14 +18,6 @@ import (
 
 var Home, Dir, ID, Role, Self string
 var Config Spec
-var root *os.Root
-
-// 只有 open 建任务目录。接手后即使整件事被删，也只能在原目录里建子目录。
-func Attach() {
-	var err error
-	root, err = os.OpenRoot(Dir)
-	Must(err)
-}
 
 type Client struct {
 	Door    string
@@ -61,7 +53,7 @@ func Init(role, id string) {
 func OptionalSpec() Spec {
 	var spec Spec
 	path := Dir + "spec.json"
-	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && ReadJSON(path, &spec) == nil {
+	if info, err := Stat(path); err == nil && info.Mode().IsRegular() && ReadJSON(path, &spec) == nil {
 		return spec
 	}
 	return Spec{}
@@ -116,7 +108,7 @@ func readPath[T any](path string, read func(string) (T, error)) (T, error) {
 		if !os.IsNotExist(err) {
 			return value, err
 		}
-		if _, check := os.Lstat(path); check != nil {
+		if _, check := Lstat(path); check != nil {
 			return value, check
 		}
 	}
@@ -136,7 +128,7 @@ func ReadAfter(path string, offset, limit int64) ([]byte, error) {
 	if offset < 0 {
 		return nil, fmt.Errorf("%s：无效的已读位置 %d", path, offset)
 	}
-	f, err := readPath(path, os.Open)
+	f, err := readPath(path, open)
 	if err != nil {
 		return nil, err
 	}
@@ -245,27 +237,27 @@ func readJSON(path string, v any, strict bool) error {
 	return nil
 }
 func Mk(dir string) {
-	_, err := os.Stat(dir)
+	name, inside := relative(dir)
+	var err error
+	if inside {
+		err = dirStatus(name)
+	} else {
+		_, err = os.Stat(dir)
+	}
 	if !os.IsNotExist(err) {
+		Check(err)
 		return
 	}
 	Point("mkdir")
-	if root != nil && filepath.IsAbs(dir) {
-		rel, e := filepath.Rel(Dir, dir)
-		Must(e)
-		if rel == "." {
-			Must(err)
-		}
-		if filepath.IsLocal(rel) {
-			Must(root.MkdirAll(rel, 0700))
-			return
-		}
+	if inside {
+		Must(root.MkdirAll(name, 0700))
+		return
 	}
 	Must(os.MkdirAll(dir, 0700))
 }
 func Remove(path string) {
 	Point("remove")
-	if e := os.Remove(path); !os.IsNotExist(e) {
+	if e := Unlink(path); !os.IsNotExist(e) {
 		Must(e)
 	}
 }
@@ -282,7 +274,14 @@ func SaveIf(path string, v any, current func() bool) bool {
 
 func put(path string, b []byte, mode os.FileMode, current func() bool) bool {
 	name := filepath.Base(path)
-	d, err := os.OpenRoot(filepath.Dir(path))
+	var d *os.Root
+	var err error
+	if dir, ok := relative(filepath.Dir(path)); ok {
+		Check(checkDir(dir))
+		d, err = root.OpenRoot(dir)
+	} else {
+		d, err = os.OpenRoot(filepath.Dir(path))
+	}
 	if current != nil && os.IsNotExist(err) {
 		return false
 	}
@@ -313,7 +312,7 @@ func Files(dir string) []string {
 
 // 清理时即使只列出一部分，也要收掉其中能核实的组，保留列举错误。
 func List(dir string) ([]string, error) {
-	entries, err := readPath(Dir+dir, os.ReadDir)
+	entries, err := readPath(Dir+dir, ReadDir)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -345,7 +344,7 @@ func Replied(request string) (bool, error) {
 	err := ReadJSON(ReplyPath(request), &reply)
 	if os.IsNotExist(err) {
 		// 读原件和查答复之间，来问的人可能已经把两者一起取走了。
-		_, err = os.Lstat(request)
+		_, err = Lstat(request)
 		if os.IsNotExist(err) {
 			return true, nil
 		}
@@ -404,7 +403,7 @@ type SeatStart struct {
 const ChatLimit = 64 << 20
 
 func ChatSize(path string) int64 {
-	info, err := readPath(path, os.Stat)
+	info, err := readPath(path, Stat)
 	if os.IsNotExist(err) {
 		return 0
 	}
@@ -487,14 +486,22 @@ func (s *State) Hold(why string, on bool) {
 
 func Events(repair bool) []byte {
 	path := Dir + "events.jsonl"
-	b, e := os.ReadFile(path)
-	if e != nil && !os.IsNotExist(e) {
-		Must(e)
+	flags := os.O_RDONLY
+	if repair {
+		flags = os.O_RDWR
 	}
+	f, err := OpenFile(path, flags, 0)
+	if root == nil && os.IsNotExist(err) {
+		return nil
+	}
+	Check(err)
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	Must(err)
 	n := bytes.LastIndexByte(b, '\n') + 1
 	if repair && n < len(b) {
 		Point("truncate")
-		Must(os.Truncate(path, int64(n)))
+		Must(f.Truncate(int64(n)))
 	}
 	return b[:n]
 }
@@ -519,7 +526,18 @@ func New() *State {
 }
 func Append(data []byte) {
 	Point("event")
-	f, err := os.OpenFile(Dir+"events.jsonl", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	path := Dir + "events.jsonl"
+	flags := os.O_WRONLY | os.O_APPEND
+	f, err := OpenFile(path, flags, 0600)
+	if root == nil && os.IsNotExist(err) {
+		// 单独建流水时只有第一条能创建文件。已接手的任务在 open 时就有空流水。
+		var first struct{ Seq int }
+		if json.Unmarshal(data, &first) == nil && first.Seq == 1 {
+			f, err = OpenFile(path, flags|os.O_CREATE|os.O_EXCL, 0600)
+		}
+		Check(err)
+	}
+	// 裁判已试算了这一步，不能把写入失败当作一次可跳过的读取失败。
 	Must(err)
 	syncWrite(f, append(data, '\n'))
 }

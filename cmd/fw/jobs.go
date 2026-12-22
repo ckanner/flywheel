@@ -232,7 +232,7 @@ func (j *runner) sameEvidence(t task.Snapshot) bool {
 // 每次检查独占一个目录。保留结果和日志，只删能用 Git 重建的副本。
 func removeTree(path string) {
 	task.Point("remove")
-	task.Must(os.RemoveAll(path))
+	task.Must(task.RemoveAll(path))
 }
 
 // 各组的错误可能合在一起。交接打断了一把锁，不能抹掉另一组的清理失败。
@@ -290,9 +290,10 @@ func (j *runner) recoverGroups() {
 	if j.Cleanup || task.Orphaned() {
 		return
 	}
-	paths, err := fs.Glob(os.DirFS(task.Dir), "rounds/*/*/tree")
+	paths, err := fs.Glob(task.FS(task.Dir+"rounds"), "*/*/tree")
 	task.Must(err)
 	for _, p := range paths {
+		p = "rounds/" + p
 		if j.status != nil {
 			j.status.Enter("删除旧检查副本 " + p)
 		}
