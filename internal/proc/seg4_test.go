@@ -16,8 +16,9 @@ func TestSweepContinuesPastBadRecord(t *testing.T) {
 	bad, good := task.Dir+"jobs/a.json", task.Dir+"jobs/b.json"
 	task.Put(bad, []byte("{"), 0o600)
 	c, r := ownGroup(t, "sleep 60")
-	defer func() { c.Process.Kill(); c.Wait() }()
-	go c.Wait()
+	done := make(chan struct{})
+	go func() { c.Wait(); close(done) }() // 只等一次：两处一起 Wait 是数据竞争
+	defer func() { c.Process.Kill(); <-done }()
 	task.Save(good, s5Record("b", r))
 	err := SweepJobs(soon())
 	if err == nil || !strings.Contains(err.Error(), bad) {

@@ -114,7 +114,7 @@ func TestHandoverRenewsWhileClosing(t *testing.T) {
 		task.Init("run", "T1")
 		task.Mk(task.Dir)
 		spec := task.Spec{}
-		spec.MS.Run = 600
+		spec.MS.Run = 2000 // 带竞态检测时进程退得慢，期限太短会把“正在退”当成“不答话”
 		task.Save(task.Dir+"spec.json", spec)
 		task.Put(task.Dir+"s8-slow", nil, 0o600)
 		if mute {
@@ -140,7 +140,7 @@ func TestHandoverRenewsWhileClosing(t *testing.T) {
 			if !mute {
 				t.Error("前一份还在收尾、也答得出来，新来的等不及先走了")
 			}
-		case <-time.After(4 * time.Second): // 六个期限多
+		case <-time.After(8 * time.Second): // 四个期限
 			if mute {
 				t.Error("前一份不答话了，新来的还一直等")
 			}
