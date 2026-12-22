@@ -123,14 +123,15 @@ func (l *lab) s3Fill(w *os.File) {
 func TestBlockedOutputDoesNotBlockControl(t *testing.T) {
 	s3Doors(t, func(t *testing.T, l *lab) {
 		l.r4Idle()
+		args, env := l.sameRun()
 		l.killBoth()
 		l.poll("父子都没了", l.noRun)
 		r, w, err := os.Pipe()
 		l.ok(err)
 		defer r.Close()
 		l.s3Fill(w)
-		c := exec.Command(l.fw, "run", l.task)
-		c.Env, c.Stdout, c.Stderr = l.env(), w, w
+		c := exec.Command(l.fw, args...)
+		c.Env, c.Stdout, c.Stderr = append(l.env(), env...), w, w
 		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		l.ok(c.Start())
 		w.Close()

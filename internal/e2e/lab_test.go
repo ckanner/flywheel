@@ -190,6 +190,7 @@ type lab struct {
 	planned                                    string  // 这个测试自己安排的崩法：它的第一句话。只放过它
 	plannedTimes                               int     // 安排了几次，0 当 1
 	knockOn                                    string  // 安排的那一下顺带引出的报错（第一句话），出不出都行，不算次数
+	rexBin                                     string  // 让 fw 用这一份 rex，空的就用场地那一份
 	scanned                                    bool    // 收掉之前扫过崩溃和竞态报告
 }
 
@@ -471,7 +472,7 @@ func (l *lab) env() []string {
 	env := slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(s, "REX") || strings.HasPrefix(s, "FW_") })
 	env = append(env, "FW_HOME="+l.home, "AWS_PROFILE=不该漏进去", "PATH="+l.path())
 	if l.host == "rex" {
-		return append(env, "REX_SERVER="+l.socket(), "FW_REX="+rexApp)
+		return append(env, "REX_SERVER="+l.socket(), "FW_REX="+cmp.Or(l.rexBin, rexApp))
 	}
 	return append(env, "FW_HOST=none")
 }
@@ -780,6 +781,39 @@ func (l *lab) killJudge() {
 
 // killBoth 父子一起强杀，等于飞轮突然没了。两个信号紧挨着发；先确认都是活的、号对得上。
 // 发出去以后有一个已经自己退了不要紧（父的一死，裁判自己会走），要的是两个最后都不在。
+// sameRun 是飞轮自己起的那条 fw run：参数、环境照正在跑的那一个抄。演“又来一份”“重启以后照原样带回来”用它。
+// 人手敲的不带这些，另见 review5_hand_test.go。
+func (l *lab) sameRun() (args, env []string) {
+	l.Helper()
+	parent, _ := l.runs()
+	out, err := exec.Command("ps", "-E", "-ww", "-o", "command=", "-p", strconv.Itoa(parent)).Output()
+	l.ok(err)
+	inEnv := false
+	for _, s := range strings.Fields(strings.TrimPrefix(string(out), l.fw)) {
+		k, _, ok := strings.Cut(s, "=")
+		inEnv = inEnv || ok
+		if !inEnv {
+			args = append(args, s)
+		} else if ok && strings.HasPrefix(k, "FW_") {
+			env = append(env, s)
+		}
+	}
+	if len(args) < 2 || args[0] != "run" || !slices.Contains(env, "FW_HOME="+l.home) {
+		l.fail("没摆成：抄不出飞轮自己起的那条命令：%q %q", args, env)
+	}
+	return
+}
+
+// againInPane 在 Rex 里另开一格，跑飞轮自己起的那条 fw run。
+func (l *lab) againInPane(title string, args, env []string) {
+	l.Helper()
+	cmd := []string{"window", "new", title, "-s", l.blocks()[0].Session, "--keep-open", "--shell=none", "--focus=false", "--env", "REX_SERVER=" + l.socket()}
+	for _, kv := range env {
+		cmd = append(cmd, "--env", kv)
+	}
+	l.rex(append(append(cmd, "--json", "--", l.fw), args...)...)
+}
+
 func (l *lab) killBoth() {
 	l.Helper()
 	parent, judge := l.runs()

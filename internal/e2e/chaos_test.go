@@ -518,9 +518,10 @@ func Test14SecondRun(t *testing.T) {
 		l.open()
 		l.untilLog("评审在跑", 1, holding("评审"))
 		parent, judge := l.runs()
+		args, env := l.sameRun()
 		for range 3 {
-			c := exec.Command(l.fw, "run", l.task)
-			c.Env = l.env()
+			c := exec.Command(l.fw, args...)
+			c.Env = append(l.env(), env...)
 			done := make(chan error, 1)
 			l.ok(c.Start())
 			go func() { done <- c.Wait() }()
@@ -537,49 +538,16 @@ func Test14SecondRun(t *testing.T) {
 		// 只杀父的，裁判还拿着锁的这一小会儿，又来一份：前后脚，也只能有一个
 		l.kill(parent, born(parent))
 		if l.host == "rex" {
-			l.rex("window", "new", "再来一份", "-s", l.blocks()[0].Session, "--keep-open", "--shell=none", "--focus=false",
-				"--env", "FW_HOME="+l.home, "--env", "REX_SERVER="+l.socket(), "--env", "FW_HOST=rex", "--json", "--", l.fw, "run", l.task)
+			l.againInPane("再来一份", args, env)
 		} else {
-			c := exec.Command(l.fw, "run", l.task)
-			c.Env = l.env()
+			c := exec.Command(l.fw, args...)
+			c.Env = append(l.env(), env...)
 			c.Start()
 			go c.Wait()
 		}
 		l.release("评审")
 		l.poll("旧的裁判退了", func() bool { return born(judge) == 0 })
 		l.ctl("find") // 第二份要是看到锁就走了，得有动静才有人拉起来
-		l.merge(expect{})
-	})
-}
-
-// 裁判跑在哪一格，就认哪一格：在别的格子里手动开起来的也一样。
-// 原来那格关了不算你关了飞轮；关了它自己这一格才算，找得回来。
-func Test14RunInAnotherPane(t *testing.T) {
-	doors(t, func(t *testing.T, l *lab) {
-		if l.host != "rex" {
-			t.Skip("没有窗格，没跑")
-		}
-		l.oneReturn()
-		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "hold": "评审"})
-		l.open()
-		l.untilLog("评审在跑", 1, holding("评审"))
-		old := l.pane("run")
-		l.killBoth()
-		l.rex("window", "new", "另一格", "-s", old.Session, "--keep-open", "--shell=none", "--focus=false",
-			"--env", "FW_HOME="+l.home, "--env", "REX_SERVER="+l.socket(), "--env", "FW_HOST=rex", "--json", "--", l.fw, "run", l.task)
-		l.poll("另一格里的裁判接上了", func() bool { _, j := l.runs(); return j != 0 })
-		l.rex("block", "close", old.ID)
-		time.Sleep(500 * time.Millisecond)
-		if s := l.state(); len(s.Held) != 0 {
-			l.fail("关的是没人用的旧格子，却停下来了：%v", s.Held)
-		}
-		l.closePane("run")
-		l.until("关了它自己这一格", func(s status) bool { return slices.Contains(s.Held, "run") })
-		if code, out := l.ctl("find"); code != 0 {
-			l.fail("找不回来：%d %s", code, out)
-		}
-		l.until("接着走", func(s status) bool { return len(s.Held) == 0 })
-		l.release("评审")
 		l.merge(expect{})
 	})
 }
@@ -1251,13 +1219,12 @@ func Test38RefusesUnnamedServer(t *testing.T) {
 	l := newLab(t, "claude", "none")
 	b := `{"name":"x","tree":"` + l.tree + `","dev":{"door":"claude","command":["true"]}}`
 	l.write(l.dir+"/spec.json", b)
-	for _, args := range [][]string{{"ctl", "open", "T1", l.dir + "/spec.json"}, {"ctl", "find", "T1"}, {"run", "T1"}} {
-		c := exec.Command(l.fw, args...)
-		c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.dir + "/user", "FW_HOME=" + l.home}
-		out, err := c.CombinedOutput()
-		if err == nil || !strings.Contains(string(out), "REX_SERVER") {
-			l.fail("fw %v：没设 REX_SERVER 该报错，说清缺什么：%v %s", args, err, out)
-		}
+	// 开任务必须写明用哪个服务。别的命令用这件事自己记下的那个，见 TestTaskUsesTheServerItWasOpenedOn
+	c := exec.Command(l.fw, "ctl", "open", "T1", l.dir+"/spec.json")
+	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.dir + "/user", "FW_HOME=" + l.home}
+	out, err := c.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "REX_SERVER") {
+		l.fail("没设 REX_SERVER 就开任务，该报错，说清缺什么：%v %s", err, out)
 	}
 	if left := l.procs(); len(left) > 0 {
 		l.fail("报错以后还留着：%v", left)

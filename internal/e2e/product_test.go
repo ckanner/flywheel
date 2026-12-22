@@ -338,34 +338,6 @@ func TestP08ReopenDevWhileBusy(t *testing.T) {
 	})
 }
 
-// P9 你在自己的终端里手动跑过 fw run：之后找回飞轮，不能把你的终端关掉。
-func TestP09OwnTerminalNotClosed(t *testing.T) {
-	doors(t, func(t *testing.T, l *lab) {
-		if l.host != "rex" {
-			t.Skip("没有窗格，没跑")
-		}
-		l.oneReturn()
-		l.open()
-		l.untilWait("deliver")
-		old := l.pane("run")
-		l.killBoth()
-		// 你的终端：跑完 fw run 回到自己的 shell 接着用
-		out := l.rex("window", "new", "我的终端", "-s", old.Session, "--shell=none", "--focus=false", "--json", "--",
-			"/bin/sh", "-c", fmt.Sprintf("FW_HOME=%s REX_SERVER=%s FW_HOST=rex %s run %s; exec sleep 600", l.home, l.socket(), l.fw, l.task))
-		mine := strings.Split(strings.Split(string(out), `"block:`)[1], `"`)[0]
-		l.poll("在你的终端里接上了", func() bool { _, j := l.runs(); return j != 0 })
-		l.killBoth() // 它退了，你的终端还在用
-		if code, out := l.ctl("find"); code != 0 {
-			l.fail("找不回来：%d %s", code, out)
-		}
-		time.Sleep(time.Second)
-		if !slices.ContainsFunc(l.blocks(), func(b block) bool { return b.ID == "block:"+mine }) {
-			l.fail("你自己的终端被关掉了")
-		}
-		l.merge(expect{})
-	})
-}
-
 // P10 你关掉了飞轮那一格，它也已经退了：之后你每说一句，都不该先干等十秒。
 func TestP10HooksDoNotWaitForAbsentJudge(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {

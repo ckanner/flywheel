@@ -5,7 +5,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,18 +20,7 @@ func TestMovedTaskIsTheSameTask(t *testing.T) {
 		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}})
 		l.open()
 		l.untilLog("在干", 1, holding("干着"))
-		parent, _ := l.runs()
-		out, err := exec.Command("ps", "-E", "-ww", "-o", "command=", "-p", strconv.Itoa(parent)).Output()
-		l.ok(err)
-		var kept []string // 那一格开的时候带的，重启以后原样再带一遍
-		for _, s := range strings.Fields(string(out)) {
-			if strings.HasPrefix(s, "FW_") && strings.Contains(s, "=") {
-				kept = append(kept, s)
-			}
-		}
-		if !slices.Contains(kept, "FW_HOME="+l.home) {
-			l.fail("没摆成：读不出飞轮那一格的环境：%q", kept)
-		}
+		args, kept := l.sameRun() // 那一格开的时候带的，重启以后原样再带一遍
 		private := func() (dirs []string) {
 			all, _ := filepath.Glob(dir + "/dev-1*/hooks.json")
 			return all
@@ -50,7 +38,7 @@ func TestMovedTaskIsTheSameTask(t *testing.T) {
 		l.ok(os.RemoveAll(dir))
 		l.ok(os.Rename(dir+".copy", dir))
 
-		c := exec.Command(l.fw, "run", l.task)
+		c := exec.Command(l.fw, args...)
 		c.Env = append(l.env(), kept...)
 		log, err := os.Create(l.dir + "/restored.out")
 		l.ok(err)

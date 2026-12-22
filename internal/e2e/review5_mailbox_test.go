@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -704,74 +703,6 @@ func TestSameHomeWrittenAnotherWay(t *testing.T) {
 				if opened := l.count(ev("open")); opened != 1 {
 					l.fail("客户端开了 %d 次，它一直好好的", opened)
 				}
-				l.settled()
-			})
-		})
-	}
-}
-
-// W07 在一件事的客户端里手动起另一件的飞轮：点了名的是哪一件，就是哪一件，环境里带着谁的编号都不算。
-func TestRunByHandFromInsideAnotherTask(t *testing.T) {
-	r4Doors(t, "none", func(t *testing.T, l *lab) {
-		l.book("turn", rule{"when": "start 1", "code": "乙", "hold": "干着"})
-		l.open()
-		l.untilLog("在干", 1, holding("干着"))
-		l.killBoth()
-		c := exec.Command(l.fw, "run", l.task)
-		c.Env = append(l.env(), "FW_TASK=T9", "FW_TASK_ROOT=1-aaaaaaaaaaaaaaaa", "FW_SEAT=dev", "FW_LAUNCH=1")
-		c.Dir = l.dir
-		c.SysProcAttr = &unix.SysProcAttr{Setsid: true}
-		var out bytes.Buffer
-		c.Stdout, c.Stderr = &out, &out
-		l.ok(c.Start())
-		gone := make(chan struct{})
-		go func() { c.Wait(); close(gone) }()
-		select {
-		case <-gone:
-			l.fail("在别的任务的客户端里手动起 %s，起不来：%s", l.task, out.String())
-		case <-time.After(2 * time.Second):
-		}
-		l.release("干着")
-		l.merge(expect{})
-	})
-}
-
-// Y01 真的在一件事的客户端里敲另一件的 fw run。要么起来：那个客户端停掉、收掉以后它照样在，找回也认得它；
-// 要么当场不起，说清改用 find。不能起来了又被悄悄带走，现状还写着“在写”。
-func TestHandRunOutlivesTheClientItWasTypedIn(t *testing.T) {
-	for what, own := range map[string]bool{"留在客户端那一组里": false, "另开会话": true} {
-		t.Run(what, func(t *testing.T) {
-			r4Doors(t, host(), func(t *testing.T, l *lab) {
-				l.book("turn", rule{"when": "start 1", "code": "乙", "hold": "一干着"})
-				l.open()
-				l.untilLog("一在干", 1, holding("一干着"))
-				l.killBoth()
-				tree, dev := l.tree, l.dev
-				l.anotherTree()
-				l.book("turn", rule{"when": "start 1", "shell": []string{"/usr/bin/env", "REX_SERVER=" + l.socket(), l.fw, "run", "T1"}, "own": own, "linger": "敲了"})
-				l.task = "T9"
-				l.open()
-				l.untilLog("在 T9 的客户端里敲了", 1, ev("shell"))
-				typed := l.find1(ev("shell"))
-				l.task = "T1"
-				up := func() bool { p, j := l.runs(); return p != 0 && j != 0 }
-				l.poll("起来了，或者说完话退了", func() bool { return up() || born(typed.Pid) != typed.Born })
-				if said := read(l.dev + "/shell.out"); !up() && !strings.Contains(said, "find") {
-					l.fail("没起来，也没说该怎么办：%q", said)
-				}
-				was := up()
-				l.task = "T9"
-				l.must("stop")
-				l.task = "T1"
-				for end := time.Now().Add(3 * time.Second); was && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-					if !up() {
-						l.fail("停的是 T9，T1 的飞轮跟着没了，T1 的现状还说 %q", l.state().Line)
-					}
-				}
-				l.tree, l.dev = tree, dev
-				l.must("find")
-				l.release("一干着")
-				l.untilWait("deliver")
 				l.settled()
 			})
 		})

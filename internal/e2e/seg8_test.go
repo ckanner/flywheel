@@ -133,9 +133,9 @@ func TestRestoredPaneWaitsPastRunDeadline(t *testing.T) {
 		l.write(l.home+"/slow-close", "")
 		parent, judge := l.runs()
 		jb := born(judge)
+		args, env := l.sameRun()
 		l.kill(parent, born(parent))
-		l.rex("window", "new", "恢复的", "-s", l.blocks()[0].Session, "--keep-open", "--shell=none", "--focus=false",
-			"--env", "FW_HOME="+l.home, "--env", "REX_SERVER="+l.socket(), "--env", "FW_HOST=rex", "--json", "--", l.fw, "run", l.task)
+		l.againInPane("恢复的", args, env)
 		start := time.Now()
 		for end := start.Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 			if p, j := l.runs(); j != 0 && j != judge && p != parent {

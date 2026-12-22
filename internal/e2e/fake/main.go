@@ -57,10 +57,8 @@ type Rule struct {
 	Bulk    int               `json:"bulk"`  // 往结果目录里写这么大一个普通文件
 	Texts   map[string]string `json:"texts"` // 检查、评审每一条的说明，没写就是“<编号>的说明”
 	// 客户端：这一轮顺手起一个后台的，一直活着（MCP、开着的服务、跑着的测试都是这样）
-	Spawn bool `json:"spawn"`
-	// 客户端里敲的一条命令，起了就不管。Own 是另开会话，真的客户端都是这样；不写就留在客户端那一组里
-	Shell []string `json:"shell"`
-	Own   bool     `json:"own"`
+	Spawn bool     `json:"spawn"`
+	Shell []string `json:"shell"` // 客户端里敲的一条命令，起了就不管。它说的话留在 <目录>/shell.out
 }
 
 var lab string
@@ -662,7 +660,6 @@ func (s *session) turn(m say) {
 	}
 	if len(do.Shell) > 0 {
 		c := exec.Command(do.Shell[0], do.Shell[1:]...)
-		c.SysProcAttr = &syscall.SysProcAttr{Setsid: do.Own}
 		out, err := os.Create(lab + "/shell.out") // 它说了什么，留给测试看
 		check(err)
 		c.Stdout, c.Stderr = out, out

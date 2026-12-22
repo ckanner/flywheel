@@ -1,0 +1,300 @@
+package e2e
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// 人手敲的 fw run、fw seat（第五轮 W07、Y01–Y03）。让一件事的飞轮起来只有 open、find、resume 三个入口。
+// 飞轮自己起的 run、seat 把身份写在参数里；没带的就是人敲的：哪儿敲都不起，不写任何东西，只说该用哪条命令。
+// 说出来的那条命令，站在原地照抄要真的走得通。
+
+// plainEnv 是普通终端里的环境：除了数据目录，飞轮和 Rex 的一样都没有。
+func (l *lab) plainEnv() []string {
+	return []string{"PATH=" + l.path(), "HOME=" + l.dir + "/user", "TMPDIR=" + os.TempDir(), "USER=" + os.Getenv("USER"), "FW_HOME=" + l.home}
+}
+
+// watchRex 让 fw 经过这一份假 rex：记下每一次指的是哪个服务，指的是场地自己那个才真的去做。
+// 环境里不设 REX_SERVER 的测试都要用它：程序要是退回 rex 自己的默认，绝不能碰到真有人在用的那个服务。
+func (l *lab) watchRex() (calls func() []string) {
+	l.Helper()
+	l.rexBin = l.dir + "/rex"
+	log := l.dir + "/rex.log"
+	l.write(l.rexBin, fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$REX_SERVER\" >> '%s'\n[ \"$REX_SERVER\" = '%s' ] || { echo '没指明场地自己的服务' >&2; exit 9; }\nexec '%s' \"$@\"\n", log, l.socket(), rexApp))
+	l.ok(os.Chmod(l.rexBin, 0o700))
+	return func() []string { return strings.Fields(read(log)) }
+}
+
+// handSays 是手敲 run、seat 该说的：不成，一句话，照着能做，不是崩了。
+func (l *lab) handSays(where, said string, failed bool) {
+	l.Helper()
+	if !failed || !strings.Contains(said, "fw ctl find T1") || strings.Contains(said, "panic") {
+		l.fail("%s，没成=%v，该只说一句改用 fw ctl find T1：%q", where, failed, said)
+	}
+}
+
+func TestHandTypedRunAndSeatDoNotStart(t *testing.T) {
+	typed := [][]string{{"run", "T1"}, {"seat", "T1", "dev", "1"}}
+	// in 在某个地方敲一条，返回它说的话、成没成
+	each := func(where string, in func(l *lab) func(args ...string) (string, bool)) {
+		t.Run(where, func(t *testing.T) {
+			r4Doors(t, host(), func(t *testing.T, l *lab) {
+				l.watchRex()
+				l.book("turn", rule{"when": "start 1", "code": "乙", "hold": "一干着"})
+				l.open()
+				l.untilLog("一在干", 1, holding("一干着"))
+				tree, dev := l.tree, l.dev
+				parent, judge := l.runs()
+				say := in(l)
+				l.task = "T1"
+				for _, args := range typed {
+					said, ok := say(args...)
+					l.handSays("裁判在跑，"+where+"敲 "+args[0], said, !ok)
+				}
+				if p, j := l.runs(); p != parent || j != judge {
+					l.fail("手敲一下，换了父子：%d %d → %d %d", parent, judge, p, j)
+				}
+				l.killBoth()
+				before := r5Files(l, l.taskDir())
+				for _, args := range typed {
+					said, ok := say(args...)
+					l.handSays("裁判没了，"+where+"敲 "+args[0], said, !ok)
+				}
+				if after := r5Files(l, l.taskDir()); after != before {
+					l.fail("手敲的不该写任何东西：\n原来\n%s现在\n%s", before, after)
+				}
+				if p, j := l.runs(); p != 0 || j != 0 {
+					l.fail("手敲的起来了：%d %d", p, j)
+				}
+				if said, ok := say("ctl", "find", "T1"); !ok {
+					l.fail("照它说的，在原地敲 fw ctl find T1，走不通：%s", said)
+				}
+				l.poll("找回来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
+				l.tree, l.dev = tree, dev
+				l.release("一干着")
+				l.untilWait("deliver")
+				if n := l.count(ev("open")); n != 1 {
+					l.fail("客户端开了 %d 次，它一直好好的", n)
+				}
+				l.settled()
+			})
+		})
+	}
+	each("普通终端里", func(l *lab) func(args ...string) (string, bool) {
+		return func(args ...string) (string, bool) {
+			c := exec.Command(l.fw, args...)
+			c.Env, c.Dir = l.plainEnv(), l.dir
+			if l.host == "none" {
+				c.Env = append(c.Env, "FW_HOST=none")
+			}
+			out, err := c.CombinedOutput()
+			return string(out), err == nil
+		}
+	})
+	each("另一件的客户端里", func(l *lab) func(args ...string) (string, bool) {
+		l.anotherTree()
+		dev, n := l.dev, 0
+		l.book("turn", rule{"when": "start 1", "linger": "九干着", "shell": []string{"/bin/sh", "-c", fmt.Sprintf(
+			`i=1; while :; do if [ -f %[1]s/type.$i ]; then /bin/sh %[1]s/type.$i > %[1]s/said.$i 2>&1; echo $? > %[1]s/code.$i; i=$((i+1)); fi; sleep 0.05; done`, dev)}})
+		l.task = "T9"
+		l.open()
+		l.untilLog("九的客户端里有人敲命令", 1, ev("shell"))
+		e := l.find1(ev("shell"))
+		l.Cleanup(func() { // 它跟着 T9 的客户端走；没走的话按号收
+			if e.Pid > 1 && born(e.Pid) == e.Born {
+				l.kill(e.Pid, e.Born)
+			}
+		})
+		return func(args ...string) (string, bool) {
+			n++
+			at := func(name string) string { return fmt.Sprintf("%s/%s.%d", dev, name, n) }
+			l.write(at("new"), "'"+l.fw+"' "+strings.Join(args, " "))
+			l.ok(os.Rename(at("new"), at("type")))
+			l.poll("在 T9 的客户端里敲完了", func() bool { return read(at("code")) != "" })
+			return read(at("said")), strings.TrimSpace(read(at("code"))) == "0"
+		}
+	})
+}
+
+// 你在 Rex 里自己的一格终端里敲：不起，也不动你的终端。飞轮只认自己开的那一格：你的关了和它无关，它自己那格关了才算你关了飞轮。
+func TestOwnTerminalIsLeftAlone(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("没有窗格，没跑")
+		}
+		l.oneReturn()
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "hold": "评审"})
+		l.open()
+		l.untilLog("评审在跑", 1, holding("评审"))
+		old := l.pane("run")
+		l.killBoth()
+		said := l.dir + "/said"
+		// 你的终端：敲完 fw run 回到自己的 shell 接着用
+		out := l.rex("window", "new", "我的终端", "-s", old.Session, "--shell=none", "--focus=false", "--json", "--",
+			"/bin/sh", "-c", fmt.Sprintf("FW_HOME=%s REX_SERVER=%s FW_HOST=rex %s run %s > %s.tmp 2>&1; echo \"=$?\" >> %[5]s.tmp; mv %[5]s.tmp %[5]s; exec sleep 600", l.home, l.socket(), l.fw, l.task, said))
+		mine := "block:" + strings.Split(strings.Split(string(out), `"block:`)[1], `"`)[0]
+		l.poll("敲完了", func() bool {
+			if !l.noRun() {
+				l.fail("手敲的起来了")
+			}
+			return read(said) != ""
+		})
+		l.handSays("在自己的终端里敲", read(said), !strings.Contains(read(said), "=0"))
+		l.must("find")
+		time.Sleep(time.Second)
+		if !slices.ContainsFunc(l.blocks(), func(b block) bool { return b.ID == mine }) {
+			l.fail("你自己的终端被关掉了")
+		}
+		l.rex("block", "close", mine)
+		time.Sleep(500 * time.Millisecond)
+		if s := l.state(); len(s.Held) != 0 {
+			l.fail("关的是你自己的终端，飞轮却停下来了：%v", s.Held)
+		}
+		l.closePane("run")
+		l.until("关了飞轮自己那一格", func(s status) bool { return slices.Contains(s.Held, "run") })
+		l.must("find")
+		l.until("接着走", func(s status) bool { return len(s.Held) == 0 })
+		l.release("评审")
+		l.merge(expect{})
+	})
+}
+
+// 裁判没了，按停止：停止不需要格子，不为它开格，也不管 Rex 连不连得上。Rex 回来把原来的格子带回来，停掉的事不会活过来。
+func TestStopNeedsNoPane(t *testing.T) {
+	for what, down := range map[string]bool{"Rex 好好的": false, "Rex 没了": true} {
+		t.Run(what, func(t *testing.T) {
+			r4Doors(t, host(), func(t *testing.T, l *lab) {
+				if down && l.host != "rex" {
+					t.Skip("没有 Rex，没跑")
+				}
+				l.book("turn", rule{"when": "start 1", "hold": "一干着"})
+				l.open()
+				l.untilLog("一在干", 1, holding("一干着"))
+				client := l.clientPid()
+				was := born(client)
+				ids := func() (all []string) {
+					if l.host == "rex" {
+						for _, b := range l.blocks() {
+							all = append(all, b.ID)
+						}
+					}
+					return
+				}
+				old := ids()
+				if down {
+					l.stopRex(true)
+					l.poll("都没了", l.noRun)
+				} else {
+					l.killBoth()
+				}
+				code, out, took := l.r4Timed("stop")
+				if code != 0 || took > 5*time.Second {
+					l.fail("裁判没了按停止，%v 后退出 %d：%s", took.Round(100*time.Millisecond), code, out)
+				}
+				if born(client) == was {
+					l.fail("说停好了，客户端 %d 还在", client)
+				}
+				if down && (!strings.Contains(out, "已停") || !strings.Contains(out, "Rex")) {
+					l.fail("Rex 连不上，没说清停了、哪几格要等 Rex 回来再办：%q", out)
+				}
+				if down {
+					l.startRex()
+				}
+				for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+					for _, id := range ids() {
+						if !slices.Contains(old, id) {
+							l.fail("为了停止开了新格 %s", id)
+						}
+					}
+					if _, j := l.runs(); down && j != 0 && time.Until(end) < 2*time.Second || l.count(ev("open")) != 1 {
+						l.fail("停掉的事又活过来了：裁判 %d，客户端开了 %d 次", j, l.count(ev("open")))
+					}
+				}
+				l.poll("都退了", l.noRun)
+				if code, out := l.ctl("find"); code == 0 || !strings.Contains(out, "已停止") {
+					l.fail("停掉以后找回，退出 %d：%s", code, out)
+				}
+				l.settled()
+			})
+		})
+	}
+}
+
+// 一件事只属于开它时写明的那个 Rex 服务。别的命令没写明，就用它自己记下的那个；记下的没有、读不出，拒绝，绝不退到 rex 自己的默认；写明了又对不上，也拒绝。
+func TestTaskUsesTheServerItWasOpenedOn(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("没有 Rex，没跑")
+		}
+		calls := l.watchRex()
+		l.book("turn", rule{"when": "start 1", "code": "乙", "hold": "一干着"})
+		l.open()
+		l.untilLog("一在干", 1, holding("一干着"))
+		say := func(op string, extra ...string) (string, bool) {
+			c := exec.Command(l.fw, "ctl", op, l.task)
+			c.Env, c.Dir = append(l.plainEnv(), extra...), l.dir
+			out, err := c.CombinedOutput()
+			return string(out), err == nil
+		}
+		works := func(op string) {
+			l.Helper()
+			if said, ok := say(op); !ok {
+				l.fail("普通终端里按 %s，走不通：%s", op, said)
+			}
+		}
+		for _, op := range []string{"state", "pause", "resume", "find"} {
+			works(op)
+		}
+		l.killBoth()
+		file := l.taskDir() + "/host.json"
+		good := read(file)
+		refused := func(what string, extra ...string) {
+			l.Helper()
+			before := len(calls())
+			said, ok := say("find", extra...)
+			if ok || !strings.Contains(said, "host.json") && len(extra) == 0 || strings.Contains(said, "panic") {
+				l.fail("%s，按找回，成了=%v，没说清是哪一处：%s", what, ok, said)
+			}
+			if n := len(calls()); n != before {
+				l.fail("%s，还是叫了 rex %d 次：%q", what, n-before, calls()[before:])
+			}
+			if !l.noRun() {
+				l.fail("%s，飞轮却起来了", what)
+			}
+			if said, ok := say("state", extra...); !ok && len(extra) == 0 {
+				l.fail("%s，看现状用不到 Rex，却看不了：%s", what, said)
+			}
+		}
+		server := `"Server":"` + l.socket() + `"`
+		if !strings.Contains(good, server) {
+			l.fail("没摆成：%s 里找不到 %s", good, server)
+		}
+		l.write(file, strings.Replace(good, server, `"Server":""`, 1))
+		refused("记下的服务是空的")
+		l.write(file, good[:len(good)/2])
+		refused("host.json 写了一半")
+		l.ok(os.Remove(file))
+		refused("host.json 没有了")
+		l.write(file, good)
+		refused("写明的是另一个服务", "REX_SERVER=unix://"+l.dir+"/另一个.sock")
+		works("find")
+		l.poll("找回来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
+		works("stop")
+		l.poll("都退了", l.noRun)
+		all := calls()
+		if len(all) == 0 {
+			l.fail("没摆成：一次 rex 都没叫过")
+		}
+		for _, s := range all {
+			if s != l.socket() {
+				l.fail("有一次 rex 指的是 %q，该是这件事自己的 %s", s, l.socket())
+			}
+		}
+		l.settled()
+	})
+}

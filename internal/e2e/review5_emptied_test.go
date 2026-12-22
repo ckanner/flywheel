@@ -203,9 +203,17 @@ func TestLateProcessOfOldTaskWritesNothing(t *testing.T) {
 		for _, d := range r5Dirs(l.taskDir() + "/panes") {
 			gen = d
 		}
+		same, env := l.sameRun() // 编号写在参数里的，换成以前那一件的
+		for _, kv := range env {
+			if id, ok := strings.CutPrefix(kv, "FW_TASK_ROOT="); ok {
+				for i := range same {
+					same[i] = strings.ReplaceAll(same[i], id, "1-以前那一件")
+				}
+			}
+		}
 		before := r5Files(l, l.taskDir())
 		for what, args := range map[string][]string{
-			"父进程": {"run", l.task}, "停机专用的父进程": {"run", l.task}, "裁判": {"judge", l.task, fmt.Sprint(os.Getpid()), run.JudgeGen, run.Gen},
+			"父进程": same, "停机专用的父进程": same, "裁判": {"judge", l.task, fmt.Sprint(os.Getpid()), run.JudgeGen, run.Gen},
 			"座位": {"seat", l.task, "dev", "1"}, "守护": {"guard", l.task, "dev"}, "检查的组长": {"job", l.task, "leader", "x"},
 			"叫醒": {"--wake", l.task, gen}, "一轮停下的钩子": {"hook", l.door, "stop"}, "一轮开始的钩子": {"hook", l.door, "start"},
 		} {
