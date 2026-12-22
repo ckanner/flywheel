@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -98,60 +97,6 @@ func v5Write(j *runner, kind, id, text string) {
 	task.Save(mailDir()+kind+".json", r)
 }
 
-// V02：同一格里换了会话（/clear、开新的），旧会话没办的问题、申诉和换了座位一样作废；新会话用同一个编号写自己的，照办。
-func TestNewSessionInSameSeatDropsPending(t *testing.T) {
-	for _, kind := range []string{"question", "dispute"} {
-		t.Run(kind, func(t *testing.T) {
-			j := v5Seated(t)
-			t3Ask(t, j, "pause")
-			v5Write(j, kind, "q1", "旧会话的")
-			r5Look(j)
-			t3Hook(j, task.Message{Op: "session", Session: "s2"})
-			t3Ask(t, j, "resume")
-			r5Look(j)
-			if j.Gate.Wait != nil || j.Stage != "" {
-				t.Fatalf("旧会话没办的，换了会话还是办起来了：%s", v5Show(j))
-			}
-			v5Write(j, kind, "q1", "新会话自己的")
-			r5Look(j)
-			if kind == "question" && (j.Gate.Wait == nil || j.Question.Question != "新会话自己的") {
-				t.Errorf("新会话的问题没摆出来：%s", v5Show(j))
-			}
-			if kind == "dispute" && (j.Stage != "verify" || j.Dispute.Evidence != "新会话自己的") {
-				t.Errorf("新会话的申诉没去核对：%s", v5Show(j))
-			}
-		})
-	}
-	t.Run("旧申诉正在核对", func(t *testing.T) {
-		j := v5Seated(t)
-		v5Write(j, "dispute", "d1", "旧会话的")
-		r5Look(j)
-		if j.Stage != "verify" {
-			t.Fatalf("没摆成要验的样子：该在核对，%s", v5Show(j))
-		}
-		t3Hook(j, task.Message{Op: "session", Session: "s2"})
-		r5Look(j)
-		if j.Stage == "verify" {
-			j.record("verify.result", facts{Code: j.view.Code, Table: j.view.Table, Result: &result{Proof: "成立"}})
-		}
-		r5Look(j)
-		if j.Gate.Wait != nil || j.Stage != "" {
-			t.Errorf("旧会话的申诉照样送去评审：%s", v5Show(j))
-		}
-	})
-	t.Run("已经摆给你的题（对照）", func(t *testing.T) {
-		j := v5Seated(t)
-		v5Write(j, "question", "q1", "旧会话的")
-		r5Look(j)
-		wait := j.Gate.Wait
-		t3Hook(j, task.Message{Op: "session", Session: "s2"})
-		r5Look(j)
-		if wait == nil || j.Gate.Wait == nil || j.Gate.Wait.ID != wait.ID {
-			t.Errorf("规格在等你答的题，换会话不动它：%s", v5Show(j))
-		}
-	})
-}
-
 // v5Stuck 改了几轮没进展，等你选接着来还是换新会话。
 func v5Stuck(t *testing.T) *runner {
 	t.Helper()
@@ -178,9 +123,8 @@ var v5Bad = map[string]func(j *runner, path string){
 	"没有文件（对照）": func(*runner, string) {},
 	"写了一半":     func(_ *runner, path string) { task.Put(path, []byte(`{"id":"q1","contr`), 0o600) },
 	"缺约定版本":    func(_ *runner, path string) { task.Put(path, []byte(`{"id":"q1","question":"?"}`), 0o600) },
-	"重用编号": func(j *runner, path string) {
-		j.remember("question", task.Request{ID: "q1", Contract: 1, Question: "头一次", Gen: j.Seats["dev"].Gen, Session: j.Thread})
-		task.Save(path, task.Request{ID: "q1", Contract: 1, Question: "第二次"})
+	"好好的一条": func(_ *runner, path string) {
+		task.Save(path, task.Request{ID: "q1", Contract: 1, Question: "旧会话的"})
 	},
 }
 
@@ -211,13 +155,9 @@ func TestBadOldFileDoesNotBlockNewSeat(t *testing.T) {
 			t3Ask(t, j, "decide", task.Num(j.Gate.Wait.ID), "fresh")
 			path := mailDir() + "question.json"
 			spoil(j, path)
-			for range 6 {
-				if v5Looks(j, 1); j.Seats["dev"].Gen != "" {
-					break
-				}
-			}
-			if j.Seats["dev"].Gen == "" || j.Gate.Paused {
-				t.Fatalf("新座位开不出来：代号 %q，%s", j.Seats["dev"].Gen, v5Show(j))
+			v5Seat(t, j)
+			if r5Look(j); j.Gate.Paused || j.Gate.Wait != nil {
+				t.Fatalf("旧会话留下的又办起来了，或者挡住了：%s", v5Show(j))
 			}
 			task.Save(path, task.Request{ID: "q1", Contract: j.Gate.Contract, Question: "新会话自己的"})
 			r5Look(j)
@@ -242,15 +182,15 @@ func TestQuotaAfterUnclearStart(t *testing.T) {
 	}
 }
 
-// V05：新会话写了和旧会话一字不差的申诉，是新写的，要办。
+// V05：换了启动号，新会话写了和旧会话一字不差的申诉，是新写的，要办。
 func TestSameWordsFromNewSessionCount(t *testing.T) {
 	j := v5Stuck(t)
 	v5Write(j, "dispute", "d1", "见 a_test.go")
 	t3Ask(t, j, "decide", task.Num(j.Gate.Wait.ID), "fresh")
-	r5Look(j)
-	j.record("launch", facts{ID: "dev", Gen: "devN"})
-	task.Must(os.RemoveAll(mailDir() + "dispute.json"))
-	r5Look(j)
+	v5Seat(t, j)
+	if r5Look(j); j.Stage != "" {
+		t.Fatalf("旧会话留下的又办起来了：%s", v5Show(j))
+	}
 	v5Write(j, "dispute", "d1", "见 a_test.go")
 	r5Look(j)
 	if j.Stage != "verify" {

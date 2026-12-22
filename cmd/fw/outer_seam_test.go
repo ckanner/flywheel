@@ -337,7 +337,9 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			o.texts = append(o.texts, p.Text)
 		}
 		switch p.Op {
-		case "begin", "files", "edit":
+		case "begin", "files", "rewrite", "edit":
+		case "remove":
+			task.Must(os.Remove(o.box() + p.Gone + ".json"))
 		case "reseat": // 客户端没了。新的一格由裁判自己开，接回同一个会话
 			c := proc.ClientAt("dev", o.j.Gate.Launch)
 			c.PID, c.Born = 99999999, 1

@@ -8,10 +8,10 @@ gate 的 lockstep.py 比的是裁判自己；这里比的是外层：钩子、�
 
   核对  申诉先核对证据：没核对完，这条先不给规格看，会话当作还没说完（收回执、作废旧信照做，不敲门，不查）；问题照样先摆出来；
         代码、对应表变了，核对完的结论也不算数，重新核对。
-  归属  问题、申诉归写它的那个会话。换启动号、同一格里换会话，都是一样：旧会话没办的作废，留下的文件不管读不读得懂都不算数，
-        新会话的编号从头起，写了和旧的一字不差的也是新的。规格已经摆给你的题、正在问评审的申诉不动。
-        关掉那一格再开、接回同一个会话，不算换：没办的留着，办过的不重来。切回以前的会话（续接同一个号）是真的换：
-        它的编号、轮号接着数，走之前没办的那几份已经作废，不会活过来。
+  归属  问题、申诉归这一次启动，不归哪个会话。同一格里换会话、切回旧会话、关格再开，都不动它们：没办的照办。只有换启动号，
+        旧的没办的才作废，留下的文件不管读不读得懂都不算数。规格已经摆给你的题、正在问评审的申诉不动。
+        办没办过只认这一份文件。编号只是个标签：编号重用了、内容一字不差，只要是另写的一份，就是新的一件；办过的那份原样还在，
+        不重来。还没办就改写了，按新的那份来，正在核对的重新核对；挪走了，就当没提过。
   一轮  开始、停下各有钩子和对话记录两个来源，先后不定，也可能只来一个，也可能缺字段。只要对话记录里看得到，这一轮就是在忙，
         结束了就是闲着，不留下“说不清”。缺字段的开始不能算信送到了；迟到的旧停下什么都不算，不管是哪个会话的。
         忙着换会话、客户端没了，都照规格结掉这一轮：有回执、留下了没办的问题或申诉（读不读得懂都算）才算有交代。
@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../
 import next_step as m  # noqa: E402
 
 m.SEGMENTS = 0
-SKIP = os.environ.get("FW_OUTER_SKIP", "").split(",")       # 查毛病的时候先不排这几样：操作的名字，或者 old spoiled same new bad race back
+SKIP = os.environ.get("FW_OUTER_SKIP", "").split(",")       # 查毛病的时候先不排这几样：操作的名字，或者 old spoiled same new bad race back over
 LIVING = "knocked", "received", "new"
 
 
@@ -46,11 +46,12 @@ class World:
         w.truth = Quiet()
         w.acts = []
         w.sid = w.most = 0          # 第几个会话，一共有过几个
-        w.kept = {}                 # 这个客户端里有过的会话：编号、轮号数到哪儿、办过哪些
+        w.kept = {}                 # 这个客户端里有过的会话：轮号数到哪儿
         w.past = []                 # 这个客户端里结了的轮
         w.away = False              # 客户端没了，暂停着，新的还没开
         w.turn = None               # 没结的那一轮
-        w.gone = {}                 # 上一个会话没办的那两份
+        w.wrote = {}                # 问题、申诉最近写的那一份
+        w.named, w.used = 0, []     # 起过几个编号，都是哪些
         w.missed = False            # 敲门丢了
         w.esc = False               # 按了 Esc，还在留给你的那一分钟里
         w.text = {}                 # 每件事的原话
@@ -61,20 +62,18 @@ class World:
         w.fresh()
 
     def fresh(w, back=0):
-        """换了会话。back 是切回以前的哪一个。"""
-        if w.sid: w.kept[w.sid] = w.named, w.turns, w.used
+        """换了会话。back 是切回以前的哪一个。轮号是会话自己数的。"""
+        if w.sid: w.kept[w.sid] = w.turns
         w.sid = back or w.most + 1
         w.most = max(w.most, w.sid)
-        w.gone = dict(q=(w.qtext, w.question) if w.question else None, d=w.filed)
-        w.question = w.dispute = w.filed = None
-        w.named, w.turns, w.used = w.kept.get(w.sid) or (0, 0, [])      # 新会话的编号、轮号从头来
+        w.turns = w.kept.get(w.sid, 0)
 
     def lost(w, L): lost, w.missed = w.missed, False; return lost
     def check_stopped(w): pass
     def check_started(w, n): pass
     def appeal_started(w, *a): pass
     def appeal_stopped(w): pass
-    def new_session(w): w.fresh(); w.kept, w.past = {}, []
+    def new_session(w): w.question = w.dispute = w.filed = None; w.fresh(); w.kept, w.past = {}, []
 
     def knock(w, L):
         w.sync()
@@ -94,9 +93,13 @@ class World:
             if L and L["state"] == "void": r["letter"] = None
             if r["side"] == "review" and r["issue"] not in w.j.open and not (L and L["state"] == "done"): r["withdrawn"] = True
 
-    def name(w, kind):
-        w.named += 1
-        return "%s%d" % (kind, w.named)
+    def name(w, r, kind):
+        """给这一份起个编号。会话之间谁也不知道谁用过什么，自己也会忘：撞上是常事。"""
+        if not w.used or "same" in SKIP or r.random() < .7:
+            w.named += 1
+            w.used.append((kind, "%s%d" % (kind[0], w.named)))
+            return w.used[-1][1]
+        return r.choice(w.used)[1]
 
     def unproved(w):
         """这条申诉要先核对，还没核对完。"""
@@ -211,7 +214,7 @@ def run(seed):
         return "%s〔%d〕" % (what, n)
 
     def leftover():
-        """旧会话走之前最后留下的：好好的一条、写了一半、缺字段、拿用过的编号写了别的。"""
+        """换启动号之前，旧客户端最后留下的：好好的一条、写了一半、缺字段、拿用过的编号写了别的。"""
         old = w.last_used if w.last_used else None
         how = r.choice(["valid"] + (["half", "nocontract"] + ["reuse"] * 2 * bool(old)) * ("spoiled" not in SKIP))
         return dict(Name=r.choice(["question", "dispute"]) if how != "reuse" else old[0], How=how, ID=old[1] if how == "reuse" else "q%d" % (w.named + 1),
@@ -226,11 +229,12 @@ def run(seed):
         fixes = [i[1] for i in L["items"] if i[0] in ("fix", "ruled")] if L else []
         w.last_used = w.used[-1] if w.used else None
         quiet = not w.question and not w.filed
+        alter = ["rewrite"] * 2 + ["remove"] if not quiet and "over" not in SKIP else []
         if w.session == "busy":
             c += ["stop"] * 8 + ["esc", "switch", "reseat"]
             if L and L["state"] == "knocked" and w.turn["told"] and not w.turn["bad"]: c += ["join"] * 3
         elif w.session == "grace":
-            c += ["wait"] * 5 + ["talk", "switch"]
+            c += ["wait"] * 5 + ["talk", "switch"] + alter
         else:
             if L and L["state"] == "knocked":
                 c += ["turn"] * 8
@@ -241,8 +245,8 @@ def run(seed):
                 c += dict(question=["answer"] * 5 + ["hold"], appeal=["reply"] * 5 * (not j.quota) + ["restart"] * 3, dispute=["decide"] * 5, stuck=["stuck"] * 5,
                           deliver=["rework"] * 3 + ["merge"] + ["ack"] * 3 * bool(j.rework))[j.wait[0]]
                 if j.wait[0] != "deliver": c += ["files"] * 3       # 等你的时候，你在开发那格跟它说话，它又写了一条
-            c += ["edit", "switch", "talk", "reseat"] + ["files"] * (4 if j.open else 1)
-        c = [x for x in c if x not in SKIP and not (w.away and x in ("turn", "talk", "switch", "reseat", "lost", "files"))]
+            c += ["edit", "switch", "talk", "reseat"] + ["files"] * (4 if j.open else 1) + alter
+        c = [x for x in c if x not in SKIP and not (w.away and x in ("turn", "talk", "switch", "reseat", "lost", "files", "rewrite"))]
         if w.past and not w.away: c += ["late"] * ("late" not in SKIP)
         if j.paused: c += ["resume"] * 9
         if j.quota: c += ["back"] * 9
@@ -256,27 +260,30 @@ def run(seed):
             else: w.code += 1
             k.update(Code=w.code, Table=w.table)
 
-        def files(pool):
+        def files(pool, over=False):
+            """写一份问题、申诉。over：还没办的那一份在，就改写它；不然只写空着的。"""
             what = r.choice(["q", "d", "d", "d", "qd", "qd"])
             version = lambda: r.choice([j.contract] * 4 + [max(1, j.contract - 1)])
-            same = w.named == 0 and r.random() < .5 and "same" not in SKIP       # 新会话碰巧写了和旧会话一字不差的
-            if "q" in what and w.question is None:
-                old = w.gone.get("q") if same else None
-                w.qtext, w.question = old if old else (say("题"), version())
-                k["Q"] = dict(ID=w.name("q"), Contract=w.question, Question=w.qtext); w.used.append(("question", k["Q"]["ID"]))
-            if "d" in what and w.filed is None:
-                old = w.gone.get("d") if same else None
-                w.filed = d = dict(old, proved=False, seen=None) if old else dict(
-                    issue=r.choice((pool or sorted(j.open) or ["没有这条"]) * 3 + ["没有这条"]), ver=version(), evidence=say("证据"),
-                    proof=r.choice(["成立"] * 3 + ["不成立", "核对不了", "核对不了"]), slow=r.random() < .5, proved=False, seen=None)
-                k["D"] = dict(ID=w.name("d"), Contract=d["ver"], Issue=d["issue"], Evidence=d["evidence"]); w.used.append(("dispute", k["D"]["ID"]))
-                k["Proof"], k["Slow"] = d["proof"], d["slow"]
+            again = lambda kind: w.wrote.get(kind) if r.random() < .25 and "same" not in SKIP else None       # 又写一份，和上一份一字不差
+            if e == "rewrite": what = "q" * (w.question is not None) + "d" * (w.filed is not None)
+            if "q" in what and (over or w.question is None):
+                q = again("q") or dict(ID=w.name(r, "question"), Contract=version(), Question=say("题"))
+                k["Q"] = w.wrote["q"] = q
+                w.qtext, w.question = q["Question"], q["Contract"]
+            if "d" in what and (over or w.filed is None):
+                old = again("d")
+                d, w.filed = old if old else (dict(
+                    ID=w.name(r, "dispute"), Contract=version(), Issue=r.choice((pool or sorted(j.open) or ["没有这条"]) * 3 + ["没有这条"]), Evidence=say("证据")),
+                    dict(proof=r.choice(["成立"] * 3 + ["不成立", "核对不了", "核对不了"]), slow=r.random() < .5))
+                w.filed = dict(w.filed, issue=d["Issue"], ver=d["Contract"], evidence=d["Evidence"], proved=False, seen=None)
+                k["D"] = d; w.wrote["d"] = d, dict(proof=w.filed["proof"], slow=w.filed["slow"])
+                k["Proof"], k["Slow"] = w.filed["proof"], w.filed["slow"]
 
         def left():
             """停下之前写下了什么。前一轮留下、还没轮到看的，先算上。"""
             if w.turn["left"]: (w.code, w.table, w.receipts), w.turn["left"] = w.turn["left"], None
             how = r.choice(["receipt"] * 3 + ["files"] * 2 + ["both", "none"]) if fixes and e != "talk" else r.choice(["receipt"] * 5 + ["files", "both", "none"])
-            if how in ("files", "both"): files(fixes)
+            if how in ("files", "both"): files(fixes, over=r.random() < .3 and "over" not in SKIP)
             if how in ("receipt", "both") and L and L["state"] in LIVING:
                 w.receipts.add(L["id"]); k["Receipt"] = True
                 if r.random() < .6: moved()
@@ -285,7 +292,7 @@ def run(seed):
             nonlocal n
             k["Start"] = r.choice(["hook"] * 6 + ["chat", "chathook", "hookchat"] + ["chatbad", "badchat"] * 2 * ("bad" not in SKIP))
             k["Lack"] = r.choice(["turn", "prompt", "session"]) if "bad" in k["Start"] else ""
-            if quiet and "new" not in SKIP and r.random() < .1 and k["Start"] != "chat" and k["Lack"] != "session":      # 换了会话，报会话号的钩子没来，从这一轮才看出来
+            if "new" not in SKIP and r.random() < .1 and k["Start"] != "chat" and k["Lack"] != "session":      # 换了会话，报会话号的钩子没来，从这一轮才看出来
                 k["New"] = True
                 switched()
             n += 1
@@ -293,8 +300,7 @@ def run(seed):
             k["Turn"] = w.turn["no"]
 
         def switched():
-            if r.random() < .5 and "old" not in SKIP: k["Old"] = leftover()
-            w.stop("Old" in k)
+            w.stop(False)
             back = [s for s in w.kept if s != w.sid]
             w.fresh(r.choice(back) if back and r.random() < .3 and "back" not in SKIP else 0)
 
@@ -335,9 +341,13 @@ def run(seed):
         elif e == "late":
             s, k["Turn"] = r.choice(w.past); k["Of"] = "s%d" % s
         elif e == "lost": w.missed = True
-        elif e == "files":
-            files([])
+        elif e in ("files", "rewrite"):
+            files([], over=e == "rewrite")
             if not k: continue
+        elif e == "remove":                             # 你或者客户端把没办的那份挪走了
+            k["Gone"] = r.choice([x for x, y in (("question", w.question), ("dispute", w.filed)) if y])
+            if k["Gone"] == "question": w.question = None
+            else: w.filed = None
         elif e == "prove": w.filed["proved"] = True
         elif e == "check":
             got, fails = set(), set()

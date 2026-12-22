@@ -10,7 +10,7 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-// 问题少写了一项：还没写完，或者写漏了。编号不能用掉，也不能摆出一道空题；同一个编号补全以后照样要问到你
+// 问题少写了一项：还没写完，或者写漏了。不能算办过，也不能摆出一道空题；同一个编号补全以后照样要问到你
 // （第五轮评审 G-F27）。
 func TestIncompleteQuestionKeepsItsID(t *testing.T) {
 	const whole = `{"id":"q1","contract":1,"question":"留哪一份？"}`
@@ -27,8 +27,8 @@ func TestIncompleteQuestionKeepsItsID(t *testing.T) {
 			path := mailDir() + "question.json"
 			task.Put(path, []byte(first), 0o600)
 			j.tick()
-			if first != whole && (len(j.UsedQuestions) != 0 || j.Gate.Wait != nil) {
-				t.Errorf("头一眼：编号用掉了 %v，摆出的题 %+v：缺了东西，两样都不该有", j.UsedQuestions, j.Gate.Wait)
+			if first != whole && j.Gate.Wait != nil {
+				t.Errorf("头一眼：缺了东西，不该摆出这道题：%+v", j.Gate.Wait)
 			}
 			task.Put(path, []byte(whole), 0o600)
 			j.tick()
@@ -39,7 +39,7 @@ func TestIncompleteQuestionKeepsItsID(t *testing.T) {
 	}
 }
 
-// 申诉也一样：少写一项，编号不能用掉、这一轮不能算没回执；补全以后要按补全的那一份去核对（第五轮评审 G-F27）。
+// 申诉也一样：少写一项，不能算办过、这一轮不能算没回执；补全以后要按补全的那一份去核对（第五轮评审 G-F27）。
 func TestIncompleteDisputeKeepsItsID(t *testing.T) {
 	const whole = `{"id":"d1","contract":1,"issue":"p","evidence":"见测试"}`
 	for what, first := range map[string]string{
@@ -72,8 +72,8 @@ func TestIncompleteDisputeKeepsItsID(t *testing.T) {
 				})
 			}
 			err := look()
-			if first != whole && (len(j.UsedDisputes) != 0 || j.Gate.Letter.Tries != 0) {
-				t.Errorf("头一眼：编号用掉了 %v，没回执记了 %d 次（%v）：缺了东西，两样都不该有", j.UsedDisputes, j.Gate.Letter.Tries, err)
+			if first != whole && (j.Stage == "verify" || j.Gate.Letter.Tries != 0) {
+				t.Errorf("头一眼：阶段 %q，没回执记了 %d 次（%v）：缺了东西，不该去核对，也不该记", j.Stage, j.Gate.Letter.Tries, err)
 			}
 			task.Put(path, []byte(whole), 0o600)
 			err = look()

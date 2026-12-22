@@ -268,7 +268,7 @@ func TestIncompletePlanHookDoesNotHoldTheTask(t *testing.T) {
 	}
 }
 
-// T06：卡住等你时，旧会话留了一个问题或申诉，你选了换会话：旧的那条作废，先送信；新会话的编号从头来，是它自己的。
+// T06：卡住等你时，旧会话留了一个问题或申诉，你选了换会话：旧的那条作废，先送信；新会话写的是它自己的，编号撞上了也不要紧。
 func TestFreshSessionDropsOldRequests(t *testing.T) {
 	for _, kind := range []string{"question", "dispute"} {
 		for _, successor := range []bool{false, true} {
@@ -306,7 +306,7 @@ func TestFreshSessionDropsOldRequests(t *testing.T) {
 				if l := j.Gate.Letter; j.Gate.Wait != nil || j.Stage != "" || l == nil || l.State != "knocked" || l.Launch != 3 {
 					t.Errorf("换了会话，该直接送信，实际还在办旧会话的：等 %+v，阶段 %q，信 %+v", j.Gate.Wait, j.Stage, l)
 				}
-				sit()
+				v5Seat(t, j) // 收旧组、记分界都走正式的路
 				if err := task.Try(func() { r5Look(j) }); err != nil || j.Gate.Wait != nil || j.Stage != "" {
 					t.Errorf("新会话坐下了，旧文件还在原处，不该又办起来：%v，等 %+v，阶段 %q", err, j.Gate.Wait, j.Stage)
 				}
@@ -320,7 +320,7 @@ func TestFreshSessionDropsOldRequests(t *testing.T) {
 	}
 }
 
-// T07：同一个客户端里开了新会话（座位没换），轮号、题号、申诉号都从头来：不是见过的那些。
+// T07：同一个客户端里开了新会话（座位没换），轮号从头来，不是见过的那些；题号、申诉号撞上了也照办。
 func TestNewSessionInSameSeatStartsOver(t *testing.T) {
 	t.Run("轮号", func(t *testing.T) {
 		for _, successor := range []bool{false, true} {

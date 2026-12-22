@@ -36,11 +36,11 @@ type outerView struct {
 	Done                           bool
 }
 
-// outerOld 是旧会话走之前最后留下的文件。
+// outerOld 是换启动号之前，旧客户端最后留下的文件。
 type outerOld struct {
 	Name, How, ID, Issue, Text string
 	Contract                   int
-	Late                       bool // 决定换会话以后才写下
+	Late                       bool // 决定换启动号以后才写下
 }
 
 type outerOp struct {
@@ -49,6 +49,7 @@ type outerOp struct {
 	Want                     outerView
 	Turn, Knock, Code, Table int
 	Start, Lack, Stop, Of    string
+	Gone                     string // 挪走的是哪一份：question 或 dispute
 	New, Quota, Receipt      bool
 	Kept, Slow, No           bool
 	Side, Proof, Text        string
@@ -179,7 +180,7 @@ var outerMutants = map[string][][3]string{
 		{"events.go", `if w.Question != nil && (action == "ask" || action == "drop") {`, "if w.Question != nil {"},
 	},
 	// 下面九处是评审时改坏的，那时的对拍只抓到两处。
-	"换会话不退旧请求": {
+	"换启动号不退旧请求": {
 		{"events.go", "	if launch != g.Launch {\n\t\tj.retireRequests(d)\n", "	if launch != g.Launch {\n"},
 	},
 	"关格再开、接回同一个会话也退旧请求": {
