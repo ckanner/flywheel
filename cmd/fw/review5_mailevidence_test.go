@@ -454,3 +454,28 @@ func mailBusy(t *testing.T) {
 	task.Must(unix.Flock(int(f.Fd()), unix.LOCK_EX))
 	t.Cleanup(func() { f.Close() })
 }
+
+// 锁正忙，自己的编号或规格又是系统不让读：还没有结论，隔一秒再看，不当场停。读得出、内容不对的，锁忙不忙都马上说。
+func TestUnreadableIsLookedAtAgainWhileTheLockIsBusy(t *testing.T) {
+	for what, c := range map[string]struct {
+		break_ func(t *testing.T)
+		want   []string
+	}{
+		"编号文件读不出": {func(t *testing.T) { mailShut(t, mailHere()+"/mailbox.json") }, []string{"重看"}},
+		"规格读不出":   {func(t *testing.T) { mailShut(t, mailHere()+"/spec.json") }, []string{"重看"}},
+		"编号文件没了":  {func(*testing.T) { task.Must(os.Remove(mailHere() + "/mailbox.json")) }, []string{"拒"}},
+		"规格换了工作树": {func(*testing.T) { mailPut(mailHere()+"/spec.json", `{"tree":"/别的树"}`) }, []string{"疑"}},
+	} {
+		t.Run(what, func(t *testing.T) {
+			first := mailScenery(t)
+			mailSay(task.MailID(), first+"/tasks/T1")
+			c.break_(t)
+			mailBusy(t)
+			for _, op := range []string{"起来", "复核"} {
+				if v, why := mailAction(op, time.Now().Add(time.Second), nil, nil); !slices.Contains(c.want, v) {
+					t.Errorf("锁正忙，按 %s 得到 %s，该是 %v：%s", op, v, c.want, why)
+				}
+			}
+		})
+	}
+}

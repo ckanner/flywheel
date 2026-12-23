@@ -83,8 +83,12 @@ func TestPaneNeedsNoAnswerFromRex(t *testing.T) {
 				if code, out := l.ctl("find"); code != 0 {
 					l.fail("Rex 好了以后按找回，退出 %d：%s", code, out)
 				}
-				if len(l.state().Held) > 0 { // Rex 正在退，裁判偶尔把两格当成你关掉的，停下来等你：归原则六改，这里照提示按继续
-					l.must("resume")
+				// Rex 明说一格都没有，带回来的裁判要是正好看了一眼，就该当成你关的、停下来等你：两种都对，走不走得到合并看它看没看。只验停得掉
+				if what == "说一个都没有" {
+					l.must("stop")
+					l.poll("都退了", l.noRun)
+					l.settled()
+					return
 				}
 				l.merge(expect{})
 			})

@@ -257,6 +257,9 @@ func TestSuggestedCommandsWork(t *testing.T) {
 				if s.Box == "本号" {
 					m.ID, m.Path = "1-自己的号", "/别处/tasks/T1"
 				}
+				if client == "活着" {
+					m.ClientIssue = " dev 客户端进程 7 还在向 /x 报信。"
+				}
 				v := askMail(t, s)
 				said := mailReason(m, v)
 				bad := func(format string, args ...any) {
@@ -277,6 +280,15 @@ func TestSuggestedCommandsWork(t *testing.T) {
 				}
 				if strings.Contains(said, "按继续") {
 					bad("说按继续，没给出命令")
+				}
+				if s.Box == "本号" && s.Place == "本处" && strings.Contains(said, "那一件") {
+					bad("信箱就是自己的，却说成了“那一件”")
+				}
+				if s.Box == "读不出" && (strings.Contains(said, "关掉") || strings.Contains(said, "报信")) {
+					bad("还不知道信箱是谁的，就提起客户端，可能是正在干活的别人的")
+				}
+				if (v == "先找" && client == "没了" || v == "拒" && s.Me == "合并") && len(cmds) > 0 && strings.Contains(said, "处理好以后") {
+					bad("没有要先办的事，直接说执行哪一条")
 				}
 				if op == "stop" {
 					if (v == "停" || v == "停留") && slices.Contains([]string{"本号", "坏的", "有信", "读不出"}, s.Box) && (len(cmds) == 0 || cmds[len(cmds)-1][1] != "release") {

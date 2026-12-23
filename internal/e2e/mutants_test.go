@@ -78,8 +78,9 @@ var runtimeMutants = []mutant{
 	{"拿到运行锁以后不再核对", "internal/proc/proc.go", "\tif current() {\n\t\tsupervise(lock, stop)", "\tif true || current() {\n\t\tsupervise(lock, stop)", "TestRunReplacedWhileWaitingForTheLock", [2]string{}, "它还接手了"},
 	{"开格的命令不带编号", "internal/host/open.go", `append(cmd, string(p.Gen))...`, `cmd...`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "开不了：1 开窗后等待"},
 	{"没登记服务也照样连", "internal/host/rex.go", "h.Mode == \"\" ||\n\t\th.Mode != \"none\" && h.Server == \"\"", `h.Mode == ""`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{`if h.Server == "" {`, `if false {`}, "记下的服务是空的"},
-	{"叫 rex 时不写明连哪个", "internal/host/rex.go", `c.Env = append(os.Environ(), "REX_SERVER="+h.Server)`, `c.Env = os.Environ()`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "没指明场地自己的服务"},
-	{"停了以后格子回来照样起", "cmd/fw/main.go", `role == "run") && proc.StopComplete() && !(stopRun`, `role == "run") && proc.StopComplete() && false && !(stopRun`, "TestStoppedTaskStaysStoppedWhenRexReturns", [2]string{}, "停掉的事，格子回来以后又动了任务目录"},
+	{"叫 rex 时不写明连哪个", "internal/host/rex.go", `c.Env = append(task.ChildEnv(false), "REX_SERVER="+h.Server)`, `c.Env = os.Environ()`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "没指明场地自己的服务"},
+	// 认格子的时候还会再看一眼停妥了没有，两道都拆掉才起得来
+	{"停了以后格子回来照样起", "cmd/fw/main.go", `role == "run") && proc.StopComplete() && !(stopRun`, `role == "run") && proc.StopComplete() && false && !(stopRun`, "TestStoppedTaskStaysStoppedWhenRexReturns", [2]string{"\t\t\thost.Load().CheckBlock(task.Generation(a[2]))\n", ""}, "停掉的事，格子回来以后又动了任务目录"},
 	{"停止也走普通叫醒", "internal/hook/wake.go", `if d.Stop {`, `if d.Stop && false {`, "TestStopNeedsNoPane", [2]string{}, "停不掉：5 任务已停止"},
 	{"停机以前还先核对 Rex 的登记", "cmd/fw/main.go", `task.FixedTree != "" && len(status.Stops) == 0 {`, `task.FixedTree != "" {`, "TestStopAndReleaseAreNotStoppedByTheAddress", [2]string{}, "停止未能确认，清理可能未完成：核对 host.json"},
 	{"一格关不掉就不管别的格", "internal/host/pane.go", "\t\tif blocked != nil {\n", "\t\tif blocked != nil || len(left) > 0 {\n", "TestCloseStoppedSaysWhichPanesAreLeft", [2]string{}, "wheel 没关掉，或者关到一半被杀了"},
@@ -91,11 +92,15 @@ var runtimeMutants = []mutant{
 	{"不是飞轮开的那一格不说", "internal/host/pane.go", `notes = append(notes, using+" 不是飞轮开的，飞轮不关"+why)`, `_ = why`, "TestWhatIsLeftAfterStop", [2]string{}, "没说"},
 	{"关格的跟着客户端一起没了", "cmd/fw/main.go", `c.SysProcAttr = &unix.SysProcAttr{Setsid: true}`, `c.SysProcAttr = &unix.SysProcAttr{}`, "TestEveryWayToStop/23_在自己的客户端里敲", [2]string{}, "没人再按，两格也关了"},
 	{"环境里写的服务顶掉记下的", "internal/host/rex.go", "\th.validate()\n\treturn &h", "\th.validate()\n\th.Server = cmp.Or(serverPath(os.Getenv(\"REX_SERVER\")), h.Server)\n\treturn &h", "TestOnlyOpenReadsTheEnvironment", [2]string{}, `终端里写着 ["REX_SERVER=`},
-	{"别的格子里也照样起", "internal/host/rex.go", `err == nil && id != block {`, `err == nil && id == "" {`, "TestCopiedCommandLineDoesNotStart", [2]string{}, "40 秒没返回，在前台跑起来了"},
+	{"别的格子里也照样起", "internal/host/rex.go", `if id != "" && id != block {`, `if false && id != block {`, "TestCopiedCommandLineDoesNotStart", [2]string{}, "40 秒没返回，在前台跑起来了"},
 	{"回执还没落定就不起了", "internal/host/rex.go", `syscall.O_NONBLOCK, time.Now().Add(task.RexWait())`, `syscall.O_NONBLOCK, time.Time{}`, "TestPaneWaitsForItsReceipt", [2]string{}, "开不了"},
-	{"认格子不看停妥了没有", "internal/host/rex.go", "\tif proc.StopComplete() {\n\t\ttask.Check(errors.New(proc.Stopped))\n\t}\n\tif os.IsNotExist", "\tif os.IsNotExist", "TestPaneWaitingWhenTheTaskStops", [2]string{}, "停妥了的事，等到回执又动了任务目录"},
-	{"话里不写是哪个数据目录", "internal/task/dir.go", `if home != "" && (home != Home || home != defaultHome()) {`, `if false {`, "TestEveryCommandWeSuggestWorks/信箱改不了名，这时停/普通终端", [2]string{}, `敲不成（exit status 1）：没有这件事：T1`},
-	{"叫人去停正在干活的别人", "cmd/fw/mailbox.go", `case m.Box == "别号" && m.There == "合并":`, `case m.Box == "别号":`, "TestSuggestedCommandsWork", [2]string{`m.There == "在":`, `m.There == "不":`}, "正在干活，不许叫人去停它"},
+	{"认格子不看停妥了没有", "internal/host/rex.go", "\tif proc.StopComplete() {\n\t\ttask.Check(errors.New(proc.Stopped))\n\t}\n\tvar id string", "\tvar id string", "TestPaneWaitingWhenTheTaskStops", [2]string{}, "停妥了的事，等到回执又动了任务目录"},
+	{"话里不写是哪个数据目录", "internal/task/dir.go", `cmd := "FW_HOME=" + ShellArg(home) + " fw ctl " + op`, `cmd := "fw ctl " + op`, "TestEveryCommandWeSuggestWorks/信箱改不了名，这时停/普通终端", [2]string{}, `写明数据目录的只有 0 条`},
+	{"叫人去停正在干活的别人", "cmd/fw/mailbox.go", `case m.Occupied() && m.There == "在":`, `case false:`, "TestSuggestedCommandsWork", [2]string{}, "正在干活，不许叫人去停它"},
+	{"信箱是别人的，还去翻它的客户端", "internal/proc/mailbox.go", `if !m.Occupied() && m.Box != "读不出" {`, `if true {`, "TestEvidenceOnlyStatesFacts", [2]string{}, "却提起它的客户端"},
+	{"命令连同数据目录记进流水", "cmd/fw/jobs.go", `why = "任务已停止，信箱没放开。" + why`, `why = "任务已停止，信箱没放开。" + mailAdvice(why, "release")`, "TestStoppedThenMovedNamesTheNewPlace", [2]string{}, "记进了流水"},
+	{"回执认不出，也不看这一代上次在哪一格", "internal/host/rex.go", `if id == "" && task.ReadJSON(`, `if false && task.ReadJSON(`, "TestCheckBlock", [2]string{}, "该是"},
+	{"相对的服务地址原样记下", "internal/host/rex.go", `return absolute(address)`, `return address`, "TestRelativeServerIsRecordedInFull", [2]string{}, "记的是"},
 	{"没写成，临时文件留着", "internal/task/task.go", `if tmp != "" {`, `if false {`, "TestFailedWriteLeavesNoTempFile", [2]string{}, "留下了临时文件"},
 	{"旧的 Rex 服务也照样开", "internal/host/rex.go", `if *status.Revision < 64 {`, `if *status.Revision < 0 {`, "TestOpenNeedsNewEnoughRex", [2]string{}, "话里没有“太旧”"},
 	{"列不出来当成一格都没有", "internal/host/rex.go", `!= nil || rows == nil {`, `!= nil {`, "TestIncompletePaneLists", [2]string{}, "列表是 null：报错 <nil>"},
@@ -129,7 +134,7 @@ func TestRuntimeMutants(t *testing.T) {
 			host = "rex"
 		}
 		args := []string{"test", "-count=1"}
-		for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestIncomplete": "../host", "TestCloseStopped": "../host", "TestWhatIsLeft": "../host", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestSuggested": "../../cmd/fw", "TestFailedWrite": "../task", "TestOnlyLastHookWaits": "../hook"} {
+		for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestIncomplete": "../host", "TestCloseStopped": "../host", "TestWhatIsLeft": "../host", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestSuggested": "../../cmd/fw", "TestEvidenceOnly": "../../cmd/fw", "TestCheckBlock": "../host", "TestRelative": "../host", "TestFailedWrite": "../task", "TestOnlyLastHookWaits": "../hook"} {
 			if strings.HasPrefix(test, name) { // 不经过整个场地的，改坏的直接编进测试
 				where = dir
 				if overlay != "" {
