@@ -58,9 +58,6 @@ func main() {
 	}
 	task.Init(role, id)
 	if role == "ctl" && a[1] == "open" {
-		if os.Getenv("FW_HOST") != "none" && os.Getenv("REX_SERVER") == "" {
-			panic("请设置 REX_SERVER")
-		}
 		open(a[3])
 		return
 	}
@@ -202,9 +199,11 @@ func renameExclusive(from, to string) error {
 }
 
 func create(path string) {
+	h := host.FromEnv()
 	b, e := task.ReadFile(path, 16<<20)
 	task.Must(e)
 	task.Must(task.DecodeInput(b, &task.Config))
+	h.CheckVersion()
 	if !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
 		panic("规格不完整")
 	}
@@ -221,7 +220,7 @@ func create(path string) {
 	task.Mk(task.Dir)
 	task.Attach()
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
-	h := host.Load(true)
+	h.Register()
 	task.BindInstance("open")
 	task.Put(task.Dir+"spec.json", b, 0600)
 	if err := renameExclusive(filepath.Clean(task.Dir), filepath.Clean(final)); err != nil {

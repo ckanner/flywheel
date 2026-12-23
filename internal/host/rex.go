@@ -24,36 +24,36 @@ type Host struct {
 	Notice  string                     `json:",omitempty"`
 }
 
+func FromEnv() *Host {
+	h := &Host{Instance: task.MailID()}
+	h.Server, h.Rex = os.Getenv("REX_SERVER"), os.Getenv("FW_REX")
+	h.Mode = cmp.Or(os.Getenv("FW_HOST"), "rex")
+	h.Blocks, h.Panes = map[string]string{}, map[string]Pane{}
+	if h.Mode != "none" && h.Server == "" {
+		panic("请设置 REX_SERVER")
+	}
+	if h.Rex == "" {
+		path, _ := exec.LookPath("rex")
+		h.Rex = cmp.Or(path, "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
+	}
+	return h
+}
+
 func Load(open bool) *Host {
-	var h Host
 	if open {
-		h.Instance = task.MailID()
-		h.Server = os.Getenv("REX_SERVER")
-		h.Mode = cmp.Or(os.Getenv("FW_HOST"), "rex")
-		h.Rex = os.Getenv("FW_REX")
-		h.Blocks = map[string]string{}
-		h.Panes = map[string]Pane{}
-		if h.Mode != "none" && h.Server == "" {
-			panic("请设置 REX_SERVER")
-		}
-		if h.Rex == "" {
-			path, _ := exec.LookPath("rex")
-			h.Rex = cmp.Or(path, "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
-		}
-		h.initialize()
-		h.Save()
-	} else {
-		// 读入前保持零值，登记没写的字段不能由调用者的环境补上。
-		task.Check(task.ReadJSON(task.Dir+"host.json", &h))
-		if h.Home == "" || h.Task != task.ID || h.Blocks == nil || h.Mode == "" ||
-			h.Mode != "none" && (h.Server == "" || h.Rex == "") {
-			task.Check(fmt.Errorf("%shost.json：任务登记不全", task.Dir))
-		}
+		h := FromEnv()
+		h.Register()
+		return h
+	}
+	// 读入前保持零值，登记没写的字段不能由调用者的环境补上。
+	var h Host
+	task.Check(task.ReadJSON(task.Dir+"host.json", &h))
+	if h.Home == "" || h.Task != task.ID || h.Blocks == nil || h.Mode == "" ||
+		h.Mode != "none" && (h.Server == "" || h.Rex == "") {
+		task.Check(fmt.Errorf("%shost.json：任务登记不全", task.Dir))
 	}
 	h.validate()
-	if !open {
-		h.checkAddress()
-	}
+	h.checkAddress()
 	return &h
 }
 
@@ -98,25 +98,21 @@ func (h *Host) list(ctx context.Context, session string) (map[string]bool, error
 	if session != "" {
 		kind, cmd = "block", []string{"block", "ls", "-s", session, "--json"}
 	}
-	// 空数组能证明没有，缺字段或 null 不能。
-	// Rex 既会直接返回数组，也会用 sessions 或 blocks 包起来。
+	// 只有明确返回的空列表才能证明没有格子。
+	var envelope map[string]json.RawMessage
 	reply, err := h.rex(ctx, nil, cmd...)
 	if err != nil {
 		return nil, fmt.Errorf("Rex 查询 %v：%w", cmd, err)
 	}
-	var envelope map[string]json.RawMessage
-	if json.Unmarshal(reply, &envelope) == nil {
-		reply = envelope[kind+"s"]
-	}
 	var rows []map[string]any
-	if err := json.Unmarshal(reply, &rows); err != nil || rows == nil {
-		return nil, fmt.Errorf("Rex %v 没有返回完整列表", cmd)
+	if json.Unmarshal(reply, &envelope) != nil || json.Unmarshal(envelope[kind+"s"], &rows) != nil || rows == nil {
+		return nil, badReply(cmd, reply, "缺少有效的 "+kind+"s 列表")
 	}
 	ids := map[string]bool{}
 	for _, row := range rows {
 		id, _ := row[kind+"_id"].(string)
 		if id == "" || ids[id] {
-			return nil, fmt.Errorf("Rex %v 的 %s_id 缺失或重复", cmd, kind)
+			return nil, badReply(cmd, reply, kind+"_id 缺失或重复")
 		}
 		ids[id] = true
 	}
@@ -234,9 +230,42 @@ func (h *Host) visible(target string) map[string]bool {
 	return visible
 }
 
-func (h *Host) initialize() {
+func badReply(cmd []string, reply []byte, why string) error {
+	head := strings.TrimSpace(string(reply[:min(len(reply), 2000)]))
+	msg := fmt.Sprintf("Rex 查询 %v：%s，收到：%s", cmd, why, cmp.Or(head, "（空）"))
+	if len(msg) > 2000 {
+		msg = strings.ToValidUTF8(msg[:1997], "") + "…"
+	}
+	return errors.New(strings.ToValidUTF8(msg, "?"))
+}
+
+// 旧服务会忽略不认识的参数，必须在建立任务之前问正在运行的服务。
+func (h *Host) CheckVersion() {
+	if h.Mode == "none" {
+		return
+	}
+	cmd := []string{"server", "status", "--json"}
+	reply, err := h.rex(context.Background(), nil, cmd...)
+	if err != nil {
+		task.Check(fmt.Errorf("Rex 查询 %v：%w", cmd, err))
+	}
+	var status struct {
+		Version  string `json:"rex_version"`
+		Revision *int   `json:"api_revision"`
+	}
+	const need = "飞轮需要 Rex 1.1.0-preview.2 以上（接口版次至少 64）"
+	if task.DecodeInput(reply, &status) != nil || status.Revision == nil {
+		task.Check(badReply(cmd, reply, "缺少有效的 api_revision，"+need))
+	}
+	if *status.Revision < 64 {
+		task.Check(fmt.Errorf("Rex 服务太旧：%s（接口版次 %d），%s", cmp.Or(status.Version, "未报 rex_version"), *status.Revision, need))
+	}
+}
+
+func (h *Host) Register() {
 	h.Tree = task.Config.Tree
 	task.Save(task.Dir+"mailbox.json", h.Instance)
+	h.Save()
 }
 
 func (h *Host) Save() {

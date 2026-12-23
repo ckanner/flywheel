@@ -80,6 +80,8 @@ var runtimeMutants = []mutant{
 	{"没登记服务也照样连", "internal/host/rex.go", `h.Mode != "none" && (h.Server == "" || h.Rex == "")`, `false`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "记下的服务是空的"},
 	{"终端里写着别的服务也不管", "internal/host/rex.go", `s != "" && !sameServer(s, h.Server)`, `s == "-"`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "写明的是另一个服务"},
 	{"叫 rex 时不写明连哪个", "internal/host/rex.go", `c.Env = append(os.Environ(), "REX_SERVER="+h.Server)`, `c.Env = os.Environ()`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "没指明场地自己的服务"},
+	{"旧的 Rex 服务也照样开", "internal/host/rex.go", `if *status.Revision < 64 {`, `if *status.Revision < 0 {`, "TestOpenNeedsNewEnoughRex", [2]string{}, "话里没有“太旧”"},
+	{"列不出来当成一格都没有", "internal/host/rex.go", `!= nil || rows == nil {`, `!= nil {`, "TestIncompletePaneLists", [2]string{}, "列表是 null：报错 <nil>"},
 }
 
 func TestRuntimeMutants(t *testing.T) {
@@ -101,14 +103,16 @@ func TestRuntimeMutants(t *testing.T) {
 		t.Skip("只核对了改法还对得上原文，没有真的改坏再跑。要跑：FW_MUTANTS=1")
 	}
 	// 只有 Rex 里才有格子的那几个。外面写明了不开 Rex，就不开，列成没跑
-	onRex := func(test string) bool { return strings.HasPrefix(test, "TestKilledWhileWaking") || strings.HasPrefix(test, "TestTaskUses") }
+	onRex := func(test string) bool {
+		return strings.HasPrefix(test, "TestKilledWhileWaking") || strings.HasPrefix(test, "TestTaskUses")
+	}
 	run := func(test, overlay string) (string, error) {
 		where, host := ".", "none"
 		if onRex(test) {
 			host = "rex"
 		}
 		args := []string{"test", "-count=1"}
-		for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestOnlyLastHookWaits": "../hook"} {
+		for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestIncomplete": "../host", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestOnlyLastHookWaits": "../hook"} {
 			if strings.HasPrefix(test, name) { // 不经过整个场地的，改坏的直接编进测试
 				where = dir
 				if overlay != "" {
