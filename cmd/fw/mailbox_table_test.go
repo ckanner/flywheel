@@ -266,12 +266,15 @@ func TestSuggestedCommandsWork(t *testing.T) {
 				}
 				for _, at := range mailCommand.FindAllStringSubmatchIndex(said, -1) {
 					c := []string{said[at[0]:at[1]], "", said[at[4]:at[5]], said[at[6]:at[7]]}
-					if at[2] >= 0 || c[3] != "T1" {
+					if c[3] != "T1" { // 任务都叫 T1，前面带没带数据目录都是自己这一件
 						continue
 					}
 					seen++
 					next := s
-					next.Op, next.Client = c[2], "没了"
+					next.Op, next.Client, next.Busy = c[2], "没了", false
+					if s.Box == "读不出" && strings.Contains(said[:at[0]], "修复") { // 前面先叫人修好权限或磁盘
+						next.Box, next.Place = "本号", "本处"
+					}
 					if op == "stop" { // 说这句话的时候已经停完了
 						next.Me = "停完"
 					}

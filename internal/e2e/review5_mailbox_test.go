@@ -807,7 +807,9 @@ func TestOwnerWithOneIdentityFileIsStillThere(t *testing.T) {
 				_, id, place := l.r5Owner()
 				box := l.r5Box()
 				l.r5Open("T2")
-				l.r5Refused(box, id, place, file, "fw ctl stop T1")
+				if said := l.r5Refused(box, id, place, file, "它在用"); strings.Contains(said, "ctl stop T1") { // 那一件正在干活，不许叫人停它
+					l.fail("叫人去停正在干活的第一件：%s", said)
+				}
 				if code, out := l.ctl("release"); code == 0 || !strings.Contains(out, place) {
 					l.fail("第一件还在，信箱却放得开（退出 %d：%s）", code, out)
 				}

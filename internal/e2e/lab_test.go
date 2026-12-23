@@ -1184,6 +1184,17 @@ func (l *lab) onePane() {
 	}
 }
 
+// noPane 停完了，这件事的格子一个不留。
+func (l *lab) noPane() {
+	l.Helper()
+	if l.host != "rex" {
+		return
+	}
+	if left := l.blocks(); len(left) != 0 {
+		l.fail("停完还留着 %d 格：%+v", len(left), left)
+	}
+}
+
 // settled 停掉这件事，看有没有留下什么。
 func (l *lab) settled() {
 	l.Helper()

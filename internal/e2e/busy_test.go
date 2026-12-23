@@ -398,8 +398,8 @@ func TestKilledWhileWaking(t *testing.T) {
 					return i >= 0 && (strings.Contains(events[i:], `"kind":"hook.stop"`) || strings.Contains(events[i:], `"kind":"timeout"`))
 				})
 				l.onePane()
-				l.merge(expect{hookDies: true})
-				l.onePane()
+				l.merge(expect{hookDies: true}) // 合并完就停了，那两格该关掉
+				l.noPane()
 			})
 		})
 	}

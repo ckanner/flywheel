@@ -51,7 +51,7 @@ func TestSecondRunLeavesQuietly(t *testing.T) {
 	for what, c := range map[string]struct {
 		block    string
 		min, max time.Duration
-	}{"在窗格里，等满期限": {"second", 2500 * time.Millisecond, 4600 * time.Millisecond}, "不在窗格里，当场就退": {"", 0, 2 * time.Second}} {
+	}{"在 Rex 的格子里": {"second", 2500 * time.Millisecond, 4600 * time.Millisecond}} {
 		s7Run(t, "", 2500)                         // 跑热
 		code, out, took := s7Run(t, c.block, 2500) // 期限给长：带竞态检测时光起进程就要一秒，“当场”和“等满”要分得开
 		if took < c.min || took > c.max {

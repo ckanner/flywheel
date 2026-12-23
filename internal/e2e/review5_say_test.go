@@ -119,7 +119,10 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 		}
 	}
 	mode := func(path string, m os.FileMode) func(l *lab) {
-		return func(l *lab) { l.ok(os.Chmod(l.tree+path, m)) }
+		return func(l *lab) {
+			l.Cleanup(func() { os.Chmod(l.tree+path, m|0o600) }) // 中途没过也要删得掉场地
+			l.ok(os.Chmod(l.tree+path, m))
+		}
 	}
 	otherTree := func(l *lab) {
 		b := read(l.taskDir() + "/spec.json")

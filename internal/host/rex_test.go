@@ -43,7 +43,7 @@ func TestHeadlessOutput(t *testing.T) {
 	}
 }
 
-func TestHostMismatch(t *testing.T) {
+func TestHostIsFixedAtOpen(t *testing.T) {
 	t.Setenv("FW_HOST", "none")
 	t.Setenv("FW_HOME", t.TempDir())
 	t.Setenv("REX_SERVER", "")
@@ -52,13 +52,12 @@ func TestHostMismatch(t *testing.T) {
 	if Load(false).Mode != "none" {
 		t.Fatal("没有记住界面")
 	}
+	// 以后只用记下的，环境里写什么都不看。
 	t.Setenv("FW_HOST", "rex")
-	defer func() {
-		if recover() == nil {
-			t.Fatal("接受了另一个界面")
-		}
-	}()
-	Load(false)
+	t.Setenv("REX_SERVER", "private-test")
+	if h := Load(false); h.Mode != "none" || h.Server != "" {
+		t.Fatalf("开的时候定下不用 Rex，后来改用了环境里的：%+v", h)
+	}
 }
 
 func TestRecoverUnrecordedRun(t *testing.T) {

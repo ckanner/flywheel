@@ -505,10 +505,8 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 		l.armInstance(inst, how)
 		l.persist(long)
 		if !l.killed() { // 没杀到也是完整的一遍：结果和残留照样核对，再换一块场地
-			if l.host == "rex" {
-				l.onePane()
-			}
 			l.settled()
+			l.noPane()
 			l.verify(expect{})
 			if got := read(l.tree + "/code.txt"); got != final {
 				l.fail("没杀到的这一遍，最后的代码是 %q，该是 %q", got, final)
@@ -522,10 +520,8 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 		if k := l.victim(); k.Inst != inst || k.Place != steps[n-1].place && !(how.Stack && codeOf(inst, k.Place) == codeOf(inst, steps[n-1].place)) {
 			l.fail("要杀的是 %s 的 %s，杀在了 %s 的 %s", inst, steps[n-1].place, k.Inst, k.Place)
 		}
-		if l.host == "rex" {
-			l.onePane()
-		}
 		l.settled()
+		l.noPane()
 		x := expect{hookDies: strings.HasPrefix(inst, "hook:")}
 		got := l.happened()
 		if l.stucks["nodoor"] && l.doorKilled() { // 门真的被杀了，照方案停下来请你说过一次话

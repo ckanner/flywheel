@@ -155,8 +155,8 @@ func (l *lab) stale(where, want string, extra []string, args ...string) {
 
 func (l *lab) r5Command1(said, want string) {
 	l.Helper()
-	if got := r5Command.FindAllString(said, -1); !slices.Equal(got, []string{want}) {
-		l.fail("该只叫人敲 %q，叫人敲的是 %q：%s", want, got, said)
+	if got := r5Command.FindAllString(said, -1); len(got) != 1 || !strings.HasPrefix(got[0], "FW_HOME=") || !strings.HasSuffix(got[0], " "+want) {
+		l.fail("该只叫人敲 %q，前面写明数据目录，叫人敲的是 %q：%s", want, got, said)
 	}
 }
 
