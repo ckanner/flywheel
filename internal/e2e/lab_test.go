@@ -244,10 +244,26 @@ func newLab(t *testing.T, door, host string) *lab {
 		"check": job("check"), "review": job("review"), "verify": job("verify"), "appeal": job("appeal"),
 		"ms": map[string]int{"poll": 50, "grace": 500, "lost": 700, "hook": 5000}}
 	if host == "rex" {
-		l.write(dir+"/init.lua", fmt.Sprintf("rex.set('resume.trust.fw', { command = { '%s', 'run', rex.match.any, rex.match.any }, detect = true })\n", l.fw))
+		l.write(dir+"/init.lua", l.trustRule())
 		l.startRex()
 	}
 	return l
+}
+
+// trustRule 是“重启以后把飞轮那一格重新跑起来”的那条规则，照 docs/files.md 里写的抄：叫人这么配的，和这里真的重启验过的，是同一条。
+// run 的命令行变了、规则没跟着变，Test27RestartRex 就过不了。
+func (l *lab) trustRule() string {
+	l.Helper()
+	b, err := os.ReadFile("../../docs/files.md")
+	l.ok(err)
+	const path = "<fw 的全路径>"
+	for line := range strings.Lines(string(b)) {
+		if strings.HasPrefix(line, "rex.set('resume.trust.fw'") && strings.Contains(line, path) {
+			return strings.Replace(line, path, l.fw, 1)
+		}
+	}
+	l.Fatal("docs/files.md 里没有 resume.trust 那条规则")
+	return ""
 }
 
 func (l *lab) ok(err error) {
