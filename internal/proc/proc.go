@@ -325,7 +325,13 @@ func Run(g task.Generation) {
 	}
 	task.Must(err)
 	defer lock.Close()
-	if current() {
+	done, err := ReadStop()
+	if !stop {
+		task.Check(err)
+	}
+	if done {
+		fmt.Fprintln(os.Stderr, Stopped)
+	} else if current() {
 		supervise(lock, stop)
 	}
 }

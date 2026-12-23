@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
+	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -23,8 +25,9 @@ func rebuild() (s *task.State, err error) {
 func printState() {
 	var result struct {
 		published
-		Snapshot bool          `json:"snapshot"`
-		Failure  *proc.Failure `json:"failure,omitempty"`
+		PaneWarning string        `json:",omitempty"`
+		Snapshot    bool          `json:"snapshot"`
+		Failure     *proc.Failure `json:"failure,omitempty"`
 	}
 	result.State = &task.State{}
 	var f proc.Failure
@@ -42,27 +45,42 @@ func printState() {
 		// 解码失败前可能已填了一部分字段，不能混进快照。
 		result.published = published{State: &task.State{}}
 		result.Snapshot = true
-		if !active {
-			if restored, why := rebuild(); why == nil {
-				result.State = restored
-				result.Warning = restored.JobWarning
-			} else {
-				result.Problem = fmt.Sprintf("%v，%v", err, why)
-				result.Line, result.Needs = "无法重建现状", true
-			}
+		if restored, why := rebuild(); why == nil {
+			result.State = restored
+			result.Warning = restored.JobWarning
+		} else if !active {
+			result.Problem = fmt.Sprintf("%v，%v", err, why)
+			result.Line, result.Needs = "无法重建现状", true
 		}
 		if !os.IsNotExist(err) {
 			result.Warning = strings.TrimSpace(result.Warning + "\n" + err.Error())
 		}
 	}
-	if active {
+	// 复制品只看快照，不能用拷来的父子登记投询问，也不提示关格、放开信箱。
+	issue := proc.CheckOriginal()
+	var run proc.RunRecord
+	switch {
+	case result.StopComplete:
+		result.Line, result.Needs, result.Snapshot = "已停止", false, true
+		if issue == nil {
+			result.PaneWarning = host.PaneWarning()
+		}
+	case task.ReadJSON(task.Dir+"run.json", &run) == nil && run.StopFailed.At != 0:
+		result.Line, result.Needs = proc.StopFailure(run.StopFailed.Phase, run.StopFailed.Reason), true
+	case active:
 		result.Line, result.Needs = f.String(), f.Held
-	} else if fault != nil && !os.IsNotExist(fault) {
+	case fault != nil && !os.IsNotExist(fault):
 		result.Snapshot = true
 		result.Line, result.Needs = fault.Error(), true
 	}
-	// 复制品允许看快照，但不能拿拷来的父子登记去投询问。
-	if !task.Current() || proc.CheckOriginal() != nil {
+	if issue != nil {
+		result.Snapshot, result.ReleaseWarning = true, ""
+		if errors.Is(issue, proc.ErrCopy) {
+			result.Line, result.Needs = issue.Error(), false
+		} else {
+			result.Warning = strings.TrimSpace(issue.Error() + "\n" + result.Warning)
+		}
+	} else if !task.Current() {
 		result.Snapshot = true
 	}
 	if !result.Snapshot {

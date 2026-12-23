@@ -84,6 +84,10 @@ func judge(parent int, status *proc.Judge) {
 	}
 	status.Enter("发布现状")
 	j.publish()
+	if j.StopComplete {
+		status.Enter(proc.Stopped)
+		return
+	}
 	j.record("restart", facts{})
 	// 待办的停止会按自己的总期限收组，不先替它扫一遍。
 	if j.Stopped || j.mailOp != "stop" {
@@ -113,9 +117,9 @@ func judge(parent int, status *proc.Judge) {
 		}
 		due := len(paths) > 0 || (j.Mailbox == "" && task.Now() >= next)
 		stops := task.PendingStops(paths)
+		status.Stops = stops
 		if j.mailOp == "stop" {
 			// 为停止重起的这一回不接普通请求，即使停不成也不恢复轮询。
-			status.Stops = stops
 			paths = stops
 		} else if len(stops) != 0 {
 			// 先停，旧请求就能按已停止答复，不必再列格。
@@ -143,7 +147,7 @@ func judge(parent int, status *proc.Judge) {
 			if j.Cleanup {
 				status.Reason = j.Problem
 				status.Enter("停止收尾")
-			} else if j.Stopped {
+			} else if j.StopComplete {
 				status.Enter(proc.Stopped)
 			}
 			return
@@ -263,7 +267,14 @@ func (j *runner) receive(p string) {
 	}
 	var reply string
 	var decided bool
-	if m.Op == "find" && len(m.Args) == 0 {
+	if j.Stopped && m.Op != "stop" {
+		reply, decided = proc.Stopped, true
+		if j.Cleanup {
+			reply = proc.StopFailure("停止收尾", j.Problem)
+		} else if !j.StopComplete {
+			reply = "任务正在停止"
+		}
+	} else if m.Op == "find" && len(m.Args) == 0 {
 		reply, decided = j.find()
 	} else {
 		reply, decided = j.decide(filepath.Base(p), m)
@@ -277,8 +288,7 @@ func (j *runner) receive(p string) {
 		if m.Op == "stop" && reply == "" {
 			if j.Cleanup {
 				reply = proc.StopFailure("停止收尾", j.Problem)
-				j.record("stop.failed", facts{ID: filepath.Base(p), Refusal: reply})
-				if j.mailOp == "stop" {
+				if j.status != nil { // 父进程先记下这一回的失败再答。
 					return
 				}
 			} else if j.stopping {
@@ -358,9 +368,6 @@ func (j *runner) clearNotice() {
 }
 
 func (j *runner) find() (string, bool) {
-	if j.Stopped {
-		return proc.Stopped, true
-	}
 	if j.Gate.Done {
 		return "", true
 	}
@@ -732,6 +739,9 @@ func (j *runner) result(source string, err error) {
 		r.lock = file != nil && file.Err == os.ErrDeadlineExceeded
 		r.count++
 		r.reason = err.Error()
+		if receipt != nil {
+			r.reason += "，请找回或重开"
+		}
 		pending := r.lock && j.waitingForLock(&r)
 		j.issues[source] = r
 		if mail && r.count >= readLimit {

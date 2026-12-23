@@ -27,7 +27,6 @@ func (h *Host) issue(role string, n int) Pane {
 		if role == "run" && proc.Registration().Alive() {
 			return
 		}
-		checkOpening()
 		p = Pane{Gen: gen, Phase: "opening", Launch: n}
 		if h.Mode == "none" {
 			p.Phase = "local"
@@ -63,9 +62,19 @@ func (h *Host) Open(role string, n int) error {
 }
 
 func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error {
+	check := func(p Pane) {
+		// 命令还没发出去，不能让停止把这份空回执当成格号未确认。
+		if err := task.Try(checkOpening); err != nil {
+			p.Phase = "closed"
+			h.Panes[role] = p
+			h.Save()
+			task.Check(err)
+		}
+	}
 	issue := func() Pane {
 		p := h.issue(role, n)
 		if p.Gen != "" && before != nil {
+			check(p)
 			before(p.Gen)
 		}
 		return p
@@ -93,7 +102,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		c.Args = append(c.Args, string(p.Gen))
 		c.Env = append(task.ChildEnv(false), "FW_HOME="+task.Home)
 		task.Point(role)
-		checkOpening()
+		check(p)
 		task.Must(c.Start())
 		go c.Wait()
 		return nil
@@ -123,10 +132,10 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0.tmp" && /bin/mv -f "$0.tmp" "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
 		cmd = append(cmd, task.Self)
 		cmd = append(cmd, args...)
-		checkOpening()
-		_, failed = h.rex(context.Background(), f, append(cmd, string(p.Gen))...)
+		check(p)
+		_, failed = h.rex(context.Background(), p.Gen, f, append(cmd, string(p.Gen))...)
 		if interrupted(failed) {
-			task.Check(fmt.Errorf("%s：Rex %s：%w", f.Name(), cmd[0], failed))
+			task.Check(fmt.Errorf("%s：Rex %s：%w", p.Receipt(), cmd[0], failed))
 		}
 		if p.resolve(h, role, false, failed == nil) {
 			// 等回执期间可能已经停妥。先记格号，关格的才能接手。
@@ -135,7 +144,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		}
 		var exit *exec.ExitError
 		if !errors.As(failed, &exit) || exit.ExitCode() < 0 {
-			task.Check(fmt.Errorf("%s：Rex %s 未返回开窗回执：%w", f.Name(), cmd[0], failed))
+			task.Check(fmt.Errorf("%s：Rex %s 未返回开窗回执：%w", p.Receipt(), cmd[0], failed))
 		}
 		return false
 	}

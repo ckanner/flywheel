@@ -38,6 +38,7 @@ func main() {
 		panic(hook.Exit{Code: 1, Reason: "用法 fw ctl <命令> <任务>"})
 	}
 	role, id := a[0], a[1]
+	var op string
 	if role == "--wake" {
 		role = "wake"
 	} else if role == "ctl" {
@@ -50,12 +51,12 @@ func main() {
 		if noArgs(a[1]) && len(a) != 3 {
 			panic(a[1] + " 不接受额外参数")
 		}
-		id = a[2]
+		op, id = a[1], a[2]
 	} else if role == "hook" {
 		id = os.Getenv("FW_TASK")
 	}
 	task.Init(role, id)
-	if role == "ctl" && a[1] == "stop" {
+	if op == "stop" {
 		// 收客户端会连同在它那一格敲的 ctl 一起收掉。另起会话，关完格才写终端。
 		const child = "_FW_STOP_CHILD"
 		if os.Getenv(child) != "1" {
@@ -69,64 +70,76 @@ func main() {
 		}
 		task.Must(os.Unsetenv(child))
 	}
-	if role == "ctl" && a[1] == "open" {
+	if op == "open" {
 		open(a[3])
 		return
 	}
 	if !task.Attach() {
 		return
 	}
-	// Rex 可能恢复已经在关的格子。先看停妥的事实，不再登记起动进程。
 	stopRun := role == "run" && len(a) == 3 && strings.HasPrefix(a[2], "--stop")
-	if (role == "seat" || role == "run") && proc.StopComplete() && !(stopRun && task.PendingStop()) {
-		fmt.Fprintln(os.Stderr, proc.Stopped)
-		return
-	}
-	if role == "run" && (len(a) != 3 || a[2] == "") || role == "seat" && (len(a) != 5 || a[4] == "") {
-		panic(hook.Exit{Code: 1, Reason: "请用 " + task.Ctl("find", id, task.Home)})
+	var stopped bool
+	var stateErr error
+	if role == "ctl" && op != "state" || role == "run" || role == "seat" {
+		stopped, stateErr = proc.ReadStop()
 	}
 	want := task.Instance()
 	if stopRun {
 		// 手敲停机命令时，继承的编号可能是所在客户端的另一件事。
 		want = strings.TrimPrefix(a[2], "--stop=")
-		if want == "" {
+		if want == "" && !stopped {
 			task.ExpiredPane()
 		}
 	}
-	stopped := role == "ctl" && a[1] == "stop" && proc.StopComplete()
+	// 停妥后仍要用能读到的编号查原件，不再要求找回用的完整登记。
+	bind := op
+	if stopped && role == "ctl" {
+		bind = "state"
+	}
 	var bound bool
 	var name string
-	err := task.Try(func() { bound, name = task.BindInstance(a[1], want) })
-	if stopped && err != nil {
-		fmt.Fprintln(os.Stderr, "任务已停止，窗格无法核对：", err)
-		return
-	}
-	if role == "ctl" && (a[1] == "find" || a[1] == "resume") && errors.Is(err, task.MissingInstance) {
-		if proc.StopComplete() {
-			panic(hook.Exit{Code: 4, Reason: proc.Stopped})
+	err := task.Try(func() { bound, name = task.BindInstance(bind, want) })
+	// 绑定成功以前，环境里的编号可能属于敲命令的那一格。
+	if bound {
+		task.Config.Tree = task.FixedTree
+		if task.Config.Tree == "" {
+			task.Config.Tree = task.OptionalSpec().Tree
 		}
-		panic(hook.Exit{Code: 1, Reason: mailAdvice(err.Error()+"。请恢复任务编号文件。", a[1])})
-	}
-	task.Check(err)
-	if !bound {
-		return
-	}
-	task.Config.Tree = task.FixedTree
-	if task.Config.Tree == "" {
-		task.Config.Tree = task.OptionalSpec().Tree
-	}
-	// 同名任务的副本也可能改过名。绑定编号和工作树后才能找到原件。
-	renamed := name != "" && name != id
-	if role != "ctl" || a[1] != "state" && (renamed || !stopped && a[1] != "release") {
-		if err := proc.CheckOriginal(); err != nil {
+		if op == "state" {
+			task.Config.MS.Run = task.OptionalSpec().MS.Run
+			printState()
+			return
+		}
+		err = proc.CheckOriginal()
+		if err != nil && (!stopped || errors.Is(err, proc.ErrCopy)) {
 			panic(hook.Exit{Code: 4, Reason: err.Error()})
 		}
-		if renamed {
+		if err == nil && name != "" && name != id {
 			task.Check(fmt.Errorf("目录名是 %s，里面登记的是 %s，请改回原名", id, name))
 		}
+	} else if err == nil {
+		return
 	}
-	if role == "ctl" && a[1] != "stop" && a[1] != "state" && a[1] != "release" && proc.StopComplete() {
-		panic(hook.Exit{Code: 4, Reason: proc.Stopped})
+	if stopped && (err != nil || op != "stop" && op != "release") {
+		msg := proc.Stopped
+		if err != nil && role == "ctl" {
+			msg += "，窗格无法核对：" + err.Error()
+		}
+		if role == "ctl" && op != "stop" {
+			panic(hook.Exit{Code: 4, Reason: msg})
+		}
+		fmt.Fprintln(os.Stderr, msg)
+		return
+	}
+	if (op == "find" || op == "resume") && errors.Is(err, task.MissingInstance) {
+		panic(hook.Exit{Code: 1, Reason: mailAdvice(err.Error()+"。请恢复任务编号文件。", op)})
+	}
+	task.Check(err)
+	if !stopRun && op != "stop" {
+		task.Check(stateErr)
+	}
+	if role == "run" && (len(a) != 3 || a[2] == "") || role == "seat" && (len(a) != 5 || a[4] == "") {
+		panic(hook.Exit{Code: 1, Reason: "请用 " + task.Ctl("find", id, task.Home)})
 	}
 	switch role {
 	case "job":
@@ -140,8 +153,10 @@ func main() {
 	case "wake":
 		hook.RunWake(task.Generation(a[2]), func() string { return ctl("find", nil) })
 	case "ctl":
-		op := a[1]
-		if op != "pause" && op != "stop" && op != "state" && op != "release" {
+		if op != "stop" && op != "release" && task.PendingStop() {
+			panic(hook.Exit{Code: 4, Reason: "任务正在停止"})
+		}
+		if op != "pause" && op != "stop" && op != "release" {
 			host.Load()
 		}
 		if op == "release" {
@@ -163,6 +178,30 @@ func main() {
 			default:
 				panic(hook.Exit{Code: 4, Reason: why})
 			}
+		}
+		if op == "stop" || op == "resume" {
+			end := time.Now().Add(stopWait)
+			task.Config.MS = task.OptionalSpec().MS
+			if !stopped {
+				warning := errors.Join(task.CheckInstance(false), task.Try(func() { proc.Registration() }))
+				if warning != nil {
+					defer fmt.Fprintln(os.Stderr, warning)
+				}
+				await(task.Message{Op: op}, nil)
+			}
+			if op == "resume" {
+				reportPending()
+				return
+			}
+			warning := host.CloseStopped(end)
+			var state struct{ ReleaseWarning string }
+			if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.ReleaseWarning != "" {
+				fmt.Fprintln(os.Stderr, mailAdvice(state.ReleaseWarning, "release"))
+			}
+			if warning != "" {
+				fmt.Fprintln(os.Stderr, warning)
+			}
+			return
 		}
 		if op == "find" {
 			task.Config.MS = task.OptionalSpec().MS
@@ -203,7 +242,7 @@ func main() {
 		}
 		status.Enter("核对 host.json")
 		status.Stops = task.PendingStops(task.Files("in"))
-		if len(status.Stops) == 0 && r.StopOnly {
+		if len(status.Stops) == 0 && (r.StopOnly || proc.StopComplete()) {
 			return
 		}
 		if task.FixedTree != "" && len(status.Stops) == 0 {
@@ -287,37 +326,8 @@ func create(path string) {
 	proc.RequireParent()
 }
 func ctl(op string, args []string) string {
-	if op == "state" {
-		task.Config.MS.Run = task.OptionalSpec().MS.Run
-		printState()
-		return ""
-	}
 	if !task.Current() {
 		panic("原任务目录已不存在或已换：" + task.Dir)
-	}
-	if op == "stop" || op == "resume" {
-		end := time.Now().Add(stopWait)
-		task.Config.MS = task.OptionalSpec().MS
-		if op == "resume" || !proc.StopComplete() {
-			warning := errors.Join(task.CheckInstance(false), task.Try(func() { proc.Registration() }))
-			if warning != nil {
-				defer fmt.Fprintln(os.Stderr, warning)
-			}
-			await(task.Message{Op: op}, nil)
-		}
-		if op == "resume" {
-			reportPending()
-			return ""
-		}
-		warning := host.CloseStopped(end)
-		var state struct{ ReleaseWarning string }
-		if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.ReleaseWarning != "" {
-			fmt.Fprintln(os.Stderr, mailAdvice(state.ReleaseWarning, "release"))
-		}
-		if warning != "" {
-			fmt.Fprintln(os.Stderr, warning)
-		}
-		return ""
 	}
 	var failure proc.Failure
 	held := task.Read(task.Dir+"failure.json", &failure) && failure.Held
@@ -396,7 +406,9 @@ func find(h *host.Host, held bool) string {
 }
 
 func await(m task.Message, restart func()) {
+	start := task.Now()
 	path := hook.Post(m)
+	in := task.Dir + "in/" + filepath.Base(path)
 	// 离线叫醒可能要等 Rex。等待答复的十秒包括这段时间。
 	delivery := hook.Delivery{Stop: m.Op == "stop"}
 	var issue string
@@ -404,7 +416,7 @@ func await(m task.Message, restart func()) {
 		var reply task.ControlReply
 		if task.Read(path, &reply) {
 			// 答复可能刚写完，裁判还没删原件。先撤原件才能取走答复。
-			for _, file := range []string{task.Dir + "in/" + filepath.Base(path), path} {
+			for _, file := range []string{in, path} {
 				task.Point("remove")
 				if err := task.Unlink(file); err != nil && !os.IsNotExist(err) {
 					fmt.Fprintln(os.Stderr, err)
@@ -421,6 +433,20 @@ func await(m task.Message, restart func()) {
 		}
 		if !time.Now().Before(end) {
 			break
+		}
+		if m.Op != "stop" {
+			if why := proc.StopStatus(start); why != "" {
+				task.Remove(in)
+				panic(hook.Exit{Code: 4, Reason: why})
+			}
+		} else if done, _ := proc.ReadStop(); done {
+			// 还在收尾的裁判会送答复。父登记读不了也不能推翻停妥的事实。
+			var r proc.RunRecord
+			if task.ReadJSON(task.Dir+"run.json", &r) != nil || !r.Alive() {
+				task.Remove(in)
+				return
+			}
+			continue
 		}
 		if restart != nil {
 			// 找回请求可能已经投给上一任。保留原请求号，不能再给三次机会。

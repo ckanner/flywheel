@@ -45,15 +45,13 @@ func Load() *Host {
 	// 读入前保持零值，登记没写的字段不能由调用者的环境补上。
 	var h Host
 	task.Check(task.ReadJSON(task.Dir+"host.json", &h))
-	h.validate()
-	return &h
-}
-
-func (h *Host) validateAddress() {
-	if h.Home == "" || h.Task != task.ID || h.Blocks == nil || h.Mode == "" ||
-		h.Mode != "none" && h.Server == "" {
-		task.Check(fmt.Errorf("%shost.json：任务登记不全", task.Dir))
+	if err := task.Try(h.validate); err != nil {
+		if h.oldServer() {
+			err = fmt.Errorf("%w，请停掉重开", err)
+		}
+		task.Check(err)
 	}
+	return &h
 }
 
 // 只认已核对的父进程登记的位置，不能从调用者的终端推断。
@@ -70,17 +68,15 @@ func (h *Host) claimBlock(block string) {
 }
 
 // 查询可以中断。改动格子的命令交给 CLI 做完，调用者只放弃等待。
-func (h *Host) rex(ctx context.Context, f *os.File, args ...string) ([]byte, error) {
+func (h *Host) rex(ctx context.Context, gen task.Generation, f *os.File, args ...string) ([]byte, error) {
 	if h.Server == "" {
 		task.Check(fmt.Errorf("%shost.json：缺少 Rex 服务地址", task.Dir))
 	}
-	run := task.Sync
 	name, argv := cmp.Or(h.Rex, bundledRex), append([]string{"--autostart=false"}, args...)
 	if !filepath.IsAbs(name) {
 		return nil, &os.PathError{Op: task.Dir + "host.json", Path: name, Err: errors.New("Rex 程序路径不是绝对路径")}
 	}
 	if f != nil {
-		run = task.Change
 		// 调用者死后仍要由 Rex 持锁写完回执，不能改成由调用者转抄管道。
 		name, argv = "/bin/sh", append([]string{"-c", `ulimit -f 4096 || exit 1; exec "$@"`, "fw", name}, argv...)
 	}
@@ -89,7 +85,10 @@ func (h *Host) rex(ctx context.Context, f *os.File, args ...string) ([]byte, err
 		prepareChange(c, f, args[0])
 	}
 	task.Point("rex-" + args[0])
-	return run(ctx, task.RexWait(), name, argv, prepare)
+	if f != nil {
+		return task.Change(ctx, task.RexWait(), name, argv, prepare, gen.Receipt()+"."+task.Token()+".stderr")
+	}
+	return task.Sync(ctx, task.RexWait(), name, argv, prepare)
 }
 
 // 空参数列会话，给出会话编号则列其中的格子。
@@ -100,7 +99,7 @@ func (h *Host) list(ctx context.Context, session string) (map[string]bool, error
 	}
 	// 只有明确返回的空列表才能证明没有格子。
 	var envelope map[string]json.RawMessage
-	reply, err := h.rex(ctx, nil, cmd...)
+	reply, err := h.rex(ctx, "", nil, cmd...)
 	if err != nil {
 		return nil, fmt.Errorf("Rex 查询 %v：%w", cmd, err)
 	}
@@ -249,7 +248,7 @@ func (h *Host) CheckVersion() {
 		return
 	}
 	cmd := []string{"server", "status", "--json"}
-	reply, err := h.rex(context.Background(), nil, cmd...)
+	reply, err := h.rex(context.Background(), "", nil, cmd...)
 	if err != nil {
 		task.Check(fmt.Errorf("Rex 查询 %v：%w", cmd, err))
 	}

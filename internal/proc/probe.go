@@ -337,6 +337,9 @@ func WaitReady(restart func()) Answer {
 	var answered task.Generation
 	start := time.Now()
 	for time.Since(start) < task.ReadyWait() {
+		if why := StopStatus(start.UnixMilli()); why != "" {
+			task.Check(errors.New(why))
+		}
 		r := Registration()
 		if r.NeedsRestart() {
 			if restart == nil {

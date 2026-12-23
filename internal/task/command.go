@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -152,24 +154,34 @@ func waiting(ctx context.Context, wait time.Duration, name string) (context.Cont
 }
 
 // 命令可能已经生效，等待者离开后仍要让它写完回执。
-func Change(ctx context.Context, wait time.Duration, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
+func Change(ctx context.Context, wait time.Duration, name string, args []string, setup func(*exec.Cmd), path string) ([]byte, error) {
 	if Orphaned() {
 		return nil, context.Canceled
 	}
 	ctx, cancel := waiting(ctx, wait, "Rex")
 	defer cancel()
 	start := time.Now()
-	diag := boundedOutput{left: 64 << 10, cancel: func() {}}
+	// 调用者退出也不能断掉 Rex 的标准错误。重试另写一份，保留先前的诊断。
+	diag, err := OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer diag.Close()
 	cmd, err := Launch(context.Background(), name, args, func(c *exec.Cmd) {
 		setup(c)
-		c.Stderr = &diag
+		c.Stderr = diag
 	}, (*exec.Cmd).Start)
 	if err != nil {
 		return nil, err
 	}
 	select {
 	case err := <-cmd.Done:
-		if why := strings.TrimSpace(diag.buf.String()); err != nil && why != "" {
+		b := make([]byte, 64<<10)
+		n, e := diag.ReadAt(b, 0)
+		if n == 0 && e == io.EOF && err == nil {
+			Unlink(path)
+		}
+		if why := strings.TrimSpace(string(b[:n])); err != nil && why != "" {
 			err = fmt.Errorf("%w：%s", err, why)
 		}
 		return nil, err

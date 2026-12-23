@@ -169,7 +169,11 @@ func startWake(find bool, previous task.Generation) wake {
 }
 
 func Find() {
+	start := task.Now()
 	w := startWake(true, "")
+	if why := proc.StopStatus(start); why != "" {
+		panic(Exit{4, why})
+	}
 	if w.Code != 0 {
 		panic(w.Exit)
 	}

@@ -134,7 +134,6 @@ func (j *runner) apply(e *event) string {
 		}
 	case "restart":
 		g.Restart()
-		s.StopComplete = false
 		s.RetryCleanup()
 		s.LaunchOpen = !s.Stopped && !g.Done
 		s.Stage = ""
@@ -161,8 +160,6 @@ func (j *runner) apply(e *event) string {
 		s.Held = slices.DeleteFunc(s.Held, func(h string) bool { return h == "mailbox" })
 		j.stopped(false, e.At, d, w)
 		s.StopComplete = true
-	case "stop.failed":
-		s.Decisions[d.ID] = d.Refusal
 	case "cleanup.retry":
 		s.RetryCleanup()
 	case "cleanup":

@@ -309,6 +309,8 @@ func inspectOwner(op string) MailEvidence {
 	return m
 }
 
+var ErrCopy = errors.New("这是复制品")
+
 func CheckOriginal() error {
 	if task.Instance() == "" {
 		return nil
@@ -316,7 +318,7 @@ func CheckOriginal() error {
 	m := inspectOwner("stop")
 	switch m.Verdict() {
 	case "副":
-		return fmt.Errorf("这是复制品，原件在 %s。%s", m.Path, m.Issue)
+		return fmt.Errorf("%w，原件在 %s。%s", ErrCopy, m.Path, m.Issue)
 	case "疑":
 		return fmt.Errorf("无法核对原件 %s：%s。请先恢复原位置或任务的 host.json", m.Path, m.Issue)
 	}
