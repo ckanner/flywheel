@@ -57,25 +57,30 @@ func TestP02ClientDiesAtStart(t *testing.T) {
 // P2 的另一半：还没来得及登记自己就退了（写登记那一下不行），也是起不来，一样要停，不能一直重开。
 // 换一版 fw：FW_HOME/no-register 在的时候，座位写登记那一下就崩，每次留一个 try-*。
 func TestP02SeatCannotRegister(t *testing.T) {
-	doors(t, func(t *testing.T, l *lab) {
-		l.r4Use(r4OverlayFw(t, "no-register", "../hook/seat.go", "	task.Save(owner, r)\n",
-			"	if _, e := os.Stat(task.Home + \"/no-register\"); e == nil {\n		task.Put(task.Home+\"/try-\"+task.Token(), nil, 0600)\n		panic(\"登记不了\")\n	}\n	task.Save(owner, r)\n"))
-		l.ok(os.MkdirAll(l.home, 0o700))
-		l.write(l.home+"/no-register", "")
-		l.planned, l.plannedTimes = "panic: 登记不了", 3
-		l.open()
-		l.until("停下来找你", func(s status) bool { return slices.Contains(s.Held, "startup") })
-		// 数座位自己留下的，不数裁判自己记的启动。第一、二次不许停，正好第三次停；停了以后不再起
-		tries := func() int { m, _ := filepath.Glob(l.home + "/try-*"); return len(m) }
-		if n := tries(); n != 3 {
-			l.fail("登记不上的座位该是第三次就停，停的时候起了 %d 次", n)
-		}
-		time.Sleep(3 * time.Second)
-		if n := tries(); n != 3 {
-			l.fail("停下来以后还在起：一共起了 %d 次", n)
-		}
-		l.settled()
-	})
+	// 座位先写自己的登记，再写工作树里那一份。两份都没写成，和只写成头一份，都算一次起不来
+	for name, save := range map[string]string{"两份都没写成": "		task.Save(path, r)\n", "只写成头一份": "		task.Save(owner, r)\n"} {
+		t.Run(name, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				l.r4Use(r4OverlayFw(t, "no-register-"+name, "../hook/seat.go", save,
+					"	if _, e := os.Stat(task.Home + \"/no-register\"); e == nil {\n		task.Put(task.Home+\"/try-\"+task.Token(), nil, 0600)\n		panic(\"登记不了\")\n	}\n"+save))
+				l.ok(os.MkdirAll(l.home, 0o700))
+				l.write(l.home+"/no-register", "")
+				l.planned, l.plannedTimes = "panic: 登记不了", 3
+				l.open()
+				l.until("停下来找你", func(s status) bool { return slices.Contains(s.Held, "startup") })
+				// 数座位自己留下的，不数裁判自己记的启动。第一、二次不许停，正好第三次停；停了以后不再起
+				tries := func() int { m, _ := filepath.Glob(l.home + "/try-*"); return len(m) }
+				if n := tries(); n != 3 {
+					l.fail("登记不上的座位该是第三次就停，停的时候起了 %d 次", n)
+				}
+				time.Sleep(3 * time.Second)
+				if n := tries(); n != 3 {
+					l.fail("停下来以后还在起：一共起了 %d 次", n)
+				}
+				l.settled()
+			})
+		})
+	}
 }
 
 // 工作树里那份“谁在用”读不出来（成了目录）：不知道有没有人在用，不能去试，也不能当没有。

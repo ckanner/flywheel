@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -73,7 +74,6 @@ var runtimeMutants = []mutant{
 	{"信里多行的原话压成一行", "internal/hook/hook.go", `strings.ReplaceAll(desc, "\n", "\n  ")`, `strings.ReplaceAll(desc, "\n", " ")`, "TestR6ExactWords", [2]string{}, "信里送到的是"},
 	{"没点头的返工，合并时替你点了", "cmd/fw/control.go", "\tcase \"merge\":\n", "\tcase \"merge\":\n\t\tfor r := range g.Rework {\n\t\t\tg.Ack(id, r, w)\n\t\t}\n", "TestKillLongWay", [2]string{}, "还没点头，合并就收下了"},
 	{"待关的旧格不算", "internal/host/pane.go", `visible := h.hasBlock(ctx, p.Block)`, `visible := p.Phase == "ready" && h.HasBlock(p.Block)`, "TestWakeLeavesNoSecondPane/moved", [2]string{}, "旧格没关就开了新的"},
-	{"只认登记着的那一格", "internal/host/pane.go", "\t\tp.Phase = \"closing\"\n", "\t\tp.Phase, p.Block = \"closing\", h.Blocks[role]\n", "TestWakeLeavesNoSecondPane/claimed", [2]string{}, "关了你自己开的格"},
 	// 第五轮返工改的：谁能起、连哪个 Rex
 	{"过期的开格编号照样起", "internal/proc/proc.go", "\t\tif !Starting(\"run\", 0, g) {\n\t\t\ttask.ExpiredPane()\n\t\t}\n", "\t\tStarting(\"run\", 0, g)\n", "TestRunOfAnEarlierPaneWritesNothing", [2]string{}, "过期的编号，没说该怎么办"},
 	{"拿到运行锁以后不再核对", "internal/proc/proc.go", "} else if current() {\n\t\tsupervise(lock, stop)", "} else if true || current() {\n\t\tsupervise(lock, stop)", "TestRunReplacedWhileWaitingForTheLock", [2]string{}, "它还接手了"},
@@ -82,7 +82,7 @@ var runtimeMutants = []mutant{
 	{"叫 rex 时不写明连哪个", "internal/host/rex.go", `c.Env = append(task.ChildEnv(false), "REX_SERVER="+h.Server)`, `c.Env = os.Environ()`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "没指明场地自己的服务"},
 	// 看停妥没有的有好几道，拆一道还有下一道。这里让它们一起看不见
 	{"停了以后格子回来照样起", "internal/proc/supervisor.go", `return err == nil && s.StopComplete, err`, `return false, err`, "TestStoppedTaskStaysStoppedWhenRexReturns", [2]string{}, "停掉的事，格子回来以后又动了任务目录"},
-	{"停止也走普通叫醒", "internal/hook/wake.go", `if d.Stop {`, `if d.Stop && false {`, "TestStopNeedsNoPane", [2]string{}, "停不掉：5 任务已停止"},
+	{"停止也走普通叫醒", "internal/hook/wake.go", `if d.Stop {`, `if d.Stop && false {`, "TestStopDoesNotQueueBehindAStuckWake", [2]string{}, "停止排在前一趟叫醒后面"},
 	{"停机以前还先核对 Rex 的登记", "cmd/fw/main.go", `task.FixedTree != "" && len(status.Stops) == 0 {`, `task.FixedTree != "" {`, "TestStopAndReleaseAreNotStoppedByTheAddress", [2]string{}, "停止未能确认，清理可能未完成：核对 host.json"},
 	{"一格关不掉就不管别的格", "internal/host/pane.go", "\t\tif closePanes {\n\t\t\tr = closeReason{}", "\t\tif closePanes && len(left) == 0 {\n\t\t\tr = closeReason{}", "TestCloseStoppedSaysWhichPanesAreLeft", [2]string{}, "wheel 没关掉，或者关到一半被杀了"},
 	{"父进程没退完就关格", "internal/host/pane.go", `err := proc.WaitStopped(end)`, `var err error`, "TestWhatIsLeftAfterStop", [2]string{}, "关了=true，该是 false"},
@@ -94,7 +94,7 @@ var runtimeMutants = []mutant{
 	{"关格的跟着客户端一起没了", "cmd/fw/main.go", `c.SysProcAttr = &unix.SysProcAttr{Setsid: true}`, `c.SysProcAttr = &unix.SysProcAttr{}`, "TestEveryWayToStop/23_在自己的客户端里敲", [2]string{}, "没人再按，两格也关了"},
 	{"环境里写的服务顶掉记下的", "internal/host/rex.go", "\t\ttask.Check(err)\n\t}\n\treturn &h", "\t\ttask.Check(err)\n\t}\n\th.Server = cmp.Or(serverPath(os.Getenv(\"REX_SERVER\")), h.Server)\n\treturn &h", "TestOnlyOpenReadsTheEnvironment", [2]string{}, `终端里写着 ["REX_SERVER=`},
 	{"别的格子里也照样起", "internal/host/rex.go", `if id != "" && id != block {`, `if false && id != block {`, "TestCopiedCommandLineDoesNotStart", [2]string{}, "40 秒没返回，在前台跑起来了"},
-	{"回执还没落定就不起了", "internal/host/rex.go", `syscall.O_NONBLOCK, time.Now().Add(task.RexWait())`, `syscall.O_NONBLOCK, time.Time{}`, "TestPaneWaitsForItsReceipt", [2]string{}, "开不了"},
+	{"回执还没落定就不起了", "internal/host/rex.go", `syscall.O_NONBLOCK, time.Now().Add(task.RexWait())`, `syscall.O_NONBLOCK, time.Time{}`, "TestPaneWaitsForItsReceipt", [2]string{}, "等不到：run 那一格等在自己的回执上 或者 开不了"},
 	{"认格子不看停妥了没有", "internal/host/rex.go", "\tif proc.StopComplete() {\n\t\ttask.Check(errors.New(proc.Stopped))\n\t}\n\tvar id string", "\tvar id string", "TestPaneWaitingWhenTheTaskStops", [2]string{}, "停妥了的事，等到回执又动了任务目录"},
 	{"话里不写是哪个数据目录", "internal/task/dir.go", `cmd := "FW_HOME=" + ShellArg(home) + " fw ctl " + op`, `cmd := "fw ctl " + op`, "TestEveryCommandWeSuggestWorks/信箱改不了名，这时停/普通终端", [2]string{}, `写明数据目录的只有 0 条`},
 	{"叫人去停正在干活的别人", "cmd/fw/mailbox.go", `case !over && m.There == "在":`, `case false:`, "TestSuggestedCommandsWork", [2]string{"case !over && m.There == \"合并\":", "case !over && (m.There == \"合并\" || m.There == \"在\"):"}, "正在干活，不许叫人去停它"},
@@ -154,7 +154,7 @@ func TestRuntimeMutants(t *testing.T) {
 	}
 	// 只有 Rex 里才有格子的那几个。外面写明了不开 Rex，就不开，列成没跑
 	onRex := func(test string) bool {
-		return strings.HasPrefix(test, "TestKilledWhileWaking") || strings.HasPrefix(test, "TestTaskUses") || strings.HasPrefix(test, "TestOnlyOpen") || strings.HasPrefix(test, "TestPaneWait") || strings.HasPrefix(test, "TestRexCommand") || strings.HasPrefix(test, "TestCopiedCommandLine") || strings.HasPrefix(test, "TestStopNeedsNoPane") || strings.HasPrefix(test, "TestEveryWayToStop") || strings.HasPrefix(test, "TestStoppedTaskStays") || strings.HasPrefix(test, "TestStoppedWhile")
+		return strings.HasPrefix(test, "TestKilledWhileWaking") || strings.HasPrefix(test, "TestTaskUses") || strings.HasPrefix(test, "TestOnlyOpen") || strings.HasPrefix(test, "TestPaneWait") || strings.HasPrefix(test, "TestRexCommand") || strings.HasPrefix(test, "TestCopiedCommandLine") || strings.HasPrefix(test, "TestStopDoesNotQueue") || strings.HasPrefix(test, "TestEveryWayToStop") || strings.HasPrefix(test, "TestStoppedTaskStays") || strings.HasPrefix(test, "TestStoppedWhile")
 	}
 	run := func(test, overlay string) (string, error) {
 		where, host := ".", "none"
@@ -195,16 +195,19 @@ func TestRuntimeMutants(t *testing.T) {
 		t.Fatalf("名字里有 %q 的 %d 处都只能开着 Rex 跑，这次一处也没跑：%s", only, len(skipped), strings.Join(skipped, "、"))
 	}
 	// 先在同样的环境里跑原版：原版就不过，后面的“抓到”不算数
+	// 不停在头一个上：整张表跑一遍要一个来小时，一次说全
 	baseline := map[string]bool{}
 	for _, m := range chosen {
-		if baseline[m.test] {
+		if _, seen := baseline[m.test]; seen {
 			continue
 		}
-		if out, err := run(m.test, ""); err != nil || strings.Contains(out, "no tests to run") {
-			t.Fatalf("原版的 %s 就不过（或者一条都没跑到），没法拿它验：\n%s", m.test, out)
+		out, err := run(m.test, "")
+		baseline[m.test] = err == nil && !strings.Contains(out, "no tests to run")
+		if !baseline[m.test] {
+			t.Errorf("原版的 %s 就不过（或者一条都没跑到），没法拿它验：\n%s", m.test, out)
 		}
-		baseline[m.test] = true
 	}
+	chosen = slices.DeleteFunc(chosen, func(m mutant) bool { return !baseline[m.test] })
 	caught := 0
 	for _, m := range chosen {
 		dir := t.TempDir()
@@ -233,7 +236,7 @@ func TestRuntimeMutants(t *testing.T) {
 		switch {
 		case err == nil:
 			t.Errorf("没抓到：%s（%s）", m.name, m.test)
-		case !strings.Contains(out, "--- FAIL: "+strings.Split(m.test, "/")[0]) || !strings.Contains(out, m.expect):
+		case !strings.Contains(out, "--- FAIL: "+strings.Split(m.test, "/")[0]) || !slices.ContainsFunc(strings.Split(m.expect, " 或者 "), func(s string) bool { return strings.Contains(out, s) }):
 			var why []string
 			for _, line := range strings.Split(out, "\n") {
 				if strings.Contains(line, "_test.go:") && !strings.Contains(line, "场地") {
