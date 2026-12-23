@@ -2,6 +2,7 @@ package host
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,11 @@ func TestCloseStoppedSaysWhichPanesAreLeft(t *testing.T) {
 				if strings.Contains(said, block) != want {
 					t.Errorf("%s 该不该报：%v。说的是 %q", block, want, said)
 				}
+			}
+			// 自己的期限先到，照实说时间不够、再按一次停止；真连不上才说等 Rex。
+			late, down := c.wait < 5*time.Second, name == "连不上"
+			if strings.Contains(said, "时间不够") != late || late && !strings.Contains(said, task.Ctl("stop", task.ID, task.Home)) || strings.Contains(said, "Rex 恢复后") != down {
+				t.Errorf("时间不够=%v、连不上=%v，说的是 %q", late, down, said)
 			}
 			if len(c.left) == 0 && said != "" {
 				t.Errorf("都关干净了还说：%q", said)
@@ -114,6 +120,22 @@ func TestWhatIsLeftAfterStop(t *testing.T) {
 			delete(h.Blocks, "dev")
 			h.Save()
 		}, []string{"wheel"}, []string{"dev", "格号未确认"}, []string{"wheel", "Rex 恢复后"}},
+		"开发那格的回执只有半份": {func(h *Host) {
+			h.Panes["dev"] = Pane{Gen: "d1", Phase: "opening"}
+			delete(h.Blocks, "dev")
+			h.Save()
+			task.Put(h.Panes["dev"].Receipt(), []byte(`{"block_ids":["edi`), 0o600)
+		}, []string{"wheel"}, []string{"dev", "格号未确认", "多出来的格子"}, []string{"wheel", "Rex 恢复后"}},
+		"开发那格的登记没写成": {func(h *Host) {
+			h.Panes["dev"] = Pane{Gen: "d1", Phase: "empty"}
+			delete(h.Blocks, "dev")
+			h.Save()
+			task.Put(h.Panes["dev"].Receipt(), []byte("{"), 0o600)
+		}, []string{"wheel"}, nil, []string{"wheel", "Rex 恢复后"}},
+		"地址是旧程序写的": {func(h *Host) {
+			h.Server = "unix:///a/b.sock"
+			h.Save()
+		}, nil, []string{"wheel", "editor"}, []string{"Rex 恢复后"}},
 		"开发那格是接手来的": {func(h *Host) {
 			h.Panes["dev"] = Pane{Gen: "d1", Phase: "attached"}
 			h.Save()
@@ -149,6 +171,12 @@ func TestWhatIsLeftAfterStop(t *testing.T) {
 			for _, w := range c.never {
 				if strings.Contains(said, w) {
 					t.Errorf("不该说 %q：%q", w, said)
+				}
+			}
+			// 停完以后只说原因和真能做的事：找回、重开都做不成了。
+			for _, w := range []string{"找回", "重开", "ctl find", "ctl reopen", "ctl resume"} {
+				if strings.Contains(said, w) {
+					t.Errorf("已经停妥了，还叫人%s：%q", w, said)
 				}
 			}
 			if after, _ := os.ReadFile(task.Dir + "host.json"); len(c.closed) == 0 && string(after) != string(before) {
@@ -212,5 +240,84 @@ func TestServerPath(t *testing.T) {
 		if got := serverPath(in); got != want {
 			t.Errorf("%q 成了 %q，该是 %q", in, got, want)
 		}
+	}
+}
+
+// 开格的登记写下了，命令还没发就被停止拦下：什么都没开出来，这一代记成没开过，停完不说“格号未确认”。
+// 命令已经发出去的不算：开没开成说不准，照样要说。
+func TestBlockedOpenLeavesNoUnknownPane(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		h := closable(t)
+		h.Panes["dev"] = Pane{Gen: "d1", Phase: "closed"}
+		delete(h.Blocks, "dev")
+		h.Save()
+		stop := func() { task.Put(task.Dir+"state.json", []byte(`{"StopComplete":true}`), 0o600) }
+		if sent { // 命令发出去以后才停妥，它一个字的回执也没写
+			sim := task.Home + "/simulator"
+			b, err := os.ReadFile(sim)
+			task.Must(err)
+			task.Put(sim, []byte(strings.Replace(string(b), "  *) echo", `  "split -s") echo sent >> actions; echo '{"StopComplete":true}' > '`+task.Dir+`state.json'; exit 0 ;;`+"\n  *) echo", 1)), 0o700)
+		}
+		err := proc.Protect(func() {
+			task.Check(h.OpenWith("dev", 1, func(task.Generation) {
+				if !sent {
+					stop()
+				}
+			}))
+		})
+		if err == nil || !proc.StopComplete() {
+			t.Fatalf("没摆成：发出去=%v，开格 %v，停妥了=%v", sent, err, proc.StopComplete())
+		}
+		if s4Actions() != map[bool]string{true: "sent\n"}[sent] {
+			t.Errorf("命令发出去=%v，Rex 收到的是 %q", sent, s4Actions())
+		}
+		said := CloseStopped(time.Now().Add(2 * time.Second))
+		if strings.Contains(said, "格号未确认") != sent {
+			t.Errorf("命令发出去=%v，停完说的是 %q；登记是 %+v", sent, said, Load().Panes["dev"])
+		}
+	}
+}
+
+// 有人按了停止、父进程正在收：这时候谁也不开新格子。
+func TestNoPaneOpensWhileStopping(t *testing.T) {
+	h := closable(t)
+	h.Panes["dev"] = Pane{Gen: "d1", Phase: "closed"}
+	delete(h.Blocks, "dev")
+	h.Save()
+	task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Self(), Gen: "r1"})
+	task.Save(task.Dir+"in/a.json", task.Message{Op: "stop"})
+	err := proc.Protect(func() { task.Check(h.OpenWith("dev", 1, nil)) })
+	if err == nil || !strings.Contains(err.Error(), "正在停止") || s4Actions() != "" {
+		t.Errorf("正在停止，开格答的是 %v，Rex 收到的是 %q", err, s4Actions())
+	}
+}
+
+// 只管停机的那一份还没退完：它不是平常的父进程，找回不能把它当成“已经在跑”。等它退了，照常开一格飞轮。
+func TestWakeDoesNotMistakeTheStopperForARun(t *testing.T) {
+	h := closable(t)
+	task.Config.MS.Run = 300 // 模拟的 Rex 不会真起 fw run，不用等满
+	c := exec.Command("/bin/sh", "-c", "while ! test -e go; do sleep 0.02; done")
+	c.Dir = task.Home
+	task.Must(c.Start())
+	go c.Wait()
+	task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Lookup(c.Process.Pid), Gen: "s1", StopOnly: true})
+	time.AfterFunc(200*time.Millisecond, func() { task.Put(task.Home+"/go", nil, 0o600) })
+	task.Try(func() { h.Wake(true) })
+	if a := s4Actions(); !strings.Contains(a, "split -s") && !strings.Contains(a, "window new") {
+		t.Errorf("找回没有开飞轮那一格，Rex 收到的是 %q", a)
+	}
+}
+
+// 裁判拿着的登记旧了：另一条命令已经改过 host.json。它存盘前先比一眼，不一样就不写，不把别人写的盖掉。
+func TestStaleRegistrationIsNotWrittenBack(t *testing.T) {
+	h := closable(t)
+	old := Load()
+	old.saved = string(task.JSON(old))
+	h.Panes["dev"] = Pane{Gen: "d2", Phase: "ready", Block: "mine"}
+	h.Save()
+	old.Panes["run"] = Pane{Gen: "r1", Phase: "closing", Block: "wheel"}
+	err := proc.Protect(old.Save)
+	if now := Load().Panes; err == nil || !strings.Contains(err.Error(), "登记已变") || now["dev"].Gen != "d2" || now["run"].Phase != "ready" {
+		t.Errorf("拿旧登记存盘，答的是 %v，登记成了 %+v", err, now)
 	}
 }

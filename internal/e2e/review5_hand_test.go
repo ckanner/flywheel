@@ -245,7 +245,7 @@ func TestStoppedTaskStaysStoppedWhenRexReturns(t *testing.T) {
 				l.book("turn", rule{"when": "start 1", "hold": "一干着"})
 				l.open()
 				l.untilLog("一在干", 1, holding("一干着"))
-				time.Sleep(2500 * time.Millisecond) // 格子刚开，Rex 还没存好盘，强杀就带不回来了
+				l.saved() // 没存好盘，强杀就带不回来了
 				run, dev := l.pane("run"), l.pane("dev")
 				if run == nil || dev == nil {
 					l.fail("没摆成：两格没开全")

@@ -63,6 +63,40 @@ func (l *lab) stopDone() bool {
 	return json.Unmarshal([]byte(read(l.taskDir()+"/state.json")), &s) == nil && s.StopComplete
 }
 
+// halt 按一次停止，前后把 failure.json 整个比一遍：为停止起的那一回，成不成都不动它。
+func (l *lab) halt() (int, string) {
+	l.Helper()
+	before := read(l.taskDir() + "/failure.json")
+	code, out := l.ctl("stop")
+	if after := read(l.taskDir() + "/failure.json"); after != before {
+		l.fail("按停止（退出 %d）动了 failure.json：\n原来 %s\n现在 %s", code, before, after)
+	}
+	return code, out
+}
+
+// r5Over 停妥了，现状只说已停止，不拿以前的故障当现状、不叫人来。
+func (l *lab) r5Over() {
+	l.Helper()
+	var s struct {
+		Line         string
+		Needs        bool `json:"needs_you"`
+		StopComplete bool
+	}
+	_, all := l.ctl("state")
+	if err := json.Unmarshal([]byte(all), &s); err != nil || !s.StopComplete || s.Line != "已停止" || s.Needs {
+		l.fail("停妥了，现状该只说已停止：%s", all)
+	}
+}
+
+// r5Panes 是现状里说的“还剩哪几格”。
+func (l *lab) r5Panes() string {
+	l.Helper()
+	var s struct{ PaneWarning string }
+	_, all := l.ctl("state")
+	l.ok(json.Unmarshal([]byte(all), &s))
+	return s.PaneWarning
+}
+
 // r5Left 停止说的和真剩下的要对得上：剩了的每一格都说了，要么说格号，要么说清是哪个文件认不出来；一格没剩，就不提窗格。
 // Rex 连得上，不许把没关成赖给它。blame 是真的连不上，可以。
 func (l *lab) r5Left(said string, blame bool) (left []block) {
@@ -107,7 +141,7 @@ func (l *lab) killedClosing(pattern string) (int, string) {
 		}
 	}
 	release()
-	return l.ctl("stop")
+	return l.halt()
 }
 
 // stopOnly 是有没有只管停机的那一份还留着。
@@ -139,7 +173,7 @@ type r5Way struct {
 }
 
 func r5Ways() []r5Way {
-	stop := func(l *lab) (int, string) { l.Helper(); return l.ctl("stop") }
+	stop := func(l *lab) (int, string) { l.Helper(); return l.halt() }
 	dead := func(more func(l *lab)) func(l *lab) (int, string) { // 裁判不在
 		return func(l *lab) (int, string) {
 			l.Helper()
@@ -147,7 +181,7 @@ func r5Ways() []r5Way {
 			if more != nil {
 				more(l)
 			}
-			return l.ctl("stop")
+			return l.halt()
 		}
 	}
 	pane := func(l *lab, role string, change func(h, p map[string]any)) { // 改 host.json 里那一格的登记
@@ -216,7 +250,7 @@ func r5Ways() []r5Way {
 					l.killBoth()
 				}
 				l.write(l.rexBin, "#!/bin/sh\n"+how+"\n")
-				return l.ctl("stop")
+				return l.halt()
 			}
 		}
 	}
@@ -229,30 +263,40 @@ func r5Ways() []r5Way {
 		{name: "03 裁判不在", do: dead(nil)},
 		{name: "05 裁判不在，Rex 没了", host: "rex", gone: true, blame: true, says: []string{"Rex 恢复后"}, do: func(l *lab) (int, string) {
 			run, dev := ids(l)
-			time.Sleep(2500 * time.Millisecond) // 格子刚开，Rex 还没存好盘
+			l.saved()
 			l.stopRex(true)
 			l.poll("都没了", l.noRun)
-			code, out := l.ctl("stop")
+			code, out := l.halt()
 			if !strings.Contains(out, run) || !strings.Contains(out, dev) {
 				l.fail("没说剩下 %s、%s：%s", run, dev, out)
 			}
 			return code, out
 		}, next: func(l *lab) { l.startRex() }},
-		{name: "06 Rex 不答话，裁判活着", host: "rex", do: hung(true), blame: true, left: 2},
-		{name: "06 Rex 不答话，裁判不在", host: "rex", do: hung(false), blame: true, left: 2},
-		{name: "07 Rex 只答一半，裁判活着", host: "rex", do: half(true), blame: true, left: 2},
-		{name: "07 Rex 只答一半，裁判不在", host: "rex", do: half(false), blame: true, left: 2},
+		{name: "06 Rex 不答话，裁判活着", host: "rex", do: hung(true), left: 2, says: []string{"时间不够"}},
+		{name: "06 Rex 不答话，裁判不在", host: "rex", do: hung(false), left: 2, says: []string{"时间不够"}},
+		{name: "07 Rex 只答一半，裁判活着", host: "rex", do: half(true), left: 2},
+		{name: "07 Rex 只答一半，裁判不在", host: "rex", do: half(false), left: 2},
 		{name: "08 关了一格，关第二格时 Rex 不干了", host: "rex", left: 1, do: func(l *lab) (int, string) {
 			l.write(l.rexBin, `#!/bin/sh
 case "$*" in *"block close"*) mkdir '`+l.dir+`/关过一格' 2>/dev/null || { echo 不干了 >&2; exit 1; } ;; esac
 exec '`+rexApp+`' "$@"
 `)
-			return l.ctl("stop")
+			return l.halt()
 		}, says: []string{"不干了"}},
+		{name: "08 Rex 好好的，关一格很慢，自己的期限先到", host: "rex", left: 2, says: []string{"时间不够", "FW_HOME=", "fw ctl stop T1"}, do: func(l *lab) (int, string) {
+			// 整段包在一对括号里：sh 先读完再做，做到一半换掉这个文件也不碍它
+			l.write(l.rexBin, `#!/bin/sh
+{
+case "$*" in *"block close"*) while ! [ -e '`+l.dir+`/放' ]; do sleep 0.05; done ;; esac
+exec '`+rexApp+`' "$@"
+}
+`)
+			return l.halt()
+		}, next: func(l *lab) { l.write(l.dir+"/放", "") }},
 		{name: "11 停过了，host.json 坏了再停", host: "rex", says: []string{"任务已停止", "host.json"}, do: func(l *lab) (int, string) {
 			l.must("stop")
 			l.write(l.taskDir()+"/host.json", "{")
-			code, out := l.ctl("stop")
+			code, out := l.halt()
 			if got := read(l.taskDir() + "/host.json"); got != "{" {
 				l.fail("坏了的 host.json 被改写了：%s", got)
 			}
@@ -277,36 +321,40 @@ exec '`+rexApp+`' "$@"
 			l.killBoth()
 			release := l.flock(l.taskDir() + "/host.lock")
 			defer release()
-			return l.ctl("stop")
+			return l.halt()
 		}},
 		{name: "15 规格坏了，裁判起不来", code: 4, alive: true, says: []string{"读取规格"}, do: func(l *lab) (int, string) {
 			l.write(l.dir+"/好的规格", read(l.taskDir()+"/spec.json"))
 			l.killBoth()
 			broken(l)
-			return l.ctl("stop")
+			return l.halt()
 		}, next: func(l *lab) { l.write(l.taskDir()+"/spec.json", read(l.dir+"/好的规格")) }},
 		{name: "16 以前停住过，毛病修好了，父子都没了", do: func(l *lab) (int, string) {
 			good := heldBy(l)
 			l.write(l.taskDir()+"/spec.json", good)
 			parent, _ := l.runs()
 			l.kill(parent, born(parent))
-			return l.ctl("stop")
+			return l.halt()
 		}},
 		{name: "17 父进程活着、停住等人，毛病修好了", do: func(l *lab) (int, string) {
 			good := heldBy(l)
 			l.write(l.taskDir()+"/spec.json", good)
-			return l.ctl("stop")
+			return l.halt()
 		}},
 		{name: "18 父进程没了，裁判还握着锁", do: func(l *lab) (int, string) {
 			parent, judge := l.runs()
 			unix.Kill(judge, unix.SIGSTOP)
 			l.kill(parent, born(parent))
 			done := l.later("stop", l.task)
-			time.Sleep(time.Second)
+			l.poll("为停止起的那一份来过，拿不到锁", l.stopOnly)
 			unix.Kill(judge, unix.SIGCONT)
 			return done()
 		}},
-		{name: "19 裁判崩了，正隔着时间重起", do: func(l *lab) (int, string) { l.s3KillJudge(); return l.ctl("stop") }},
+		{name: "19 裁判崩了，正隔着时间重起", do: func(l *lab) (int, string) {
+			l.s3KillJudge()
+			l.poll("父进程记下了", func() bool { return l.s3Failure().At != 0 })
+			return l.halt()
+		}},
 		{name: "20 开发那格是接手来的", host: "rex", keep: true, left: 1, says: []string{"不是飞轮开的"}, do: odd(func(l *lab, h, p map[string]any) { p["Phase"], p["Block"] = "attached", "" })},
 		{name: "20 开发那格的回执不明", host: "rex", keep: true, left: 1, says: []string{"格号未确认"}, do: odd(func(l *lab, h, p map[string]any) {
 			p["Phase"], p["Block"] = "unknown", ""
@@ -321,8 +369,15 @@ exec '`+rexApp+`' "$@"
 			mine := l.ownPane(l.pane("dev").ID)
 			pane(l, "run", func(h, p map[string]any) { h["Blocks"].(map[string]any)["run"] = mine })
 		})},
+		{name: "20 开发那格的回执只有半份", host: "rex", keep: true, left: 1, says: []string{"格号未确认", "多出来的格子"}, do: odd(func(l *lab, h, p map[string]any) {
+			p["Phase"], p["Block"] = "opening", ""
+			delete(h["Blocks"].(map[string]any), "dev")
+			path := l.taskDir() + "/panes/" + p["Gen"].(string) + "/receipt.json"
+			all := read(path)
+			l.write(path, all[:len(all)/2])
+		})},
 		{name: "21 停止投了没人办，Rex 先把飞轮那一格带回来", host: "rex", do: func(l *lab) (int, string) {
-			time.Sleep(2500 * time.Millisecond)
+			l.saved()
 			l.stopRex(false)
 			l.poll("都没了", l.noRun)
 			l.arm("ctl", "run", 1)
@@ -331,7 +386,7 @@ exec '`+rexApp+`' "$@"
 			l.ok(os.Remove(l.home + "/kill.json"))
 			l.startRex()
 			l.poll("带回来的那一份办完了停止", l.stopDone)
-			return l.ctl("stop")
+			return l.halt()
 		}},
 		{name: "22 停妥了，关格以前全被杀了", host: "rex", do: func(l *lab) (int, string) {
 			return l.killedClosing(`*"block ls"*`)
@@ -353,7 +408,27 @@ exec '`+rexApp+`' "$@"
 				l.poll("没人再按，两格也关了", func() bool { return len(l.blocks()) == 0 })
 			}
 			l.poll("客户端没了", client.gone)
-			return l.ctl("stop")
+			return l.halt()
+		}},
+		{name: "23 在自己的客户端里敲，飞轮那一格关不掉", host: "rex", fresh: true, left: 1, says: []string{"不干了"}, do: func(l *lab) (int, string) {
+			flag := l.dir + "/敲"
+			l.book("turn", rule{"when": "start 1", "linger": "一干着", "shell": []string{"/bin/sh", "-c", fmt.Sprintf(
+				"while ! [ -e '%s' ]; do sleep 0.05; done; FW_HOME='%s' '%s' ctl stop %s", flag, l.home, l.fw, l.task)}})
+			l.open()
+			l.untilLog("客户端里有人等着敲", 1, ev("shell"))
+			run, dev := ids(l)
+			l.write(l.rexBin, `#!/bin/sh
+case "$*" in *"block close"*`+run+`*) echo 不干了 >&2; exit 1 ;; esac
+exec '`+rexApp+`' "$@"
+`)
+			l.write(flag, "")
+			l.poll("停妥了，自己那一格关了", func() bool { return l.stopDone() && l.pane("dev") == nil })
+			// 话只打在关掉的那一格里，现状里也要查得到
+			l.poll("现状说得出剩了哪一格、为什么", func() bool {
+				said := l.r5Panes()
+				return strings.Contains(said, run) && strings.Contains(said, "不干了") && !strings.Contains(said, dev)
+			})
+			return l.halt()
 		}},
 		{name: "24 工作树整个没了", do: dead(func(l *lab) { l.poll("删掉工作树", func() bool { return os.RemoveAll(l.tree) == nil }) })},
 		{name: "25 复制品", host: "none", code: 4, alive: true, says: []string{"复制品"}, do: func(l *lab) (int, string) {
@@ -364,7 +439,7 @@ exec '`+rexApp+`' "$@"
 				l.fail("拷不出来：%v %s", err, out)
 			}
 			l.home = first + "-备份"
-			return l.ctl("stop")
+			return l.halt()
 		}},
 		{name: "25 停妥了、格子还在，在复制品里再停", host: "rex", keep: true, left: 2, says: []string{"复制品"}, do: func(l *lab) (int, string) {
 			l.killBoth()
@@ -380,13 +455,50 @@ exec '`+rexApp+`' "$@"
 				l.fail("拷不出来：%v %s", err, out)
 			}
 			l.home = first + "-备份"
-			return l.ctl("stop")
+			return l.halt()
 		}, next: func(l *lab) { l.home += "-备份" }},
+		// 评审没列的，自己想的
+		{name: "41 停止和继续同时来，裁判不在", host: "none", do: func(l *lab) (int, string) {
+			l.killBoth()
+			one := l.later("stop", l.task)
+			start := time.Now()
+			two := l.later("resume", l.task)
+			code, out := one()
+			if c, said := two(); c == 0 || c == 5 || !strings.Contains(said, "已停止") && !strings.Contains(said, "正在停止") || time.Since(start) > 9*time.Second {
+				l.fail("停妥了，那条继续 %v 后退出 %d：%s", time.Since(start), c, said)
+			}
+			if left, _ := os.ReadDir(l.taskDir() + "/in"); len(left) != 0 {
+				l.fail("停妥了，还有没答的请求：%v", left)
+			}
+			return code, out
+		}},
+		{name: "42 流水最后一行只写了一半", do: dead(func(l *lab) {
+			f, err := os.OpenFile(l.taskDir()+"/events.jsonl", os.O_APPEND|os.O_WRONLY, 0)
+			l.ok(err)
+			f.WriteString(`{"seq":`)
+			l.ok(f.Close())
+		})},
+		{name: "43 state.json 坏了", do: dead(func(l *lab) { l.write(l.taskDir()+"/state.json", "{") })},
+		{name: "44 failure.json 坏了", do: dead(func(l *lab) { l.write(l.taskDir()+"/failure.json", "{") })},
+		{name: "45 run.json 坏了", do: dead(func(l *lab) { l.write(l.taskDir()+"/run.json", "{") })},
+		{name: "46 停在信箱上", says: []string{"fw ctl release T1"}, do: func(l *lab) (int, string) {
+			l.write(l.mail()+"mailbox.json", `"17979`)
+			l.until("停在信箱上", func(s status) bool { return slices.Contains(s.Held, "mailbox") })
+			return l.halt()
+		}},
+		{name: "47 按着暂停", do: func(l *lab) (int, string) { l.must("pause"); return l.halt() }},
+		{name: "48 已经合并", fresh: true, do: func(l *lab) (int, string) {
+			l.oneReturn()
+			l.open()
+			l.merge(expect{})
+			return l.halt()
+		}},
+		{name: "49 排着读不懂的请求", do: dead(func(l *lab) { l.write(l.taskDir()+"/in/a.json", "{") })},
 		{name: "26 两份编号都读得出，不一样", code: 1, alive: true, do: func(l *lab) (int, string) {
 			l.killBoth()
 			l.write(l.dir+"/好的登记", read(l.taskDir()+"/host.json"))
 			l.spoilHost("Instance", "1-"+strings.Repeat("ab", 8))
-			return l.ctl("stop")
+			return l.halt()
 		}, next: func(l *lab) { l.write(l.taskDir()+"/host.json", read(l.dir+"/好的登记")) }},
 	}
 }
@@ -433,10 +545,27 @@ func TestEveryWayToStop(t *testing.T) {
 						l.fail("没说 %q：%s", s, out)
 					}
 				}
+				over := func(said string, gone bool) { // 停妥了：话里不叫人做已经做不成的事；现状只说已停止，剩了哪几格也查得到
+					if strings.HasPrefix(w.name, "25") {
+						return
+					}
+					for _, s := range []string{"找回", "重开", "ctl find", "ctl reopen", "ctl resume"} {
+						if strings.Contains(said, s) {
+							l.fail("已经停妥了，还叫人%s：%s", s, said)
+						}
+					}
+					l.r5Over()
+					if !gone {
+						l.r5Left(l.r5Panes(), w.blame)
+					}
+				}
+				if w.code == 0 {
+					over(out, w.gone)
+				}
 				if w.next != nil {
 					w.next(l)
 				}
-				again, more := l.ctl("stop")
+				again, more := l.halt()
 				if again != 0 || !w.fresh && !client.gone() {
 					l.fail("再按一次，退出 %d：%s", again, more)
 				}
@@ -444,6 +573,7 @@ func TestEveryWayToStop(t *testing.T) {
 				if (len(left) != 0) != w.keep {
 					l.fail("再按一次以后剩 %d 格：%s", len(left), more)
 				}
+				over(more, false)
 				l.poll("都退了", l.noRun)
 				if l.stopOnly() {
 					l.fail("只管停机的那一份还留着")
@@ -464,12 +594,12 @@ func TestFailedStopLeavesNoOneBehind(t *testing.T) {
 		l.write(l.taskDir()+"/spec.json", good[:len(good)/2])
 		l.killBoth()
 		for range 2 {
-			before := l.s3Failure()
+			before := l.stopFailed()
 			code, out, took := l.r4Timed("stop")
 			if code != 4 || !strings.Contains(out, "读取规格") || took > 9*time.Second || client.gone() {
 				l.fail("规格坏了按停止，%v 后退出 %d，客户端没了=%v：%s", took, code, client.gone(), out)
 			}
-			if f := l.s3Failure(); f.At == before.At {
+			if f := l.stopFailed(); f.At == before.At {
 				l.fail("答的是以前那一回的失败，这一回没试：%+v", f)
 			}
 			l.poll("停不成，只管停机的那一份退了", func() bool { return !l.stopOnly() && l.noRun() })
@@ -497,13 +627,13 @@ func TestStopTriesAgainEveryTime(t *testing.T) {
 		l.s3KillJudge()
 		l.poll("连着失败三次、停了重启", func() bool { return l.s3Failure().Held })
 		for range 2 {
-			before := l.s3Failure()
+			before, last := read(l.taskDir()+"/failure.json"), l.stopFailed()
 			code, out, took := l.r4Timed("stop")
 			if code != 4 || !strings.Contains(out, "读取规格") || took > 9*time.Second {
 				l.fail("毛病还在，按停止，%v 后退出 %d：%s", took, code, out)
 			}
-			if f := l.s3Failure(); f.At == before.At {
-				l.fail("没有真的再试一回：原来 %+v，现在 %+v", before, f)
+			if f := l.stopFailed(); f.At == last.At {
+				l.fail("没有真的再试一回：原来 %+v，现在 %+v", last, f)
 			}
 			l.stillHeld(before)
 		}
@@ -535,11 +665,11 @@ func TestOldAddressInTheRegistration(t *testing.T) {
 	})
 }
 
-// stillHeld 按过停止，没停成：还是停住等人，连败的数没多也没少。
-func (l *lab) stillHeld(before s3Failure) {
+// stillHeld 按过停止，没停成：还是停住等人，故障记录一个字没动。
+func (l *lab) stillHeld(before string) {
 	l.Helper()
-	if f := l.s3Failure(); !f.Held || f.Count != before.Count || f.Recovered != 0 {
-		l.fail("按停止动了故障记录：原来 %+v，现在 %+v", before, f)
+	if now := read(l.taskDir() + "/failure.json"); now != before || !l.s3Failure().Held {
+		l.fail("按停止动了故障记录：\n原来 %s\n现在 %s", before, now)
 	}
 }
 
@@ -557,7 +687,7 @@ func TestStopWhileHeldDoesNothingElse(t *testing.T) {
 		l.s3KillJudge()
 		l.poll("连着失败三次、停了重启", func() bool { return l.s3Failure().Held })
 		l.write(l.taskDir()+"/spec.json", good)
-		before := l.s3Failure()
+		before := read(l.taskDir() + "/failure.json")
 		count := func() (n int) {
 			for _, e := range l.log() {
 				if slices.Contains([]string{"job", "turn", "knocked", "queue", "open"}, e.Ev) {

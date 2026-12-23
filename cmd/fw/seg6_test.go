@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -100,25 +101,43 @@ func TestSecondReopenDoesNotReplaceFirst(t *testing.T) {
 	}
 }
 
-// 停止没收干净，答复丢了；登记修好、裁判重来，同一个请求又到：还是原来那句没停成，不能改口说好了。
-func TestFailedStopReplySurvivesRecovery(t *testing.T) {
-	j := s4Judge(t)
-	bad := task.Dir + "jobs/bad.json"
-	task.Put(bad, []byte("{"), 0o600)
-	first, ok := s6Post(j, "s", task.Message{Op: "stop"})
-	if !ok || !strings.Contains(first, bad) {
-		t.Fatalf("没摆成要验的样子：%q", first)
-	}
-	task.Remove(task.Dir + "out/s.json")
-	task.Remove(bad)
-	again := &runner{State: replay(false).State, h: j.h}
-	again.record("restart", facts{})
-	again.recoverGroups()
-	if again.Cleanup {
-		t.Fatalf("没摆成要验的样子：修好了还没收完：%q", again.Problem)
-	}
-	if why, ok := s6Post(again, "s", task.Message{Op: "stop"}); !ok || why != first {
-		t.Fatalf("同一个停止，前后答得不一样：\n%q\n%q", first, why)
+// 停止没收干净。答复已经送出去的，一个请求只有这一个答复：原件又冒出来，也不改口、不重答。
+// 答复没送出去的，重来时照这时候的事实答：停妥了答成，还没修好就答没停成、是哪个文件。
+func TestStopIsAnsweredOnceAndTruthfully(t *testing.T) {
+	for _, c := range []struct{ sent, fixed bool }{{true, true}, {true, false}, {false, true}, {false, false}} {
+		t.Run(fmt.Sprintf("送出去了=%v，修好了=%v", c.sent, c.fixed), func(t *testing.T) {
+			j := s4Judge(t)
+			bad, out := task.Dir+"jobs/bad.json", task.Dir+"out/s.json"
+			task.Put(bad, []byte("{"), 0o600)
+			first, ok := s6Post(j, "s", task.Message{Op: "stop"})
+			if !ok || !strings.Contains(first, bad) {
+				t.Fatalf("没摆成要验的样子：%q", first)
+			}
+			sent, err := os.ReadFile(out)
+			task.Must(err)
+			if !c.sent {
+				task.Remove(out)
+			}
+			if c.fixed {
+				task.Remove(bad)
+			}
+			again := &runner{State: replay(false).State, h: j.h}
+			again.record("restart", facts{})
+			again.recoverGroups()
+			why, ok := s6Post(again, "s", task.Message{Op: "stop"})
+			if again.StopComplete != c.fixed {
+				t.Fatalf("没摆成要验的样子：停妥了=%v", again.StopComplete)
+			}
+			if now, _ := os.ReadFile(out); c.sent && string(now) != string(sent) {
+				t.Errorf("已经送出去的答复改了口：\n%s\n%s", sent, now)
+			}
+			if !c.sent && (!ok || (why == "") != c.fixed || !c.fixed && !strings.Contains(why, bad)) {
+				t.Errorf("没送出去的，该照现在的事实答，答的是 %q", why)
+			}
+			if _, err := os.Stat(task.Dir + "in/s.json"); !os.IsNotExist(err) {
+				t.Errorf("答过了，原件还在：%v", err)
+			}
+		})
 	}
 }
 

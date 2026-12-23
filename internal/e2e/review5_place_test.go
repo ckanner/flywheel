@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -311,4 +312,19 @@ func (l *lab) sameFirst(when, role string) {
 		l.fail("%s，%s 记下的格号是 %s，它在的是 %+v", when, role, first.Block, b)
 	}
 	l.Logf("%s：%s 记下的和真在的是同一格 %s", when, role, first.Block)
+}
+
+// saved 等 Rex 存好盘：两格都记下了重启以后怎么带回来。只看格子列没列出来不够，那以后还要过一会儿。
+func (l *lab) saved() {
+	l.Helper()
+	gen := l.r5Pane("run")
+	l.poll("Rex 存好了盘", func() bool {
+		all, _ := filepath.Glob(l.dir + "/state/servers/*/snapshot/blocks/*/*/state.json")
+		return slices.ContainsFunc(all, func(path string) bool {
+			var s struct {
+				Resume struct{ Command []string }
+			}
+			return json.Unmarshal([]byte(read(path)), &s) == nil && slices.Contains(s.Resume.Command, gen)
+		})
+	})
 }
