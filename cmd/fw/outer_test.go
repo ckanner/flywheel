@@ -123,6 +123,31 @@ func TestOuterLayerFollowsSpec(t *testing.T) {
 // 分几个进程一起走。edit 是要改坏的那几处：文件名（和这里同一个目录）、原文、改成什么。
 func outerDuel(t *testing.T, runs int, edit [][3]string) (bool, string) {
 	t.Helper()
+	bin := outerBuild(t, edit)
+	const parts = 4
+	var wg sync.WaitGroup
+	var said [parts]string
+	var good [parts]bool
+	each := (runs + parts - 1) / parts
+	for p := range parts {
+		wg.Go(func() {
+			c := exec.Command(bin, "-test.run=^TestOuterPart$", "-test.v", "-test.timeout=60m")
+			c.Env = append(os.Environ(), fmt.Sprintf("FW_OUTER_PART=%d %d", p*each, each))
+			out, err := c.CombinedOutput()
+			said[p] = strings.TrimSpace(string(out))
+			good[p] = strings.Contains(said[p], "--- PASS: TestOuterPart") // 收场核对由外面这一层做；沙箱里列不出进程，不算比出来的
+			if !strings.Contains(said[p], "不一样的在哪种操作上") {                  // 没走完，不能当成比过了
+				t.Errorf("没比完：%v\n%s", err, out)
+			}
+		})
+	}
+	wg.Wait()
+	return !slices.Contains(good[:], false), strings.Join(said[:], "\n")
+}
+
+// outerBuild 编出换好替身的那一份测试程序。
+func outerBuild(t *testing.T, edit [][3]string) string {
+	t.Helper()
 	over := struct{ Replace map[string]string }{map[string]string{}}
 	if file := os.Getenv("FW_OVERLAY"); file != "" { // 正在验改坏的那一版：在它的基础上换
 		b, err := os.ReadFile(file)
@@ -145,25 +170,7 @@ func outerDuel(t *testing.T, runs int, edit [][3]string) (bool, string) {
 	if out, err := exec.Command("go", "test", "-c", "-overlay", dir+"/overlay.json", "-o", dir+"/outer", ".").CombinedOutput(); err != nil {
 		t.Fatalf("编不出来：%v\n%s", err, out)
 	}
-	const parts = 4
-	var wg sync.WaitGroup
-	var said [parts]string
-	var good [parts]bool
-	each := (runs + parts - 1) / parts
-	for p := range parts {
-		wg.Go(func() {
-			c := exec.Command(dir+"/outer", "-test.run=^TestOuterPart$", "-test.v", "-test.timeout=60m")
-			c.Env = append(os.Environ(), fmt.Sprintf("FW_OUTER_PART=%d %d", p*each, each))
-			out, err := c.CombinedOutput()
-			said[p] = strings.TrimSpace(string(out))
-			good[p] = strings.Contains(said[p], "--- PASS: TestOuterPart") // 收场核对由外面这一层做；沙箱里列不出进程，不算比出来的
-			if !strings.Contains(said[p], "不一样的在哪种操作上") {                  // 没走完，不能当成比过了
-				t.Errorf("没比完：%v\n%s", err, out)
-			}
-		})
-	}
-	wg.Wait()
-	return !slices.Contains(good[:], false), strings.Join(said[:], "\n")
+	return dir + "/outer"
 }
 
 // outerSeams 只在对拍自己编的那一份里换。judge.go 里的几处换成 outer_seam_test.go 里的替身。

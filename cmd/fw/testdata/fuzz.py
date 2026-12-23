@@ -7,9 +7,10 @@
 
   python3 fuzz.py <从第几个种子> <几串> [设置]      设置用逗号连：resume 你随时按暂停、继续；expired 等满走了的开始，记录可以晚一眼才写；
                                                   rough 乱序、重复投递、别的会话来的停下、客户端崩了；split 只查攒着办
-裁判是 Judge 那一个类，换成别的（Go 程序）也照样跑。
+裁判是 Judge 那一个类；加第四个参数 pipe，换成管道那一头的（真的程序，见 fuzz_go_test.go）：一行一个 JSON 问，一行一个 JSON 答，结果写到标准错误。
 """
 import collections
+import json
 import os
 import random
 import sys
@@ -58,6 +59,46 @@ class Judge:
     checking = property(lambda s: bool(s.o.j.check)); asked = property(lambda s: s.o.asked); paused = property(lambda s: s.o.j.paused); quota = property(lambda s: s.o.j.quota)
     seen = property(lambda s: list(s.o.seen)); session = property(lambda s: s.o.session()); turn = property(lambda s: s.o.turn and s.o.turn["key"][1:])
     def freed(s): s.o.j.quota = False; s.o.settle()
+    acts = property(lambda s: s.o.j.done + len(s.o.j.rework)); sid = property(lambda s: s.o.sid); mailed = property(lambda s: bool(s.o.j.letter))
+    def moved(s, sid): s.o.phys = sid                       # 客户端那边现在是哪个会话
+    def gone(s, away): pass                                 # 裁判离开了、回来了：离开的时候只管往收件夹里放
+    # 攒着办：放进收件夹、一次收完、看走到了哪儿
+    def put(s, op, no, k): s.o.add((op, no), k)
+    def human(s, what, at): s.o.add((lambda: s.o.resume([])) if what == "press" else lambda: s.o.j.contract_changed([]), {}, at)
+    def receive(s): s.o.receive()
+    def state(s):
+        o = s.o; L = o.j.letter
+        return dict(会话=o.sid, 轮=o.turn, 宽限=o.esc, 已结=sorted(map(str, o.closed)), 先到的停下=sorted(map(str, o.halts - o.closed)), 坏开始=o.doubt, 提醒=o.mind, 没着落=sorted(map(str, o.unheard)), 信=(L["id"], L["state"], L["tries"], L["lost"]),
+                    额度=o.j.quota, 约定=o.j.contract, 切换=(o.base, o.last, o.first), 光标=dict(o.cur), 收过的=sorted(o.handled))
+
+
+class Pipe(Judge):
+    """管道那一头的裁判。每问一句，答回来的是它现在的样子。"""
+    def __init__(s, model, begin): s.posted = 0; s.ask("new", begin=begin)
+    def ask(s, do, /, **k):
+        print(json.dumps(dict(k, do=do), ensure_ascii=False), flush=True); line = sys.stdin.readline()
+        if not line: sys.exit("裁判那一头没了")
+        s.v = json.loads(line)
+        if s.v.get("why"): raise Hit("裁判停下来了：" + s.v["why"])
+        return s.v.get("did")
+    def post(s, op, no=None, now=True, **k): s.posted += 1; s.ask("post", op=op, no=no, now=now, k=dict(k, id=k.get("id", "m%d" % s.posted)))
+    def line(s, sid, *l): s.ask("line", sid=sid, kind=l[0], no=l[1], x=l[2])
+    def length(s, sid): return s.v["lens"].get(sid, 0)
+    def check(s, fail): s.ask("check", fail=fail)
+    def act(s, what): return s.ask("act", what=what)
+    def resume(s, seen): s.ask("resume", seen=seen, born=s.now())
+    def unstick(s, how): s.ask("unstick", how=how)
+    def next(s, sid): s.ask("next", sid=sid)
+    def moved(s, sid): s.ask("moved", sid=sid)
+    def gone(s, away): s.ask("gone", away=away)
+    def now(s): return s.ask("now")                         # 那一头的钟：登记座位用的也是它
+    def letter(s): k = s.v["knock"]; return tuple(k) if k else None
+    def put(s, op, no, k): s.ask("post", op=op, no=no, now=False, k=k)
+    def human(s, what, at): s.ask("human", what=what, born=at)
+    def state(s): return s.v["state"]
+    wait = property(lambda s: tuple(s.v["wait"]) if s.v["wait"] else None); turn = property(lambda s: tuple(s.v["turn"]) if s.v["turn"] else None)
+for _n in ("look", "tick", "over", "code", "receipt", "pause", "exited", "freed", "receive"): setattr(Pipe, _n, lambda s, _n=_n: s.ask(_n))
+for _n in ("launch", "gen", "done", "checking", "asked", "paused", "quota", "seen", "session", "sid", "mailed", "acts"): setattr(Pipe, _n, property(lambda s, _n=_n: s.v[_n]))
 
 
 class Hit(Exception): pass
@@ -78,14 +119,14 @@ class Client:
         """裁判换了一代客户端（照规矩换的）：新的会话，闲着。"""
         if w.j.gen == w.gen: return
         w.gen = w.j.gen; w.most += 1; w.sid = "s%d" % w.most; w.ids = {w.sid: 0}; w.busy = False; w.lag = None; w.owed = {}; w.untold = set(); w.told = True; w.transit = []
-        w.j.o.phys = w.sid
+        w.j.moved(w.sid)
     def guard(w, f, what, mine=False):
         """mine：人自己点的头要收掉它，不算误放。"""
-        j = w.j; L, wait = j.launch, j.wait; j.next("s%d" % (w.most + 1))
+        j = w.j; L, wait, acts = j.launch, j.wait, j.acts; j.next("s%d" % (w.most + 1))
         did = f(); w.looked = j.now(); w.queued = set()
         page = j.wait and j.wait[0] == "deliver" and j.wait != wait
-        if w.busy and w.told and not mine and (j.launch != L or page or what in ("merge", "rework") and did):
-            raise Hit("误放：" + ("换启动号" if j.launch != L else "新交付页" if page else what))
+        if w.busy and w.told and not mine and (j.launch != L or page or j.acts > acts):
+            raise Hit("误放：" + ("换启动号" if j.launch != L else "新交付页" if page else "收下了合并、返工"))
         w.renew(); return did
     def post(w, op, n=None, **k):
         k = dict(k, sid=w.sid, born=w.j.now(), length=w.j.length(w.sid)); r = w.r
@@ -121,7 +162,7 @@ class Client:
         if e == "look": here and w.guard(j.look, e)
         elif e == "tick": w.flush(); here and w.guard(j.tick, e)
         elif e == "away":
-            w.away = here
+            w.away = here; j.gone(here)
             if not w.away: w.guard(j.look, "回来")
         elif e == "begin":
             w.flush(); first = r.random() < .2          # 换了会话，要等说了第一句，会话消息才来：那时记录里已经有这一轮
@@ -140,7 +181,7 @@ class Client:
         elif e in ("end", "esc"):
             w.flush(); n = w.turn; how = r.choice(["good"] * 3 + ["bad", "lost"]) if e == "end" else "lost"; wrote = r.random() < .8
             j.code()
-            if j.o.j.letter and r.random() < .7: j.receipt()
+            if j.mailed and r.random() < .7: j.receipt()
             w.busy = False; note(w.sid, "#", n, how, "" if wrote else "记录没写结束")
             if how != "lost": w.post("stop", n, lack="turn" if how == "bad" else "", quota=r.random() < .05)
             if wrote: j.line(w.sid, "end", n, "done" if e == "end" else "interrupted")
@@ -160,7 +201,7 @@ class Client:
         elif e == "crash" and here:                     # 客户端没了，裁判核实以后再开一格
             w.flush(); w.busy = False
             w.guard(j.exited, e, True); w.gen = j.gen; w.owed = {}; w.untold = set(); w.transit = []; w.told = True
-            w.sid = j.o.sid; w.ids = {w.sid: w.ids.get(w.sid, 50)}; j.o.phys = w.sid
+            w.sid = j.sid; w.ids = {w.sid: w.ids.get(w.sid, 50)}; j.moved(w.sid)
     def move(w, back):
         old = [s for s in w.ids if s != w.sid]
         if back and old: w.sid = w.r.choice(old); return "resume"
@@ -175,7 +216,7 @@ class Client:
     def settle(w):
         """收场：停下来，等够了，看还拦不拦着。"""
         j = w.j
-        if w.away: w.away = False; w.guard(j.look, "回来")
+        if w.away: w.away = False; j.gone(False); w.guard(j.look, "回来")
         while w.transit: w.arrive(0)
         if j.done: return "合并了"
         if w.busy: return "还在忙"
@@ -195,7 +236,7 @@ class Client:
 
 
 def play(model, seed, flags):
-    r = random.Random(seed); j = Judge(model, r.choice(["page", "page", "fail", "new"])); w = Client(j, r, flags)
+    r = random.Random(seed); j = JUDGE(model, r.choice(["page", "page", "fail", "new"])); w = Client(j, r, flags)
     try:
         for _ in range(r.randint(8, 45)):
             if j.done: break
@@ -235,27 +276,27 @@ def split(model, seed):
                 ids[sid] += 1; busy = ids[sid]; kn = r.random() < .5; line("start", busy, kn); glued.add(len(ev)); post("session", src=src); glued.add(len(ev)); post("start", busy, alive=r.random() < .6, knock=kn)
             else: post("session", src=src)
     def go(cut, mix):
-        j = Judge(model, "new"); o = j.o; o.clock = 5000; kn = j.letter()
+        j = JUDGE(model, "new"); kn = j.letter()
         batch = []
         def flush():
             mix(batch)                                  # 收件夹里排的次序，不一定是出生的次序
-            for a in batch: o.add(*a)
-            batch.clear(); o.receive()
+            for f, a in batch: f(*a)
+            batch.clear(); j.receive()
         for n, x in enumerate(ev, 1):
-            if x[0] == "post": batch.append(((x[1], x[2]), dict(x[3], **({"knock": kn if x[3]["knock"] else None} if "knock" in x[3] else {}))))
+            if x[0] == "post": batch.append((j.put, (x[1], x[2], dict(x[3], **({"knock": kn if x[3]["knock"] else None} if "knock" in x[3] else {})))))
             elif x[0] == "line": j.line(x[1], x[2], x[3], (kn if x[4] else None) if x[2] == "start" else x[4])
-            elif x[0] == "press": batch.append((lambda: o.resume([]), {}, x[1]))
-            else: batch.append((lambda: o.j.contract_changed([]), {}, x[1]))
+            else: batch.append((j.human, x))
             if n not in glued and cut(): flush()
-        flush(); L = o.j.letter
-        return dict(会话=o.sid, 轮=o.turn, 宽限=o.esc, 已结=sorted(map(str, o.closed)), 先到的停下=sorted(map(str, o.halts - o.closed)), 坏开始=o.doubt, 提醒=o.mind, 没着落=sorted(map(str, o.unheard)), 信=(L["id"], L["state"], L["tries"], L["lost"]),
-                    额度=o.j.quota, 约定=o.j.contract, 切换=(o.base, o.last, o.first), 光标=dict(o.cur), 收过的=sorted(o.handled))
+        flush(); return j.state()
     a, b = go(lambda: True, lambda x: None), go(lambda: r.random() < .25, r.shuffle)
     return ev, {k: (a[k], b[k]) for k in a if a[k] != b[k]}
 
 
 def main():
-    import model
+    global JUDGE
+    if ARGS[3:] == ["pipe"]: JUDGE, model, say = Pipe, None, sys.stderr
+    else: import model; JUDGE, say = Judge, sys.stdout
+    out = lambda x: print(x, file=say)
     a, n = int(ARGS[0]), int(ARGS[1]); flags = set((ARGS[2] if len(ARGS) > 2 else "").split(",")); bad, ends = collections.defaultdict(list), collections.Counter()
     for seed in range(a, a + n):
         if "split" in flags:
@@ -265,9 +306,9 @@ def main():
             w, end, hit = play(model, seed, flags)
             if hit: bad[hit].append((len(w.trail), seed, " ".join(w.trail)))
             else: ends[end] += 1
-    print("种子 %d–%d，设置 %s：不该有的 %d 串" % (a, a + n - 1, ",".join(sorted(flags)) or "平常", sum(map(len, bad.values()))))
-    for k, v in ends.most_common(): print("  %6d  %s" % (v, k))
-    for k, v in sorted(bad.items(), key=lambda x: -len(x[1])): print("  %6d  %s；最短的一串：%s" % (len(v), k, min(v, key=lambda x: x[0])))
+    out("种子 %d–%d，设置 %s：不该有的 %d 串" % (a, a + n - 1, ",".join(sorted(flags)) or "平常", sum(map(len, bad.values()))))
+    for k, v in ends.most_common(): out("  %6d  %s" % (v, k))
+    for k, v in sorted(bad.items(), key=lambda x: -len(x[1])): out("  %6d  %s；最短的一串：%s" % (len(v), k, min(v, key=lambda x: x[0])))
     sys.exit(bool(bad))
 
 

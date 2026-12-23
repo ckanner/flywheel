@@ -556,8 +556,10 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 				a = append(a, "--drop", strings.Join(p.Drop, ","))
 			}
 			ok = o.ask("contract", a...)
-		case "pause", "resume":
-			ok = o.ask(p.Op)
+		case "pause":
+			ok = o.ask("pause")
+		case "resume": // 照 fw ctl resume 那样，带上现状里写给你看过的是哪几条坏开始
+			ok = o.ask("resume", g5Asked(o.j)...)
 		case "out", "back":
 			ok = o.ask("quota", p.Op)
 		case "restart":
