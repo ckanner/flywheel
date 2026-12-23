@@ -416,7 +416,8 @@ func TestRegistrationChangedWhileWorking(t *testing.T) {
 		l.open()
 		l.untilLog("一在干", 1, holding("一干着"))
 		mine, id := read(l.mail()+"mailbox.json"), "1797966512729609000-82830179f255fe7c"
-		l.write(l.mail()+"mailbox.json", `"`+id+` `+l.dir+`/没有的/tasks/T9"`)
+		l.write(l.dir+"/别人的登记", `"`+id+` `+l.dir+`/没有的/tasks/T9"`) // 裁判正看着：整份换上去，别让它读到写了一半的
+		l.ok(os.Rename(l.dir+"/别人的登记", l.mail()+"mailbox.json"))
 		l.release("一干着")
 		l.poll("回执落了盘", func() bool { return read(l.mail()+"done/1.json") != "" })
 		box, since := l.r5Box(), time.Now()

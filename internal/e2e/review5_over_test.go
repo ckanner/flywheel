@@ -131,6 +131,9 @@ func TestQueuedRunDoesNotReviveAStoppedTask(t *testing.T) {
 		if strings.Contains(after, `"kind":"restart"`) || strings.Count(all, `"kind":"stopped"`) != 1 || !l.stopDone() {
 			l.fail("停妥以后又被带活了一回，停妥了=%v：\n%s\n排队的那一份说：%s", l.stopDone(), after, read(l.dir+"/排队的.out"))
 		}
+		if said := read(l.dir + "/排队的.out"); !strings.Contains(said, "任务已停止") {
+			l.fail("停妥了，排队的那一份一声没说就走了：%q", said)
+		}
 		l.r5Over()
 		l.poll("都退了", l.noRun)
 	})

@@ -175,6 +175,7 @@ type r5Way struct {
 	code  int                                 // 退出码，不是 0 就是没停成
 	alive bool                                // 不归它停的，客户端一下没动
 	fresh bool                                // 停的时候任务还没开完
+	copy  bool                                // 停妥的一件的复制品：现状是停妥的，按多少次停止都拒绝，一格也不关
 	next  func(l *lab)                        // 再按一次之前另外要做的
 }
 
@@ -448,7 +449,7 @@ exec '`+rexApp+`' "$@"
 			l.home = first + "-备份"
 			return l.halt()
 		}},
-		{name: "25 停妥了、格子还在，在复制品里再停", host: "rex", keep: true, left: 2, says: []string{"复制品"}, do: func(l *lab) (int, string) {
+		{name: "25 停妥了、格子还在，在复制品里再停", host: "rex", keep: true, left: 2, code: 4, copy: true, says: []string{"复制品，原件在"}, do: func(l *lab) (int, string) {
 			l.killBoth()
 			real := read(l.rexBin)
 			l.write(l.rexBin, "#!/bin/sh\necho 不干 >&2; exit 1\n")
@@ -538,12 +539,18 @@ func TestEveryWayToStop(t *testing.T) {
 				if where == "rex" { // rex 换回好的，再看剩了什么
 					l.write(l.rexBin, real)
 				}
-				if gone := w.fresh || client.gone(); code != w.code || gone == w.alive || l.stopDone() != (code == 0) {
+				if gone := w.fresh || client.gone(); code != w.code || gone == w.alive || l.stopDone() != (code == 0 || w.copy) {
 					l.fail("按停止，退出 %d，客户端没了=%v，停妥了=%v：%s", code, gone, l.stopDone(), out)
 				}
 				l.poll("都退了", l.noRun)
-				if !w.gone && w.code == 0 {
-					if left := l.r5Left(out, w.blame); len(left) != w.left {
+				count := func(said string, blame bool) []block {
+					if w.copy { // 拒绝的时候不说格子，只看一格都没动
+						return l.blocks()
+					}
+					return l.r5Left(said, blame)
+				}
+				if !w.gone && (w.code == 0 || w.copy) {
+					if left := count(out, w.blame); len(left) != w.left {
 						l.fail("剩 %d 格，该是 %d：%+v。说的是：%s", len(left), w.left, left, out)
 					}
 				}
@@ -553,7 +560,7 @@ func TestEveryWayToStop(t *testing.T) {
 					}
 				}
 				over := func(said string, gone bool) { // 停妥了：话里不叫人做已经做不成的事；现状只说已停止，剩了哪几格也查得到
-					if strings.HasPrefix(w.name, "25") {
+					if w.copy {
 						return
 					}
 					for _, s := range []string{"找回", "重开", "ctl find", "ctl reopen", "ctl resume"} {
@@ -573,11 +580,11 @@ func TestEveryWayToStop(t *testing.T) {
 					w.next(l)
 				}
 				again, more := l.halt()
-				if again != 0 || !w.fresh && !client.gone() {
+				if (again != 0) != w.copy || !w.fresh && !client.gone() {
 					l.fail("再按一次，退出 %d：%s", again, more)
 				}
-				left := l.r5Left(more, false)
-				if (len(left) != 0) != w.keep {
+				left := count(more, false)
+				if (len(left) != 0) != w.keep || w.copy && len(left) != w.left {
 					l.fail("再按一次以后剩 %d 格：%s", len(left), more)
 				}
 				over(more, false)

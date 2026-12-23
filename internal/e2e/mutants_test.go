@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +14,7 @@ import (
 // letter_version 是小模型 50 条规则里的一条，别的 49 条在 internal/gate，落在读文件的这一层。
 type mutant struct {
 	name, file, old, new, test string
-	also                       [2]string // 还要一起改的另一处
+	also                       [2]string // 还要一起改的另一处；在别的文件里的，头一行写那个文件
 	// 抓到它的必须是这一条核对，别的失败不算。有四处改坏的后果就是“该停的没停、该走的走不下去”，
 	// 只能靠等那一个具体的状态等不到来抓；原版在同样的环境里先跑一遍是过的
 	expect string
@@ -75,23 +76,23 @@ var runtimeMutants = []mutant{
 	{"只认登记着的那一格", "internal/host/pane.go", "\t\tp.Phase = \"closing\"\n", "\t\tp.Phase, p.Block = \"closing\", h.Blocks[role]\n", "TestWakeLeavesNoSecondPane/claimed", [2]string{}, "关了你自己开的格"},
 	// 第五轮返工改的：谁能起、连哪个 Rex
 	{"过期的开格编号照样起", "internal/proc/proc.go", "\t\tif !Starting(\"run\", 0, g) {\n\t\t\ttask.ExpiredPane()\n\t\t}\n", "\t\tStarting(\"run\", 0, g)\n", "TestRunOfAnEarlierPaneWritesNothing", [2]string{}, "过期的编号，没说该怎么办"},
-	{"拿到运行锁以后不再核对", "internal/proc/proc.go", "\tif current() {\n\t\tsupervise(lock, stop)", "\tif true || current() {\n\t\tsupervise(lock, stop)", "TestRunReplacedWhileWaitingForTheLock", [2]string{}, "它还接手了"},
+	{"拿到运行锁以后不再核对", "internal/proc/proc.go", "} else if current() {\n\t\tsupervise(lock, stop)", "} else if true || current() {\n\t\tsupervise(lock, stop)", "TestRunReplacedWhileWaitingForTheLock", [2]string{}, "它还接手了"},
 	{"开格的命令不带编号", "internal/host/open.go", `append(cmd, string(p.Gen))...`, `cmd...`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "开不了：1 开窗后等待"},
-	{"没登记服务也照样连", "internal/host/rex.go", "h.Mode == \"\" ||\n\t\th.Mode != \"none\" && h.Server == \"\"", `h.Mode == ""`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{`if h.Server == "" {`, `if false {`}, "记下的服务是空的"},
+	{"没登记服务也照样连", "internal/host/pane.go", `h.Mode == "" || h.Mode != "none" && h.Server == ""`, `h.Mode == ""`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{"internal/host/rex.go\n" + `if h.Server == "" {`, `if false {`}, "记下的服务是空的"},
 	{"叫 rex 时不写明连哪个", "internal/host/rex.go", `c.Env = append(task.ChildEnv(false), "REX_SERVER="+h.Server)`, `c.Env = os.Environ()`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "没指明场地自己的服务"},
-	// 认格子的时候还会再看一眼停妥了没有，两道都拆掉才起得来
-	{"停了以后格子回来照样起", "cmd/fw/main.go", `role == "run") && proc.StopComplete() && !(stopRun`, `role == "run") && proc.StopComplete() && false && !(stopRun`, "TestStoppedTaskStaysStoppedWhenRexReturns", [2]string{"\t\t\thost.Load().CheckBlock(task.Generation(a[2]))\n", ""}, "停掉的事，格子回来以后又动了任务目录"},
+	// 看停妥没有的有好几道，拆一道还有下一道。这里让它们一起看不见
+	{"停了以后格子回来照样起", "internal/proc/supervisor.go", `return err == nil && s.StopComplete, err`, `return false, err`, "TestStoppedTaskStaysStoppedWhenRexReturns", [2]string{}, "停掉的事，格子回来以后又动了任务目录"},
 	{"停止也走普通叫醒", "internal/hook/wake.go", `if d.Stop {`, `if d.Stop && false {`, "TestStopNeedsNoPane", [2]string{}, "停不掉：5 任务已停止"},
 	{"停机以前还先核对 Rex 的登记", "cmd/fw/main.go", `task.FixedTree != "" && len(status.Stops) == 0 {`, `task.FixedTree != "" {`, "TestStopAndReleaseAreNotStoppedByTheAddress", [2]string{}, "停止未能确认，清理可能未完成：核对 host.json"},
-	{"一格关不掉就不管别的格", "internal/host/pane.go", "\t\tif blocked != nil {\n", "\t\tif blocked != nil || len(left) > 0 {\n", "TestCloseStoppedSaysWhichPanesAreLeft", [2]string{}, "wheel 没关掉，或者关到一半被杀了"},
+	{"一格关不掉就不管别的格", "internal/host/pane.go", "\t\tif closePanes {\n\t\t\tr = closeReason{}", "\t\tif closePanes && len(left) == 0 {\n\t\t\tr = closeReason{}", "TestCloseStoppedSaysWhichPanesAreLeft", [2]string{}, "wheel 没关掉，或者关到一半被杀了"},
 	{"父进程没退完就关格", "internal/host/pane.go", `err := proc.WaitStopped(end)`, `var err error`, "TestWhatIsLeftAfterStop", [2]string{}, "关了=true，该是 false"},
 	{"关格不等开格的放手", "internal/host/pane.go", `else if lock, e := proc.Lock(task.Dir+"host.lock", end); e != nil {`, `else if lock, e := proc.Lock(task.Dir+"没人用的锁", end); e != nil {`, "TestCloseStoppedWaitsForTheOpener", [2]string{}, "该关新的那一格"},
 	{"等回执的那一格不管", "internal/host/pane.go", `if p.Block != "" || p.awaitingReceipt() {`, `if p.Block != "" {`, "TestWhatIsLeftAfterStop", [2]string{}, "editor 关了=false，该是 true"},
 	{"迟到的回执不读", "internal/host/pane.go", "if !p.resolve(h, role, false, false) {\n\t\t\treturn\n\t\t}\n\t\tp = h.Panes[role]\n\t}\n\t// 上一条", "return\n\t}\n\t// 上一条", "TestWhatIsLeftAfterStop", [2]string{}, "editor 关了=false，该是 true"},
-	{"复制品也去关格", "internal/host/pane.go", "\t\ttask.Check(proc.CheckOriginal())\n\t})", "\t})", "TestEveryWayToStop/25_停妥了、格子还在，在复制品里再停", [2]string{"\tif stopped {\n\t\ttask.Check(proc.CheckOriginal())\n\t}\n", ""}, "该是 2"},
-	{"不是飞轮开的那一格不说", "internal/host/pane.go", `notes = append(notes, using+" 不是飞轮开的，飞轮不关"+why)`, `_ = why`, "TestWhatIsLeftAfterStop", [2]string{}, "没说"},
+	{"停妥了的复制品按停止不拒绝", "cmd/fw/main.go", `(!stopped || errors.Is(err, proc.ErrCopy))`, `!stopped`, "TestEveryWayToStop/25_停妥了、格子还在，在复制品里再停", [2]string{}, "按停止，退出 0"},
+	{"不是飞轮开的那一格不说", "internal/host/pane.go", `notes = append(notes, using+" 不是飞轮开的，飞轮不关"+r.Other)`, `_ = r.Other`, "TestWhatIsLeftAfterStop", [2]string{}, "没说"},
 	{"关格的跟着客户端一起没了", "cmd/fw/main.go", `c.SysProcAttr = &unix.SysProcAttr{Setsid: true}`, `c.SysProcAttr = &unix.SysProcAttr{}`, "TestEveryWayToStop/23_在自己的客户端里敲", [2]string{}, "没人再按，两格也关了"},
-	{"环境里写的服务顶掉记下的", "internal/host/rex.go", "\th.validate()\n\treturn &h", "\th.validate()\n\th.Server = cmp.Or(serverPath(os.Getenv(\"REX_SERVER\")), h.Server)\n\treturn &h", "TestOnlyOpenReadsTheEnvironment", [2]string{}, `终端里写着 ["REX_SERVER=`},
+	{"环境里写的服务顶掉记下的", "internal/host/rex.go", "\t\ttask.Check(err)\n\t}\n\treturn &h", "\t\ttask.Check(err)\n\t}\n\th.Server = cmp.Or(serverPath(os.Getenv(\"REX_SERVER\")), h.Server)\n\treturn &h", "TestOnlyOpenReadsTheEnvironment", [2]string{}, `终端里写着 ["REX_SERVER=`},
 	{"别的格子里也照样起", "internal/host/rex.go", `if id != "" && id != block {`, `if false && id != block {`, "TestCopiedCommandLineDoesNotStart", [2]string{}, "40 秒没返回，在前台跑起来了"},
 	{"回执还没落定就不起了", "internal/host/rex.go", `syscall.O_NONBLOCK, time.Now().Add(task.RexWait())`, `syscall.O_NONBLOCK, time.Time{}`, "TestPaneWaitsForItsReceipt", [2]string{}, "开不了"},
 	{"认格子不看停妥了没有", "internal/host/rex.go", "\tif proc.StopComplete() {\n\t\ttask.Check(errors.New(proc.Stopped))\n\t}\n\tvar id string", "\tvar id string", "TestPaneWaitingWhenTheTaskStops", [2]string{}, "停妥了的事，等到回执又动了任务目录"},
@@ -103,7 +104,25 @@ var runtimeMutants = []mutant{
 	{"相对的服务地址原样记下", "internal/host/rex.go", `return absolute(address)`, `return address`, "TestRelativeServerIsRecordedInFull", [2]string{}, "记的是"},
 	{"没写成，临时文件留着", "internal/task/task.go", `if tmp != "" {`, `if false {`, "TestFailedWriteLeavesNoTempFile", [2]string{}, "留下了临时文件"},
 	{"旧的 Rex 服务也照样开", "internal/host/rex.go", `if *status.Revision < 64 {`, `if *status.Revision < 0 {`, "TestOpenNeedsNewEnoughRex", [2]string{}, "话里没有“太旧”"},
+	{"停机专用的不退", "internal/proc/supervisor.go", `if stopOnly || !task.Current() {`, `if !task.Current() {`, "TestFailedStopLeavesNoOneBehind", [2]string{}, "只管停机的"},
+	{"裁判存盘不比较", "internal/host/rex.go", `if string(task.JSON(Load())) != h.saved {`, `if false {`, "TestStaleRegistrationIsNotWrittenBack", [2]string{}, "拿旧登记存盘"},
+	{"开格之前不看停没停", "internal/host/open.go", "\t\tcheck(p)\n\t\t_, failed", "\t\t_, failed", "TestBlockedOpenLeavesNoUnknownPane", [2]string{}, "Rex 收到的是"},
+	{"开格、叫醒都不看停没停", "internal/host/open.go", "func checkOpening() {\n", "func checkOpening() {\n\tif task.ID != \"\" {\n\t\treturn\n\t}\n", "TestNoPaneOpensWhileStopping", [2]string{}, "正在停止，开格答的是"},
+	{"停机专用的当成普通父进程", "internal/host/open.go", `if !r.StopOnly && r.Exit`, `if r.Exit`, "TestWakeDoesNotMistakeTheStopperForARun", [2]string{}, "找回没有开飞轮那一格"},
+	{"拦下的那一次开格照样算没确认", "internal/host/open.go", `p.Phase = "closed"`, `p.Phase = "opening"`, "TestBlockedOpenLeavesNoUnknownPane", [2]string{}, ""},
+	{"现状读不了就当没停妥", "internal/proc/supervisor.go", `return err == nil && s.StopComplete, err`, `return err == nil && s.StopComplete, nil`, "TestUnknownStopDoesNotReviveTheTask", [2]string{}, "该说到 state.json"},
+	{"拿到运行锁不看停妥没有", "internal/proc/proc.go", "\tif done {\n", "\tif done && false {\n", "TestQueuedRunDoesNotReviveAStoppedTask", [2]string{}, "一声没说"},
+	{"停不成也记进故障次数", "internal/proc/supervisor.go", `s.reg.StopFailed = stopFailure{phase, err.Error(), task.Now()}`, "s.reg.StopFailed = stopFailure{phase, err.Error(), task.Now()}\n\ts.f.Count++\n\ts.save(\"failure.json\", s.f)", "TestStopLeavesTheFailureRecordAlone", [2]string{}, "failure.json 变了"},
+	{"Rex 的报错接在叫它的人身上", "internal/task/command.go", `c.Stderr = diag`, `c.Stderr = &boundedOutput{left: 64 << 10, cancel: func() {}}`, "TestRexCommandOutlivesItsCaller", [2]string{}, "等不到：那一格还是"},
 	{"列不出来当成一格都没有", "internal/host/rex.go", `!= nil || rows == nil {`, `!= nil {`, "TestIncompletePaneLists", [2]string{}, "列表是 null：报错 <nil>"},
+}
+
+// second 是另一处在哪个文件、原文是什么。
+func (m mutant) second() (file, old string) {
+	if first, rest, ok := strings.Cut(m.also[0], "\n"); ok && strings.HasSuffix(first, ".go") {
+		return first, rest
+	}
+	return m.file, m.also[0]
 }
 
 func TestRuntimeMutants(t *testing.T) {
@@ -112,9 +131,10 @@ func TestRuntimeMutants(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range runtimeMutants {
-		for _, old := range []string{m.old, m.also[0]} {
-			if n := strings.Count(read(filepath.Join(root, m.file)), old); old != "" && n != 1 {
-				t.Errorf("%s：原文在 %s 里出现 %d 次，要正好一次：%s", m.name, m.file, n, old)
+		file, also := m.second()
+		for _, one := range [][2]string{{m.file, m.old}, {file, also}} {
+			if n := strings.Count(read(filepath.Join(root, one[0])), one[1]); one[1] != "" && n != 1 {
+				t.Errorf("%s：原文在 %s 里出现 %d 次，要正好一次：%s", m.name, one[0], n, one[1])
 			}
 		}
 	}
@@ -126,7 +146,7 @@ func TestRuntimeMutants(t *testing.T) {
 	}
 	// 只有 Rex 里才有格子的那几个。外面写明了不开 Rex，就不开，列成没跑
 	onRex := func(test string) bool {
-		return strings.HasPrefix(test, "TestKilledWhileWaking") || strings.HasPrefix(test, "TestTaskUses") || strings.HasPrefix(test, "TestOnlyOpen") || strings.HasPrefix(test, "TestPaneWait") || strings.HasPrefix(test, "TestCopiedCommandLine") || strings.HasPrefix(test, "TestStopNeedsNoPane") || strings.HasPrefix(test, "TestEveryWayToStop") || strings.HasPrefix(test, "TestStoppedTaskStays") || strings.HasPrefix(test, "TestStoppedWhile")
+		return strings.HasPrefix(test, "TestKilledWhileWaking") || strings.HasPrefix(test, "TestTaskUses") || strings.HasPrefix(test, "TestOnlyOpen") || strings.HasPrefix(test, "TestPaneWait") || strings.HasPrefix(test, "TestRexCommand") || strings.HasPrefix(test, "TestCopiedCommandLine") || strings.HasPrefix(test, "TestStopNeedsNoPane") || strings.HasPrefix(test, "TestEveryWayToStop") || strings.HasPrefix(test, "TestStoppedTaskStays") || strings.HasPrefix(test, "TestStoppedWhile")
 	}
 	run := func(test, overlay string) (string, error) {
 		where, host := ".", "none"
@@ -134,7 +154,7 @@ func TestRuntimeMutants(t *testing.T) {
 			host = "rex"
 		}
 		args := []string{"test", "-count=1"}
-		for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestIncomplete": "../host", "TestCloseStopped": "../host", "TestWhatIsLeft": "../host", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestSuggested": "../../cmd/fw", "TestEvidenceOnly": "../../cmd/fw", "TestCheckBlock": "../host", "TestRelative": "../host", "TestFailedWrite": "../task", "TestOnlyLastHookWaits": "../hook"} {
+		for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestIncomplete": "../host", "TestCloseStopped": "../host", "TestWhatIsLeft": "../host", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestSuggested": "../../cmd/fw", "TestEvidenceOnly": "../../cmd/fw", "TestCheckBlock": "../host", "TestBlockedOpen": "../host", "TestNoPaneOpens": "../host", "TestStaleRegistration": "../host", "TestRelative": "../host", "TestFailedWrite": "../task", "TestOnlyLastHookWaits": "../hook"} {
 			if strings.HasPrefix(test, name) { // 不经过整个场地的，改坏的直接编进测试
 				where = dir
 				if overlay != "" {
@@ -172,23 +192,32 @@ func TestRuntimeMutants(t *testing.T) {
 		if baseline[m.test] {
 			continue
 		}
-		if out, err := run(m.test, ""); err != nil {
-			t.Fatalf("原版的 %s 就不过，没法拿它验：\n%s", m.test, out)
+		if out, err := run(m.test, ""); err != nil || strings.Contains(out, "no tests to run") {
+			t.Fatalf("原版的 %s 就不过（或者一条都没跑到），没法拿它验：\n%s", m.test, out)
 		}
 		baseline[m.test] = true
 	}
 	caught := 0
 	for _, m := range chosen {
 		dir := t.TempDir()
-		path := filepath.Join(root, m.file)
-		text := strings.Replace(read(path), m.old, m.new, 1)
-		if m.also[0] != "" {
-			text = strings.Replace(text, m.also[0], m.also[1], 1)
+		file, also := m.second()
+		replace := map[string]string{}
+		for i, one := range [][3]string{{m.file, m.old, m.new}, {file, also, m.also[1]}} {
+			if one[1] == "" {
+				continue
+			}
+			path := filepath.Join(root, one[0])
+			text := read(path)
+			if done := replace[path]; done != "" {
+				text = read(done)
+			}
+			out := fmt.Sprintf("%s/%d.go", dir, i)
+			if err := os.WriteFile(out, []byte(strings.Replace(text, one[1], one[2], 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			replace[path] = out
 		}
-		if err := os.WriteFile(dir+"/x.go", []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		b, _ := json.Marshal(map[string]any{"Replace": map[string]string{path: dir + "/x.go"}})
+		b, _ := json.Marshal(map[string]any{"Replace": replace})
 		if err := os.WriteFile(dir+"/overlay.json", b, 0o600); err != nil {
 			t.Fatal(err)
 		}

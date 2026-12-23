@@ -164,7 +164,7 @@ func (p point) polling() bool {
 	case "rex-ls":
 		return true
 	case "rex-block":
-		return strings.HasPrefix(p.place, "rex-block<rex.go:91<rex.go:103<")
+		return strings.HasPrefix(p.place, "rex-block<rex.go:87<rex.go:102<")
 	}
 	return strings.HasSuffix(p.place, "<healthy") || p.probing()
 }

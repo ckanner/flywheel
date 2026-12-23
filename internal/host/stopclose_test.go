@@ -186,6 +186,28 @@ func TestWhatIsLeftAfterStop(t *testing.T) {
 	}
 }
 
+// 同一个角色有两格：回执那一格关不掉，它实际在的那一格又问到了期限。两边的原因都说，别拿后一个盖掉前一个；还有时间不够、怎么再试。
+func TestBothPanesOfOneRoleSayWhy(t *testing.T) {
+	h := closable(t)
+	sim := task.Home + "/simulator"
+	b, err := os.ReadFile(sim)
+	task.Must(err)
+	text := strings.Replace(string(b), `"block close") `, `"block close") test "$4" = wheel && { touch tried; echo 门闩坏了 >&2; exit 1; }; `, 1)
+	text = strings.Replace(text, `"block ls") `, `"block ls") if test -e again; then exec sleep 5; elif test -e tried; then touch again; fi; `, 1)
+	task.Put(sim, []byte(text), 0o700)
+	h.Blocks["run"] = "mine"
+	h.Save()
+	said := CloseStopped(time.Now().Add(2 * time.Second))
+	for _, w := range []string{"editor", "wheel", "门闩坏了", "mine 不是飞轮开的", "时间不够", "ctl stop"} {
+		if want := w != "editor"; strings.Contains(said, w) != want {
+			t.Errorf("话里有没有 %q，该是 %v：%q", w, want, said)
+		}
+	}
+	if !closedBlock("editor") || closedBlock("wheel") || closedBlock("mine") {
+		t.Errorf("该只关掉 editor：%q", s4Actions())
+	}
+}
+
 func closedBlock(block string) bool {
 	_, err := os.Stat(task.Home + "/closed-" + block)
 	return err == nil
