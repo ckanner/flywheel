@@ -34,12 +34,9 @@ func main() {
 	}()
 	a := os.Args[1:]
 	if len(a) < 2 {
-		panic(hook.Exit{Code: 1, Reason: "用法 fw ctl <命令> <任务>，找回请用 fw ctl find <任务>"})
+		panic(hook.Exit{Code: 1, Reason: "用法 fw ctl <命令> <任务>"})
 	}
 	role, id := a[0], a[1]
-	if (role == "run" && (len(a) != 3 || a[2] == "")) || (role == "seat" && (len(a) != 5 || a[4] == "")) {
-		panic(hook.Exit{Code: 1, Reason: "请用 fw ctl find " + task.ShellArg(id)})
-	}
 	if role == "--wake" {
 		role = "wake"
 	} else if role == "ctl" {
@@ -65,11 +62,26 @@ func main() {
 		return
 	}
 	// Rex 可能恢复已经在关的格子。先看停妥的事实，不再登记起动进程。
-	if (role == "seat" || role == "run" && !strings.HasPrefix(a[2], "--stop")) && proc.StopComplete() {
+	stopRun := role == "run" && len(a) == 3 && strings.HasPrefix(a[2], "--stop")
+	if (role == "seat" || role == "run") && proc.StopComplete() && !(stopRun && task.PendingStop()) {
 		fmt.Fprintln(os.Stderr, proc.Stopped)
 		return
 	}
-	if !task.BindInstance(a[1]) {
+	if role == "ctl" && a[1] != "stop" && a[1] != "state" && a[1] != "release" && proc.StopComplete() {
+		panic(hook.Exit{Code: 4, Reason: proc.Stopped})
+	}
+	if role == "run" && (len(a) != 3 || a[2] == "") || role == "seat" && (len(a) != 5 || a[4] == "") {
+		panic(hook.Exit{Code: 1, Reason: "请用 " + task.Ctl("find", id, task.Home)})
+	}
+	want := task.Instance()
+	if stopRun {
+		// 手敲停机命令时，继承的编号可能是所在客户端的另一件事。
+		want = strings.TrimPrefix(a[2], "--stop=")
+		if want == "" {
+			task.ExpiredPane()
+		}
+	}
+	if !task.BindInstance(a[1], want) {
 		return
 	}
 	task.Config.Tree = task.FixedTree
@@ -86,33 +98,25 @@ func main() {
 	case "job":
 		proc.Job(a[2:])
 	case "run":
-		gen := task.Generation(a[2])
-		if strings.HasPrefix(a[2], "--stop") {
-			if gen != proc.StopRun() {
-				task.ExpiredPane()
-			}
-		} else {
-			host.Load(false)
+		if !stopRun {
+			task.Config.MS.Rex = task.OptionalSpec().MS.Rex
+			host.Load(false).CheckBlock(task.Generation(a[2]))
 		}
-		proc.Run(gen)
+		proc.Run(task.Generation(a[2]))
 	case "wake":
 		hook.RunWake(task.Generation(a[2]), func() string { return ctl("find", nil) })
 	case "ctl":
 		op := a[1]
-		if op != "stop" && op != "state" && op != "release" && proc.StopComplete() {
-			panic(hook.Exit{Code: 4, Reason: proc.Stopped})
-		}
-		if op == "pause" || op == "stop" {
-			// 如需唤醒，只能用登记里的服务。
-			task.Must(os.Unsetenv("REX_SERVER"))
-			task.Must(os.Unsetenv("FW_HOST"))
-		} else if op != "state" && op != "release" {
+		if op != "pause" && op != "stop" && op != "state" && op != "release" {
 			host.Load(false)
 		}
 		if op == "release" {
 			v, why := releaseMail("release", time.Time{})
 			switch v {
-			case "放", "空":
+			case "放", "空", "归":
+				if why != "" {
+					fmt.Fprintln(os.Stderr, why)
+				}
 				var s published
 				path := task.Dir + "state.json"
 				if task.ReadJSON(path, &s) == nil && s.State != nil && s.StopComplete && s.ReleaseWarning != "" {
@@ -176,7 +180,7 @@ func main() {
 		case "hook":
 			hook.Hook(a[2])
 		case "seat":
-			host.Load(false)
+			host.Load(false).CheckBlock(task.Generation(a[4]))
 			hook.Seat(a[2], number(a[3]), task.Generation(a[4]), func() *task.State { return replay(false).State })
 		default:
 			panic("未知命令")
@@ -232,7 +236,7 @@ func create(path string) {
 	task.Attach()
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
 	h.Register()
-	task.BindInstance("open")
+	task.BindInstance("open", "")
 	task.Put(task.Dir+"spec.json", b, 0600)
 	if err := renameExclusive(filepath.Clean(task.Dir), filepath.Clean(final)); err != nil {
 		if task.Current() {
@@ -283,7 +287,7 @@ func ctl(op string, args []string) string {
 		return find(host.Load(false), held)
 	}
 	if held {
-		panic(failure.String() + "，修复后执行 fw ctl find " + task.ID)
+		panic(failure.String() + "，修复后执行 " + task.Ctl("find", task.ID, task.Home))
 	}
 	await(task.Message{Op: op, Args: args}, nil)
 	reportPending()

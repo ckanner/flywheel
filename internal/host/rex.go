@@ -6,13 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -27,14 +31,10 @@ type Host struct {
 
 func FromEnv() *Host {
 	h := &Host{Instance: task.MailID(), Blocks: map[string]string{}, Panes: map[string]Pane{}}
-	h.Server, h.Rex = serverPath(os.Getenv("REX_SERVER")), os.Getenv("FW_REX")
+	h.Server, h.Rex = serverPath(os.Getenv("REX_SERVER")), rexFromEnv()
 	h.Mode = cmp.Or(os.Getenv("FW_HOST"), "rex")
 	if h.Mode != "none" && h.Server == "" {
 		panic("请设置 REX_SERVER")
-	}
-	if h.Rex == "" {
-		path, _ := exec.LookPath("rex")
-		h.Rex = cmp.Or(path, "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
 	}
 	return h
 }
@@ -49,11 +49,10 @@ func Load(open bool) *Host {
 	var h Host
 	task.Check(task.ReadJSON(task.Dir+"host.json", &h))
 	if h.Home == "" || h.Task != task.ID || h.Blocks == nil || h.Mode == "" ||
-		h.Mode != "none" && (h.Server == "" || h.Rex == "") {
+		h.Mode != "none" && h.Server == "" {
 		task.Check(fmt.Errorf("%shost.json：任务登记不全", task.Dir))
 	}
 	h.validate()
-	h.checkAddress()
 	return &h
 }
 
@@ -62,12 +61,10 @@ func (h *Host) claimBlock(block string) {
 	if h.Mode == "none" || block == "" || (h.Session != "" && h.Blocks["run"] == block) {
 		return
 	}
-	// 开窗命令可能没来得及保存返回值。
+	// 开窗回执可能还没存好。只认领位置，找回时仍靠回执认归属。
 	if !h.visible(context.Background(), block)[block] {
 		task.Check(fmt.Errorf("暂时找不到飞轮所在的窗格 %s", block))
 	}
-
-	// 只认领位置。找回时还要靠原来的回执认出由飞轮开的旧格。
 	h.Blocks["run"] = block
 	h.Save()
 }
@@ -75,14 +72,17 @@ func (h *Host) claimBlock(block string) {
 // 查询可以中断。改动格子的命令交给 CLI 做完，调用者只放弃等待。
 func (h *Host) rex(ctx context.Context, f *os.File, args ...string) ([]byte, error) {
 	if h.Server == "" {
-		panic("REX_SERVER 未设置")
+		task.Check(fmt.Errorf("%shost.json：缺少 Rex 服务地址", task.Dir))
 	}
 	run := task.Sync
-	name, argv := h.Rex, append([]string{"--autostart=false"}, args...)
+	name, argv := cmp.Or(h.Rex, bundledRex), append([]string{"--autostart=false"}, args...)
+	if !filepath.IsAbs(name) {
+		return nil, &os.PathError{Op: task.Dir + "host.json", Path: name, Err: errors.New("Rex 程序路径不是绝对路径")}
+	}
 	if f != nil {
 		run = task.Change
 		// 调用者死后仍要由 Rex 持锁写完回执，不能改成由调用者转抄管道。
-		name, argv = "/bin/sh", append([]string{"-c", `ulimit -f 4096 || exit 1; exec "$@"`, "fw", h.Rex}, argv...)
+		name, argv = "/bin/sh", append([]string{"-c", `ulimit -f 4096 || exit 1; exec "$@"`, "fw", name}, argv...)
 	}
 	prepare := func(c *exec.Cmd) {
 		c.Env = append(os.Environ(), "REX_SERVER="+h.Server)
@@ -277,6 +277,19 @@ func (h *Host) Save() {
 	task.Save(task.Dir+"host.json", h)
 }
 
+const bundledRex = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+
+// 只固定明写的路径。默认位置随应用更新，不能写进登记。
+func rexFromEnv() string {
+	path := os.Getenv("FW_REX")
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	path, err := filepath.Abs(path)
+	task.Check(err)
+	return path
+}
+
 // 裸路径里的 %20 可能就是文件名的一部分。
 func serverPath(address string) string {
 	if raw, ok := strings.CutPrefix(address, "unix://"); ok {
@@ -287,37 +300,29 @@ func serverPath(address string) string {
 	return address
 }
 
-func sameServer(a, b string) bool {
-	if a == b {
-		return true
+// Rex 可能已经起了格子里的程序，却还没有把它列出来。只认开格那次的回执。
+func (h *Host) CheckBlock(gen task.Generation) {
+	if h.Mode == "none" {
+		return
 	}
-	x, ex := os.Stat(a)
-	y, ey := os.Stat(b)
-	return ex == nil && ey == nil && x.Mode()&os.ModeSocket != 0 && os.SameFile(x, y)
-}
-
-func (h *Host) checkAddress() {
-	if h.Mode != "none" && (task.Role == "run" || task.Role == "seat") && os.Getenv("REX_BLOCK") == "" {
-		task.Check(fmt.Errorf("请用 fw ctl find %s", task.ShellArg(task.ID)))
+	block := os.Getenv("REX_BLOCK")
+	if block == "" || !gen.Valid() {
+		task.ExpiredPane()
 	}
-	var why, unset string
-	if s := os.Getenv("REX_SERVER"); h.Mode != "none" && s != "" && !sameServer(serverPath(s), h.Server) {
-		why = fmt.Sprintf("REX_SERVER 写的是 %s，登记的是 %s。", s, h.Server)
-		unset = " -u REX_SERVER"
+	f, err := proc.OpenLocked(gen.Receipt(), os.O_RDONLY|syscall.O_NONBLOCK, time.Now().Add(task.RexWait()))
+	if f != nil {
+		defer f.Close()
 	}
-	if mode := os.Getenv("FW_HOST"); mode != "" && mode != h.Mode {
-		why += fmt.Sprintf("FW_HOST 写的是 %s，登记的是 %s。", mode, h.Mode)
-		unset += " -u FW_HOST"
+	if proc.StopComplete() {
+		task.Check(errors.New(proc.Stopped))
 	}
-	if why != "" {
-		args := []string{"ctl", "find", task.ID}
-		if task.Role == "ctl" {
-			args = os.Args[1:]
-		}
-		cmd := "env" + unset + " fw"
-		for _, arg := range args {
-			cmd += " " + task.ShellArg(arg)
-		}
-		task.Check(fmt.Errorf("%s请执行 %s", why, cmd))
+	if os.IsNotExist(err) {
+		return
+	}
+	task.Check(err)
+	b, err := io.ReadAll(io.LimitReader(f, 16<<20))
+	task.Check(err)
+	if id, _, err := parseReceipt(b, h.Session); err == nil && id != block {
+		task.ExpiredPane()
 	}
 }

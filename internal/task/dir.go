@@ -43,8 +43,21 @@ func ShellArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
+func defaultHome() string { return filepath.Join(os.Getenv("HOME"), ".flywheel", "rex") }
+
+func Ctl(op, id, home string, args ...string) string {
+	cmd := "fw ctl " + op + " " + ShellArg(id)
+	for _, arg := range args {
+		cmd += " " + ShellArg(arg)
+	}
+	if home != "" && (home != Home || home != defaultHome()) {
+		cmd = "FW_HOME=" + ShellArg(home) + " " + cmd
+	}
+	return cmd
+}
+
 func ExpiredPane() {
-	Check(fmt.Errorf("这一次开格已经过期，请用 fw ctl find %s", ShellArg(ID)))
+	Check(fmt.Errorf("这一次开格已经过期，请用 %s", Ctl("find", ID, Home)))
 }
 
 func CheckTaskDir() error {
@@ -123,9 +136,8 @@ func mayUseBackup(op, want string) bool {
 
 type identity struct{ Instance, Task, Tree string }
 
-func BindInstance(op string) bool {
+func BindInstance(op, want string) bool {
 	id, err := ReadInstance()
-	want := os.Getenv(instanceEnv)
 	var saved identity
 	if ReadJSON(Dir+"host.json", &saved) != nil {
 		saved = identity{}

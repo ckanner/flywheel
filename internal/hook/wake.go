@@ -287,7 +287,7 @@ func (d *Delivery) Check() (string, error) {
 		case "held":
 			d.waiting, d.last = w.Reason, nil
 		case "closed":
-			d.waiting, d.last = "飞轮窗格已关闭，请执行 fw ctl find "+task.ID, nil
+			d.waiting, d.last = "飞轮窗格已关闭，请执行 "+task.Ctl("find", task.ID, task.Home), nil
 		case "failed":
 			task.Check(w.Exit)
 		}

@@ -42,7 +42,7 @@ func Init(role, id string) {
 		panic("任务编号无效")
 	}
 	if Home == "" {
-		Home = filepath.Join(os.Getenv("HOME"), ".flywheel", "rex")
+		Home = defaultHome()
 	}
 	Home, _ = filepath.Abs(Home)
 	Self, _ = os.Executable()
@@ -315,16 +315,18 @@ func put(path string, b []byte, mode os.FileMode, current func() bool) bool {
 	Point("write")
 	f, err := d.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
 	Must(err)
+	defer func() {
+		if tmp != "" {
+			d.Remove(tmp)
+		}
+	}()
 	syncWrite(f, b)
 	Point("rename")
 	if current != nil && !current() {
-		d.Remove(tmp)
 		return false
 	}
-	if err := d.Rename(tmp, name); err != nil {
-		d.Remove(tmp)
-		Must(err)
-	}
+	Must(d.Rename(tmp, name))
+	tmp = ""
 	parent, err := d.Open(".")
 	Must(err)
 	defer parent.Close()

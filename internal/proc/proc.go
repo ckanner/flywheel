@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -198,11 +199,16 @@ func (r Record) clean(path string, end time.Time) error {
 
 // 零值只试一次，锁忙时返回 EWOULDBLOCK。给了期限就明确报告超时和锁的路径。
 func Lock(path string, end time.Time) (*os.File, error) {
-	gone := task.ParentGone()
 	if _, err := task.Stat(path); os.IsNotExist(err) {
 		task.Point("lock")
 	}
-	f, err := task.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	return OpenLocked(path, os.O_CREATE|os.O_RDWR, end)
+}
+
+// 只来核对回执的进程不能创建丢失的回执。
+func OpenLocked(path string, flags int, end time.Time) (*os.File, error) {
+	gone := task.ParentGone()
+	f, err := task.OpenFile(path, flags, 0600)
 	if err != nil {
 		return nil, err
 	}
@@ -293,19 +299,15 @@ func StopRun() task.Generation { return task.Generation("--stop=" + task.Instanc
 
 func Run(g task.Generation) {
 	current := task.PendingStop
-	wait := false
-	if g == StopRun() {
+	stop := strings.HasPrefix(string(g), "--stop=")
+	if stop {
 		if !current() {
+			fmt.Fprintln(os.Stderr, "没有待办的停止，请用", task.Ctl("stop", task.ID, task.Home))
 			return
 		}
 	} else {
-		phase, ok := g.PanePhase("run", 0)
-		if !ok {
+		if !Starting("run", 0, g) {
 			task.ExpiredPane()
-		}
-		wait = phase == "local" || os.Getenv("REX_BLOCK") != ""
-		if wait && !Starting("run", 0, g) {
-			return
 		}
 		current = func() bool { return g.CurrentPane("run", 0) }
 	}
@@ -316,7 +318,7 @@ func Run(g task.Generation) {
 		<-hup
 		os.Exit(0)
 	}()
-	lock, err := takeRun(wait)
+	lock, err := takeRun(!stop)
 	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, os.ErrDeadlineExceeded) {
 		reportOtherRun(g)
 		return

@@ -82,6 +82,12 @@ func printState() {
 	if issue := task.CheckInstance(false); issue != nil {
 		result.Warning = strings.TrimSpace(result.Warning + "\n" + issue.Error())
 	}
+	if result.StopComplete && result.ReleaseWarning != "" {
+		switch proc.InspectMail("release", result.State).Verdict() {
+		case "空", "归":
+			result.ReleaseWarning = ""
+		}
+	}
 	_, err = fmt.Println(string(task.JSON(result)))
 	task.Must(err)
 }

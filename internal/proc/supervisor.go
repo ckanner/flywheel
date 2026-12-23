@@ -200,7 +200,7 @@ func supervise(lock *os.File) {
 	}
 	for task.Current() {
 		if s.f.Held {
-			s.show(s.f.String() + "，已暂停重启。修复后执行 fw ctl find " + task.ID + "\n")
+			s.show(s.f.String() + "，已暂停重启。修复后执行 " + task.Ctl("find", task.ID, task.Home) + "\n")
 			for !s.requests(true) {
 				if !task.Current() {
 					return

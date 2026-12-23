@@ -18,6 +18,10 @@ type MailScene struct {
 	Stray, Moved, Busy                      bool
 }
 
+func (s MailScene) Occupied() bool {
+	return s.Box == "别号" && (s.There == "在" || s.There == "合并")
+}
+
 // 先后与 mailbox_table_test.go、docs/files.md“信箱只归一件事”一致，改动时三处同步。
 // 复制品 → 停止 → 终态 → 编号坏了 → 树换了 → 锁忙 → 其余。
 func (s MailScene) Verdict() string {
@@ -56,7 +60,7 @@ func (s MailScene) Verdict() string {
 	case "编号坏了":
 		return "拒"
 	}
-	if s.Moved {
+	if s.Moved && s.Me != "停完" {
 		return "疑"
 	}
 	if s.Busy {
@@ -66,7 +70,12 @@ func (s MailScene) Verdict() string {
 		switch {
 		case s.Box == "没有信箱":
 			return "空"
-		case own && !away && s.Me != "停完", s.Box == "别号" && !gone && !unknown && s.There != "停完":
+		case s.Occupied():
+			if s.Me == "停完" {
+				return "归"
+			}
+			return "拒"
+		case own && !away && s.Me != "停完":
 			return "拒"
 		case s.Client == "活着":
 			return "活"
@@ -124,7 +133,7 @@ func (s MailScene) Verdict() string {
 type MailEvidence struct {
 	MailScene
 	ID, Path, Issue, ClientIssue string
-	Retry, ClientIO              bool
+	Retry                        bool
 }
 
 // JSON 解析失败也带 PathError。文件和目录用反时已知道路径不对，也不用再等。
@@ -290,7 +299,6 @@ func (m *MailEvidence) clients() {
 			m.Client = "查不清"
 			m.ClientIssue += fmt.Sprintf(" %s：%v。", file, err)
 			if readFailed {
-				m.ClientIO = true
 				m.ClientIssue += "请先修复权限或磁盘问题。"
 			} else if !lookupFailed && !MailIO(err) {
 				retry = false
@@ -365,7 +373,7 @@ func InspectMail(op string, state *task.State) MailEvidence {
 	if op != "stop" && task.Role != "job" {
 		if err := task.CheckInstance(op == "release"); err != nil {
 			m.Me, m.Issue, m.Retry = "编号坏了", err.Error(), MailIO(err)
-		} else if task.FixedTree != "" {
+		} else if task.FixedTree != "" && m.Me != "停完" {
 			var spec struct{ Tree string }
 			if err := task.ReadJSON(task.Dir+"spec.json", &spec); err != nil {
 				m.Moved, m.Issue, m.Retry = true, err.Error(), MailIO(err)
@@ -386,7 +394,6 @@ func LockMail(op string, end time.Time, state *task.State) (MailEvidence, *os.Fi
 			return m, nil, nil
 		}
 		m.Busy = true
-		m.Issue += " " + err.Error()
 		return m, nil, err
 	}
 	if !task.Current() {

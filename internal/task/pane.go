@@ -31,13 +31,8 @@ func (g Generation) DiscardPane() bool {
 }
 
 func (id Generation) CurrentPane(role string, launch int) bool {
-	_, ok := id.PanePhase(role, launch)
-	return ok
-}
-
-func (id Generation) PanePhase(role string, launch int) (string, bool) {
 	if !id.Valid() {
-		return "", false
+		return false
 	}
 	var h struct {
 		Panes map[string]struct {
@@ -50,7 +45,7 @@ func (id Generation) PanePhase(role string, launch int) (string, bool) {
 	p := h.Panes[role]
 	switch p.Phase {
 	case "local", "opening", "empty", "ready", "unknown", "attached":
-		return p.Phase, p.Gen.Matches(id) && p.Launch == launch
+		return p.Gen.Matches(id) && p.Launch == launch
 	}
-	return "", false
+	return false
 }

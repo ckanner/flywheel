@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 
@@ -56,9 +55,10 @@ func (j *runner) panel() {
 	}
 }
 func (j *runner) draw() {
-	g, id := j.Gate, task.ID
+	g, id, home := j.Gate, task.ID, task.Home
 	a := g.Wait
-	key := fmt.Sprint(j.Line, j.Held, g.Quota, a, g.Rework, j.Problem, j.Warning)
+	rex := j.h != nil && j.h.Mode != "none"
+	key := fmt.Sprint(rex, j.Line, j.Held, g.Quota, a, g.Rework, j.Problem, j.Warning)
 	if key == j.shown || j.Line == "" || j.display == nil {
 		return
 	}
@@ -80,7 +80,7 @@ func (j *runner) draw() {
 		return
 	}
 	for _, why := range j.Held {
-		if why == "user" && os.Getenv("FW_HOST") == "none" {
+		if why == "user" && !rex {
 			line(reasons[why])
 			continue
 		}
@@ -88,47 +88,49 @@ func (j *runner) draw() {
 			line("请去开发那格说一句话，等这一轮结束，或关掉再重开开发格")
 			continue
 		}
-		cmd := "resume " + id
-		if why == "run" || (why == "read" && j.badReceipt != "") {
-			cmd = "find " + id
+		cmd := task.Ctl("resume", id, home)
+		switch {
+		case why == "run" || why == "read" && j.badReceipt != "":
+			cmd = task.Ctl("find", id, home)
+		case why == "dev" || why == "plan":
+			cmd = task.Ctl("reopen", id, home, why)
+		case why == "mailbox":
+			continue // 信箱的原因里已写明下一步，有时只能等另一件停下。
 		}
-		if why == "dev" || why == "plan" {
-			cmd = "reopen " + id + " " + why
-		}
-		if why == "mailbox" {
-			line("处理后执行 fw ctl", cmd)
-		} else {
-			line(reasons[why], "· fw ctl", cmd)
-		}
+		line(reasons[why], "·", cmd)
 	}
 	if g.Quota {
-		line("额度恢复后执行 fw ctl quota", id, "back")
+		line("额度恢复后执行", task.Ctl("quota", id, home, "back"))
 	}
 	if a == nil || g.Paused || g.Quota {
 		return
 	}
-	page := id + " " + task.Num(a.ID)
+	page := task.Num(a.ID)
 	switch a.Kind {
 	case "question":
 		line(j.Question.Question, j.Question.Why, "推荐", j.Question.Recommend)
 		for _, o := range j.Question.Options {
 			line(o.Key, o.Text, o.Effect)
 		}
-		line("fw ctl answer", page, "<选项>")
+		line(task.Ctl("answer", id, home, page), "<选项>")
 	case "dispute":
 		line(a.Arg, j.Texts["review "+a.Arg])
-		line("听开发 · fw ctl decide", page, "dev")
-		line("听评审 · fw ctl decide", page, "review")
+		line("听开发 ·", task.Ctl("decide", id, home, page, "dev"))
+		line("听评审 ·", task.Ctl("decide", id, home, page, "review"))
 	case "stuck":
-		line("接着做 · fw ctl decide", page, "keep [一句话]")
-		line("换会话 · fw ctl decide", page, "fresh [一句话]")
+		line("接着做 ·", task.Ctl("decide", id, home, page, "keep"), "[一句话]")
+		line("换会话 ·", task.Ctl("decide", id, home, page, "fresh"), "[一句话]")
 	case "deliver":
+		ready := true
 		for _, n := range slices.Sorted(maps.Keys(g.Rework)) {
 			if k := g.Rework[n]; k == nil || *k != *a.Key {
-				line(j.Texts["rework "+n], "· fw ctl ack", page, n)
+				ready = false
+				line(j.Texts["rework "+n], "·", task.Ctl("ack", id, home, page, n))
 			}
 		}
-		line("合并 · fw ctl merge", page)
-		line("返工 · fw ctl rework", page, "<要改什么>")
+		if ready {
+			line("合并 ·", task.Ctl("merge", id, home, page))
+		}
+		line("返工 ·", task.Ctl("rework", id, home, page), "<要改什么>")
 	}
 }
