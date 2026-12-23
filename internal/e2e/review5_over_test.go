@@ -279,3 +279,46 @@ func TestOthersAreToldWhereTheStopStands(t *testing.T) {
 		})
 	}
 }
+
+// 停妥以后，现状那份文件读不了：不知道停没停妥，就什么都不许带起来，也不许说没停妥。说清是哪个文件；读得了了，还是已停止。
+// 登记里没有“任务已停止”：停妥的那一刻父进程正好被杀，就是这样。
+func TestUnknownStopDoesNotReviveTheTask(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r5One()
+		args, env := l.sameRun()
+		if code, out := l.halt(); code != 0 || !l.stopDone() {
+			l.fail("按停止，退出 %d：%s", code, out)
+		}
+		l.poll("都退了", l.noRun)
+		var run map[string]any
+		l.ok(json.Unmarshal([]byte(read(l.taskDir()+"/run.json")), &run))
+		delete(run, "Exit")
+		b, err := json.Marshal(run)
+		l.ok(err)
+		l.write(l.taskDir()+"/run.json", string(b))
+		state := l.taskDir() + "/state.json"
+		l.Cleanup(func() { os.Chmod(state, 0o600) })
+		before := read(l.taskDir() + "/events.jsonl")
+		try := func(want string) {
+			l.Helper()
+			for _, a := range [][]string{args, {"ctl", "find", l.task}, {"ctl", "resume", l.task}} {
+				c := exec.Command(l.fw, a...)
+				c.Env, c.Dir = append(l.env(), env...), l.dir
+				out, _ := c.CombinedOutput()
+				if !strings.Contains(string(out), want) || want != "已停止" && (c.ProcessState.ExitCode() == 0 || strings.Contains(string(out), "没停妥")) {
+					l.fail("%v 退出 %d，该说到 %s：%s", a, c.ProcessState.ExitCode(), want, out)
+				}
+				if p, j := l.runs(); p != 0 || j != 0 {
+					l.fail("%v 把停妥的事带活了", a)
+				}
+				if after := read(l.taskDir() + "/events.jsonl"); after != before {
+					l.fail("%v 往停妥的事里又记了流水：%s", a, strings.TrimPrefix(after, before))
+				}
+			}
+		}
+		l.ok(os.Chmod(state, 0))
+		try("state.json")
+		l.ok(os.Chmod(state, 0o600))
+		try("已停止")
+	})
+}
