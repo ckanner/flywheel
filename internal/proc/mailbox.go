@@ -124,7 +124,7 @@ func (s MailScene) Verdict() string {
 type MailEvidence struct {
 	MailScene
 	ID, Path, Issue, ClientIssue string
-	Retry                        bool
+	Retry, ClientIO              bool
 }
 
 // JSON 解析失败也带 PathError。文件和目录用反时已知道路径不对，也不用再等。
@@ -260,6 +260,7 @@ func (m *MailEvidence) clients() {
 		if os.IsNotExist(err) {
 			continue
 		}
+		readFailed := MailIO(err)
 		if err == nil && (c.PID <= 1 || c.Born <= 0 || !filepath.IsAbs(c.Home) || !c.SeatGen.Valid() || c.Launch < 1) {
 			err = fmt.Errorf("客户端登记不完整")
 		}
@@ -288,7 +289,10 @@ func (m *MailEvidence) clients() {
 		if err != nil {
 			m.Client = "查不清"
 			m.ClientIssue += fmt.Sprintf(" %s：%v。", file, err)
-			if !lookupFailed && !MailIO(err) {
+			if readFailed {
+				m.ClientIO = true
+				m.ClientIssue += "请先修复权限或磁盘问题。"
+			} else if !lookupFailed && !MailIO(err) {
 				retry = false
 				m.ClientIssue += "请核实客户端已退出，把该文件挪到 " + task.Work("") + " 下另起一个名字。"
 			}

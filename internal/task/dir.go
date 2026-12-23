@@ -34,6 +34,19 @@ func MailID() string {
 	return openingID
 }
 
+var plainArg = regexp.MustCompile("^[A-Za-z0-9_./-]+$").MatchString
+
+func ShellArg(s string) string {
+	if plainArg(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func ExpiredPane() {
+	Check(fmt.Errorf("这一次开格已经过期，请用 fw ctl find %s", ShellArg(ID)))
+}
+
 func CheckTaskDir() error {
 	info, err := os.Lstat(filepath.Clean(Dir))
 	if err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -131,6 +144,9 @@ func BindInstance(op string) bool {
 		Check(fmt.Errorf("%shost.json 缺少有效的 Instance（任务编号）", Dir))
 	}
 	if (want != "" && want != id) || (hostErr == nil && saved.Instance != id) {
+		if Role == "run" || Role == "seat" {
+			ExpiredPane()
+		}
 		if Role == "hook" {
 			return false
 		}

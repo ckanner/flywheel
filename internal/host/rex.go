@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 
 	"github.com/ckanner/flywheel/internal/task"
@@ -44,16 +45,15 @@ func Load(open bool) *Host {
 	} else {
 		// 读入前保持零值，登记没写的字段不能由调用者的环境补上。
 		task.Check(task.ReadJSON(task.Dir+"host.json", &h))
-		if h.Mode != "none" && (h.Server == "" || h.Rex == "") {
-			task.Check(fmt.Errorf("%shost.json：缺少 Rex 服务或程序路径", task.Dir))
-		}
-		mode, server := os.Getenv("FW_HOST"), os.Getenv("REX_SERVER")
-		if h.Home == "" || h.Task != task.ID || h.Blocks == nil ||
-			(mode != "" && mode != h.Mode) || (server != "" && server != h.Server) {
-			task.Check(fmt.Errorf("%shost.json：任务登记不全或服务不匹配", task.Dir))
+		if h.Home == "" || h.Task != task.ID || h.Blocks == nil || h.Mode == "" ||
+			h.Mode != "none" && (h.Server == "" || h.Rex == "") {
+			task.Check(fmt.Errorf("%shost.json：任务登记不全", task.Dir))
 		}
 	}
 	h.validate()
+	if !open {
+		h.checkAddress()
+	}
 	return &h
 }
 
@@ -242,4 +242,40 @@ func (h *Host) initialize() {
 func (h *Host) Save() {
 	h.Home, h.Task = task.Home, task.ID
 	task.Save(task.Dir+"host.json", h)
+}
+
+func sameServer(a, b string) bool {
+	a, b = strings.TrimPrefix(a, "unix://"), strings.TrimPrefix(b, "unix://")
+	if a == b {
+		return true
+	}
+	x, ex := os.Stat(a)
+	y, ey := os.Stat(b)
+	return ex == nil && ey == nil && x.Mode()&os.ModeSocket != 0 && os.SameFile(x, y)
+}
+
+func (h *Host) checkAddress() {
+	if h.Mode != "none" && (task.Role == "run" || task.Role == "seat") && os.Getenv("REX_BLOCK") == "" {
+		task.Check(fmt.Errorf("请用 fw ctl find %s", task.ShellArg(task.ID)))
+	}
+	var why, unset string
+	if s := os.Getenv("REX_SERVER"); h.Mode != "none" && s != "" && !sameServer(s, h.Server) {
+		why = fmt.Sprintf("REX_SERVER 写的是 %s，登记的是 %s。", s, h.Server)
+		unset = " -u REX_SERVER"
+	}
+	if mode := os.Getenv("FW_HOST"); mode != "" && mode != h.Mode {
+		why += fmt.Sprintf("FW_HOST 写的是 %s，登记的是 %s。", mode, h.Mode)
+		unset += " -u FW_HOST"
+	}
+	if why != "" {
+		args := []string{"ctl", "find", task.ID}
+		if task.Role == "ctl" {
+			args = os.Args[1:]
+		}
+		cmd := "env" + unset + " fw"
+		for _, arg := range args {
+			cmd += " " + task.ShellArg(arg)
+		}
+		task.Check(fmt.Errorf("%s请执行 %s", why, cmd))
+	}
 }

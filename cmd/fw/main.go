@@ -38,7 +38,7 @@ func main() {
 	}
 	role, id := a[0], a[1]
 	if (role == "run" && (len(a) != 3 || a[2] == "")) || (role == "seat" && (len(a) != 5 || a[4] == "")) {
-		panic(hook.Exit{Code: 1, Reason: "请用 fw ctl find " + id})
+		panic(hook.Exit{Code: 1, Reason: "请用 fw ctl find " + task.ShellArg(id)})
 	}
 	if role == "--wake" {
 		role = "wake"
@@ -82,7 +82,11 @@ func main() {
 		proc.Job(a[2:])
 	case "run":
 		gen := task.Generation(a[2])
-		if gen != proc.StopRun {
+		if strings.HasPrefix(a[2], "--stop") {
+			if gen != proc.StopRun() {
+				task.ExpiredPane()
+			}
+		} else {
 			host.Load(false)
 		}
 		proc.Run(gen)
@@ -90,10 +94,11 @@ func main() {
 		hook.RunWake(task.Generation(a[2]), func() string { return ctl("find", nil) })
 	case "ctl":
 		op := a[1]
-		if op == "pause" {
+		if op == "pause" || op == "stop" {
 			// 如需唤醒，只能用登记里的服务。
 			task.Must(os.Unsetenv("REX_SERVER"))
-		} else if op != "state" && op != "release" && !(op == "stop" && task.FixedTree == "") {
+			task.Must(os.Unsetenv("FW_HOST"))
+		} else if op != "state" && op != "release" {
 			host.Load(false)
 		}
 		if op == "release" {

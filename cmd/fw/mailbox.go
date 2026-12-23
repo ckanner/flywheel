@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -36,21 +35,12 @@ func elsewhere(m proc.MailEvidence) string {
 	return ""
 }
 
-var plainArg = regexp.MustCompile("^[A-Za-z0-9_./-]+$").MatchString
-
-func shellArg(s string) string {
-	if plainArg(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
-}
-
 func mailReason(m proc.MailEvidence, v string) string {
-	release := "确认不再使用后执行 fw ctl release " + shellArg(task.ID) + "。"
+	release := "确认不再使用后执行 fw ctl release " + task.ShellArg(task.ID) + "。"
 	if m.Op != "stop" && m.Me != "停完" {
 		release += "再按继续。"
 	}
-	find := "请先执行 fw ctl find " + shellArg(task.ID) + "。"
+	find := "请先执行 fw ctl find " + task.ShellArg(task.ID) + "。"
 	detail := m.ClientIssue
 	if m.Issue != "" {
 		detail = strings.TrimSuffix(m.Issue, "。") + "。" + detail
@@ -59,7 +49,7 @@ func mailReason(m proc.MailEvidence, v string) string {
 		return detail + "请恢复原位置或任务的 host.json。"
 	}
 	if m.Box == "读不出" && !m.Busy && !m.Moved && (v == "疑" || v == "活" || v == "停") {
-		return detail + "请修复权限或磁盘问题后再试。"
+		return detail + "请先修复权限或磁盘问题。"
 	}
 	owner := filepath.Base(m.Path)
 	if m.Box == "本号" || m.Box == "别号" {
@@ -70,8 +60,16 @@ func mailReason(m proc.MailEvidence, v string) string {
 		}
 		detail = fmt.Sprintf("信箱登记给 %s（编号 %s，目录 %s）。%s%s", owner, m.ID, m.Path, where[m.There], detail)
 	}
-	if m.Box == "本号" && m.Client == "查不清" && (m.Op == "stop" || m.Me == "停完") && v != "副" {
-		return detail
+	if m.Client == "查不清" && (m.Op == "stop" || m.Me == "停完") && v != "副" {
+		// 修复文件、关掉客户端以后，也不能放开另一件正在用的信箱。
+		fixed := m.MailScene
+		fixed.Op, fixed.Me, fixed.Client = "release", "停完", "没了"
+		if m.ClientIO && fixed.Verdict() == "放" {
+			return detail + "修好后，" + release
+		}
+		if m.Box == "本号" {
+			return detail
+		}
 	}
 	switch v {
 	case "副":
@@ -90,7 +88,7 @@ func mailReason(m proc.MailEvidence, v string) string {
 		case m.Moved || m.Busy || m.Me == "编号坏了":
 			return m.Issue
 		case v == "拒" && (m.Me == "合并" || m.Box == "本号" && m.Place == "本处"):
-			return "请先执行 fw ctl stop " + shellArg(task.ID) + "。"
+			return "请先执行 fw ctl stop " + task.ShellArg(task.ID) + "。"
 		case m.Box == "本号" && m.Place == "本处" && v != "停留":
 			return detail + "请核实客户端登记，关掉旧客户端后再试。"
 		case m.Box == "本号" && (m.There == "查不清" || m.There == "链接"):
@@ -98,9 +96,9 @@ func mailReason(m proc.MailEvidence, v string) string {
 		case m.Box == "本号" && v != "停留" && m.Me != "停完":
 			return "任务已搬家。" + detail + find
 		case m.Box == "别号" && (v == "占" || v == "拒") && m.There != "停完":
-			cmd := "fw ctl stop " + shellArg(owner)
+			cmd := "fw ctl stop " + task.ShellArg(owner)
 			if home := filepath.Dir(filepath.Dir(m.Path)); home != task.Home {
-				cmd = "FW_HOME=" + shellArg(home) + " " + cmd
+				cmd = "FW_HOME=" + task.ShellArg(home) + " " + cmd
 			}
 			return detail + "请执行 " + cmd + "。停不掉时，把该任务目录整个挪走，关掉客户端。" + release
 		}
@@ -168,7 +166,7 @@ func mailAction(op string, end time.Time, state *task.State, use func()) (string
 		if (v == "等" || v == "停留") && errors.Is(err, os.ErrDeadlineExceeded) {
 			why := "等待信箱锁 " + task.Work("mailbox.lock")
 			if op == "stop" {
-				why += " 超时。请稍后执行 fw ctl release " + shellArg(task.ID)
+				why += " 超时。请稍后执行 fw ctl release " + task.ShellArg(task.ID)
 			}
 			return "等", why
 		}
@@ -197,10 +195,14 @@ func mailAction(op string, end time.Time, state *task.State, use func()) (string
 		}
 	case "放", "停放":
 		if err := renameExclusive(filepath.Clean(task.Mail("")), task.Work("released-"+task.Token())); err != nil {
-			return "疑", err.Error() + "。请修复后执行 fw ctl release " + shellArg(task.ID)
+			return "疑", err.Error() + "。请修复后执行 fw ctl release " + task.ShellArg(task.ID)
 		}
 	}
-	return v, mailReason(m, v)
+	why := mailReason(m, v)
+	if v == "停" && m.Box == "读不出" {
+		why += "修好后，确认信箱不再使用、客户端已退出，再执行 fw ctl release " + task.ShellArg(task.ID)
+	}
+	return v, why
 }
 
 // 放开不需要裁判继续轮询。停止时仍受整个收尾期限和父进程存活管道约束。

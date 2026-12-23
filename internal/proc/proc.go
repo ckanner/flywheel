@@ -289,19 +289,19 @@ func reportOtherRun(g task.Generation) {
 }
 
 // 停机专用的父进程没有窗格，只能接手已经投递的停止请求。
-const StopRun task.Generation = "--stop"
+func StopRun() task.Generation { return task.Generation("--stop=" + task.Instance()) }
 
 func Run(g task.Generation) {
 	current := task.PendingStop
 	wait := false
-	if g == StopRun {
+	if g == StopRun() {
 		if !current() {
 			return
 		}
 	} else {
 		phase, ok := g.PanePhase("run", 0)
 		if !ok {
-			return
+			task.ExpiredPane()
 		}
 		wait = phase == "local" || os.Getenv("REX_BLOCK") != ""
 		if wait && !Starting("run", 0, g) {

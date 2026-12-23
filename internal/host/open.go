@@ -167,7 +167,7 @@ func (h *Host) Wake(force bool) bool {
 			task.Check(issue)
 		}
 		task.Point("run")
-		_, err := task.Launch(context.Background(), task.Self, []string{"run", task.ID, string(proc.StopRun)}, func(c *exec.Cmd) {
+		_, err := task.Launch(context.Background(), task.Self, []string{"run", task.ID, string(proc.StopRun())}, func(c *exec.Cmd) {
 			c.Env = append(os.Environ(), "REX_BLOCK=")
 			c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			c.Stdout, c.Stderr = os.Stdout, os.Stderr

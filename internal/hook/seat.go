@@ -45,12 +45,9 @@ func env(role string, n int) []string {
 	return append(CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_LAUNCH="+task.Num(n), "FW_SEAT="+role, "FW_PID="+task.Num(os.Getpid()), "CODEX_HOME="+clientDir(role, n))
 }
 func Seat(role string, n int, gen task.Generation, load func() *task.State) {
-	if role != "dev" && role != "plan" {
-		return
-	}
 	// 还没拿到座位锁就退出，也能让裁判分清早退和仍在启动。
-	if !proc.Starting(role, n, gen) {
-		return
+	if (role != "dev" && role != "plan") || !proc.Starting(role, n, gen) {
+		task.ExpiredPane()
 	}
 	task.Must(os.Chdir(task.Config.Tree))
 	defer proc.MustLock(task.Work(role+".lock"), time.Now().Add(task.SeatWait())).Close()

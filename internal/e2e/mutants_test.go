@@ -73,6 +73,13 @@ var runtimeMutants = []mutant{
 	{"没点头的返工，合并时替你点了", "cmd/fw/control.go", "\tcase \"merge\":\n", "\tcase \"merge\":\n\t\tfor r := range g.Rework {\n\t\t\tg.Ack(id, r, w)\n\t\t}\n", "TestKillLongWay", [2]string{}, "还没点头，合并就收下了"},
 	{"待关的旧格不算", "internal/host/pane.go", `visible := h.HasBlock(p.Block)`, `visible := p.Phase == "ready" && h.HasBlock(p.Block)`, "TestWakeLeavesNoSecondPane/moved", [2]string{}, "旧格没关就开了新的"},
 	{"只认登记着的那一格", "internal/host/pane.go", "\t\tp.Phase = \"closing\"\n", "\t\tp.Phase, p.Block = \"closing\", h.Blocks[role]\n", "TestWakeLeavesNoSecondPane/claimed", [2]string{}, "关了你自己开的格"},
+	// 第五轮返工改的：谁能起、连哪个 Rex
+	{"过期的开格编号照样起", "internal/proc/proc.go", "\t\tif !ok {\n\t\t\ttask.ExpiredPane()\n\t\t}\n", "\t\t_ = ok\n", "TestRunOfAnEarlierPaneWritesNothing", [2]string{}, "过期的编号，没说该怎么办"},
+	{"拿到运行锁以后不再核对", "internal/proc/proc.go", "\tif current() {\n\t\tsupervise(lock)", "\tif true || current() {\n\t\tsupervise(lock)", "TestRunReplacedWhileWaitingForTheLock", [2]string{}, "它还接手了"},
+	{"开格的命令不带编号", "internal/host/open.go", `append(cmd, string(p.Gen))...`, `cmd...`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "开不了：1 开窗后等待"},
+	{"没登记服务也照样连", "internal/host/rex.go", `h.Mode != "none" && (h.Server == "" || h.Rex == "")`, `false`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "记下的服务是空的"},
+	{"终端里写着别的服务也不管", "internal/host/rex.go", `s != "" && !sameServer(s, h.Server)`, `s == "-"`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "写明的是另一个服务"},
+	{"叫 rex 时不写明连哪个", "internal/host/rex.go", `c.Env = append(os.Environ(), "REX_SERVER="+h.Server)`, `c.Env = os.Environ()`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "没指明场地自己的服务"},
 }
 
 func TestRuntimeMutants(t *testing.T) {
@@ -94,14 +101,14 @@ func TestRuntimeMutants(t *testing.T) {
 		t.Skip("只核对了改法还对得上原文，没有真的改坏再跑。要跑：FW_MUTANTS=1")
 	}
 	// 只有 Rex 里才有格子的那几个。外面写明了不开 Rex，就不开，列成没跑
-	onRex := func(test string) bool { return strings.HasPrefix(test, "TestKilledWhileWaking") }
+	onRex := func(test string) bool { return strings.HasPrefix(test, "TestKilledWhileWaking") || strings.HasPrefix(test, "TestTaskUses") }
 	run := func(test, overlay string) (string, error) {
 		where, host := ".", "none"
 		if onRex(test) {
 			host = "rex"
 		}
 		args := []string{"test", "-count=1"}
-		for name, dir := range map[string]string{"TestSweep": "../proc", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestOnlyLastHookWaits": "../hook"} {
+		for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestOnlyLastHookWaits": "../hook"} {
 			if strings.HasPrefix(test, name) { // 不经过整个场地的，改坏的直接编进测试
 				where = dir
 				if overlay != "" {
