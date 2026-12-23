@@ -168,6 +168,11 @@ exec '`+rexApp+`' "$@"
 `)
 	l.ok(os.Chmod(l.rexBin+".new", 0o700))
 	l.ok(os.Rename(l.rexBin+".new", l.rexBin))
+	l.Cleanup(func() { // 中途没过也放停着的走，不然它一直等着
+		if _, err := os.Stat(at); err == nil {
+			l.write(at+"/go", "")
+		}
+	})
 	return func() bool { _, err := os.Stat(at); return err == nil }, func() { l.write(at+"/go", "") }
 }
 
@@ -321,4 +326,81 @@ func TestUnknownStopDoesNotReviveTheTask(t *testing.T) {
 		l.ok(os.Chmod(state, 0o600))
 		try("已停止")
 	})
+}
+
+// 先后是：复制品 → 停妥 → 其余。停妥的一件拷了一份，查得出是复制品，就先说它是谁的复制品，不只说已停止。
+// 是不是复制品查不清，就说已停止，带上查不清的是哪个文件。两种都什么也不动。
+func TestStoppedCopySaysItIsACopyFirst(t *testing.T) {
+	type scene struct {
+		id     string // 拷来的那份叫什么
+		spoil  func(l *lab, first, copied string) string
+		copied bool
+	}
+	none := func(*lab, string, string) string { return "" }
+	for what, c := range map[string]scene{
+		"改了名放在旁边":  {"T1bak", none, true},
+		"整个数据目录拷走": {"T1", none, true},
+		"拷来的 host.json 坏了": {"T1", func(l *lab, _, copied string) string {
+			l.write(copied+"/host.json", "{")
+			return copied + "/host.json"
+		}, false},
+		"拷来的 host.json 不让读": {"T1", func(l *lab, _, copied string) string {
+			l.Cleanup(func() { os.Chmod(copied+"/host.json", 0o600) })
+			l.ok(os.Chmod(copied+"/host.json", 0))
+			return copied + "/host.json"
+		}, false},
+		"原来那件的目录不让读": {"T1", func(l *lab, first, _ string) string {
+			l.Cleanup(func() { os.Chmod(first, 0o700) })
+			l.ok(os.Chmod(first, 0))
+			return first
+		}, false},
+	} {
+		t.Run(what, func(t *testing.T) {
+			r4Doors(t, "none", func(t *testing.T, l *lab) {
+				l.r5One()
+				l.must("stop")
+				l.poll("都退了", l.noRun)
+				first, home := l.taskDir(), l.home
+				if c.id == "T1" {
+					home += "-备份"
+				}
+				copied := home + "/tasks/" + c.id
+				l.ok(os.MkdirAll(home+"/tasks", 0o700))
+				if out, err := exec.Command("cp", "-Rp", first, copied).CombinedOutput(); err != nil {
+					l.fail("拷不出来：%v %s", err, out)
+				}
+				l.home, l.task = home, c.id
+				names := c.spoil(l, first, copied)
+				look := func() string {
+					var all string
+					entries, err := os.ReadDir(copied)
+					l.ok(err)
+					for _, f := range entries {
+						info, err := f.Info()
+						l.ok(err)
+						all += fmt.Sprintf("%s %v %d %d\n", f.Name(), info.Mode(), info.Size(), info.ModTime().UnixNano())
+					}
+					return all
+				}
+				before, box := look(), l.r5Box()
+				for _, op := range []string{"stop", "release", "find", "resume", "state"} {
+					code, out := l.at([]string{"FW_HOME=" + home}, "ctl", op, c.id)
+					switch {
+					case c.copied && (!strings.Contains(out, "复制品") || !strings.Contains(out, first) || (code == 0) != (op == "state")):
+						l.fail("按 %s，退出 %d，该先说它是 %s 的复制品：%s", op, code, first, out)
+					case !c.copied && (!strings.Contains(out, "已停止") || !strings.Contains(out, names) || strings.Contains(out, "这是复制品")):
+						l.fail("按 %s，退出 %d，该说已停止，带上查不清的是 %s：%s", op, code, names, out)
+					case !c.copied && (op == "find" || op == "resume") && code != 4:
+						l.fail("已经停妥，按 %s 该退出 4，得到 %d：%s", op, code, out)
+					case strings.Contains(out, "fw ctl find") || strings.Contains(out, "fw ctl resume"):
+						l.fail("按 %s，叫人去找回、继续一件停妥的事：%s", op, out)
+					}
+					if now := look(); now != before {
+						l.fail("按 %s，动了拷来的那份：\n原来\n%s现在\n%s", op, before, now)
+					}
+					l.r5Same("按 "+op, box)
+				}
+			})
+		})
+	}
 }

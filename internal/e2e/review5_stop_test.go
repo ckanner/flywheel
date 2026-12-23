@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -473,7 +474,7 @@ exec '`+rexApp+`' "$@"
 			if c, said := two(); c == 0 || c == 5 || !strings.Contains(said, "已停止") && !strings.Contains(said, "正在停止") || time.Since(start) > 9*time.Second {
 				l.fail("停妥了，那条继续 %v 后退出 %d：%s", time.Since(start), c, said)
 			}
-			if left, _ := os.ReadDir(l.taskDir() + "/in"); len(left) != 0 {
+			if left, _ := filepath.Glob(l.taskDir() + "/in/*.json"); len(left) != 0 { // 旁边的 probe/ 是裁判答“好了没有”用的，不是请求
 				l.fail("停妥了，还有没答的请求：%v", left)
 			}
 			return code, out
@@ -691,7 +692,8 @@ func TestStopWhileHeldDoesNothingElse(t *testing.T) {
 		good := read(l.taskDir() + "/spec.json")
 		l.write(l.taskDir()+"/spec.json", good[:len(good)/2])
 		l.s3KillJudge()
-		l.poll("连着失败三次、停了重启", func() bool { return l.s3Failure().Held })
+		// 停住以后父进程还会再收一遍，收不动的补记进去。等它记完再拍，后来再变就是停止改的
+		l.poll("连着失败三次、停了重启，收不动的也记下了", func() bool { f := l.s3Failure(); return f.Held && strings.Contains(f.Reason, "重启前清理失败") })
 		l.write(l.taskDir()+"/spec.json", good)
 		before := read(l.taskDir() + "/failure.json")
 		count := func() (n int) {

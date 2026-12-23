@@ -179,13 +179,18 @@ func TestSupervisorRestartsAtOnceForStop(t *testing.T) {
 	s3Home(t, "s3-fail-once", "s3-take")
 	s3Run(t)
 	waitFor(t, func() bool { return s3Failure(t).Count == 1 })
+	before, _ := os.ReadFile(task.Dir + "failure.json")
 	start := time.Now()
 	task.Save(task.Dir+"in/s.json", task.Message{Op: "stop"})
 	waitFor(t, func() bool { return s3Starts() == 2 })
 	if took := time.Since(start); took > 800*time.Millisecond {
 		t.Errorf("还是等满了才重起：%s", took)
 	}
-	waitFor(t, func() bool { return s3Failure(t).Recovered != 0 })
+	waitFor(t, func() bool { var c Record; return task.Read(task.Dir+"child", &c) && c.Alive() })
+	time.Sleep(300 * time.Millisecond) // 父进程每 100 毫秒看一眼裁判：看过了还没动，才算不动
+	if now, _ := os.ReadFile(task.Dir + "failure.json"); string(now) != string(before) {
+		t.Errorf("为停止起的这一回，改了平常那些回的账：\n原来 %s\n现在 %s", before, now)
+	}
 	if _, err := os.Stat(task.Dir + "in/s.json"); err != nil {
 		t.Error("停止的原件该留给起来的裁判")
 	}
@@ -353,15 +358,16 @@ func TestFindRetryRequestIsConsumedOnce(t *testing.T) {
 func TestStopDoesNotResetHeldFailure(t *testing.T) {
 	s3Home(t, "s3-fail")
 	s3Run(t)
-	f := s3Held(t)
+	s3Held(t)
+	before, _ := os.ReadFile(task.Dir + "failure.json")
 	task.Put(task.Dir+"out/bad.json", []byte("{"), 0o600)
 	task.Save(task.Dir+"in/bad.json", task.Message{Op: "stop"})
 	task.Save(task.Dir+"in/s.json", task.Message{Op: "stop"})
 	var why string
 	waitFor(t, func() bool { return task.Read(task.Dir+"out/s.json", &why) })
 	time.Sleep(1200 * time.Millisecond)
-	if now := s3Failure(t); why == "" || s3Starts() != 4 || now.Count != f.Count || now.At == f.At || !now.Held {
-		t.Errorf("按了停止：%q，起了 %d 次，%+v", why, s3Starts(), now)
+	if now, _ := os.ReadFile(task.Dir + "failure.json"); why == "" || s3Starts() != 4 || string(now) != string(before) {
+		t.Errorf("按了停止：%q，起了 %d 次，故障记录\n原来 %s\n现在 %s", why, s3Starts(), before, now)
 	}
 	if b, _ := os.ReadFile(task.Dir + "out/bad.json"); string(b) != "{" {
 		t.Errorf("读不出来的答复被盖掉了：%q", b)
