@@ -55,12 +55,12 @@ var built struct {
 }
 
 func TestMain(m *testing.M) {
+	// 带进来的 REX_SERVER 指着使用者正在用的那个，不跑；别的一律不沿用。
 	// 收场核对：这一次起过的进程，跑完一个都不许剩（见 internal/leftover）。场地、编出来的程序都在这一次的根目录下
 	os.Exit(leftover.Run(func() int { return runLabs(m) }))
 }
 
 func runLabs(m *testing.M) int {
-	os.Unsetenv("REX_SERVER") // 谁跑测试都一样，绝不沿用外面那个
 	dir, err := os.MkdirTemp("", "fwlab-bin")
 	if err == nil {
 		built.dir, built.fw, built.fake = dir, filepath.Join(dir, "fw"), filepath.Join(dir, "fake")
@@ -317,6 +317,7 @@ func (l *lab) startRex() {
 	if len(l.dir) > 90 {
 		l.Fatalf("套接字路径太长：%s", l.dir)
 	}
+	l.ok(leftover.CheckServer(l.socket()))
 	out, err := os.OpenFile(l.dir+"/server.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	l.ok(err)
 	defer out.Close()
@@ -389,9 +390,7 @@ func (l *lab) listBlocks(ok func(error)) []block {
 	}
 	raw, err := l.tryRex("ls", "--json")
 	ok(err)
-	if json.Unmarshal(raw, &ss) != nil || ss.Sessions == nil {
-		ok(json.Unmarshal(raw, &ss.Sessions))
-	}
+	ok(json.Unmarshal(raw, &ss))
 	var all []block
 	for _, s := range ss.Sessions {
 		var bs struct{ Blocks []block }

@@ -60,6 +60,10 @@ func (p Proc) String() string {
 
 // Run 在测试包的 TestMain 里包住真正跑测试的那一段（通常是 m.Run），返回退出码。
 func Run(body func() int) int {
+	if err := dropServer(); err != nil {
+		fmt.Fprintln(os.Stderr, "FAIL", err)
+		return 1
+	}
 	base := flat(os.TempDir())
 	code := 0
 	if n := Sweep(base, os.Stderr); n > 0 {

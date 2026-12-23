@@ -233,7 +233,11 @@ func TestTheSameServerWrittenAnotherWay(t *testing.T) {
 		sock := strings.TrimPrefix(l.socket(), "unix://")
 		link := l.dir + "/换条路"
 		l.ok(os.Symlink(l.dir, link))
-		for what, s := range map[string]string{"不带前缀": sock, "经过一个链接": "unix://" + link + "/r.sock"} {
+		l.ok(os.Symlink(sock, l.dir+"/有 空格.sock"))
+		l.ok(os.Symlink(sock, l.dir+"/a%20b.sock"))
+		for what, s := range map[string]string{"不带前缀": sock, "经过一个链接": "unix://" + link + "/r.sock",
+			"空格写成 %20，Rex 在自己的格子里就这么写": "unix://" + l.dir + "/有%20空格.sock", "带前缀，空格原样": "unix://" + l.dir + "/有 空格.sock",
+			"没有前缀，名字里真有个 %20": l.dir + "/a%20b.sock", "带前缀，名字里真有个 %20": "unix://" + l.dir + "/a%2520b.sock"} {
 			if code, out := l.at([]string{"REX_SERVER=" + s}, "ctl", "find", "T1"); code != 0 {
 				l.fail("同一个套接字，%s，退出 %d：%s", what, code, out)
 			}

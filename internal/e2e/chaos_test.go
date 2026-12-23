@@ -1220,11 +1220,15 @@ func Test38RefusesUnnamedServer(t *testing.T) {
 	b := `{"name":"x","tree":"` + l.tree + `","dev":{"door":"claude","command":["true"]}}`
 	l.write(l.dir+"/spec.json", b)
 	// 开任务必须写明用哪个服务。别的命令用这件事自己记下的那个，见 TestTaskUsesTheServerItWasOpenedOn
+	calls := l.watchRex() // 万一退回了 rex 自己的默认，也碰不到真有人在用的那个
 	c := exec.Command(l.fw, "ctl", "open", "T1", l.dir+"/spec.json")
-	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.dir + "/user", "FW_HOME=" + l.home}
+	c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.dir + "/user", "FW_HOME=" + l.home, "FW_REX=" + l.rexBin}
 	out, err := c.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "REX_SERVER") {
 		l.fail("没设 REX_SERVER 就开任务，该报错，说清缺什么：%v %s", err, out)
+	}
+	if n := len(calls()); n != 0 {
+		l.fail("没设 REX_SERVER，还是叫了 rex %d 次", n)
 	}
 	if left := l.procs(); len(left) > 0 {
 		l.fail("报错以后还留着：%v", left)
