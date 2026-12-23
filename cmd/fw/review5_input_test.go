@@ -95,7 +95,10 @@ func TestReplacedTranscriptDoesNotMerge(t *testing.T) {
 		merge bool
 	}{
 		"一样长": {same, false}, "更长、旧位置落在行尾": {same + `{"type":"say","text":"x"}` + "\n", false}, "没了": {"", false},
+		"没换文件，截短了又长过头":   {"原地" + same + say, false},
 		"接着往后写了新的开头（对照）": {say + start, false}, "没动过（对照）": {say, true},
+		// Codex 把放久了的记录压起来、续接时再解开：是另一份文件，读过的部分一字不差，不许因此停下来
+		"换了一份、一字不差（对照）": {"换" + say, true}, "换了一份、前面不差、后面写了新的开头（对照）": {"换" + say + start, false},
 	} {
 		t.Run(what, func(t *testing.T) {
 			j := s4Judge(t)
@@ -117,10 +120,17 @@ func TestReplacedTranscriptDoesNotMerge(t *testing.T) {
 			case "":
 				task.Must(os.Remove(j.Transcript))
 			default:
-				task.Put(j.Transcript, []byte(c.next), 0o600) // 先写临时文件再改名：换了一份文件
+				if next, in := strings.CutPrefix(c.next, "原地"); in {
+					task.Must(os.WriteFile(j.Transcript, []byte(next), 0o600)) // 同一个文件，截短再写
+				} else {
+					task.Put(j.Transcript, []byte(strings.TrimPrefix(c.next, "换")), 0o600) // 先写临时文件再改名：换了一份文件
+				}
 			}
 			saveIn(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 			j.input(task.Files("in"))
+			if strings.HasPrefix(c.next, "换") && (len(j.Held) != 0 || j.Problem != "") {
+				t.Errorf("读过的部分一字不差，却停下来了：%v %q", j.Held, j.Problem)
+			}
 			if j.Gate.Done != c.merge {
 				t.Errorf("合并收下了=%v，该是 %v：会话 %s，轮 %q，提醒 %q", j.Gate.Done, c.merge, j.Session, j.Turn, j.Warning)
 			}

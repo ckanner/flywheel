@@ -16,7 +16,8 @@ func TestWinnerClosesOnlyConfirmedLoser(t *testing.T) {
 		closed bool
 	}{
 		"都对得上":         {func(*proc.LostRun, *Pane, *proc.RunRecord) {}, true},
-		"输给的是另一代":      {func(l *proc.LostRun, _ *Pane, _ *proc.RunRecord) { l.Winner = "p0" }, false},
+		"输给的是上一代，它没了":  {func(l *proc.LostRun, _ *Pane, _ *proc.RunRecord) { l.Winner = "p0" }, true}, // run.lock 只有一个人拿得到：在场的换了一代，上一代就没了
+		"赢家的代号不成样子":    {func(l *proc.LostRun, _ *Pane, _ *proc.RunRecord) { l.Winner = "" }, false},
 		"凭据里是另一格":      {func(l *proc.LostRun, _ *Pane, _ *proc.RunRecord) { l.Block = "yours" }, false},
 		"输的那个还活着":      {func(l *proc.LostRun, _ *Pane, _ *proc.RunRecord) { l.Record = proc.Self(); l.Block = "loser" }, false},
 		"没有开窗回执":       {func(_ *proc.LostRun, p *Pane, _ *proc.RunRecord) { p.Phase, p.Block = "attached", "" }, false},

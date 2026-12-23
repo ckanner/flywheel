@@ -438,7 +438,10 @@ func (l *lab) pane(which string) *block {
 
 // closePane 像你在 Rex 里点关闭那样关一格：可以撤销。返回的函数是按下撤销。
 // 能撤销多久写在 undoable_for_secs 里：不认得的参数它不报错、当场就关，名字写错了是看不出来的。
-func (l *lab) closePane(which string) (undo func()) {
+func (l *lab) closePane(which string) (undo func()) { l.Helper(); return l.closeFor(which, 60) }
+
+// closeFor 的 secs 是能撤销几秒：0 是当场就没了，你在应用里可以把撤销设成关。
+func (l *lab) closeFor(which string, secs int) (undo func()) {
 	l.Helper()
 	b := l.pane(which)
 	if b == nil {
@@ -447,7 +450,7 @@ func (l *lab) closePane(which string) (undo func()) {
 	script := l.dir + "/close.lua"
 	l.write(script, `local a = rex.args
 rex.call("session.attach", {session_id=a.s})
-rex.call("block.close", {session_id=a.s, block_id=a.b, undoable_for_secs=60})
+rex.call("block.close", {session_id=a.s, block_id=a.b, undoable_for_secs=tonumber(a.secs)})
 print("closed")
 for i=1,600 do
   local f = io and io.open and io.open(a.undo)
@@ -457,7 +460,7 @@ end
 `)
 	flag := fmt.Sprintf("%s/undo-%s", l.dir, which)
 	os.Remove(flag)
-	c := exec.Command(rexApp, "--autostart=false", "do", script, "s="+b.Session, "b="+b.ID, "undo="+flag)
+	c := exec.Command(rexApp, "--autostart=false", "do", script, "s="+b.Session, "b="+b.ID, "undo="+flag, fmt.Sprint("secs=", secs))
 	c.Env = l.rexEnv()
 	var out bytes.Buffer
 	c.Stdout, c.Stderr = &out, &out

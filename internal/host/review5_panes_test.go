@@ -1,0 +1,78 @@
+package host
+
+import (
+	"os"
+	"testing"
+
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+// 原则六剩下的三样：开格、收格做到一半人没了，留下的东西有人接着收（R01–R03）。
+
+func r5Kept(path string) bool { _, err := os.Lstat(path); return err == nil }
+
+// 空回执已经建了，host.json 还没存就死了：哪儿都没记着这个号，命令也没发出去。以后有人收，不会每死一次多一个目录。
+// 别人起到一半的那一代，登记的进程还活着，不许当成没主的收掉。
+func TestPaneIssuedButNeverSavedIsCollected(t *testing.T) {
+	h := s4Rex(t, `echo '{"blocks":[{"block_id":"editor"}]}'`)
+	left, busy := Pane{Gen: "1000-dead"}, Pane{Gen: "1001-busy"}
+	task.Put(left.Receipt(), nil, 0o600)
+	task.Put(busy.Receipt(), nil, 0o600)
+	task.Save(busy.Starting(), proc.Self())
+	h.Save()
+	for range 3 {
+		Load().Collect(false)
+	}
+	if r5Kept(left.Gen.PaneDir()) {
+		t.Errorf("没主的那一代一直留着：%s", left.Gen.PaneDir())
+	}
+	if !r5Kept(busy.Starting()) {
+		t.Error("登记的进程还活着，它那一代却被收了")
+	}
+	if s4Actions() != "" {
+		t.Errorf("收目录不该动格子：%q", s4Actions())
+	}
+}
+
+// 坏回执已经备份、host.json 也记了“说不清”，删原件之前死了。以后换了一代，坏的原件照样有人删，备份留着给人看。
+func TestBadReceiptLeftBehindIsCollected(t *testing.T) {
+	h := s4Rex(t, `echo '{"blocks":[{"block_id":"mine"}]}'`)
+	old, now := Pane{Gen: "1000-old", Phase: "unknown"}, Pane{Gen: "1001-now", Phase: "ready", Block: "mine"}
+	for _, path := range []string{old.Receipt(), old.Receipt() + ".bad"} {
+		task.Put(path, []byte(`{"block_ids":`), 0o600)
+	}
+	task.Put(now.Receipt(), []byte(`{"block_ids":["mine"]}`), 0o600)
+	h.Blocks["dev"], h.Panes["dev"] = "mine", now
+	h.Retired = map[task.Generation]string{old.Gen: ""}
+	h.Save()
+	for range 3 {
+		Load().Collect(false)
+	}
+	if r5Kept(old.Receipt()) {
+		t.Errorf("坏回执早备份过了，原件一直没人删，整代都收不掉：%s", old.Receipt())
+	}
+	if !r5Kept(old.Receipt() + ".bad") {
+		t.Error("备份是给人看的，不该删")
+	}
+}
+
+// 输的那一格等赢家来关，赢家还没关就死了，又换了一代接手。run.lock 只有一个人拿得到：登记着、还活着的已经是另一代，
+// 当初的赢家就一定没了。接手的这一代核对过输家也没了、凭据里就是这一格、自己不在这一格，就替它关掉。
+func TestNextWinnerClosesTheLoser(t *testing.T) {
+	h := s4Rex(t, `echo '{"blocks":[{"block_id":"mine"},{"block_id":"loser"},{"block_id":"editor"}]}'`)
+	me := proc.Self()
+	me.Block = "mine"
+	j := proc.Judge{Record: me, Parent: me, RunGen: "p2", Gen: "j2"}
+	task.Save(task.Dir+"run.json", proc.RunRecord{Record: me, Gen: "p2", JudgeGen: "j2"})
+	p := Pane{Gen: "r1", Phase: "ready", Block: "loser"}
+	h.Blocks["run"], h.Panes["run"] = "mine", p
+	h.Save()
+	task.Save(p.Gen.Lost(), proc.LostRun{Record: proc.Record{PID: os.Getpid(), Born: 1, Block: "loser"}, Winner: "p1"})
+	for range 3 {
+		h.CloseLost(&j)
+	}
+	if s4Actions() != "block close\n" {
+		t.Errorf("赢家换了一代，输的那一格就再也没人关：动过的格子 %q", s4Actions())
+	}
+}
