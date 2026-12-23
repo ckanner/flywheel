@@ -165,7 +165,7 @@ func Polling(name, at string) bool {
 	case "rex-ls":
 		return true
 	case "rex-block":
-		return strings.HasPrefix(at, "rex-block<rex.go:87<rex.go:102<")
+		return strings.HasPrefix(at, "rex-block<rex.go:90<rex.go:105<")
 	}
 	return strings.HasSuffix(at, "<healthy") || strings.Contains(at, "<probe.go:")
 }

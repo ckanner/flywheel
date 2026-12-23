@@ -176,7 +176,7 @@ func outerBuild(t *testing.T, edit [][3]string) string {
 // outerSeams 只在对拍自己编的那一份里换。judge.go 里的几处换成 outer_seam_test.go 里的替身。
 var outerSeams = [][3]string{
 	{"../../internal/proc/proc.go", "return r.Born != 0 && Lookup(", "return r.Born != 0 && r.PID == os.Getpid() || r.Born != 0 && Lookup("}, // 还等着的钩子也一条比一条晚生
-	{"../../internal/task/task.go", "\tMust(parent.Sync())\n", ""},
+	{"../../internal/task/task.go", "\tmustWrite(dir, parent.Sync())\n", ""},
 	{"../../internal/task/task.go", "f.Sync()", "error(nil)"},
 	{"../../internal/task/task.go", "return time.Now().UnixMilli()", `n, _ := strconv.ParseInt(os.Getenv("FW_OUTER_SKEW"), 10, 64); return time.Now().UnixMilli() + n`},
 	{"judge.go", "return j.cache.Tree()", "return outerTree()"},

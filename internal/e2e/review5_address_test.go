@@ -180,6 +180,7 @@ func TestCopiedCommandLineDoesNotStart(t *testing.T) {
 		mine := l.ownPane(l.pane("dev").ID)
 		seat := l.r5Pane("dev")
 		l.killBoth()
+		l.poll("守护记完了已经起稳", func() bool { return strings.Contains(read(l.taskDir()+"/seats/dev-1.json"), `"Healthy":true`) }) // 它不跟着裁判走，别把它写的算成那一条写的
 		// 别的服务的格子、同一个服务的另一格也一样：格号和开格的回执对不上
 		for where, extra := range map[string][]string{"普通终端里": nil, "带着飞轮那几样环境，不在格子里": env,
 			"别的服务的格子里":   append(slices.Clone(env), l.elsewhere(), "REX_BLOCK=block:00000000-0000-0000-0000-000000000000"),
@@ -414,12 +415,20 @@ func TestUnreadableClientRecordSaysFixItFirst(t *testing.T) {
 				if code != 0 {
 					l.fail("停止，退出 %d：%s", code, stopped)
 				}
-				says("停了，没放开", stopped)
+				// 信箱登记的不是 T2，它停了就用不着：不叫它去放，也不去放
+				if strings.Contains(stopped, "fw ctl") {
+					l.fail("信箱是别人的，停完了还叫人做什么：%s", stopped)
+				}
 				l.poll("都退了", l.noRun)
+				box := l.r5Box()
+				if code, out := l.ctl("release"); code != 0 || !strings.Contains(out, "不用再放开") {
+					l.fail("停完了按放开，退出 %d：%s", code, out)
+				}
+				l.r5Same("停完了的按放开", box)
 				l.ok(os.Chmod(path, 0o600))
-				l.r5Follows(stopped, "fw ctl release T2")
-				l.task = "T3"
-				l.open()
+				box = l.r5Box() // 这才读得到那一份的内容
+				l.r5Open("T3")
+				l.r5Follows(l.r5Refused(box, "T1"), "fw ctl release T3", "fw ctl resume T3")
 				l.untilWait("deliver")
 				l.settled()
 			})
