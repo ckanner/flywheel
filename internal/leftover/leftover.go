@@ -1,7 +1,7 @@
 // Package leftover 是测试收场的核对：这一次跑测试起过的进程，收场时一个都不许剩。只给测试用。
 //
 // 认人，不认名字。Run 给这一次开一个独一的根目录，把 TMPDIR 指过去：测试的临时目录、FW_HOME、场地、编出来的程序
-// 都在它下面，起的子进程环境里就带着它的名字。收场时，同一个用户的进程里环境带着这个名字的、程序就在它下面的，
+// 都在它下面，起的子进程环境里就带着它的名字。收场时，同一个用户的进程里环境带着这个名字的、程序（或者 sh 跑的脚本）就在它下面的，
 // 是这一次留下的：报出来、按进程号加出生时间收掉，这一次算失败。只是命令行里提到它的，可能是你开着看流水的窗口：
 // 也报、也算失败，但是不动它。
 //
@@ -167,7 +167,9 @@ func Find(mark string) (out []Proc) {
 			if len(show) > 300 {
 				show = show[:300] + "…"
 			}
-			out = append(out, Proc{pid, k.Proc.P_starttime.Nano(), show, !has(exe) && !has(env)})
+			// 系统自带的 sh 不让看环境。它跑的脚本就在这个目录下面的，也是这一次起的
+			script := strings.HasPrefix(exe, "/bin/") && strings.HasSuffix(exe, "sh") && len(argv) > 1 && strings.HasPrefix(argv[1], "/") && has(argv[1])
+			out = append(out, Proc{pid, k.Proc.P_starttime.Nano(), show, !has(exe) && !has(env) && !script})
 		}
 	}
 	return out

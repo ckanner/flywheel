@@ -74,11 +74,15 @@ func TestMentionIsNotOwnership(t *testing.T) {
 		t.Cleanup(func() { c.Process.Kill(); <-done })
 		return Proc{Pid: c.Process.Pid, Born: Born(c.Process.Pid)}
 	}
-	looker, ours := run("/bin/sh", "-c", "sleep 60; : "+root+"/流水"), run(inside, "-test.run=^TestSleeps$")
+	script := filepath.Join(root, "假的 rex")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nwhile :; do sleep 1; done\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	looker, ours, fake := run("/bin/sh", "-c", "sleep 60; : "+root+"/流水"), run(inside, "-test.run=^TestSleeps$"), run(script)
 	time.Sleep(200 * time.Millisecond) // 等它换成要跑的程序
 	left := Find(filepath.Base(root))
-	if !has(left, looker) || !has(left, ours) {
-		t.Fatalf("该两个都报出来（提到的 %d、自己的 %d）：%v", looker.Pid, ours.Pid, left)
+	if !has(left, looker) || !has(left, ours) || !has(left, fake) {
+		t.Fatalf("该三个都报出来（提到的 %d、自己的 %d、脚本 %d）：%v", looker.Pid, ours.Pid, fake.Pid, left)
 	}
 	Kill(left)
 	if Born(looker.Pid) != looker.Born {
@@ -86,6 +90,9 @@ func TestMentionIsNotOwnership(t *testing.T) {
 	}
 	if Born(ours.Pid) == ours.Born {
 		t.Error("程序就在这个目录下面的，没收")
+	}
+	if Born(fake.Pid) == fake.Born { // sh 是系统自带的，环境看不到，只认得出它跑的是哪个脚本
+		t.Error("脚本就在这个目录下面的，没收")
 	}
 }
 

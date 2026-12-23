@@ -55,6 +55,11 @@ exec '`+rexApp+`' "$@"
 		l.ok(os.Rename(l.rexBin+".new", l.rexBin))
 	}
 	script("一条也不停")
+	l.Cleanup(func() { // 中途没过也放停着的走，不然它一直等着
+		if _, err := os.Stat(at); err == nil {
+			l.write(at+"/go", "")
+		}
+	})
 	return script, func() bool { _, err := os.Stat(at); return err == nil }, func() { l.write(at+"/go", "") }
 }
 
@@ -284,6 +289,7 @@ exec '`+rexApp+`' "$@"
 			return l.halt()
 		}, says: []string{"不干了"}},
 		{name: "08 Rex 好好的，关一格很慢，自己的期限先到", host: "rex", left: 2, says: []string{"时间不够", "FW_HOME=", "fw ctl stop T1"}, do: func(l *lab) (int, string) {
+			l.Cleanup(func() { l.write(l.dir+"/放", "") }) // 中途没过也放它走，不然它一直等着
 			// 整段包在一对括号里：sh 先读完再做，做到一半换掉这个文件也不碍它
 			l.write(l.rexBin, `#!/bin/sh
 {
