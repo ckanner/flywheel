@@ -30,7 +30,7 @@ func settings(door string) any {
 }
 func CleanEnv() []string {
 	var clean []string
-	for _, kv := range os.Environ() {
+	for _, kv := range task.ChildEnv(false) {
 		k, _, _ := strings.Cut(kv, "=")
 		if slices.Contains([]string{"FW_TASK", "FW_PID", "FW_HOME", "FW_SEAT", "FW_LAUNCH", "FW_SEAT_GEN"}, k) {
 			continue

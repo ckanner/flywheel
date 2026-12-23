@@ -42,7 +42,7 @@ func Init(role, id string) {
 		panic("任务编号无效")
 	}
 	if Home == "" {
-		Home = defaultHome()
+		Home = filepath.Join(os.Getenv("HOME"), ".flywheel", "rex")
 	}
 	Home, _ = filepath.Abs(Home)
 	Self, _ = os.Executable()

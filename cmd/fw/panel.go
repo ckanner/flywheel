@@ -74,7 +74,7 @@ func (j *runner) draw() {
 		line(j.Problem)
 	}
 	if j.StopComplete && j.ReleaseWarning != "" {
-		line(j.ReleaseWarning)
+		line(mailAdvice(j.ReleaseWarning, "release"))
 	}
 	if j.Stopped || g.Done {
 		return

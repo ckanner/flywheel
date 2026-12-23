@@ -35,84 +35,106 @@ func elsewhere(m proc.MailEvidence) string {
 	return ""
 }
 
-func mailReason(m proc.MailEvidence, v string) string {
-	release := "处理好以后执行 " + task.Ctl("release", task.ID, task.Home) + "。"
-	if m.Op != "stop" && m.Me != "停完" {
-		release += "再按继续。"
+// 流水只存原因和下一步。搬家后再显示时，自己这件事用现在的数据目录。
+func mailAdvice(why, next string) string {
+	lead := "请执行 "
+	switch {
+	case next == "等停":
+		lead, next = "请在这里等它停下以后执行 ", "resume"
+	case next == "release":
+		lead = "处理好以后执行 "
+	case filepath.IsAbs(next):
+		why += "请执行 " + task.Ctl("stop", filepath.Base(next), filepath.Dir(filepath.Dir(next))) + "。停不掉时，把该任务目录整个挪走。"
+		next = "release resume"
 	}
-	detail := m.ClientIssue
-	if m.Occupied() {
-		detail = "" // 不能提示使用者去关另一件事的客户端。
+	for _, op := range strings.Fields(next) {
+		why += lead + task.Ctl(op, task.ID, task.Home) + "。"
+		lead = "再执行 "
 	}
-	if m.Issue != "" {
-		detail = strings.TrimSuffix(m.Issue, "。") + "。" + detail
-	}
-	if m.Home == "查不清" {
-		return detail + "请恢复原位置或任务的 host.json。"
-	}
-	if m.Box == "读不出" {
-		detail += "请先修复权限或磁盘问题。"
-	}
-	owner := filepath.Base(m.Path)
-	if m.Box == "本号" || m.Box == "别号" {
-		where := map[string]string{
-			"在":  "那一件还在。",
-			"合并": "那一件已合并，还没停。", "停完": "那一件已停止，信箱还没放开。",
-			"没了": "登记的目录已经没有了。", "空了": "目录里的两份编号文件都没有了。",
-		}
-		detail = fmt.Sprintf("信箱登记给 %s（编号 %s，目录 %s）。%s%s", owner, m.ID, m.Path, where[m.There], detail)
-	}
-	switch v {
-	case "副":
-		return "这是复制品，原件在 " + m.Path + "。" + m.Issue
-	case "归":
-		return "信箱已经归 " + owner + "（" + m.Path + "），不用再放开。"
-	case "失":
-		return detail + elsewhere(m) + "请先确认原任务不再使用这个信箱。" + release
-	case "停":
-		if m.Box == "没有信箱" || m.Box == "空的" || m.Occupied() || m.Box == "别号" && m.Client != "查不清" {
-			return ""
-		}
-		fallthrough
-	case "停留":
-		return task.Mail("mailbox.json") + "：" + detail + release
-	case "占", "拒", "先找", "等", "活", "疑":
-		switch {
-		case m.Me == "编号坏了" || m.Moved && m.Me != "停完" || v == "等":
-			return m.Issue
-		case m.Box == "本号" && (m.There == "查不清" || m.There == "链接"):
-			return detail + "请先恢复原位置。"
-		case v == "拒" && (m.Me == "合并" || m.Box == "本号" && m.Place == "本处"):
-			return "请先执行 " + task.Ctl("stop", task.ID, task.Home) + "。"
-		case m.Box == "读不出":
-			return detail
-		case m.Box == "本号" && m.Place == "本处" && m.Me != "停完":
-			return detail + "请核实客户端登记，关掉旧客户端后再试。"
-		case m.Box == "本号" && m.Me != "停完":
-			return "任务已搬家。" + detail + "请先执行 " + task.Ctl("find", task.ID, task.Home) + "。"
-		case m.Box == "别号" && m.There == "在":
-			return detail + "它在用，请在这里等它停下，再按继续。"
-		case m.Box == "别号" && m.There == "合并":
-			cmd := task.Ctl("stop", owner, filepath.Dir(filepath.Dir(m.Path)))
-			return detail + "请执行 " + cmd + "。停不掉时，把该任务目录整个挪走，关掉客户端。" + release
-		}
-		return task.Mail("mailbox.json") + "：信箱不可用。" + detail + release
-	}
-	return ""
+	return why
 }
 
-// 只在操作工作树文件时接住写盘错误。流水和现状写失败仍由父进程监管。
-func writeMail(write func() error) (err error) {
-	defer func() {
-		if e := recover(); e != nil {
-			if cause, ok := e.(error); ok {
-				err = fmt.Errorf("%s：%w", task.Work(""), cause)
-			} else {
-				panic(e)
-			}
+func mailReason(m proc.MailEvidence, v string) string {
+	return mailAdvice(mailText(m, v))
+}
+
+func mailText(m proc.MailEvidence, v string) (string, string) {
+	switch v {
+	case "副":
+		return "这是复制品，原件在 " + m.Path + "。" + m.Issue, ""
+	case "归":
+		return "信箱已经归 " + filepath.Base(m.Path) + "（" + m.Path + "），不用再放开。", ""
+	case "停":
+		if m.Box == "没有信箱" || m.Box == "空的" || m.Occupied() || m.Box == "别号" && m.Client != "查不清" {
+			return "", ""
 		}
-	}()
-	return write()
+	case "占", "拒", "先找", "等", "活", "疑", "失", "停留", "重看", "搬停":
+	default:
+		return "", ""
+	}
+	why := ""
+	if m.Issue != "" {
+		why = strings.TrimSuffix(m.Issue, "。") + "。"
+	}
+	switch {
+	case m.Home == "查不清":
+		why += "请恢复原位置或任务的 host.json。"
+	case m.Me == "合并" && m.Op == "resume":
+		return "任务已合并", ""
+	case m.Me == "编号坏了" && m.Op != "stop":
+		why += "请恢复任务编号文件。"
+	case m.Moved && m.Me == "在干" && m.Op != "stop":
+		why += "请恢复 spec.json。"
+	}
+	if m.Box == "读不出" || m.ClientIO || m.Busy && m.Retry {
+		why += "请先修复权限或磁盘问题。"
+	}
+	if m.Box == "别号" || m.Box == "本号" && m.Place == "异处" {
+		where := map[string]string{
+			"在": "那一件还在。", "合并": "那一件已合并，还没停。", "停完": "那一件已停止，信箱还没放开。",
+			"没了": "登记的目录已经没有了。", "空了": "目录里的两份编号文件都没有了。",
+		}
+		why = fmt.Sprintf("信箱登记给 %s（编号 %s，目录 %s）。%s%s", filepath.Base(m.Path), m.ID, m.Path, where[m.There], why)
+	}
+	if !m.Occupied() && m.Box != "读不出" {
+		why += m.ClientIssue
+		if m.Client == "活着" && (m.Stray || m.Place != "本处" || m.Op == "stop" || m.Me == "停完") {
+			why += "请关掉旧客户端。"
+		}
+		if len(m.Broken) > 0 {
+			why += "请核实客户端已退出，把 " + strings.Join(m.Broken, "、") + " 挪到 " + task.Work("") + " 下另起一个名字。"
+		}
+	}
+	if m.Box == "本号" && (m.There == "查不清" || m.There == "链接") {
+		why += "请先恢复原位置。"
+		if m.Me == "合并" && m.Op != "stop" {
+			return why, ""
+		}
+	} else if v == "拒" && (m.Me == "合并" || m.Me == "在干" && m.Box == "本号" && m.Place == "本处") {
+		return "信箱要等这件事停止后才能放开。", "stop"
+	} else if m.Box == "本号" && m.Place == "异处" {
+		why = "任务已搬家。" + why
+	}
+	switch {
+	case m.Op == "release" && m.Me == "停完" && m.Box == "读不出":
+		return why, ""
+	case m.Op == "stop" || m.Me == "停完":
+		return task.Mail("mailbox.json") + "：" + why, "release"
+	case v == "失":
+		return why + elsewhere(m) + "请先确认原任务不再使用这个信箱。", "release resume"
+	case m.Occupied() && m.There == "在":
+		return why + "它在用，", "等停"
+	case m.Occupied():
+		return why, m.Path
+	case m.Box == "本号" && m.Place == "异处":
+		return why, "find"
+	case m.Box == "空的" || m.Box == "没有信箱":
+		return task.Mail("mailbox.json") + " 缺少登记。" + why, "resume"
+	case m.Box == "坏的" || m.Box == "有信" || m.Box == "别号":
+		return task.Mail("mailbox.json") + "：信箱不可用。" + why, "release resume"
+	default:
+		return why, "resume"
+	}
 }
 
 func claimMail(v string) error {
@@ -129,7 +151,7 @@ func claimMail(v string) error {
 	if b, err := task.ReadFile(ignore, 1<<20); err != nil {
 		return err
 	} else if string(b) != "*\n" {
-		return fmt.Errorf("请检查 %s", ignore)
+		return fmt.Errorf("%s 内容不符，应为单独一行 *", ignore)
 	}
 	if v != "用" && v != "同" {
 		task.Save(task.Mail("mailbox.json"), task.MailID()+" "+filepath.Clean(task.Dir))
@@ -137,62 +159,48 @@ func claimMail(v string) error {
 	return nil
 }
 
-// 人按的命令只等锁。自动接手和复核时，读写失败还不能说明信箱已经换了主人。
 func mailAction(op string, end time.Time, state *task.State, use func()) (string, string) {
-	auto := op == "起来" || op == "复核"
-	failure := func(err error) (string, string) {
-		if auto && proc.MailIO(err) {
-			return "重看", err.Error()
-		}
-		return "疑", err.Error() + "。请修复后再试。"
+	v, m := handleMail(op, end, state, use)
+	if op == "stop" {
+		why, _ := mailText(m, v)
+		return v, why
 	}
-	if op != "复核" && op != "stop" && op != "release" {
-		if err := os.Mkdir(filepath.Clean(task.Work("")), 0700); err != nil && !os.IsExist(err) {
-			return failure(err)
-		}
-	}
+	return v, mailReason(m, v)
+}
+
+// 人按的命令只等锁。自动接手和复核时，读写失败还不能说明信箱已经换了主人。
+func handleMail(op string, end time.Time, state *task.State, use func()) (string, proc.MailEvidence) {
 	m, lock, err := proc.LockMail(op, end, state)
 	if lock != nil {
 		defer lock.Close()
 	}
 	v := m.Verdict()
-	// 只有需要锁的决定才等。编号和工作树的错误不受锁影响。
-	if err != nil && (v == "等" || v == "停留") {
-		m.Issue = err.Error()
+	if err == nil {
+		switch v {
+		case "认", "用", "同", "搬", "搬停":
+			if use != nil {
+				use()
+			} else if op == "复核" {
+				err = proc.Protect(func() { task.Check(hook.Flush(state)) })
+			} else {
+				err = proc.Protect(func() { task.Check(claimMail(v)) })
+			}
+		case "放", "停放":
+			err = renameExclusive(filepath.Clean(task.Mail("")), task.Work("released-"+task.Token()))
+		}
+	}
+	// 锁忙不能盖掉编号或工作树的核对结果，读不出时仍要重看。
+	if err != nil && (!m.Busy || v == "等" || v == "停留") {
+		m.Issue, m.Retry = err.Error(), proc.MailIO(err)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			return "等", mailReason(m, v)
+			return "等", m
 		}
-		if v == "等" {
-			return failure(err)
-		}
-	} else if err != nil && !m.Busy {
-		return failure(err)
+		v = "疑"
 	}
-	if auto && m.Retry && (v == "疑" || v == "拒" || v == "先找") {
-		return "重看", m.Issue + m.ClientIssue
+	if m.Retry && (op == "起来" || op == "复核") && (v == "疑" || v == "拒" || v == "先找") {
+		v = "重看"
 	}
-	switch v {
-	case "认", "用", "同", "搬", "搬停":
-		switch {
-		case use != nil:
-			use()
-		case op == "复核":
-			err = writeMail(func() error { return hook.Flush(state) })
-		default:
-			err = writeMail(func() error { return claimMail(v) })
-		}
-		if err != nil {
-			return failure(err)
-		}
-		if v == "搬停" {
-			return v, "任务已搬家，" + m.ClientIssue + "请关闭后按继续。"
-		}
-	case "放", "停放":
-		if err := renameExclusive(filepath.Clean(task.Mail("")), task.Work("released-"+task.Token())); err != nil {
-			return "疑", err.Error() + "。请修复后执行 " + task.Ctl("release", task.ID, task.Home)
-		}
-	}
-	return v, mailReason(m, v)
+	return v, m
 }
 
 // 放开不需要裁判继续轮询。停止时仍受整个收尾期限和父进程存活管道约束。
@@ -225,7 +233,7 @@ const mailSource = "信箱归属"
 
 type mailTrouble struct {
 	error
-	kind string
+	kind, next string
 }
 
 // 一批观察里收件、发布、轮询都可能碰到信箱。失败后至少隔一秒才再试。
@@ -234,20 +242,21 @@ func (j *runner) mail(op string, use func()) string {
 		return "等"
 	}
 	j.mailOp = op
-	v, why := mailAction(op, time.Now().Add(time.Second), j.State, use)
+	v, m := handleMail(op, time.Now().Add(time.Second), j.State, use)
+	why, next := mailText(m, v)
 	if task.Orphaned() {
 		return "等"
 	}
 	if v == "等" || v == "重看" {
-		j.result(mailSource, mailTrouble{errors.New(why), v})
+		j.result(mailSource, mailTrouble{errors.New(why), v, next})
 		if j.issues[mailSource].count != 0 || j.lockTimeout != "" {
 			return "等"
 		}
 		return "疑"
 	}
 	delete(j.issues, mailSource)
-	if j.Mailbox != why {
-		j.record("mailbox", facts{ID: why})
+	if why != "" || j.Mailbox != "" {
+		j.record("mailbox", facts{ID: why, MailNext: next})
 		if why != "" {
 			j.cancel()
 		}

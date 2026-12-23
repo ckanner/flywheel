@@ -82,9 +82,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, proc.Stopped)
 		return
 	}
-	if role == "ctl" && a[1] != "stop" && a[1] != "state" && a[1] != "release" && proc.StopComplete() {
-		panic(hook.Exit{Code: 4, Reason: proc.Stopped})
-	}
 	if role == "run" && (len(a) != 3 || a[2] == "") || role == "seat" && (len(a) != 5 || a[4] == "") {
 		panic(hook.Exit{Code: 1, Reason: "请用 " + task.Ctl("find", id, task.Home)})
 	}
@@ -97,24 +94,39 @@ func main() {
 		}
 	}
 	stopped := role == "ctl" && a[1] == "stop" && proc.StopComplete()
-	if stopped {
-		// 关格还要单独核对原件。登记已坏时，不能再起一轮收组。
-		if err := task.Try(func() { task.BindInstance("stop", "") }); err != nil {
-			fmt.Fprintln(os.Stderr, "任务已停止，窗格无法核对：", err)
-			return
+	var bound bool
+	var name string
+	err := task.Try(func() { bound, name = task.BindInstance(a[1], want) })
+	if stopped && err != nil {
+		fmt.Fprintln(os.Stderr, "任务已停止，窗格无法核对：", err)
+		return
+	}
+	if role == "ctl" && (a[1] == "find" || a[1] == "resume") && errors.Is(err, task.MissingInstance) {
+		if proc.StopComplete() {
+			panic(hook.Exit{Code: 4, Reason: proc.Stopped})
 		}
-	} else if !task.BindInstance(a[1], want) {
+		panic(hook.Exit{Code: 1, Reason: mailAdvice(err.Error()+"。请恢复任务编号文件。", a[1])})
+	}
+	task.Check(err)
+	if !bound {
 		return
 	}
 	task.Config.Tree = task.FixedTree
 	if task.Config.Tree == "" {
 		task.Config.Tree = task.OptionalSpec().Tree
 	}
-	// 看现状不要求有操作权。放开会在锁内核对原件，不提前动进程。
-	if role != "ctl" || (!stopped && a[1] != "state" && a[1] != "release") {
+	// 同名任务的副本也可能改过名。绑定编号和工作树后才能找到原件。
+	renamed := name != "" && name != id
+	if role != "ctl" || a[1] != "state" && (renamed || !stopped && a[1] != "release") {
 		if err := proc.CheckOriginal(); err != nil {
 			panic(hook.Exit{Code: 4, Reason: err.Error()})
 		}
+		if renamed {
+			task.Check(fmt.Errorf("目录名是 %s，里面登记的是 %s，请改回原名", id, name))
+		}
+	}
+	if role == "ctl" && a[1] != "stop" && a[1] != "state" && a[1] != "release" && proc.StopComplete() {
+		panic(hook.Exit{Code: 4, Reason: proc.Stopped})
 	}
 	switch role {
 	case "job":
@@ -300,7 +312,7 @@ func ctl(op string, args []string) string {
 		warning := host.CloseStopped(end)
 		var state struct{ ReleaseWarning string }
 		if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.ReleaseWarning != "" {
-			fmt.Fprintln(os.Stderr, state.ReleaseWarning)
+			fmt.Fprintln(os.Stderr, mailAdvice(state.ReleaseWarning, "release"))
 		}
 		if warning != "" {
 			fmt.Fprintln(os.Stderr, warning)

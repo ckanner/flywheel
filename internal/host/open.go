@@ -91,7 +91,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 			return nil
 		}
 		c.Args = append(c.Args, string(p.Gen))
-		c.Env = append(os.Environ(), "FW_HOME="+task.Home, "FW_HOST=none")
+		c.Env = append(task.ChildEnv(false), "FW_HOME="+task.Home)
 		task.Point(role)
 		checkOpening()
 		task.Must(c.Start())
@@ -118,8 +118,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		defer f.Close()
 		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none",
 			"--env", "FW_HOME="+task.Home, "--env", "REX_SERVER="+h.Server,
-			"--env", task.InstanceEnv(), "--env", "FW_HOST="+h.Mode,
-			"--json", "--")
+			"--env", task.InstanceEnv(), "--json", "--")
 		// 起动登记本身也可能只写到一半。exec 保留进程号，先给这一格留下线索。
 		cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0.tmp" && /bin/mv -f "$0.tmp" "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
 		cmd = append(cmd, task.Self)
@@ -170,7 +169,7 @@ func StartStop() <-chan error {
 	defer log.Close()
 	task.Point("run")
 	cmd, err := task.Launch(context.Background(), task.Self, []string{"run", task.ID, string(proc.StopRun())}, func(c *exec.Cmd) {
-		c.Env = append(os.Environ(), "REX_BLOCK=")
+		c.Env = append(task.ChildEnv(false), "REX_BLOCK=")
 		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		c.Stdout, c.Stderr = log, log
 	}, (*exec.Cmd).Start)

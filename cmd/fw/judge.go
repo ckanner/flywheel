@@ -463,7 +463,7 @@ func (j *runner) prepareResume(d *facts) bool {
 		return false
 	}
 	if j.Mailbox != "" {
-		d.Refusal = "继续未能领到信箱：" + j.Mailbox
+		d.Refusal = "继续未能领到信箱"
 	}
 	if j.Cleanup {
 		d.Refusal = strings.TrimSpace(d.Refusal + "\n继续未能收完进程：" + j.Problem)
@@ -721,7 +721,8 @@ func (j *runner) result(source string, err error) {
 		if errors.As(err, &receipt) {
 			role, path = receipt.Role, receipt.Path
 		}
-		if trouble, ok := err.(mailTrouble); ok {
+		trouble, mail := err.(mailTrouble)
+		if mail {
 			path = trouble.kind
 			r.since = time.Now()
 		}
@@ -733,13 +734,13 @@ func (j *runner) result(source string, err error) {
 		r.reason = err.Error()
 		pending := r.lock && j.waitingForLock(&r)
 		j.issues[source] = r
-		if source == mailSource && r.count >= readLimit {
+		if mail && r.count >= readLimit {
 			delete(j.issues, source)
-			why := fmt.Sprintf("连续 %d 次未能确认信箱：%s。请检查后再试。", r.count, r.reason)
+			why := fmt.Sprintf("连续 %d 次未能确认信箱：%s", r.count, r.reason)
 			if path == "等" && (j.mailOp == "resume" || j.mailOp == "find") {
-				j.lockTimeout = why
+				j.lockTimeout = mailAdvice(why, trouble.next)
 			}
-			j.record("mailbox", facts{ID: why})
+			j.record("mailbox", facts{ID: why, MailNext: trouble.next})
 			j.cancel()
 		} else if !pending && r.count >= readLimit && j.Problem == "" {
 			d := facts{ID: fmt.Sprintf("连续 %d 次失败，最近一次：%s", r.count, r.reason), BadReceipt: role, Broken: broken}

@@ -43,15 +43,10 @@ func ShellArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func defaultHome() string { return filepath.Join(os.Getenv("HOME"), ".flywheel", "rex") }
-
 func Ctl(op, id, home string, args ...string) string {
-	cmd := "fw ctl " + op + " " + ShellArg(id)
+	cmd := "FW_HOME=" + ShellArg(home) + " fw ctl " + op + " " + ShellArg(id)
 	for _, arg := range args {
 		cmd += " " + ShellArg(arg)
-	}
-	if home != "" && (home != Home || home != defaultHome()) {
-		cmd = "FW_HOME=" + ShellArg(home) + " " + cmd
 	}
 	return cmd
 }
@@ -86,13 +81,15 @@ func Attach() bool {
 	return true
 }
 
+var MissingInstance = errors.New("缺少任务编号文件")
+
 // 任务侧的信箱编号从开任务起保留，释放工作树信箱也不删。重启或搬盘不能靠文件号认它。
 func ReadInstance() (string, error) {
 	path := Dir + "mailbox.json"
 	var id string
 	if err := ReadJSON(path, &id); err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("缺少任务编号文件：%s", path)
+			return "", fmt.Errorf("%w：%s", MissingInstance, path)
 		}
 		return "", fmt.Errorf("无法确认任务编号 %s：%w", path, err)
 	}
@@ -136,14 +133,11 @@ func mayUseBackup(op, want string) bool {
 
 type identity struct{ Instance, Task, Tree string }
 
-func BindInstance(op, want string) bool {
+func BindInstance(op, want string) (bool, string) {
 	id, err := ReadInstance()
 	var saved identity
 	if ReadJSON(Dir+"host.json", &saved) != nil {
 		saved = identity{}
-	}
-	if saved.Task != "" && saved.Task != ID && !(Role == "ctl" && op == "state") {
-		Check(fmt.Errorf("目录名是 %s，里面登记的是 %s，请改回原名", ID, saved.Task))
 	}
 	// 备用编号只能补缺，不能推翻读得到的编号。
 	if err != nil {
@@ -160,7 +154,7 @@ func BindInstance(op, want string) bool {
 			ExpiredPane()
 		}
 		if Role == "hook" {
-			return false
+			return false, ""
 		}
 		Check(fmt.Errorf("原任务目录已换或任务编号不符：%smailbox.json", Dir))
 	}
@@ -172,7 +166,7 @@ func BindInstance(op, want string) bool {
 		FixedTree = ""
 	}
 	Must(os.Setenv(instanceEnv, id))
-	return true
+	return true, saved.Task
 }
 
 func Instance() string {
@@ -201,9 +195,10 @@ func CheckInstance(release bool) error {
 
 func InstanceEnv() string { return instanceEnv + "=" + Instance() }
 
-func CheckEnv() []string {
+func ChildEnv(check bool) []string {
 	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, instanceEnv+"=")
+		key, _, _ := strings.Cut(kv, "=")
+		return key == "FW_HOST" || key == "FW_REX" || check && key == instanceEnv
 	})
 }
 

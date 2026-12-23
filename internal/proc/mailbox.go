@@ -47,35 +47,26 @@ func (s MailScene) Verdict() string {
 			return "停放"
 		}
 	}
-	switch s.Me {
-	case "合并":
-		if s.Op == "release" || s.Op == "resume" {
-			return "拒"
-		}
-		return "合"
-	case "停完":
-		if s.Op != "release" {
-			return "已停"
-		}
-	case "编号坏了":
+	switch {
+	case s.Me == "合并" && (s.Op == "release" || s.Op == "resume"):
 		return "拒"
-	}
-	if s.Moved && s.Me != "停完" {
+	case s.Me == "合并":
+		return "合"
+	case s.Me == "停完" && s.Op != "release":
+		return "已停"
+	case s.Me == "编号坏了":
+		return "拒"
+	case s.Moved && s.Me != "停完":
 		return "疑"
-	}
-	if s.Busy {
+	case s.Busy:
 		return "等"
-	}
-	if s.Op == "release" {
+	case s.Op == "release":
 		switch {
 		case s.Box == "没有信箱":
 			return "空"
-		case s.Occupied():
-			if s.Me == "停完" {
-				return "归"
-			}
-			return "拒"
-		case own && !away && s.Me != "停完":
+		case s.Occupied() && s.Me == "停完":
+			return "归"
+		case s.Occupied() || own && !away && s.Me != "停完":
 			return "拒"
 		case s.Client == "活着":
 			return "活"
@@ -87,45 +78,27 @@ func (s MailScene) Verdict() string {
 			return "放"
 		}
 	}
-	switch s.Box {
-	case "没有信箱", "空的":
-		if s.Op != "复核" {
-			return "认"
-		}
-	case "别号":
-		if gone {
-			return "失"
-		}
-		if !unknown {
-			return "占"
-		}
-	case "本号":
-		if away {
-			if !gone {
-				return "疑"
-			}
-			if s.Op != "find" {
-				return "先找"
-			}
-			if s.Client == "活着" {
-				return "搬停"
-			}
-			if s.Client == "没了" {
-				return "搬"
-			}
-			return "疑"
-		}
-		if s.Client == "没了" {
-			return "用"
-		}
-		if s.Client == "活着" && !s.Stray {
-			return "同"
-		}
-		fallthrough
-	case "有信", "坏的":
-		if s.Client == "活着" {
-			return "活"
-		}
+	switch {
+	case (s.Box == "没有信箱" || s.Box == "空的") && s.Op != "复核":
+		return "认"
+	case s.Box == "别号" && gone:
+		return "失"
+	case s.Box == "别号" && !unknown:
+		return "占"
+	case away && !gone:
+		return "疑"
+	case away && s.Op != "find":
+		return "先找"
+	case away && s.Client == "活着":
+		return "搬停"
+	case away && s.Client == "没了":
+		return "搬"
+	case own && s.Client == "没了":
+		return "用"
+	case own && s.Client == "活着" && !s.Stray:
+		return "同"
+	case (own || s.Box == "有信" || s.Box == "坏的") && s.Client == "活着":
+		return "活"
 	}
 	return "疑"
 }
@@ -133,7 +106,8 @@ func (s MailScene) Verdict() string {
 type MailEvidence struct {
 	MailScene
 	ID, Path, Issue, ClientIssue string
-	Retry                        bool
+	Retry, ClientIO              bool
+	Broken                       []string
 }
 
 // JSON 解析失败也带 PathError。文件和目录用反时已知道路径不对，也不用再等。
@@ -194,7 +168,7 @@ func (m *MailEvidence) location() {
 		m.Retry = m.Box == "本号" && (MailIO(e) || MailIO(f))
 		return
 	case e == nil && f == nil && h.Instance != id:
-		m.There, m.Issue = "查不清", fmt.Sprintf("%s 写的是 %s，%s 写的是 %s。请核对两份编号。", a, id, b, h.Instance)
+		m.There, m.Issue = "查不清", fmt.Sprintf("%s 写的是 %s，%s 写的是 %s。", a, id, b, h.Instance)
 		return
 	case e != nil:
 		id = h.Instance
@@ -261,7 +235,6 @@ func (r Record) CheckAlive() (alive bool, err error) {
 
 // 读不出一个座位时仍要检查另一个，能报出在场的进程号就一起报。
 func (m *MailEvidence) clients() {
-	retry := true
 	for _, role := range []string{"dev", "plan"} {
 		file := task.Mail(role + ".json")
 		var c Client
@@ -269,14 +242,14 @@ func (m *MailEvidence) clients() {
 		if os.IsNotExist(err) {
 			continue
 		}
-		readFailed := MailIO(err)
 		if err == nil && (c.PID <= 1 || c.Born <= 0 || !filepath.IsAbs(c.Home) || !c.SeatGen.Valid() || c.Launch < 1) {
 			err = fmt.Errorf("客户端登记不完整")
 		}
-		var alive, lookupFailed bool
+		var alive bool
 		if err == nil {
 			alive, err = c.CheckAlive()
-			lookupFailed = err != nil
+		} else if !MailIO(err) {
+			m.Broken = append(m.Broken, file)
 		}
 		if alive {
 			if m.Client != "查不清" {
@@ -293,22 +266,17 @@ func (m *MailEvidence) clients() {
 			} else if local.Record != c.Record {
 				m.Stray = true
 			}
-			m.ClientIssue += fmt.Sprintf(" %s 客户端进程 %d 还在向 %s 报信，请关闭后再试。", role, c.PID, c.Home)
+			m.ClientIssue += fmt.Sprintf(" %s 客户端进程 %d 还在向 %s 报信。", role, c.PID, c.Home)
 		}
 		if err != nil {
 			m.Client = "查不清"
 			m.ClientIssue += fmt.Sprintf(" %s：%v。", file, err)
-			if readFailed {
-				m.ClientIssue += "请先修复权限或磁盘问题。"
-			} else if !lookupFailed && !MailIO(err) {
-				retry = false
-				m.ClientIssue += "请核实客户端已退出，把该文件挪到 " + task.Work("") + " 下另起一个名字。"
-			}
+			m.ClientIO = m.ClientIO || MailIO(err)
 		}
 	}
 	// 已读到错主或损坏的登记，不因附带的进程查询失败而推迟处理。
 	if m.Box == "本号" && m.Place == "本处" && !m.Moved && m.Me == "在干" && m.Client == "查不清" {
-		m.Retry = retry
+		m.Retry = len(m.Broken) == 0
 	}
 }
 
@@ -361,60 +329,62 @@ func InspectMail(op string, state *task.State) MailEvidence {
 	if m.Home == "查不清" || m.Verdict() == "副" {
 		return m
 	}
-	if state != nil {
-		if state.StopComplete {
-			m.Me = "停完"
-		} else if state.Gate.Done {
-			m.Me = "合并"
-		}
-	} else if op == "find" || op == "release" {
+	switch {
+	case state != nil && state.StopComplete:
+		m.Me = "停完"
+	case state != nil && state.Gate.Done:
+		m.Me = "合并"
+	case state == nil && (op == "find" || op == "release"):
 		m.Me = mailStatus(task.Dir, m.Me)
 	}
-	if op != "stop" && task.Role != "job" {
+	if op != "stop" && task.Role != "job" && m.Me == "在干" {
 		if err := task.CheckInstance(op == "release"); err != nil {
 			m.Me, m.Issue, m.Retry = "编号坏了", err.Error(), MailIO(err)
-		} else if task.FixedTree != "" && m.Me != "停完" {
+		} else if task.FixedTree != "" {
 			var spec struct{ Tree string }
 			if err := task.ReadJSON(task.Dir+"spec.json", &spec); err != nil {
 				m.Moved, m.Issue, m.Retry = true, err.Error(), MailIO(err)
 			} else if spec.Tree != task.FixedTree {
-				m.Moved, m.Retry, m.Issue = true, false, fmt.Sprintf("规格里的工作树是 %s，建立时是 %s。请恢复 spec.json 再继续", spec.Tree, task.FixedTree)
+				m.Moved, m.Retry, m.Issue = true, false, fmt.Sprintf("规格里的工作树是 %s，建立时是 %s", spec.Tree, task.FixedTree)
 			}
 		}
 	}
-	m.clients()
+	// 登记读不出时，客户端也可能属于正在干活的别人。
+	if !m.Occupied() && m.Box != "读不出" {
+		m.clients()
+	}
 	return m
 }
 
 func LockMail(op string, end time.Time, state *task.State) (MailEvidence, *os.File, error) {
-	f, err := Lock(task.Work("mailbox.lock"), time.Now().Add(min(time.Second, time.Until(end))))
-	m := InspectMail(op, state)
-	if err != nil {
-		if os.IsNotExist(err) && m.Box == "没有信箱" && (op == "release" || op == "stop") {
-			return m, nil, nil
-		}
-		m.Busy = true
-		return m, nil, err
+	var err error
+	var f *os.File
+	if op != "复核" && op != "stop" && op != "release" {
+		err = os.Mkdir(filepath.Clean(task.Work("")), 0700)
 	}
-	if !task.Current() {
+	if err == nil || os.IsExist(err) {
+		f, err = Lock(task.Work("mailbox.lock"), time.Now().Add(min(time.Second, time.Until(end))))
+	}
+	m := InspectMail(op, state)
+	if os.IsNotExist(err) && m.Box == "没有信箱" && (op == "release" || op == "stop") {
+		return m, nil, nil
+	}
+	if f != nil && !task.Current() {
 		f.Close()
 		return m, nil, fmt.Errorf("原任务目录已换：%s", task.Dir)
 	}
-	return m, f, nil
+	m.Busy = err != nil
+	return m, f, err
 }
 
 // 座位登记和放开共用一把锁。等锁期间登记可能已经变了。
 func UseMail() (*os.File, error) {
 	m, f, err := LockMail("复核", time.Now().Add(time.Second), nil)
-	if err != nil {
-		return nil, err
-	}
-	switch m.Verdict() {
-	case "用", "同":
-		return f, nil
+	if v := m.Verdict(); err != nil || v == "用" || v == "同" {
+		return f, err
 	}
 	f.Close()
-	return nil, fmt.Errorf("请核对信箱 %s，登记位置 %s。%s%s", task.Mail(""), m.Path, m.Issue, m.ClientIssue)
+	return nil, fmt.Errorf("信箱 %s 不可用，登记位置 %s。%s%s", task.Mail(""), m.Path, m.Issue, m.ClientIssue)
 }
 
 // 停止的决定早于收尾。不能用刚收到 stop 的现状替它放开。

@@ -33,7 +33,7 @@ type Host struct {
 
 func FromEnv() *Host {
 	h := &Host{Instance: task.MailID(), Blocks: map[string]string{}, Panes: map[string]Pane{}}
-	h.Server, h.Rex = serverPath(os.Getenv("REX_SERVER")), rexFromEnv()
+	h.Server, h.Rex = serverPath(os.Getenv("REX_SERVER")), absolute(os.Getenv("FW_REX"))
 	h.Mode = cmp.Or(os.Getenv("FW_HOST"), "rex")
 	if h.Mode != "none" && h.Server == "" {
 		panic("请设置 REX_SERVER")
@@ -85,7 +85,7 @@ func (h *Host) rex(ctx context.Context, f *os.File, args ...string) ([]byte, err
 		name, argv = "/bin/sh", append([]string{"-c", `ulimit -f 4096 || exit 1; exec "$@"`, "fw", name}, argv...)
 	}
 	prepare := func(c *exec.Cmd) {
-		c.Env = append(os.Environ(), "REX_SERVER="+h.Server)
+		c.Env = append(task.ChildEnv(false), "REX_SERVER="+h.Server)
 		prepareChange(c, f, args[0])
 	}
 	task.Point("rex-" + args[0])
@@ -291,8 +291,7 @@ func (h *Host) Save() {
 const bundledRex = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 
 // 只固定明写的路径。默认位置随应用更新，不能写进登记。
-func rexFromEnv() string {
-	path := os.Getenv("FW_REX")
+func absolute(path string) string {
 	if path == "" || filepath.IsAbs(path) {
 		return path
 	}
@@ -307,11 +306,13 @@ func serverPath(address string) string {
 		if path, err := url.PathUnescape(raw); err == nil && strings.HasPrefix(path, "/") {
 			return path
 		}
+	} else if strings.Contains(address, "/") && !strings.Contains(address, "://") {
+		return absolute(address)
 	}
 	return address
 }
 
-// Rex 可能已经起了格子里的程序，却还没有把它列出来。只认开格那次的回执。
+// Rex 在列出新格子前就能启动程序。回执丢失时，本代上次起动也可能留下了格号。
 func (h *Host) CheckBlock(gen task.Generation) {
 	if h.Mode == "none" {
 		return
@@ -327,13 +328,18 @@ func (h *Host) CheckBlock(gen task.Generation) {
 	if proc.StopComplete() {
 		task.Check(errors.New(proc.Stopped))
 	}
-	if os.IsNotExist(err) {
-		return
+	var id string
+	if !os.IsNotExist(err) {
+		task.Check(err)
+		b, err := io.ReadAll(io.LimitReader(f, 16<<20))
+		task.Check(err)
+		id, _, _ = parseReceipt(b, h.Session)
 	}
-	task.Check(err)
-	b, err := io.ReadAll(io.LimitReader(f, 16<<20))
-	task.Check(err)
-	if id, _, err := parseReceipt(b, h.Session); err == nil && id != block {
+	var first proc.Record
+	if id == "" && task.ReadJSON(gen.Starting(), &first) == nil {
+		id = first.Block
+	}
+	if id != "" && id != block {
 		task.ExpiredPane()
 	}
 }

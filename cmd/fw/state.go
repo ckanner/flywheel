@@ -86,6 +86,8 @@ func printState() {
 		switch proc.InspectMail("release", result.State).Verdict() {
 		case "空", "归":
 			result.ReleaseWarning = ""
+		default:
+			result.ReleaseWarning = mailAdvice(result.ReleaseWarning, "release")
 		}
 	}
 	_, err = fmt.Println(string(task.JSON(result)))

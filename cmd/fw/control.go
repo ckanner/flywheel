@@ -25,6 +25,11 @@ func (j *runner) applyControl(d *facts, w gate.Seen) bool {
 		d.Refusal = "未收下，请核对当前状态、编号和版本"
 	}
 	j.Decisions[d.ID] = d.Refusal
+	if d.Message.Op == "resume" && j.Gate.Done && len(d.Message.Args) == 0 {
+		j.Decisions[d.ID] = "任务已合并"
+	} else if d.Message.Op == "resume" && d.Refusal != "" && j.Mailbox != "" {
+		j.Decisions[d.ID] += "：" + j.Mailbox
+	}
 	return d.Refusal == ""
 }
 
