@@ -826,14 +826,33 @@ func (l *lab) sameRun() (args, env []string) {
 	return
 }
 
-// againInPane 在 Rex 里另开一格，跑飞轮自己起的那条 fw run。
+// againInPane 在 Rex 里另开一格，跑飞轮自己起的那条 fw run，格号用原来那一格的：像 Rex 重启以后把它带回来。
 func (l *lab) againInPane(title string, args, env []string) {
 	l.Helper()
+	var run struct{ Block string }
+	l.ok(json.Unmarshal([]byte(read(l.taskDir()+"/run.json")), &run))
+	if run.Block == "" {
+		l.fail("没摆成：run.json 里没有原来那一格的格号")
+	}
 	cmd := []string{"window", "new", title, "-s", l.blocks()[0].Session, "--keep-open", "--shell=none", "--focus=false", "--env", "REX_SERVER=" + l.socket()}
 	for _, kv := range env {
 		cmd = append(cmd, "--env", kv)
 	}
-	l.rex(append(append(cmd, "--json", "--", l.fw), args...)...)
+	l.rex(append(append(cmd, "--json", "--", "/usr/bin/env", "REX_BLOCK="+run.Block, l.fw), args...)...)
+}
+
+// ownPane 是你自己分出来的一格，不是飞轮开的。
+func (l *lab) ownPane(beside string) string {
+	l.Helper()
+	old := l.blocks()
+	l.rex("split", "-s", old[0].Session, "-b", beside, "--shell=none", "--focus=false", "--", "/bin/sleep", "600")
+	for _, b := range l.blocks() {
+		if !slices.ContainsFunc(old, func(o block) bool { return o.ID == b.ID }) {
+			return b.ID
+		}
+	}
+	l.fail("没摆成：自己那一格没开出来")
+	return ""
 }
 
 func (l *lab) killBoth() {

@@ -276,6 +276,7 @@ func TestKilledBeforeExclusiveRename(t *testing.T) {
 		if _, err := os.Lstat(l.taskDir()); !os.IsNotExist(err) {
 			l.fail("开任务断在改名前，任务目录却在（%v）", err)
 		}
+		opened := l.victim().Place
 		l.ok(os.Remove(l.home + "/killed"))
 		l.ok(os.Remove(l.home + "/kill.json"))
 		client := l.r5One()
@@ -290,6 +291,10 @@ func TestKilledBeforeExclusiveRename(t *testing.T) {
 			l.fail("放开断在改名前，却已经有 %v", got)
 		}
 		l.r5Same("放开断在改名前", box)
+		// 两次都是真的走到了那一步，不是杀在别处
+		if released := l.victim().Place; !strings.HasPrefix(opened, "exclusive<") || strings.Contains(opened, "mailbox.go") || !strings.HasPrefix(released, "exclusive<") || !strings.Contains(released, "mailbox.go") {
+			l.fail("该一次杀在开任务的改名前，一次杀在放开的改名前，实际是 %q、%q", opened, released)
+		}
 		l.ok(os.Remove(l.home + "/kill.json"))
 		l.r5Free()
 		l.untilWait("deliver")

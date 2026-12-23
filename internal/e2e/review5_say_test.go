@@ -14,7 +14,7 @@ import (
 // 话里叫人敲的命令：每一句，在人可能站的每一个地方，抠出来原样敲。开了任务以后只认记下的，人站在哪儿都一样。
 
 // r5Word 是命令行里的一个词，带特别的字的用引号括好。
-const r5Word = `(?:'[^']*'|\\'|[^\s'，。；：、（）“”<>])+`
+const r5Word = `(?:'[^']*'|\\'|[^\s'"\\，。；：、（）“”<>])+`
 
 // r5Command 认得出话里叫人敲的命令：数据目录不是默认的那个，前面写明是哪一个。后面跟着的编号、角色、选项也算。
 var r5Command = regexp.MustCompile(`(?:FW_HOME=` + r5Word + ` )?fw ctl [a-z]+ ` + r5Word + `(?: (?:dev|plan|back|review|keep|fresh|[0-9]+)\b)*`)
@@ -120,7 +120,7 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 	}
 	mode := func(path string, m os.FileMode) func(l *lab) {
 		return func(l *lab) {
-			l.Cleanup(func() { os.Chmod(l.tree+path, m|0o600) }) // 中途没过也要删得掉场地
+			l.Cleanup(func() { os.Chmod(l.tree+path, m|0o700) }) // 中途没过也要删得掉场地
 			l.ok(os.Chmod(l.tree+path, m))
 		}
 	}

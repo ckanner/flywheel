@@ -169,11 +169,13 @@ func TestCopiedCommandLineDoesNotStart(t *testing.T) {
 		l.watchRex()
 		l.r5One()
 		args, env := l.sameRun()
+		mine := l.ownPane(l.pane("dev").ID)
 		seat := l.r5Pane("dev")
 		l.killBoth()
-		// 别的服务的格子里也一样：那一格不在这件事自己的服务上。以前靠比地址挡，现在靠认格子
+		// 别的服务的格子、同一个服务的另一格也一样：格号和开格的回执对不上
 		for where, extra := range map[string][]string{"普通终端里": nil, "带着飞轮那几样环境，不在格子里": env,
-			"别的服务的格子里": append(slices.Clone(env), l.elsewhere(), "REX_BLOCK=block:00000000-0000-0000-0000-000000000000")} {
+			"别的服务的格子里":   append(slices.Clone(env), l.elsewhere(), "REX_BLOCK=block:00000000-0000-0000-0000-000000000000"),
+			"同一个服务的另一格里": append(slices.Clone(env), "REX_SERVER="+l.socket(), "REX_BLOCK="+mine)} {
 			l.stale(where, "find", extra, args...)
 			l.stale(where, "find", extra, "seat", "T1", "dev", "1", seat)
 		}
@@ -185,6 +187,11 @@ func TestCopiedCommandLineDoesNotStart(t *testing.T) {
 		l.untilWait("deliver")
 		if n := l.count(ev("open")); n != 1 {
 			l.fail("客户端开了 %d 次，它一直好好的", n)
+		}
+		for _, b := range l.blocks() {
+			if b.ID == mine {
+				l.rex("block", "close", "-s", b.Session, mine)
+			}
 		}
 		l.settled()
 	})
