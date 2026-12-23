@@ -96,9 +96,11 @@ func TestStopAndReleaseAreNotStoppedByTheAddress(t *testing.T) {
 							l.fail("裁判活着按暂停，退出 %d：%s", code, out)
 						}
 					}
-					if code, out := l.at(extra, "ctl", "stop", "T1"); code != 0 || !client.gone() {
+					code, out := l.at(extra, "ctl", "stop", "T1")
+					if code != 0 || !client.gone() {
 						l.fail("按停止，退出 %d，客户端没了=%v：%s", code, client.gone(), out)
 					}
+					left := l.r5Left(out, false)
 					if !strings.Contains(l.r5Says(), "没放开") {
 						l.fail("没摆成：信箱锁占着，停完却没说没放开：%s", l.state().Line)
 					}
@@ -109,6 +111,12 @@ func TestStopAndReleaseAreNotStoppedByTheAddress(t *testing.T) {
 					if len(r5Released(l)) != 1 {
 						l.fail("说放开了，信箱没挪走")
 					}
+					// AH06 停妥了、信箱也放开了，再按一次：还是停成的，剩下的格子还是要说
+					code, out = l.at(extra, "ctl", "stop", "T1")
+					if code != 0 || len(left) != 0 && !strings.Contains(out, "任务已停止") {
+						l.fail("停妥了再按一次，退出 %d：%s", code, out)
+					}
+					l.r5Left(out, false)
 					l.poll("都退了", l.noRun)
 				})
 			}
