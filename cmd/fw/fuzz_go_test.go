@@ -12,8 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/proc"
@@ -68,20 +66,12 @@ type fuzzAsk struct {
 
 type fuzzJudge struct {
 	*outerWorld
-	zero, last int64 // fuzz.py 自己排的次序从 zero 数起；last 是上一回报的钟
-	away       bool
-	letters    map[int]gate.Letter
-	gens       []task.Generation
-	sids       map[string]bool
-	pressed    int
-}
-
-// fuzzClock 是钩子一起来就读的那个钟，一回比一回大。
-func (f *fuzzJudge) clock() int64 {
-	var ts unix.Timespec
-	task.Must(unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts))
-	f.last = max(f.last+1, ts.Nano())
-	return f.last
+	zero    int64 // fuzz.py 自己排的次序从 zero 数起
+	away    bool
+	letters map[int]gate.Letter
+	gens    []task.Generation
+	sids    map[string]bool
+	pressed int
 }
 
 func fuzzNew(t *testing.T, begin string) *fuzzJudge {
@@ -103,19 +93,19 @@ func fuzzNew(t *testing.T, begin string) *fuzzJudge {
 			}
 		}
 	}
-	f.zero = f.clock()
+	f.zero = stampNow()
 	return f
 }
 
 // first 是开头好好的一轮：开始、写完、停下，信办完。
 func (f *fuzzJudge) first(n int) {
 	l := *f.j.Gate.Letter
-	f.hook("start", n, "s1", "", hook.Note(&l), "", f.clock(), f.size("s1"), true, false, "")
+	f.hook("start", n, "s1", "", hook.Note(&l), "", stampNow(), f.size("s1"), true, false, "")
 	f.receive()
 	f.outerWorld.line("start", n, map[string]string{"prompt": hook.Note(&l)})
 	f.code++
 	f.receipt()
-	f.hook("stop", n, "s1", "", "", "", f.clock(), f.size("s1"), true, false, "")
+	f.hook("stop", n, "s1", "", "", "", stampNow(), f.size("s1"), true, false, "")
 	f.receive()
 	f.outerWorld.line("end", n, map[string]string{"how": "done"})
 	f.look()
@@ -140,8 +130,6 @@ func (f *fuzzJudge) size(sid string) int64 {
 	return 0
 }
 
-func fuzzBoot() string { b, _ := unix.Sysctl("kern.bootsessionuuid"); return b }
-
 func (f *fuzzJudge) hook(op string, no int, sid, lack, prompt, src string, born, length int64, alive, quota bool, id string) {
 	me := proc.Self()
 	m := task.Message{Op: op, Launch: f.j.Gate.Launch, SeatGen: f.j.Seats["dev"].Gen, PID: me.PID, Session: sid, Path: task.Dir + "chat-" + sid, Prompt: prompt,
@@ -160,24 +148,23 @@ func (f *fuzzJudge) hook(op string, no int, sid, lack, prompt, src string, born,
 	} else if lack == "path" {
 		m.Path = ""
 	}
-	all := map[string]any{}
-	task.Must(json.Unmarshal(task.JSON(m), &all))
-	all["Born"], all["Boot"], all["ChatSize"] = born, fuzzBoot(), length
+	all := fields(m, map[string]any{})
+	all["Born"], all["Boot"], all["ChatSize"] = born, stampBoot(), length
 	if op == "session" {
 		all["source"] = src
 	}
 	if id == "" {
 		id = "own" + task.Num(no) + op
 	}
-	task.Save(task.Dir+"in/"+id+".json", all)
+	saveIn(task.Dir+"in/"+id+".json", all)
 }
 
 // press 是你按的一下。裁判不在就先放着。
 func (f *fuzzJudge) press(op string, born int64, a ...string) bool {
 	f.pressed++
 	name := fmt.Sprintf("p%06d.json", f.pressed)
-	all := map[string]any{"Op": op, "Args": a, "Born": born, "Boot": fuzzBoot()}
-	task.Save(task.Dir+"in/"+name, all)
+	all := map[string]any{"Op": op, "Args": a, "Born": born, "Boot": stampBoot()}
+	saveIn(task.Dir+"in/"+name, all)
 	if f.away {
 		return true
 	}
@@ -256,13 +243,13 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		f.check(a.Fail)
 	case "act":
 		if a.What == "merge" {
-			did = f.press("merge", f.clock(), wait)
+			did = f.press("merge", stampNow(), wait)
 		} else {
-			did = f.press("rework", f.clock(), wait, "再改改")
+			did = f.press("rework", stampNow(), wait, "再改改")
 		}
 		f.look()
 	case "pause":
-		f.press("pause", f.clock())
+		f.press("pause", stampNow())
 	case "resume":
 		f.press("resume", f.when(a.Born), a.Seen...)
 	case "human":
@@ -275,10 +262,10 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		}
 		f.away = false
 	case "unstick":
-		f.press("decide", f.clock(), wait, a.How)
+		f.press("decide", stampNow(), wait, a.How)
 		f.look()
 	case "freed":
-		f.press("quota", f.clock(), "back")
+		f.press("quota", stampNow(), "back")
 		f.look()
 	case "exited": // 客户端没了，裁判自己再开一格，接回原来的会话
 		c, next := proc.ClientAt("dev", j.Gate.Launch), f.next
@@ -294,7 +281,7 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 	case "gone":
 		f.away = a.Away
 	case "now":
-		did = f.clock()
+		did = stampNow()
 	default:
 		panic("不认得 " + a.Do)
 	}

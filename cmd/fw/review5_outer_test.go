@@ -69,7 +69,7 @@ func t3Hook(j *runner, m task.Message) {
 	if m.Session == "" {
 		m.Session = "s"
 	}
-	task.Save(task.Dir+"in/"+task.Token()+".json", m)
+	saveIn(task.Dir+"in/"+task.Token()+".json", m)
 	j.nextRetry = 0
 	j.input(task.Files("in"))
 }
@@ -87,7 +87,7 @@ func t3Merge(j *runner) bool {
 	if j.Gate.Wait == nil {
 		return false
 	}
-	task.Save(task.Dir+"in/"+task.Token()+".json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+	saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 	j.nextRetry = 0
 	j.input(task.Files("in"))
 	return j.Gate.Done
@@ -218,7 +218,7 @@ func TestIncompletePlanHookDoesNotHoldTheTask(t *testing.T) {
 	me.SeatGen = "plan1"
 	task.Save(hook.Path("plan", 1), proc.Client{Record: me, Launch: 1})
 	m := task.Message{Op: "plan", Launch: 1, SeatGen: "plan1", PID: me.PID, HookPID: me.PID, HookBorn: me.Born, InputError: "缺少 prompt", Session: "p"}
-	task.Save(task.Dir+"in/a.json", m)
+	saveIn(task.Dir+"in/a.json", m)
 	look := func() {
 		for range 5 {
 			j.nextRetry = 0
@@ -231,7 +231,7 @@ func TestIncompletePlanHookDoesNotHoldTheTask(t *testing.T) {
 		t.Errorf("规划的钩子缺一项：停了整件事=%v（不该），提醒里说的是 %q（该说清是规划的、缺什么）", j.Gate.Paused, j.Warning+j.Problem)
 	}
 	m.InputError = ""
-	task.Save(task.Dir+"in/b.json", m)
+	saveIn(task.Dir+"in/b.json", m)
 	look()
 	if j.PlanThread != "p" || j.Gate.Paused || strings.Contains(j.Warning, "prompt") || len(task.Files("in")) != 0 {
 		t.Errorf("后来一条完整的：会话号 %q，停着=%v，还说着 %q，收件夹剩 %v", j.PlanThread, j.Gate.Paused, j.Warning, task.Files("in"))

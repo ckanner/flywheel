@@ -39,7 +39,7 @@ func TestLateStopReceivedLetterUsesCurrentCode(t *testing.T) {
 		me := proc.Self()
 		me = s10Seat(j, me)
 		fire := func(op, turn, note string) {
-			task.Save(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
+			saveIn(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
 			j.input(task.Files("in"))
 		}
 		j.Transcript = task.Dir + "chat"
@@ -141,7 +141,7 @@ func mergeWhileListing(t *testing.T, edit bool) (j *runner, a task.Snapshot, why
 	if j.Gate.Wait == nil || j.Gate.Wait.Kind != "deliver" {
 		t.Fatalf("没摆出交付页：%+v", j.Gate.Wait)
 	}
-	task.Save(task.Dir+"in/merge.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+	saveIn(task.Dir+"in/merge.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 	j.input(task.Files("in"))
 	replied = task.Read(task.Dir+"out/merge.json", &why)
 	return j, a, why, replied
@@ -155,7 +155,7 @@ func TestStopWithCleanupLeftSaysSo(t *testing.T) {
 	j.bindMailbox()
 	j.record("restart", facts{})
 	task.Save(task.Dir+"jobs/unknown.json", proc.Record{})
-	task.Save(task.Dir+"in/request.json", task.Message{Op: "stop"})
+	saveIn(task.Dir+"in/request.json", task.Message{Op: "stop"})
 	j.input(task.Files("in"))
 	var why, owner string
 	if !task.Read(task.Dir+"out/request.json", &why) || !j.Cleanup || !task.Read(mailDir()+"mailbox.json", &owner) || owner == "" {
@@ -330,7 +330,7 @@ func TestStopDeadlineClearedAfterStop(t *testing.T) {
 	j.h = &host.Host{Mode: "none"}
 	j.bindMailbox()
 	j.record("restart", facts{})
-	task.Save(task.Dir+"in/request.json", task.Message{Op: "stop"})
+	saveIn(task.Dir+"in/request.json", task.Message{Op: "stop"})
 	j.input(task.Files("in"))
 	var why string
 	if !task.Read(task.Dir+"out/request.json", &why) || why != "" {

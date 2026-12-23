@@ -77,7 +77,7 @@ func TestShorterTranscriptHasWayOut(t *testing.T) {
 	if !j.Gate.Paused || !strings.Contains(j.Problem, j.Transcript) {
 		t.Fatalf("没摆成要验的样子：变短了没说出来，%q", j.Problem)
 	}
-	task.Save(task.Dir+"in/r.json", task.Message{Op: "resume"})
+	saveIn(task.Dir+"in/r.json", task.Message{Op: "resume"})
 	j.input(task.Files("in"))
 	for range 2 * readLimit {
 		j.tick()
@@ -134,7 +134,7 @@ func TestNoticeClearedOnResume(t *testing.T) {
 	j.h.Notice = "旧的那格没有回执，飞轮不关，请自己看一眼"
 	j.h.Save()
 	j.record("ctl.pause", facts{ID: "p", Message: &task.Message{Op: "pause"}})
-	task.Save(task.Dir+"in/r.json", task.Message{Op: "resume"})
+	saveIn(task.Dir+"in/r.json", task.Message{Op: "resume"})
 	j.input(task.Files("in"))
 	if n := host.Load(false).Notice; n != "" {
 		t.Fatalf("按了继续，那句提醒还在：%q", n)

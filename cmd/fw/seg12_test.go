@@ -38,7 +38,7 @@ func TestMergeRechecksTableAfterListingPanes(t *testing.T) {
 		if j.Gate.Wait == nil || j.Gate.Wait.Kind != "deliver" {
 			t.Fatalf("%s：没摆出交付页：%+v", what, j.Gate.Wait)
 		}
-		task.Save(task.Dir+"in/merge.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+		saveIn(task.Dir+"in/merge.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 		j.input(task.Files("in"))
 		changed := j.snapshot().Table != a.Table
 		if changed && j.Gate.Done {

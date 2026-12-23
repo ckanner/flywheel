@@ -36,6 +36,7 @@ type outerWorld struct {
 	rids        map[int]string  // 规格那边的返工号，对应这边的
 	started     map[string]bool // 对话记录里写过开始的
 	born        int64           // 迟到的钩子是早先出生的
+	start       int64           // 这一串从哪一刻开始
 	src         string
 }
 
@@ -147,6 +148,10 @@ func (o *outerWorld) post(m task.Message, gone ...bool) {
 	m.Launch, m.SeatGen, m.PID, m.Path = o.j.Gate.Launch, o.j.Seats["dev"].Gen, me.PID, o.chat()
 	o.asked++
 	m.HookPID, m.HookBorn = me.PID, cmp.Or(o.born, me.Born+int64(o.asked)) // 平常一条比一条晚出生
+	born := stampNow()
+	if o.born != 0 {
+		born = o.start
+	}
 	if m.Op != "start" || len(gone) > 0 {
 		m.HookPID = 99999999
 	}
@@ -157,15 +162,14 @@ func (o *outerWorld) post(m task.Message, gone ...bool) {
 		m.Path = ""
 	}
 	// 开场的种类、那时记录有多长，是钩子当场看到的
-	all := map[string]any{}
-	task.Must(json.Unmarshal(task.JSON(m), &all))
+	all := bornAt(m, born)
 	if all["ChatSize"] = 0; m.Op == "session" {
 		all["source"] = o.src
 	}
 	if i, err := os.Stat(o.chat()); err == nil {
 		all["ChatSize"] = i.Size()
 	}
-	task.Save(fmt.Sprintf("%sin/h%06d.json", task.Dir, o.asked), all)
+	saveIn(fmt.Sprintf("%sin/h%06d.json", task.Dir, o.asked), all)
 }
 
 // source 递一条会话消息，说明是哪种开场。
@@ -222,7 +226,7 @@ func (o *outerWorld) pass(ms int64) {
 func (o *outerWorld) ask(op string, a ...string) bool {
 	o.asked++
 	name := fmt.Sprintf("a%06d.json", o.asked)
-	task.Save(task.Dir+"in/"+name, task.Message{Op: op, Args: a})
+	saveIn(task.Dir+"in/"+name, task.Message{Op: op, Args: a})
 	o.receive()
 	var why string
 	return task.Read(task.Dir+"out/"+name, &why) && why == ""
@@ -376,7 +380,7 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 	}()
 	j := outerJudge(t)
 	o := &outerWorld{j: j, session: ops[0].Session, proofs: map[string]string{}, slow: map[string]bool{}, ready: map[string]*result{},
-		rids: map[int]string{}, started: map[string]bool{}}
+		rids: map[int]string{}, started: map[string]bool{}, start: stampNow()}
 	outer = o
 	o.pass(0)
 	var trail []string

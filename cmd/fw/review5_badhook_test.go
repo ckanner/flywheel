@@ -148,8 +148,8 @@ func TestMergeWaitsForAStartNobodyHeard(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			j := t3Page(t)
 			gone := task.Message{Op: "start", Turn: "t1", Prompt: "聊一句", Session: "s", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), HookPID: 99999999, HookBorn: 1, Path: j.Transcript}
-			task.Save(task.Dir+"in/a.json", gone)
-			task.Save(task.Dir+"in/b.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+			saveIn(task.Dir+"in/a.json", gone)
+			saveIn(task.Dir+"in/b.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 			j.nextRetry = 0
 			j.input(task.Files("in"))
 			if j.Gate.Done {
@@ -242,7 +242,7 @@ func TestBadStartAsksBeforeYouAct(t *testing.T) {
 				}
 				press := func() {
 					args := map[string][]string{"merge": {}, "ack": {"7"}, "rework": {"再改改"}}[op]
-					task.Save(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Args: append([]string{task.Num(j.Gate.Wait.ID)}, args...)})
+					saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Args: append([]string{task.Num(j.Gate.Wait.ID)}, args...)})
 					j.nextRetry = 0
 					j.input(task.Files("in"))
 				}
@@ -345,7 +345,7 @@ func TestResumeCountsOnlyWhatYouWereShown(t *testing.T) {
 		m := bad("t1")
 		give := func() {
 			m.Launch, m.SeatGen, m.PID, m.HookPID, m.HookBorn, m.Path, m.Session = 1, s10Gen, os.Getpid(), 99999999, 1, j.Transcript, "s"
-			task.Save(task.Dir+"in/same.json", m)
+			saveIn(task.Dir+"in/same.json", m)
 			j.nextRetry = 0
 			j.input(task.Files("in"))
 		}

@@ -58,7 +58,7 @@ func TestBadInputDoesNotHideStop(t *testing.T) {
 	if n := bytes.Count(task.Events(false), []byte("in/a.json")); n > 2 {
 		t.Errorf("同一个坏请求看了五遍，流水里记了 %d 笔", n)
 	}
-	task.Save(task.Dir+"in/b.json", task.Message{Op: "stop"})
+	saveIn(task.Dir+"in/b.json", task.Message{Op: "stop"})
 	j.input(task.Files("in"))
 	var why string
 	if !task.Read(task.Dir+"out/b.json", &why) || why != "" || !j.Stopped {
@@ -150,7 +150,7 @@ func TestOneBadReadDuringHookDoesNotPause(t *testing.T) {
 	me = s10Seat(j, me)
 	path := mailDir() + "question.json"
 	task.Put(path, []byte("{"), 0o600)
-	task.Save(task.Dir+"in/h.json", task.Message{Op: "session", Session: "abc", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
+	saveIn(task.Dir+"in/h.json", task.Message{Op: "session", Session: "abc", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
 	j.input(task.Files("in"))
 	if j.Gate.Paused {
 		t.Errorf("头一回读不明就停了：%q", j.Problem)
@@ -181,7 +181,7 @@ func TestFlushKeepsUnreadableLetter(t *testing.T) {
 		t.Fatal("读不出的那一份被动过了")
 	}
 	task.Must(os.Remove(path))
-	task.Save(task.Dir+"in/r.json", task.Message{Op: "resume"})
+	saveIn(task.Dir+"in/r.json", task.Message{Op: "resume"})
 	j.input(task.Files("in"))
 	if b, _ := os.ReadFile(path); j.Mailbox != "" || !strings.Contains(string(b), "状态：") {
 		t.Fatalf("修好以后按继续，信箱 %q，信 %q", j.Mailbox, b)
@@ -260,7 +260,7 @@ func TestReadFailuresCountedPerSource(t *testing.T) {
 	if !strings.Contains(j.Problem, b) {
 		t.Fatalf("另一份连着三次读不明，没停下来说：%q", j.Problem)
 	}
-	task.Save(task.Dir+"in/r.json", task.Message{Op: "resume"})
+	saveIn(task.Dir+"in/r.json", task.Message{Op: "resume"})
 	look()
 	if j.Problem != "" || j.Gate.Paused {
 		t.Fatalf("按了继续，头一回又读不明就停了：%q", j.Problem)

@@ -26,7 +26,7 @@ func TestStartHookDoesNotBurnRetries(t *testing.T) {
 	task.Put(bin+"/git", []byte("#!/bin/sh\ntest -e "+bin+"/broken && { echo 'fatal: Unable to process path x' >&2; exit 128; }\nexec "+real+" \"$@\"\n"), 0o700)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	task.Put(bin+"/broken", nil, 0o600)
-	task.Save(task.Dir+"in/h.json", task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: "t1", Prompt: hook.Note(j.Gate.Letter)})
+	saveIn(task.Dir+"in/h.json", task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: "t1", Prompt: hook.Note(j.Gate.Letter)})
 	j.nextRetry = task.Now() + 60000
 	for range 10 { // 主循环十五毫秒一圈
 		j.input(task.Files("in"))
@@ -56,7 +56,7 @@ func TestResumeSkipsBrokenTranscriptLine(t *testing.T) {
 	if !j.Gate.Paused || !strings.Contains(j.Problem, j.Transcript) {
 		t.Fatalf("没摆成要验的样子：%q", j.Problem)
 	}
-	task.Save(task.Dir+"in/r.json", task.Message{Op: "resume"})
+	saveIn(task.Dir+"in/r.json", task.Message{Op: "resume"})
 	j.input(task.Files("in"))
 	for range 2 * readLimit {
 		j.tick()
@@ -144,7 +144,7 @@ func TestPageRequestWaitsForPanes(t *testing.T) {
 					t.Fatalf("没摆成要验的样子：%q", j.WaitingLock)
 				}
 			}
-			task.Save(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+			saveIn(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 			j.input(task.Files("in"))
 			var reply string
 			if task.Read(task.Dir+"out/m.json", &reply) {
@@ -166,7 +166,7 @@ func TestDeferredPageDoesNotHideControl(t *testing.T) {
 	j := s4Judge(t)
 	j.record("step", facts{Code: j.snapshot().Code})
 	j.h = nil
-	task.Save(task.Dir+"in/a.json", task.Message{Op: "merge", Args: []string{"1"}})
+	saveIn(task.Dir+"in/a.json", task.Message{Op: "merge", Args: []string{"1"}})
 	before := len(task.Events(false))
 	for range 5 {
 		j.input(task.Files("in"))
@@ -174,7 +174,7 @@ func TestDeferredPageDoesNotHideControl(t *testing.T) {
 	if n := len(task.Events(false)); n != before || j.failed != 0 || j.Gate.Paused {
 		t.Fatalf("放着的合并留了痕：流水多了 %d 字节，读取失败 %d，停了 %v", n-before, j.failed, j.Gate.Paused)
 	}
-	task.Save(task.Dir+"in/b.json", task.Message{Op: "pause"})
+	saveIn(task.Dir+"in/b.json", task.Message{Op: "pause"})
 	j.input(task.Files("in"))
 	var reply string
 	if !task.Read(task.Dir+"out/b.json", &reply) || reply != "" || !j.Gate.Paused {

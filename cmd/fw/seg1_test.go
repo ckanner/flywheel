@@ -20,7 +20,7 @@ import (
 // ask 投一个控制请求（文件名就是请求号），让裁判收一遍，返回答复。
 func ask(t *testing.T, j *runner, name string, m task.Message) string {
 	t.Helper()
-	task.Save(task.Dir+"in/"+name, m)
+	saveIn(task.Dir+"in/"+name, m)
 	j.input(task.Files("in"))
 	var why string
 	if !task.Read(task.Dir+"out/"+name, &why) {
@@ -117,16 +117,16 @@ func TestDuplicateRetireLeavesSuccessorWorking(t *testing.T) {
 	j := newJudge(t)
 	j.record("restart", facts{})
 	j.status = &proc.Judge{Gen: "j1"}
-	task.Save(task.Dir+"in/1.json", task.Message{Op: "retire", JudgeGen: "j1"})
+	saveIn(task.Dir+"in/1.json", task.Message{Op: "retire", JudgeGen: "j1"})
 	j.input(task.Files("in"))
 	if !j.retire {
 		t.Fatal("没摆成要验的样子：第一次退场请求该让这一代退")
 	}
 	j = replay(false) // 接班的裁判
 	j.status = &proc.Judge{Gen: "j2"}
-	task.Save(task.Dir+"in/0.json", task.Message{Op: "retire", JudgeGen: "j1"}) // 另一份，头一回到，点的却是上一代
-	task.Save(task.Dir+"in/1.json", task.Message{Op: "retire", JudgeGen: "j1"})
-	task.Save(task.Dir+"in/2.json", task.Message{Op: "pause"})
+	saveIn(task.Dir+"in/0.json", task.Message{Op: "retire", JudgeGen: "j1"}) // 另一份，头一回到，点的却是上一代
+	saveIn(task.Dir+"in/1.json", task.Message{Op: "retire", JudgeGen: "j1"})
+	saveIn(task.Dir+"in/2.json", task.Message{Op: "pause"})
 	j.input(task.Files("in"))
 	if j.retire || !j.Gate.Paused {
 		t.Fatalf("旧的退场请求原件又来，接班的裁判也退了（retire=%v），后面的暂停没办（paused=%v）", j.retire, j.Gate.Paused)

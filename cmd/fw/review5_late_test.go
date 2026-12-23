@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -15,6 +14,8 @@ import (
 
 // 迟到的、对不上的钩子和记录，不能翻动正干着的那一轮，也不能替坏了的开始把闸打开。随机对拍排不出这几样，单独摆。
 
+var v6Zero = map[*runner]int64{} // 每一个裁判头一条钩子的时刻，后面的从它数起
+
 // v6Post 递一条钩子。born 是它比客户端晚生多少；alive 说它还等着。
 func v6Post(j *runner, m task.Message, chat string, born int64, alive bool) {
 	me := proc.Self()
@@ -22,7 +23,10 @@ func v6Post(j *runner, m task.Message, chat string, born int64, alive bool) {
 	if m.HookPID, m.HookBorn = 99999999, me.Born+born; alive {
 		m.HookPID, m.HookBorn = me.PID, me.Born
 	}
-	task.Save(task.Dir+"in/"+task.Token()+".json", m)
+	if v6Zero[j] == 0 {
+		v6Zero[j] = stampNow()
+	}
+	saveIn(task.Dir+"in/"+task.Token()+".json", bornAt(m, v6Zero[j]+born))
 	j.nextRetry = 0
 	j.input(task.Files("in"))
 }
@@ -156,14 +160,13 @@ func TestABatchIsHandledInItsOwnTime(t *testing.T) {
 			t.Run(what+map[bool]string{false: "", true: "，回来的会话消息见得到第 8 轮"}[early], func(t *testing.T) {
 				j := t3Page(t)
 				me := proc.Self()
-				n, seen := int64(0), int64(0)
+				n, seen, zero := int64(0), int64(0), stampNow()
 				put := func(m task.Message, chat, src string) {
 					n++
 					m.Launch, m.SeatGen, m.PID, m.Path, m.HookPID, m.HookBorn = 1, s10Gen, me.PID, chat, 99999999, me.Born+n
-					var raw map[string]any
-					task.Must(json.Unmarshal(task.JSON(m), &raw))
-					raw["source"], raw["ChatSize"] = src, seen
-					task.Save(task.Dir+"in/"+task.Num(int(9-n))+".json", raw) // 文件名的次序倒过来：先后只看出生
+					raw := fields(m, map[string]any{})
+					raw["source"], raw["ChatSize"], raw["Born"] = src, seen, zero+n
+					saveIn(task.Dir+"in/"+task.Num(int(9-n))+".json", raw) // 文件名的次序倒过来：先后只看出生
 				}
 				size := func() int64 { i, err := os.Stat(j.Transcript); task.Must(err); return i.Size() }
 				t3Chat(j, `{"type":"note"}`)
@@ -197,7 +200,7 @@ func TestYourChangesWaitBehindAHookLeftOver(t *testing.T) {
 	task.Must(os.Chmod(mailDir(), 0))
 	t.Cleanup(func() { os.Chmod(mailDir(), 0o700) })
 	give := func(name string, m task.Message) {
-		task.Save(task.Dir+"in/"+name+".json", m)
+		saveIn(task.Dir+"in/"+name+".json", m)
 		j.nextRetry = 0
 		j.input(task.Files("in"))
 	}

@@ -120,7 +120,7 @@ func TestStopKeepsLiveOrphanGuard(t *testing.T) {
 		proc.Record
 		Leader proc.Record
 	}{proc.Record{PID: os.Getpid(), Born: 1}, old})
-	task.Save(task.Dir+"in/request.json", task.Message{Op: "stop"})
+	saveIn(task.Dir+"in/request.json", task.Message{Op: "stop"})
 	j.input(task.Files("in"))
 	var why, owner string
 	if !task.Read(task.Dir+"out/request.json", &why) {

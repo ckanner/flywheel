@@ -13,7 +13,7 @@ import (
 // 第 6 段：答复和实际结果是一回事。没办成就说没办成，原来的暂停留着；收不完的说清剩下谁，不挡住别的。
 
 func s6Post(j *runner, name string, m task.Message) (reply string, answered bool) {
-	task.Save(task.Dir+"in/"+name+".json", m)
+	saveIn(task.Dir+"in/"+name+".json", m)
 	j.nextRetry = 0
 	j.input(task.Files("in"))
 	answered = task.Read(task.Dir+"out/"+name+".json", &reply)
@@ -126,9 +126,9 @@ func TestFailedStopReplySurvivesRecovery(t *testing.T) {
 func TestStoppedJudgeStillAnswersLaterStop(t *testing.T) {
 	j := s4Judge(t)
 	task.Put(task.Dir+"in/a.json", []byte("{"), 0o600)
-	task.Save(task.Dir+"in/b.json", task.Message{Op: "stop"})
+	saveIn(task.Dir+"in/b.json", task.Message{Op: "stop"})
 	me := proc.Self()
-	task.Save(task.Dir+"in/c.json", task.Message{Op: "session", Launch: 1, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
+	saveIn(task.Dir+"in/c.json", task.Message{Op: "session", Launch: 1, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
 	if why, ok := s6Post(j, "d", task.Message{Op: "stop"}); !ok || why != "" {
 		t.Fatalf("后一个停止没答：%q %v", why, ok)
 	}

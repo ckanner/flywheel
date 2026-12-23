@@ -39,7 +39,7 @@ func v5Say(j *runner, session, op string) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		task.Put(path, nil, 0o600)
 	}
-	task.Save(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Session: session, Path: path, Launch: j.Gate.Launch, SeatGen: j.Seats["dev"].Gen,
+	saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Session: session, Path: path, Launch: j.Gate.Launch, SeatGen: j.Seats["dev"].Gen,
 		PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
 	j.nextRetry = 0
 	j.input(task.Files("in"))

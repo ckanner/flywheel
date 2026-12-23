@@ -123,7 +123,7 @@ func TestJudgeIgnoresMailboxAndConsumesHook(t *testing.T) {
 	}
 	s10Seat(j, proc.Self())
 	m := task.Message{Op: "session", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Session: "abc"}
-	task.Save(task.Dir+"in/hook.json", m)
+	saveIn(task.Dir+"in/hook.json", m)
 	j.input(task.Files("in"))
 	if j.Thread != "abc" || len(task.Files("in")) != 0 || len(task.Files("out")) != 0 {
 		t.Fatal("钩子没处理完或留下了答复")
@@ -176,7 +176,7 @@ func TestLateKnockWhileWriting(t *testing.T) {
 	task.Put(path, []byte("after"), 0600)
 	task.Put(task.Config.Tree+"/.fw/cases.json", []byte("{}"), 0600)
 	task.Save(mailDir()+"done/"+task.Num(letter)+".json", map[string]any{"letter": letter, "how": "changed"})
-	task.Save(task.Dir+"in/stop.json", task.Message{Op: "stop", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Turn: "late"})
+	saveIn(task.Dir+"in/stop.json", task.Message{Op: "stop", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Turn: "late"})
 	j.input(task.Files("in"))
 	after := j.snapshot()
 	if after.Code == start.Code || j.record("step", j.observe(after)) != "check" || j.Gate.Letter.ID != letter || j.Gate.Letter.State != "done" {
@@ -197,7 +197,7 @@ func TestTranscriptBeforeHook(t *testing.T) {
 			m := task.Message{Op: "session", PID: me.PID, Launch: 1, SeatGen: s10Gen, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: task.Dir + "chat"}
 			post := func(op string) {
 				m.Op = op
-				task.Save(task.Dir+"in/hook.json", m)
+				saveIn(task.Dir+"in/hook.json", m)
 				j.input(task.Files("in"))
 			}
 			post("session")
@@ -304,7 +304,7 @@ func TestLateKnockAfterCodeChanged(t *testing.T) {
 		me := proc.Self()
 		me = s10Seat(j, me)
 		fire := func(op, turn, note string) {
-			task.Save(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
+			saveIn(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
 			j.input(task.Files("in"))
 		}
 		fire("start", "second", second)

@@ -352,7 +352,7 @@ func TestDecisionSentenceIsDelivered(t *testing.T) {
 func TestIncompleteHookIsNotTakenAsIdle(t *testing.T) {
 	merge := func(t *testing.T, j *runner, name string) bool {
 		if j.Gate.Wait != nil {
-			task.Save(task.Dir+"in/"+name, task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+			saveIn(task.Dir+"in/"+name, task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 			j.input(task.Files("in"))
 		}
 		return j.Gate.Done
@@ -367,7 +367,7 @@ func TestIncompleteHookIsNotTakenAsIdle(t *testing.T) {
 	}
 	hookSays := func(j *runner, op, turn string) {
 		me := proc.Self()
-		task.Save(task.Dir+"in/"+op+turn+".json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Session: "s", Path: j.Transcript})
+		saveIn(task.Dir+"in/"+op+turn+".json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Session: "s", Path: j.Transcript})
 		j.input(task.Files("in"))
 	}
 	appendChat := func(j *runner, text string) {

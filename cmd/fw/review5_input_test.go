@@ -119,7 +119,7 @@ func TestReplacedTranscriptDoesNotMerge(t *testing.T) {
 			default:
 				task.Put(j.Transcript, []byte(c.next), 0o600) // 先写临时文件再改名：换了一份文件
 			}
-			task.Save(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+			saveIn(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 			j.input(task.Files("in"))
 			if j.Gate.Done != c.merge {
 				t.Errorf("合并收下了=%v，该是 %v：会话 %s，轮 %q，提醒 %q", j.Gate.Done, c.merge, j.Session, j.Turn, j.Warning)
