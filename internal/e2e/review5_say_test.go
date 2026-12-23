@@ -308,6 +308,87 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 			}
 			l.settled()
 		},
+		"登记和客户端登记都只剩半份，客户端已经退了": func(l *lab) {
+			client := l.r5One()
+			l.killBoth()
+			l.kill(client.Pid, client.Born)
+			broken(l)
+			l.write(l.mail()+"dev.json", `{"pid"`)
+			_, out := l.r5Typed("ctl", "resume", "T1")
+			if !strings.Contains(out, "dev.json") || !strings.Contains(out, "挪到") {
+				l.fail("客户端登记也坏了，没说把哪一份挪走：%s", out)
+			}
+			l.ok(os.Rename(l.mail()+"dev.json", l.tree+"/.fw/挪走的 dev.json"))
+			l.r5Follows(out, "fw ctl release T1", "fw ctl resume T1")
+			next(l)
+		},
+		"登记只剩半份，客户端还开着": func(l *lab) {
+			client := l.r5One()
+			broken(l)
+			_, out := l.r5Typed("ctl", "resume", "T1")
+			for _, said := range []string{out, l.r5Says()} {
+				if strings.Contains(said, "关掉") || !strings.Contains(said, strconv.Itoa(client.Pid)) || !strings.Contains(said, "退了以后") {
+					l.fail("不知道信箱是谁的：说出还开着哪个客户端、它没退就放不开，不叫人关它：%s", said)
+				}
+			}
+			box := l.r5Box()
+			if code, said := l.r5Typed("ctl", "release", "T1"); code == 0 || client.gone() || !strings.Contains(said, "退了以后") {
+				l.fail("客户端开着就按放开，退出 %d，客户端没了=%v：%s", code, client.gone(), said)
+			}
+			l.r5Same("客户端开着就按放开", box)
+			l.kill(client.Pid, client.Born) // 等到它自己退了
+			l.r5Follows(out, "fw ctl release T1", "fw ctl resume T1")
+			next(l)
+		},
+		"合并以后搬了家，原位置看不清，按放开": func(l *lab) {
+			l.open()
+			l.must("merge", strconv.Itoa(l.untilWait("deliver")))
+			l.until("合并了", func(s status) bool { return s.Gate.Done })
+			first := l.home
+			l.r5Lost(func() error { return os.Rename(first, first+"-搬了") })
+			l.ok(os.MkdirAll(first+"/tasks", 0o700))
+			l.ok(os.Symlink("/没有这里", first+"/tasks/T1"))
+			l.home = first + "-搬了"
+			_, out := l.r5Typed("ctl", "release", "T1")
+			if !strings.Contains(out, "恢复") {
+				l.fail("原位置看不清，没说先恢复它：%s", out)
+			}
+			l.ok(os.Remove(first + "/tasks/T1"))
+			l.r5Follows(out, "fw ctl stop T1")
+			l.poll("都退了", l.noRun)
+		},
+		"停了没放开，host.json 又坏了，按放开": func(l *lab) {
+			l.r5One()
+			mode("/.fw", 0o500)(l)
+			l.r5Typed("ctl", "stop", "T1")
+			l.poll("都退了", l.noRun)
+			mode("/.fw", 0o700)(l)
+			good := read(l.taskDir() + "/host.json")
+			l.write(l.taskDir()+"/host.json", good[:len(good)/2])
+			_, out := l.r5Typed("ctl", "release", "T1")
+			if !strings.Contains(out, "已停止") || !strings.Contains(out, "host.json") || !strings.Contains(out, "恢复") {
+				l.fail("该说已停止、看不清的是哪个文件、先恢复它：%s", out)
+			}
+			l.write(l.taskDir()+"/host.json", good)
+			l.r5Follows(out, "fw ctl release T1")
+			l.r5Next()
+		},
+		"占着的那件停妥了没放开，现状又没了": func(l *lab) {
+			l.r5One()
+			mode("/.fw", 0o500)(l)
+			l.r5Typed("ctl", "stop", "T1")
+			l.poll("都退了", l.noRun)
+			mode("/.fw", 0o700)(l)
+			l.ok(os.Remove(l.taskDir() + "/state.json"))
+			l.r5Open("T2")
+			said := l.r5Refused(l.r5Box())
+			if strings.Contains(said, "等它停下") {
+				l.fail("T1 早停妥了，叫人等它停下，等不到：%s", said)
+			}
+			l.r5Follows(said, "fw ctl release T2", "fw ctl resume T2")
+			l.untilWait("deliver")
+			l.settled()
+		},
 		"自己还在干，按放开": func(l *lab) {
 			client := l.r5One()
 			code, out := l.r5Typed("ctl", "release", "T1")

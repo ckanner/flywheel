@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/gob"
+	"fmt"
 	"os"
 	"reflect"
 	"sort"
@@ -12,10 +14,11 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-// 信箱的判断和话，把每一种局面全配一遍（连配不出来的也算），和改之前的那一版比。
+// 这是工具，不是测试：平时跳过，比出不同也不算不过，要人看。信箱的判断和话，把每一种局面全配一遍（连配不出来的也算），和改之前的那一版比。
 // 动 Verdict 或者出话那一处以前，先在旧的那一版里跑 FW_MAIL_DUMP=旧.gob，改完再跑 FW_MAIL_BASE=旧.gob：
 // 倒出来的是“哪种局面，原来说什么，现在说什么，有几处”，逐条看是不是有意的。
 type mailDump struct {
+	Code string // 判断和出话那两个文件的摘要：拿同一版和自己比，一定没有不同，不算比过
 	Said []string
 	At   []uint32
 }
@@ -53,13 +56,20 @@ func everyMail(f func(proc.MailEvidence)) {
 	}
 }
 
-func TestMailAgainstBefore(t *testing.T) {
+func TestToolMailAgainstBefore(t *testing.T) {
 	dump, base := os.Getenv("FW_MAIL_DUMP"), os.Getenv("FW_MAIL_BASE")
 	if dump == "" && base == "" {
-		t.Skip("要 FW_MAIL_DUMP 或 FW_MAIL_BASE")
+		t.Skip("这是工具，不是测试。要用：FW_MAIL_DUMP 倒出底稿，FW_MAIL_BASE 和底稿比")
 	}
 	task.ID, task.Home, task.Config.Tree = "T1", "/h", "/树"
 	var now, old mailDump
+	sum := sha256.New()
+	for _, file := range []string{"mailbox.go", "../../internal/proc/mailbox.go"} {
+		b, err := os.ReadFile(file)
+		task.Must(err)
+		sum.Write(b)
+	}
+	now.Code = fmt.Sprintf("%x", sum.Sum(nil))
 	seen := map[string]uint32{}
 	everyMail(func(m proc.MailEvidence) {
 		v := m.Verdict()
@@ -83,6 +93,9 @@ func TestMailAgainstBefore(t *testing.T) {
 	task.Must(err)
 	defer f.Close()
 	task.Must(gob.NewDecoder(f).Decode(&old))
+	if old.Code == now.Code {
+		t.Fatal("底稿就是现在这一版倒出来的，没有东西可比")
+	}
 	if len(old.At) != len(now.At) {
 		t.Fatalf("两版摆的局面不一样多：%d、%d", len(old.At), len(now.At))
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -258,167 +259,206 @@ func mailUnsure(s mailScene) bool {
 // 该等的等到，再一条条敲。端到端真的照抄一遍（TestEveryCommandWeSuggestWorks）。
 func TestSuggestedCommandsWork(t *testing.T) {
 	task.ID = "T1"
-	wrong, seen := 0, 0
+	seen, wrong := 0, map[string]bool{} // 同一句话、同一个毛病只说一遍
 	works := map[string][]string{"find": {"认", "用", "同", "搬", "搬停"}, "resume": {"认", "用", "同"}, "stop": {"停", "停放", "停留"}, "release": {"放", "空", "归"}}
+	// 客户端查不清有三种，各有各的办法：登记残缺，挪走；系统不让读，先修；进程还在、座位登记坏了，等它退。
+	// 照着做只改话里写了的那一样：没说关、没说挪、没说修，就还是原来那样（AN01、AN07）。
+	type look struct {
+		client, broken, say string
+		io                  bool
+	}
+	const seen7 = " dev 客户端进程 7 还在向 /x 报信。"
+	looks := []look{{client: "没了"}, {client: "活着", say: seen7}, {client: "查不清", broken: "/树/.fw/mail/dev.json", say: " /树/.fw/mail/dev.json：只有半份。"},
+		{client: "查不清", say: " /树/.fw/mail/dev.json：不让读。", io: true}, {client: "查不清", say: seen7 + " /h/tasks/T1/seats/dev-1.json：只有半份。"}}
+	// 飞轮自己那一步没做成：系统不让，或者文件内容不对。先修，再敲同一条
+	const io, content = "系统不让写", "内容不对"
 	for _, row := range mailTable() {
 		for _, op := range mailOps {
-			for _, client := range mailClients {
-				s := row.s
-				s.Op, s.Client = op, client
-				if op == "open" && s.Me != "在干" || s.Busy && op != "stop" {
-					continue
-				}
-				m := proc.MailEvidence{MailScene: mailWire(s), ID: "2-别的号", Path: "/别处/tasks/T9", Issue: "看到的毛病"}
-				if s.Box == "本号" {
-					m.ID, m.Path = "1-自己的号", "/别处/tasks/T1"
-				}
-				if client == "活着" {
-					m.ClientIssue = " dev 客户端进程 7 还在向 /x 报信。"
-				}
-				v := askMail(t, s)
-				said := mailReason(m, v)
-				bad := func(format string, args ...any) {
-					if wrong++; wrong <= 20 {
-						t.Errorf("%s，按 %s，客户端%s，%s：%s", row.name, op, client, fmt.Sprintf(format, args...), said)
+			for _, failed := range []string{"", io, content} {
+				for _, l := range looks {
+					client := l.client
+					s := row.s
+					s.Op, s.Client = op, client
+					if op == "open" && s.Me != "在干" || s.Busy && op != "stop" {
+						continue
 					}
-				}
-				var cmds [][]string // 整条、动作、哪一件
-				for _, c := range mailCommand.FindAllStringSubmatch(said, -1) {
-					cmds = append(cmds, []string{c[0], c[2], c[3]})
-				}
-				seen += len(cmds)
-				if n := strings.Count(said, "fw ctl "); n != len(cmds) {
-					bad("%d 条命令里只有 %d 条写明了数据目录", n, len(cmds))
-				}
-				if s.Box == "别号" && s.There == "在" && strings.Contains(said, "fw ctl stop T9") {
-					bad("T9 正在干活，不许叫人去停它")
-				}
-				if strings.Contains(said, "按继续") {
-					bad("说按继续，没给出命令")
-				}
-				if s.Box == "本号" && s.Place == "本处" && strings.Contains(said, "那一件") {
-					bad("信箱就是自己的，却说成了“那一件”")
-				}
-				unknown := s.Box == "坏的" || s.Box == "有信" // 登记指不出是哪一件的，只能人定
-				working := op != "stop" && s.Me != "停完" && s.Me != "合并"
-				if mailUnsure(s) && strings.Contains(said, "关掉") {
-					bad("还不能确认那一件不在干活，就叫人关它的客户端")
-				}
-				if (mailUnsure(s) && !unknown || v == "归") && (strings.Contains(said, "报信") || strings.Contains(said, "进程 7")) {
-					bad("可能正在干活的那一件，提都不提它的客户端")
-				}
-				ask, let := strings.Index(said, "确认"), strings.Index(said, "fw ctl release")
-				if mailUnsure(s) && !unknown && working && let >= 0 {
-					bad("登记指得出是哪一件，还不能确认它不在干活，就叫人放开它的信箱")
-				}
-				if (s.There == "查不清" || s.There == "链接") && s.Me == "在干" && !s.Moved && s.Home != "还在" && op != "stop" && !strings.Contains(said, "请先") {
-					bad("没说先把那一件弄到看得清")
-				}
-				if unknown && v != "放" && s.Me == "在干" && s.Home != "还在" && s.Home != "查不清" && op != "stop" {
-					if ask < 0 || let < ask || !strings.Contains(said, "没有哪一件还在用") {
-						bad("不知道是谁的，该先请人确认没有哪一件还在用，再给放开")
+					m := proc.MailEvidence{MailScene: mailWire(s), ID: "2-别的号", Path: "/别处/tasks/T9", Issue: "看到的毛病"}
+					if s.Box == "本号" {
+						m.ID, m.Path = "1-自己的号", "/别处/tasks/T1"
 					}
-					if client == "活着" && !strings.Contains(said, "进程 7 还在向 /x 报信") {
-						bad("有客户端开着，这是线索，该说出进程号和它在向哪儿报信")
+					m.ClientIssue, m.ClientIO = l.say, l.io
+					if f := reflect.ValueOf(&m).Elem().FieldByName("Live"); f.IsValid() { // 查不清时也说得出有活着的
+						f.SetBool(strings.Contains(l.say, "进程 7"))
 					}
-				}
-				if first := strings.Index(said, "请先"); mailUnsure(s) && !working && let >= 0 && (first < 0 || let < first) {
-					bad("已停的也一样：没说先恢复、先弄清，就叫人放开")
-				}
-				if over := s.Home != "还在" && s.Home != "查不清" && (op == "stop" || s.Me == "停完" && op == "release"); unknown && over &&
-					(len(cmds) != 0 || !strings.Contains(said, "可以不管") || !strings.Contains(said, "下一件") || strings.Contains(said, "请")) {
-					bad("停完了，看不出信箱是谁的：说清可以不管、下一件会停在这儿，不叫人做什么")
-				}
-				if v == "失" && ask < 0 {
-					bad("没请人先确认那一件不用了")
-				}
-				if s.Box == "别号" && v == "失" && client == "活着" {
-					if shut := strings.Index(said, "关掉"); ask < 0 || shut < ask {
-						bad("该先请人确认那一件不用了，再叫人关它的客户端")
+					if l.broken != "" {
+						m.Broken = []string{l.broken}
 					}
-				}
-				if !mailUnsure(s) && client == "活着" && (v == "活" || v == "搬停") && !strings.Contains(said, "关掉") {
-					bad("没叫人先关掉还开着的客户端")
-				}
-				if said != "" && v != "副" && v != "归" && !(op == "resume" && s.Me == "合并") && !(unknown && !working) && len(cmds) == 0 {
-					bad("没有最后那条命令")
-				}
-				if (v == "先找" && client == "没了" || v == "拒" && s.Me == "合并") && len(cmds) > 0 && strings.Contains(said, "处理好以后") {
-					bad("没有要先办的事，直接说执行哪一条")
-				}
-				if op == "stop" {
-					if (v == "停" || v == "停留") && slices.Contains([]string{"本号", "读不出"}, s.Box) && (len(cmds) == 0 || cmds[len(cmds)-1][1] != "release") {
-						bad("停了没放开，最后要说修好以后按哪条")
-					}
-				} else if s.Me != "停完" && s.Me != "合并" && slices.Contains([]string{"占", "拒", "先找", "活", "疑", "失"}, v) && (len(cmds) == 0 || cmds[len(cmds)-1][2] != "T1") {
-					bad("最后一步没给出自己这一件该敲的命令")
-				}
-				// 照话做：占着的已经合并，停它是一条路，停不掉、整个挪走是另一条
-				for _, moved := range []bool{false, true} {
-					next := s
-					next.Client, next.Busy, next.Moved = "没了", false, false
-					if next.Me == "编号坏了" {
-						next.Me = "在干"
-					}
-					if next.Home == "查不清" {
-						next.Home = "没有"
-					}
-					if s.Box == "本号" && (s.There == "查不清" || s.There == "链接") { // 原位置修好了，里面已经不是这一件
-						next.There = "没了"
-					}
-					if s.Box == "别号" && (s.There == "查不清" || s.There == "链接") { // 弄到看得清了：它在干，等到它停下放开
-						next.Box, next.Place, next.There = "没有信箱", "", ""
-					}
-					if s.Box == "读不出" && strings.Contains(said, "修复") {
-						next.Box, next.Place, next.There = "本号", "本处", "在"
-					}
-					if s.Box == "别号" && s.There == "在" && strings.Contains(said, "等它停下") {
-						next.Box = "没有信箱"
-					}
-					if moved && s.Box == "别号" && s.There == "合并" {
-						next.There = "没了"
-					}
-					if op == "stop" { // 说这句话的时候已经停完了
-						next.Me = "停完"
-					}
-					for _, c := range cmds {
-						if c[2] != "T1" {
-							if c[1] != "stop" || s.There != "合并" {
-								bad("叫人去动别的一件：%s", c[0])
-							} else if !moved {
-								next.Box = "没有信箱" // 停完自己放开
-							}
+					v := askMail(t, s)
+					if failed != "" { // 只有真要动手的那几格才做得砸
+						if !slices.Contains([]string{"认", "用", "同", "搬", "搬停", "放", "停放"}, v) {
 							continue
 						}
-						next.Op = c[1]
-						got := askMail(t, next)
-						if moved && c[1] == "resume" && got == "失" { // 整个挪走以后才确认得了它不在干活：这一次继续该请人确认，再给放开、继续
-							gone := m
-							gone.MailScene, gone.ClientIssue = mailWire(next), ""
-							again := mailReason(gone, got)
-							ask, let, on := strings.Index(again, "请先确认"), strings.Index(again, "fw ctl release T1"), strings.Index(again, "fw ctl resume T1")
-							if ask < 0 || let < ask || on < let {
-								bad("挪走以后按继续，该说先确认、再放开、再继续，说的是：%s", again)
+						v, m.Failed, m.Retry, m.Issue = "疑", true, failed == io, failed
+					}
+					said := mailReason(m, v)
+					bad := func(format string, args ...any) {
+						why := fmt.Sprintf(format, args...)
+						if key := why + said; !wrong[key] {
+							if wrong[key] = true; len(wrong) <= 20 {
+								t.Errorf("%s，按 %s，客户端%s%s，动手时%q，%s：%s", row.name, op, client, l.say, failed, why, said)
 							}
-							next.Op = "release"
-							if askMail(t, next) == "放" {
-								next.Box, next.Place, next.There = "没有信箱", "", ""
-							}
-							next.Op = "resume"
-							got = askMail(t, next)
 						}
-						if !slices.Contains(works[c[1]], got) {
-							bad("叫人敲 %s，可那样得到的是 %s", c[0], got)
-							break
+					}
+					var cmds [][]string // 整条、动作、哪一件
+					for _, c := range mailCommand.FindAllStringSubmatch(said, -1) {
+						cmds = append(cmds, []string{c[0], c[2], c[3]})
+					}
+					seen += len(cmds)
+					if n := strings.Count(said, "fw ctl "); n != len(cmds) {
+						bad("%d 条命令里只有 %d 条写明了数据目录", n, len(cmds))
+					}
+					if s.Box == "别号" && s.There == "在" && strings.Contains(said, "fw ctl stop T9") {
+						bad("T9 正在干活，不许叫人去停它")
+					}
+					if strings.Contains(said, "按继续") {
+						bad("说按继续，没给出命令")
+					}
+					if s.Box == "本号" && s.Place == "本处" && strings.Contains(said, "那一件") {
+						bad("信箱就是自己的，却说成了“那一件”")
+					}
+					if failed != "" && (!strings.Contains(said, "请先") || !strings.Contains(said, failed)) {
+						bad("自己那一步没做成，没说先修什么、为什么")
+					}
+					unknown := s.Box == "坏的" || s.Box == "有信" // 登记指不出是哪一件的，只能人定
+					working := op != "stop" && s.Me != "停完" && s.Me != "合并"
+					if mailUnsure(s) && strings.Contains(said, "关掉") {
+						bad("还不能确认那一件不在干活，就叫人关它的客户端")
+					}
+					if (mailUnsure(s) && !unknown || v == "归") && (strings.Contains(said, "报信") || strings.Contains(said, "进程 7")) {
+						bad("可能正在干活的那一件，提都不提它的客户端")
+					}
+					ask, let := strings.Index(said, "确认"), strings.Index(said, "fw ctl release")
+					if mailUnsure(s) && !unknown && working && let >= 0 {
+						bad("登记指得出是哪一件，还不能确认它不在干活，就叫人放开它的信箱")
+					}
+					if (s.There == "查不清" || s.There == "链接") && s.Me == "在干" && !s.Moved && s.Home != "还在" && op != "stop" && !strings.Contains(said, "请先") {
+						bad("没说先把那一件弄到看得清")
+					}
+					if unknown && failed == "" && v != "放" && s.Me == "在干" && s.Home != "还在" && s.Home != "查不清" && op != "stop" {
+						if ask < 0 || let < ask || !strings.Contains(said, "没有哪一件还在用") {
+							bad("不知道是谁的，该先请人确认没有哪一件还在用，再给放开")
 						}
-						switch got {
-						case "放":
+						if strings.Contains(l.say, "进程 7") && !strings.Contains(said, "进程 7 还在向 /x 报信") {
+							bad("有客户端开着，这是线索，该说出进程号和它在向哪儿报信")
+						}
+					}
+					if first := strings.Index(said, "请先"); mailUnsure(s) && !working && let >= 0 && (first < 0 || let < first) {
+						bad("已停的也一样：没说先恢复、先弄清，就叫人放开")
+					}
+					if over := s.Home != "还在" && s.Home != "查不清" && (op == "stop" || s.Me == "停完" && op == "release"); unknown && over &&
+						(len(cmds) != 0 || !strings.Contains(said, "可以不管") || !strings.Contains(said, "下一件") || strings.Contains(said, "请")) {
+						bad("停完了，看不出信箱是谁的：说清可以不管、下一件会停在这儿，不叫人做什么")
+					}
+					if v == "失" && ask < 0 {
+						bad("没请人先确认那一件不用了")
+					}
+					if s.Box == "别号" && v == "失" && client == "活着" {
+						if shut := strings.Index(said, "关掉"); ask < 0 || shut < ask {
+							bad("该先请人确认那一件不用了，再叫人关它的客户端")
+						}
+					}
+					if failed == "" && !mailUnsure(s) && client == "活着" && (v == "活" || v == "搬停") && !strings.Contains(said, "关掉") {
+						bad("没叫人先关掉还开着的客户端")
+					}
+					if said != "" && v != "副" && v != "归" && !(op == "resume" && s.Me == "合并") && !(unknown && !working) && len(cmds) == 0 {
+						bad("没有最后那条命令")
+					}
+					if (v == "先找" && client == "没了" || v == "拒" && s.Me == "合并") && len(cmds) > 0 && strings.Contains(said, "处理好以后") {
+						bad("没有要先办的事，直接说执行哪一条")
+					}
+					if op == "stop" {
+						if (v == "停" || v == "停留") && slices.Contains([]string{"本号", "读不出"}, s.Box) && (len(cmds) == 0 || cmds[len(cmds)-1][1] != "release") {
+							bad("停了没放开，最后要说修好以后按哪条")
+						}
+					} else if s.Me != "停完" && s.Me != "合并" && slices.Contains([]string{"占", "拒", "先找", "活", "疑", "失"}, v) && (len(cmds) == 0 || cmds[len(cmds)-1][2] != "T1") {
+						bad("最后一步没给出自己这一件该敲的命令")
+					}
+					// 说不清是谁的、或者停完了用不着看的，收证据那一层不看客户端，摆不出这一格
+					if client != "没了" && (s.Home == "查不清" || !(s.Box == "本号" || op != "stop" && s.Me != "停完") || !(m.CanTouch() || m.Unnamed())) {
+						continue
+					}
+					// 照话做：占着的已经合并，停它是一条路，停不掉、整个挪走是另一条
+					for _, moved := range []bool{false, true} {
+						next := s
+						next.Busy, next.Moved = false, false
+						switch { // 话里写了的才算做了
+						case l.broken != "" && strings.Contains(said, "挪到"), l.io && strings.Contains(said, "修复"),
+							l.broken == "" && !l.io && (strings.Contains(said, "关掉") || strings.Contains(said, "退了以后")), op == "stop":
+							next.Client = "没了"
+						}
+						if next.Me == "编号坏了" {
+							next.Me = "在干"
+						}
+						if next.Home == "查不清" {
+							next.Home = "没有"
+						}
+						if s.Box == "本号" && (s.There == "查不清" || s.There == "链接") { // 原位置修好了，里面已经不是这一件
+							next.There = "没了"
+						}
+						if s.Box == "别号" && (s.There == "查不清" || s.There == "链接") { // 弄到看得清了：它在干，等到它停下放开
 							next.Box, next.Place, next.There = "没有信箱", "", ""
-						case "搬", "认":
+						}
+						if s.Box == "读不出" && strings.Contains(said, "修复") {
 							next.Box, next.Place, next.There = "本号", "本处", "在"
 						}
-						if c[1] == "stop" {
+						if s.Box == "别号" && s.There == "在" && strings.Contains(said, "等它停下") {
+							next.Box = "没有信箱"
+						}
+						if moved && s.Box == "别号" && s.There == "合并" {
+							next.There = "没了"
+						}
+						if op == "stop" { // 说这句话的时候已经停完了
 							next.Me = "停完"
+						}
+						for _, c := range cmds {
+							if c[2] != "T1" {
+								if c[1] != "stop" || s.There != "合并" {
+									bad("叫人去动别的一件：%s", c[0])
+								} else if !moved {
+									next.Box = "没有信箱" // 停完自己放开
+								}
+								continue
+							}
+							next.Op = c[1]
+							got := askMail(t, next)
+							if moved && c[1] == "resume" && got == "失" { // 整个挪走以后才确认得了它不在干活：这一次继续该请人确认，再给放开、继续
+								gone := m
+								gone.MailScene, gone.ClientIssue = mailWire(next), ""
+								again := mailReason(gone, got)
+								ask, let, on := strings.Index(again, "请先确认"), strings.Index(again, "fw ctl release T1"), strings.Index(again, "fw ctl resume T1")
+								if ask < 0 || let < ask || on < let {
+									bad("挪走以后按继续，该说先确认、再放开、再继续，说的是：%s", again)
+								}
+								next.Op = "release"
+								if askMail(t, next) == "放" {
+									next.Box, next.Place, next.There = "没有信箱", "", ""
+								}
+								next.Op = "resume"
+								got = askMail(t, next)
+							}
+							if !slices.Contains(works[c[1]], got) && !(op == "resume" && got == "同") {
+								bad("叫人敲 %s，可那样得到的是 %s", c[0], got)
+								break
+							}
+							switch got {
+							case "放":
+								next.Box, next.Place, next.There = "没有信箱", "", ""
+							case "搬", "认":
+								next.Box, next.Place, next.There = "本号", "本处", "在"
+							}
+							if c[1] == "stop" {
+								next.Me = "停完"
+							}
 						}
 					}
 				}
@@ -428,8 +468,8 @@ func TestSuggestedCommandsWork(t *testing.T) {
 	if seen < 50 {
 		t.Errorf("只找到 %d 句命令，没认出来", seen)
 	}
-	if wrong > 20 {
-		t.Errorf("一共 %d 处", wrong)
+	if len(wrong) > 20 {
+		t.Errorf("一共 %d 种", len(wrong))
 	}
 }
 

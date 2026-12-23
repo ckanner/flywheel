@@ -193,7 +193,6 @@ type lab struct {
 	knockOn                                    string  // 安排的那一下顺带引出的报错（第一句话），出不出都行，不算次数
 	rexBin                                     string  // 让 fw 用这一份 rex，空的就用场地那一份
 	scanned                                    bool    // 收掉之前扫过崩溃和竞态报告
-	oldLog                                     bool    // 流水里摆了以前的程序记的整句，收场时不查那一条
 }
 
 func host() string {
@@ -1089,7 +1088,7 @@ func (l *lab) clean() {
 		l.dump()
 		l.Errorf("程序自己崩过或者抢过：\n  %s", strings.Join(bad, "\n  "))
 	}
-	if bad := l.orders(); len(bad) > 0 && !l.oldLog {
+	if bad := l.orders(); len(bad) > 0 {
 		l.Errorf("流水里只记事实，叫人做什么在显示的时候现配：\n  %s", strings.Join(bad, "\n  "))
 	}
 	l.gone = l.safeLog()

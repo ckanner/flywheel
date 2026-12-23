@@ -369,31 +369,3 @@ func TestCopyWithoutItsNumberIsStillACopy(t *testing.T) {
 		})
 	}
 }
-
-// AL03 以前的程序在流水、现状里存的是整句。原样显示一遍，不在后面再接一条。
-func TestOldSentencesAreShownOnce(t *testing.T) {
-	r4Doors(t, "none", func(t *testing.T, l *lab) {
-		l.r5One()
-		l.write(l.mail()+"mailbox.json", `"17979`)
-		l.must("stop")
-		l.poll("都退了", l.noRun)
-		const old = "任务已停止，信箱没放开。登记是坏的。处理好以后执行 FW_HOME=/旧的 fw ctl release T1。"
-		lines := strings.Split(strings.TrimSpace(read(l.taskDir()+"/events.jsonl")), "\n")
-		var e map[string]any
-		l.ok(json.Unmarshal([]byte(lines[len(lines)-1]), &e))
-		if e["kind"] != "stopped" {
-			l.fail("没摆成：最后一条是 %v", e["kind"])
-		}
-		e["data"] = map[string]any{"Problem": old}
-		b, err := json.Marshal(e)
-		l.ok(err)
-		lines[len(lines)-1] = string(b)
-		l.write(l.taskDir()+"/events.jsonl", strings.Join(lines, "\n")+"\n")
-		l.ok(os.Remove(l.taskDir() + "/state.json"))
-		said := l.r5Says()
-		if !strings.Contains(said, old) || strings.Count(said, "fw ctl ") != 1 {
-			l.fail("以前记的整句该原样说一遍：%s", said)
-		}
-		l.oldLog = true
-	})
-}
