@@ -1,8 +1,9 @@
 // Package leftover 是测试收场的核对：这一次跑测试起过的进程，收场时一个都不许剩。只给测试用。
 //
 // 认人，不认名字。Run 给这一次开一个独一的根目录，把 TMPDIR 指过去：测试的临时目录、FW_HOME、场地、编出来的程序
-// 都在它下面，起的子进程命令行或环境里就带着它的名字。收场时，同一个用户的进程里命令行或环境带着这个名字的，
-// 就是这一次留下的：报出来、按进程号加出生时间收掉，这一次算失败。
+// 都在它下面，起的子进程环境里就带着它的名字。收场时，同一个用户的进程里环境带着这个名字的、程序就在它下面的，
+// 是这一次留下的：报出来、按进程号加出生时间收掉，这一次算失败。只是命令行里提到它的，可能是你开着看流水的窗口：
+// 也报、也算失败，但是不动它。
 //
 // 崩了、超时了走不到收场。根目录里的 owner 记着是谁开的（进程号、出生时间）；下一次起来先看一遍，
 // 开的人已经不在了，它留下的进程照样报出来、收掉，目录删掉，这一次也算失败。开的人还在（另一半正在跑）的不碰。
@@ -16,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,12 +45,18 @@ func flat(dir string) string {
 
 // Proc 是认出来的一个进程。
 type Proc struct {
-	Pid  int
-	Born int64
-	Args string
+	Pid     int
+	Born    int64
+	Args    string
+	Mention bool // 只是命令行里提到，认不准是不是这一次起的：不收
 }
 
-func (p Proc) String() string { return fmt.Sprintf("%d（出生 %d）%s", p.Pid, p.Born, p.Args) }
+func (p Proc) String() string {
+	if p.Mention {
+		return fmt.Sprintf("%d（出生 %d；只是命令行里提到，没动它）%s", p.Pid, p.Born, p.Args)
+	}
+	return fmt.Sprintf("%d（出生 %d）%s", p.Pid, p.Born, p.Args)
+}
 
 // Run 在测试包的 TestMain 里包住真正跑测试的那一段（通常是 m.Run），返回退出码。
 func Run(body func() int) int {
@@ -141,18 +149,29 @@ func Find(mark string) (out []Proc) {
 		if pid == os.Getpid() || k.Proc.P_stat == 5 {
 			continue
 		}
-		// 名字后面跟着 / 或者参数、环境变量的结尾：fwt12 不能把 fwt1234 下面的算进来
 		raw, err := unix.SysctlRaw("kern.procargs2", pid)
-		if err != nil || !bytes.Contains(raw, []byte(mark+"/")) && !bytes.Contains(raw, []byte(mark+"\x00")) {
+		if err != nil {
 			continue
 		}
-		out = append(out, Proc{pid, k.Proc.P_starttime.Nano(), args(raw)})
+		// 名字后面跟着 / 或者参数、环境变量的结尾：fwt12 不能把 fwt1234 下面的算进来
+		has := func(b string) bool {
+			return strings.Contains(b+"\x00", mark+"/") || strings.Contains(b+"\x00", mark+"\x00")
+		}
+		exe, argv, env := split(raw)
+		if line := strings.Join(argv, "\x00"); has(exe) || has(env) || has(line) {
+			show := strings.Join(argv, " ")
+			if len(show) > 300 {
+				show = show[:300] + "…"
+			}
+			out = append(out, Proc{pid, k.Proc.P_starttime.Nano(), show, !has(exe) && !has(env)})
+		}
 	}
 	return out
 }
 
-// Kill 按进程号加出生时间收掉：号已经换了人的不碰。
+// Kill 按进程号加出生时间收掉：号已经换了人的、只是命令行里提到的，不碰。
 func Kill(ps []Proc) {
+	ps = slices.DeleteFunc(slices.Clone(ps), func(p Proc) bool { return p.Mention })
 	for _, p := range ps {
 		if p.Pid > 0 && Born(p.Pid) == p.Born {
 			unix.Kill(p.Pid, unix.SIGKILL)
@@ -178,30 +197,18 @@ func Born(pid int) int64 {
 	return k.Proc.P_starttime.Nano()
 }
 
-// args 从 kern.procargs2 里取命令行：先是参数个数，再是可执行文件路径，再是各个参数，以 NUL 分开。
-func args(raw []byte) string {
+// split 拆开 kern.procargs2：先是参数个数，再是可执行文件路径，再是各个参数，后面是环境，以 NUL 分开。
+func split(raw []byte) (exe string, argv []string, env string) {
 	if len(raw) < 4 {
-		return ""
+		return
 	}
 	n := int(binary.LittleEndian.Uint32(raw))
-	rest := raw[4:]
-	i := bytes.IndexByte(rest, 0)
-	if i < 0 {
-		return ""
-	}
-	rest = bytes.TrimLeft(rest[i:], "\x00")
-	var a []string
+	head, rest, _ := bytes.Cut(raw[4:], []byte{0})
+	rest = bytes.TrimLeft(rest, "\x00")
 	for ; n > 0 && len(rest) > 0; n-- {
-		j := bytes.IndexByte(rest, 0)
-		if j < 0 {
-			j = len(rest)
-		}
-		a = append(a, string(rest[:j]))
-		rest = rest[min(j+1, len(rest)):]
+		var a []byte
+		a, rest, _ = bytes.Cut(rest, []byte{0})
+		argv = append(argv, string(a))
 	}
-	s := strings.Join(a, " ")
-	if len(s) > 300 {
-		s = s[:300] + "…"
-	}
-	return s
+	return string(head), argv, string(rest)
 }

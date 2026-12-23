@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // start 起一个睡着的进程，环境里带着 mark；测试收场时按进程号收掉，不靠被测的那一段。
@@ -45,6 +46,46 @@ func TestFindsWhatCarriesTheMark(t *testing.T) {
 	}
 	if Born(other.Pid) != other.Born {
 		t.Errorf("没认出来的那个也被收了")
+	}
+}
+
+// 命令行里只是提到这个目录的，可能是你开着看流水的窗口、正在 grep 日志的 shell：报出来，不收。程序本身就在这个目录下面的，环境清空了也认得出来。
+func TestMentionIsNotOwnership(t *testing.T) {
+	root := filepath.Join(t.TempDir(), prefix+"5555")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(os.Args[0]) // 系统自带的程序拷一份跑不起来，拷测试自己
+	if err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(root, "睡着")
+	if err := os.WriteFile(inside, b, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	run := func(name string, args ...string) Proc {
+		c := exec.Command(name, args...)
+		c.Env = []string{"PATH=/usr/bin:/bin", "LEFTOVER_SLEEP=1"}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { c.Wait(); close(done) }()
+		t.Cleanup(func() { c.Process.Kill(); <-done })
+		return Proc{Pid: c.Process.Pid, Born: Born(c.Process.Pid)}
+	}
+	looker, ours := run("/bin/sh", "-c", "sleep 60; : "+root+"/流水"), run(inside, "-test.run=^TestSleeps$")
+	time.Sleep(200 * time.Millisecond) // 等它换成要跑的程序
+	left := Find(filepath.Base(root))
+	if !has(left, looker) || !has(left, ours) {
+		t.Fatalf("该两个都报出来（提到的 %d、自己的 %d）：%v", looker.Pid, ours.Pid, left)
+	}
+	Kill(left)
+	if Born(looker.Pid) != looker.Born {
+		t.Error("命令行里只是提到这个目录的，被收了")
+	}
+	if Born(ours.Pid) == ours.Born {
+		t.Error("程序就在这个目录下面的，没收")
 	}
 }
 
@@ -139,4 +180,12 @@ func TestNestedRunStaysFlat(t *testing.T) {
 			t.Errorf("里面那一次留下的 %d，按 %s 没认出来", p.Pid, mark)
 		}
 	}
+}
+
+// TestSleeps 是上面拷出去的那一份：睡着，等着被收。
+func TestSleeps(t *testing.T) {
+	if os.Getenv("LEFTOVER_SLEEP") == "" {
+		t.Skip("只给 TestMentionIsNotOwnership 用")
+	}
+	time.Sleep(time.Minute)
 }
