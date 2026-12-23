@@ -312,6 +312,63 @@ func TestOnlyOpenReadsTheEnvironment(t *testing.T) {
 	})
 }
 
+// 用哪一份 rex 程序：开的时候写明了才记下；没写就不记，每次用应用里带的那一份，不去 PATH 里找。
+// 记下的那一份后来不在了：要用 Rex 的命令拒绝，说清是哪一份；用不着 Rex 的照办。
+func TestWhichRexProgramIsUsed(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("没有 Rex，没跑")
+		}
+		recorded := func() string {
+			var h struct{ Rex string }
+			l.ok(json.Unmarshal([]byte(read(l.taskDir()+"/host.json")), &h))
+			return h.Rex
+		}
+		called, bin := l.dir+"/PATH 里的被叫了", l.dir+"/另有一个 bin"
+		l.ok(os.Mkdir(bin, 0o700))
+		l.write(bin+"/rex", "#!/bin/sh\necho \"$@\" >> '"+called+"'\nexit 9\n")
+		l.ok(os.Chmod(bin+"/rex", 0o700))
+		path := "PATH=" + bin + ":" + l.path()
+		l.book("turn", rule{"when": "start 1", "code": "乙"})
+		l.writeSpec(l.dir + "/spec.json")
+		if code, out := l.at([]string{path, "REX_SERVER=" + l.socket()}, "ctl", "open", "T1", l.dir+"/spec.json"); code != 0 {
+			l.fail("没写 FW_REX，开不了，退出 %d：%s", code, out)
+		}
+		l.untilWait("deliver")
+		l.killBoth()
+		if code, out := l.at([]string{path}, "ctl", "find", "T1"); code != 0 || recorded() != "" {
+			l.fail("没写 FW_REX，不该把当时的路径记死：记的是 %q，找回退出 %d：%s", recorded(), code, out)
+		}
+		if code, out := l.at([]string{path}, "ctl", "stop", "T1"); code != 0 {
+			l.fail("停止，退出 %d：%s", code, out)
+		}
+		l.poll("都退了", l.noRun)
+		if b := read(called); b != "" {
+			l.fail("去 PATH 里找了 rex：%s", b)
+		}
+
+		l.task = "T2"
+		l.watchRex()
+		l.open()
+		l.untilWait("deliver")
+		if recorded() != l.rexBin {
+			l.fail("写明了 FW_REX=%s，记的是 %q", l.rexBin, recorded())
+		}
+		l.ok(os.Rename(l.rexBin, l.rexBin+"-挪走了"))
+		if code, out := l.at(nil, "ctl", "state", "T2"); code != 0 {
+			l.fail("看现状用不着 rex，退出 %d：%s", code, out)
+		}
+		l.killBoth()
+		if code, out := l.at(nil, "ctl", "find", "T2"); code == 0 || !strings.Contains(out, l.rexBin) || strings.Contains(out, "panic") || !l.noRun() {
+			l.fail("记下的那一份不在了，按找回，退出 %d，该说清是 %s：%s", code, l.rexBin, out)
+		}
+		if code, out := l.at(nil, "ctl", "stop", "T2"); code != 0 {
+			l.fail("记下的那一份不在了，按停止，退出 %d：%s", code, out)
+		}
+		l.poll("都退了", l.noRun)
+	})
+}
+
 // AF05 信箱里登记的客户端，系统不让读：飞轮不知道人还在不在，不放。话里先说修权限，修好以后照着敲就成；没修好以前不许叫人白敲。
 func TestUnreadableClientRecordSaysFixItFirst(t *testing.T) {
 	for _, file := range []string{"dev.json", "plan.json"} {
