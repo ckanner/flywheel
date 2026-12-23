@@ -100,7 +100,7 @@ func TestCheckBlockWaitsForTheReceipt(t *testing.T) {
 				}
 				task.Must(os.WriteFile(gen.Receipt(), []byte(c.write), 0o600))
 				if c.stop {
-					task.Put(task.Dir+"state.json", []byte(`{"StopComplete":true}`), 0o600)
+					task.Put(task.Dir+"state.json", []byte(`{"gate":{"Launch":1},"StopComplete":true}`), 0o600)
 				}
 				lock.Close()
 			}

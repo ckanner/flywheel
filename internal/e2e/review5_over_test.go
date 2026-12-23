@@ -327,7 +327,21 @@ func TestUnknownStopDoesNotReviveTheTask(t *testing.T) {
 		l.ok(os.Chmod(state, 0))
 		try("state.json")
 		l.ok(os.Chmod(state, 0o600))
+		good := read(state)
+		l.write(state, "{}") // 能解析，可什么也没说
+		try("state.json")
+		l.write(state, good)
 		try("已停止")
+		// 话里叫人删掉它、照流水重算：删了再按找回，算出来还是已停止，流水一个字不多
+		l.ok(os.Remove(state))
+		if code, out := l.ctl("find"); code != 4 || !strings.Contains(out, "已停止") {
+			l.fail("删掉现状再按找回，退出 %d：%s", code, out)
+		}
+		l.poll("都退了", l.noRun)
+		if after := read(l.taskDir() + "/events.jsonl"); after != before {
+			l.fail("删掉现状再按找回，往停妥的事里又记了流水：%s", strings.TrimPrefix(after, before))
+		}
+		l.r5Over()
 	})
 }
 
@@ -343,6 +357,10 @@ func TestStoppedCopySaysItIsACopyFirst(t *testing.T) {
 	for what, c := range map[string]scene{
 		"改了名放在旁边":  {"T1bak", none, true},
 		"整个数据目录拷走": {"T1", none, true},
+		"拷来的编号文件没了": {"T1", func(l *lab, _, copied string) string {
+			l.ok(os.Remove(copied + "/mailbox.json"))
+			return ""
+		}, true},
 		"拷来的 host.json 坏了": {"T1", func(l *lab, _, copied string) string {
 			l.write(copied+"/host.json", "{")
 			return copied + "/host.json"
@@ -363,7 +381,7 @@ func TestStoppedCopySaysItIsACopyFirst(t *testing.T) {
 				l.r5One()
 				l.must("stop")
 				l.poll("都退了", l.noRun)
-				first, home := l.taskDir(), l.home
+				first, home, gen := l.taskDir(), l.home, l.r5Pane("run")
 				if c.id == "T1" {
 					home += "-备份"
 				}
@@ -386,12 +404,19 @@ func TestStoppedCopySaysItIsACopyFirst(t *testing.T) {
 					return all
 				}
 				before, box := look(), l.r5Box()
-				for _, op := range []string{"stop", "release", "find", "resume", "state"} {
-					code, out := l.at([]string{"FW_HOME=" + home}, "ctl", op, c.id)
+				for _, op := range []string{"stop", "release", "find", "resume", "state", "run", "seat"} {
+					cmd := []string{"ctl", op, c.id}
+					switch op {
+					case "run":
+						cmd = []string{op, c.id, gen}
+					case "seat":
+						cmd = []string{op, c.id, "dev", "1", gen}
+					}
+					code, out := l.at([]string{"FW_HOME=" + home}, cmd...)
 					switch {
 					case c.copied && (!strings.Contains(out, "复制品") || !strings.Contains(out, first) || (code == 0) != (op == "state")):
 						l.fail("按 %s，退出 %d，该先说它是 %s 的复制品：%s", op, code, first, out)
-					case !c.copied && (!strings.Contains(out, "已停止") || !strings.Contains(out, names) || strings.Contains(out, "这是复制品")):
+					case !c.copied && (!strings.Contains(out, "已停止") || cmd[0] == "ctl" && !strings.Contains(out, names) || strings.Contains(out, "这是复制品")):
 						l.fail("按 %s，退出 %d，该说已停止，带上查不清的是 %s：%s", op, code, names, out)
 					case !c.copied && (op == "find" || op == "resume") && code != 4:
 						l.fail("已经停妥，按 %s 该退出 4，得到 %d：%s", op, code, out)

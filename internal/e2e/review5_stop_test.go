@@ -172,6 +172,7 @@ type r5Way struct {
 	blame bool                                // 真是 Rex 连不上、不答话，可以说等它恢复
 	says  []string                            // 话里要有
 	keep  bool                                // 不是飞轮开的，再按一次也还留着、还要说
+	told  bool                                // 格号未确认的：再按一次就是看过了，格子还留着，话不再提
 	code  int                                 // 退出码，不是 0 就是没停成
 	alive bool                                // 不归它停的，客户端一下没动
 	fresh bool                                // 停的时候任务还没开完
@@ -364,11 +365,11 @@ exec '`+rexApp+`' "$@"
 			return l.halt()
 		}},
 		{name: "20 开发那格是接手来的", host: "rex", keep: true, left: 1, says: []string{"不是飞轮开的"}, do: odd(func(l *lab, h, p map[string]any) { p["Phase"], p["Block"] = "attached", "" })},
-		{name: "20 开发那格的回执不明", host: "rex", keep: true, left: 1, says: []string{"格号未确认"}, do: odd(func(l *lab, h, p map[string]any) {
+		{name: "20 开发那格的回执不明", host: "rex", told: true, left: 1, says: []string{"格号未确认"}, do: odd(func(l *lab, h, p map[string]any) {
 			p["Phase"], p["Block"] = "unknown", ""
 			delete(h["Blocks"].(map[string]any), "dev")
 		})},
-		{name: "20 开发那格的回执是空的", host: "rex", keep: true, left: 1, says: []string{"格号未确认"}, do: odd(func(l *lab, h, p map[string]any) {
+		{name: "20 开发那格的回执是空的", host: "rex", told: true, left: 1, says: []string{"格号未确认"}, do: odd(func(l *lab, h, p map[string]any) {
 			p["Phase"], p["Block"] = "opening", ""
 			delete(h["Blocks"].(map[string]any), "dev")
 			l.write(l.taskDir()+"/panes/"+p["Gen"].(string)+"/receipt.json", "")
@@ -377,7 +378,7 @@ exec '`+rexApp+`' "$@"
 			mine := l.ownPane(l.pane("dev").ID)
 			pane(l, "run", func(h, p map[string]any) { h["Blocks"].(map[string]any)["run"] = mine })
 		})},
-		{name: "20 开发那格的回执只有半份", host: "rex", keep: true, left: 1, says: []string{"格号未确认", "多出来的格子"}, do: odd(func(l *lab, h, p map[string]any) {
+		{name: "20 开发那格的回执只有半份", host: "rex", told: true, left: 1, says: []string{"格号未确认", "多出来的格子"}, do: odd(func(l *lab, h, p map[string]any) {
 			p["Phase"], p["Block"] = "opening", ""
 			delete(h["Blocks"].(map[string]any), "dev")
 			path := l.taskDir() + "/panes/" + p["Gen"].(string) + "/receipt.json"
@@ -583,11 +584,19 @@ func TestEveryWayToStop(t *testing.T) {
 				if (again != 0) != w.copy || !w.fresh && !client.gone() {
 					l.fail("再按一次，退出 %d：%s", again, more)
 				}
-				left := count(more, false)
-				if (len(left) != 0) != w.keep || w.copy && len(left) != w.left {
+				var left []block
+				if w.told {
+					left = l.blocks()
+					if said := l.r5Panes(); more != "" || said != "" {
+						l.fail("看过了再按一次，还说：%s；现状还说：%s", more, said)
+					}
+				} else {
+					left = count(more, false)
+				}
+				if (len(left) != 0) != (w.keep || w.told) || w.copy && len(left) != w.left {
 					l.fail("再按一次以后剩 %d 格：%s", len(left), more)
 				}
-				over(more, false)
+				over(more, w.told)
 				l.poll("都退了", l.noRun)
 				if l.stopOnly() {
 					l.fail("只管停机的那一份还留着")

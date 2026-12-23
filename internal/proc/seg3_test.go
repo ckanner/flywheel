@@ -33,15 +33,26 @@ func s3Judge() bool {
 	if _, err := os.Stat(task.Dir + "s3-take"); err != nil {
 		return false
 	}
+	if b, err := os.ReadFile(task.Dir + "s3-spoil"); err == nil { // 只弄坏一次
+		os.Remove(task.Dir + "s3-spoil")
+		task.Put(task.Dir+"state.json", b, 0o600)
+		os.Exit(1)
+	}
 	j := fakeJudge()
 	lock := j.TakeInbox()
 	if lock == nil {
 		return true
 	}
 	defer lock.Close()
+	parent, _ := strconv.Atoi(os.Args[3])                    // 按起它的那个父进程认，不按现在的：父的可能已经先走了
+	if _, err := os.Stat(task.Dir + "s3-late"); err == nil { // 等放行才说站稳了
+		task.Save(task.Dir+"child", Self())
+		for _, err := os.Stat(task.Dir + "s3-go"); err != nil && os.Getppid() == parent; _, err = os.Stat(task.Dir + "s3-go") {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	j.Recover()
 	task.Save(task.Dir+"child", Self())
-	parent, _ := strconv.Atoi(os.Args[3]) // 按起它的那个父进程认，不按现在的：父的可能已经先走了
 	for os.Getppid() == parent {
 		time.Sleep(10 * time.Millisecond)
 		if _, err := os.Stat(task.Dir + "quit"); err == nil {
@@ -357,8 +368,9 @@ func TestFindRetryRequestIsConsumedOnce(t *testing.T) {
 // 已经停了自动重启，这时按停止：真的再试一回，没停成就说没停成；不顺手又给三次机会，连败的数也不动。答复读不出来的，两份都留着，不另答一份。
 func TestStopDoesNotResetHeldFailure(t *testing.T) {
 	s3Home(t, "s3-fail")
+	// 以前败在别处、为了别的原因：这一回哪怕只改了其中一项，也看得出来
+	task.Save(task.Dir+"failure.json", Failure{Role: "run", Phase: "重放", Reason: "旧原因", At: 7, Count: 3, Held: true})
 	s3Run(t)
-	s3Held(t)
 	before, _ := os.ReadFile(task.Dir + "failure.json")
 	task.Put(task.Dir+"out/bad.json", []byte("{"), 0o600)
 	task.Save(task.Dir+"in/bad.json", task.Message{Op: "stop"})
@@ -366,7 +378,7 @@ func TestStopDoesNotResetHeldFailure(t *testing.T) {
 	var why string
 	waitFor(t, func() bool { return task.Read(task.Dir+"out/s.json", &why) })
 	time.Sleep(1200 * time.Millisecond)
-	if now, _ := os.ReadFile(task.Dir + "failure.json"); why == "" || s3Starts() != 4 || string(now) != string(before) {
+	if now, _ := os.ReadFile(task.Dir + "failure.json"); why == "" || s3Starts() != 1 || string(now) != string(before) {
 		t.Errorf("按了停止：%q，起了 %d 次，故障记录\n原来 %s\n现在 %s", why, s3Starts(), before, now)
 	}
 	if b, _ := os.ReadFile(task.Dir + "out/bad.json"); string(b) != "{" {

@@ -273,12 +273,12 @@ func TestBlockedOpenLeavesNoUnknownPane(t *testing.T) {
 		h.Panes["dev"] = Pane{Gen: "d1", Phase: "closed"}
 		delete(h.Blocks, "dev")
 		h.Save()
-		stop := func() { task.Put(task.Dir+"state.json", []byte(`{"StopComplete":true}`), 0o600) }
+		stop := func() { task.Put(task.Dir+"state.json", []byte(`{"gate":{"Launch":1},"StopComplete":true}`), 0o600) }
 		if sent { // 命令发出去以后才停妥，它一个字的回执也没写
 			sim := task.Home + "/simulator"
 			b, err := os.ReadFile(sim)
 			task.Must(err)
-			task.Put(sim, []byte(strings.Replace(string(b), "  *) echo", `  "split -s") echo sent >> actions; echo '{"StopComplete":true}' > '`+task.Dir+`state.json'; exit 0 ;;`+"\n  *) echo", 1)), 0o700)
+			task.Put(sim, []byte(strings.Replace(string(b), "  *) echo", `  "split -s") echo sent >> actions; echo '{"gate":{"Launch":1},"StopComplete":true}' > '`+task.Dir+`state.json'; exit 0 ;;`+"\n  *) echo", 1)), 0o700)
 		}
 		err := proc.Protect(func() {
 			task.Check(h.OpenWith("dev", 1, func(task.Generation) {
