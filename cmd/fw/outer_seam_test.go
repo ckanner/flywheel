@@ -36,6 +36,7 @@ type outerWorld struct {
 	rids        map[int]string  // 规格那边的返工号，对应这边的
 	started     map[string]bool // 对话记录里写过开始的
 	born        int64           // 迟到的钩子是早先出生的
+	src         string
 }
 
 var outer *outerWorld
@@ -100,8 +101,12 @@ func outerClients(j *runner) {
 	r := proc.Self()
 	r.SeatGen = gen
 	task.Save(hook.Path("dev", n), proc.Client{Record: r, Launch: n, Healthy: true})
+	src := "resume"
+	if outer.session != outer.next {
+		src = "startup"
+	}
 	outer.session = outer.next
-	outer.post(task.Message{Op: "session"})
+	outer.source(src)
 }
 
 func outerMid(j *runner) {
@@ -140,16 +145,39 @@ func (o *outerWorld) leave(f *outerOld) {
 func (o *outerWorld) post(m task.Message, gone ...bool) {
 	me := proc.Self()
 	m.Launch, m.SeatGen, m.PID, m.Path = o.j.Gate.Launch, o.j.Seats["dev"].Gen, me.PID, o.chat()
-	m.HookPID, m.HookBorn = me.PID, me.Born
 	o.asked++
+	m.HookPID, m.HookBorn = me.PID, cmp.Or(o.born, me.Born+int64(o.asked)) // 平常一条比一条晚出生
 	if m.Op != "start" || len(gone) > 0 {
 		m.HookPID = 99999999
-		m.HookBorn = cmp.Or(o.born, me.Born+int64(o.asked)) // 平常一条比一条晚出生
 	}
 	if m.Session == "" && !strings.Contains(m.InputError, "session_id") {
 		m.Session = o.session
 	}
-	task.Save(fmt.Sprintf("%sin/h%06d.json", task.Dir, o.asked), m)
+	if strings.Contains(m.InputError, "transcript_path") {
+		m.Path = ""
+	}
+	// 开场的种类、那时记录有多长，是钩子当场看到的
+	all := map[string]any{}
+	task.Must(json.Unmarshal(task.JSON(m), &all))
+	if all["ChatSize"] = 0; m.Op == "session" {
+		all["source"] = o.src
+	}
+	if i, err := os.Stat(o.chat()); err == nil {
+		all["ChatSize"] = i.Size()
+	}
+	task.Save(fmt.Sprintf("%sin/h%06d.json", task.Dir, o.asked), all)
+}
+
+// source 递一条会话消息，说明是哪种开场。
+func (o *outerWorld) source(src string) {
+	o.src = src
+	o.post(task.Message{Op: "session"})
+}
+
+// again 在记录里给已经开始了的一轮再写一次开始：同一轮里又送进来一句。
+func (o *outerWorld) again(turn int, prompt string) {
+	delete(o.started, fmt.Sprint(o.j.Seats["dev"].Gen, "/", o.session, "/", turn))
+	o.line("start", turn, map[string]string{"prompt": prompt})
 }
 
 func (o *outerWorld) line(kind string, turn int, rest map[string]string) {
@@ -210,6 +238,11 @@ func (o *outerWorld) begin(p *outerOp) {
 	m := task.Message{Op: "start", Turn: fmt.Sprint(p.Turn), Prompt: turn["prompt"]}
 	m = outerLack(m, p.Lack)
 	chat := func() { o.line("start", p.Turn, turn) }
+	if p.First {
+		chat()
+		o.source(p.Src)
+	}
+	seen := !p.New || p.First && p.Src == "clear" // 裁判先从记录里看到了它
 	switch p.Start {
 	case "hook", "bad":
 		o.post(m)
@@ -217,7 +250,7 @@ func (o *outerWorld) begin(p *outerOp) {
 		chat()
 	case "chathook", "chatbad": // 记录先到：裁判已经从记录里看到了，钩子才来
 		chat()
-		if !p.New {
+		if seen {
 			o.look()
 		}
 		o.post(m)
@@ -227,7 +260,7 @@ func (o *outerWorld) begin(p *outerOp) {
 		chat()
 	case "chatgone": // 字段齐全，可是等满走了，裁判回来才看到
 		chat()
-		if !p.New {
+		if seen {
 			o.look()
 		}
 		o.post(m, true)
@@ -241,7 +274,11 @@ func (o *outerWorld) begin(p *outerOp) {
 		o.finish(p, "hook")
 		o.look()
 		chat()
-		o.finish(p, "chat")
+		if o.look(); !p.NoEnd {
+			o.finish(p, "chat")
+		} else {
+			o.pass(task.GraceWait().Milliseconds() + 1)
+		}
 	}
 }
 
@@ -254,6 +291,8 @@ func outerLack(m task.Message, lack string) task.Message {
 		m.Prompt, m.InputError = "", "缺少 prompt"
 	case "session":
 		m.InputError = "缺少 session_id"
+	case "path":
+		m.InputError = "缺少 transcript_path"
 	}
 	return m
 }
@@ -401,7 +440,41 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 		case "join": // 忙着的时候送进来的，并进这一轮：同一个轮号又响一次开始
 			l := *o.j.Gate.Letter
 			l.Knock = l.Knocks[p.Knock-1]
-			o.post(task.Message{Op: "start", Turn: fmt.Sprint(p.Turn), Prompt: hook.Note(&l)})
+			if p.Start != "hook" {
+				o.again(p.Turn, hook.Note(&l))
+			}
+			if p.Start != "chat" {
+				o.post(outerLack(task.Message{Op: "start", Turn: fmt.Sprint(p.Turn), Prompt: hook.Note(&l)}, p.Lack))
+			}
+		case "strange": // 从没见过的会话来的停下
+			m := task.Message{Op: "stop", Turn: "1", Session: fmt.Sprint("别处", n)}
+			if p.Quota {
+				m.Error = "quota"
+			}
+			o.post(m)
+		case "ghost": // 换了会话，会话、开始两条都坏了：它在干活，裁判以为空着
+			if p.To != "" {
+				o.src = "clear"
+				o.post(outerLack(task.Message{Op: "session"}, "path"))
+			}
+			prompt := "随便聊聊"
+			if p.Knock > 0 {
+				l := *o.j.Gate.Letter
+				l.Knock = l.Knocks[p.Knock-1]
+				prompt = hook.Note(&l)
+			}
+			o.post(outerLack(task.Message{Op: "start", Turn: fmt.Sprint(p.Turn), Prompt: prompt}, p.Lack))
+			o.receive()
+			o.line("start", p.Turn, map[string]string{"prompt": prompt})
+		case "ghoststop":
+			o.line("end", p.Turn, map[string]string{"how": "done"})
+			m := outerLack(task.Message{Op: "stop", Turn: fmt.Sprint(p.Turn)}, p.Lack)
+			if p.Quota {
+				m.Error = "quota"
+			}
+			o.post(m)
+		case "broken":
+			task.Put(o.box()+p.Name+".json", []byte(`{"id":"半份`), 0o600)
 		case "turn", "talk":
 			o.begin(&p)
 		case "stop", "esc":
@@ -411,7 +484,7 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 		case "lost":
 			o.pass(task.LostWait().Milliseconds())
 		case "switch":
-			o.post(task.Message{Op: "session"})
+			o.source(p.Src)
 		case "work": // 干到一半：写下的上面已经落盘了，裁判看一眼，再来一条缺字段的
 			if o.look(); p.Noise != "" {
 				o.post(outerLack(task.Message{Op: p.Noise, Turn: fmt.Sprint(p.Turn), Prompt: "又说一句"}, p.Lack))
@@ -428,7 +501,7 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 				o.post(m)
 			case "gone":
 				o.post(m, true)
-			case "badstart":
+			case "badstart", "alive": // alive：还等着，可是明确比上次换会话早
 				o.post(m)
 			}
 			o.born = 0
@@ -467,14 +540,14 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			for rid := range o.j.Gate.Rework {
 				was[rid] = true
 			}
-			ok = o.ask("rework", wait, p.Text)
+			ok = o.ask("rework", wait, p.Text) != p.No
 			for rid := range o.j.Gate.Rework {
 				if !was[rid] {
 					o.rids[p.Rid] = rid
 				}
 			}
 		case "ack":
-			ok = o.ask("ack", wait, o.rids[p.Rid])
+			ok = o.ask("ack", wait, o.rids[p.Rid]) != p.No
 		case "merge":
 			ok = o.ask("merge", wait) != p.No
 		case "contract":
@@ -502,6 +575,7 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 		want := string(task.JSON(p.Want))
 		trail = append(trail, outerBrief(p))
 		got := outerState(j)
+		got.Doubt = p.Want.Doubt // 只留疑、还没碰到要问的事，看不出来也不用看
 		var letter string
 		if got.Letter != "" && got.Letter != "void" && got.Letter != "done" {
 			letter = j.Mail[j.Gate.Letter.ID]

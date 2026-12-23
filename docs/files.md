@@ -22,6 +22,8 @@ rex.set('resume.trust.fw', { command = { '<fw 的全路径>', 'run', rex.match.a
 
 两个 `rex.match.any` 是任务名和开格的编号。没有这条、或者少写一个，重启后那一格只剩空 shell，按 `fw ctl find` 接上。开发那一格不用写，裁判回来以后自己重开。
 
+这些变量只在飞轮开的那几格里。你从飞轮那一格分屏，新的一格是普通终端，不带它们（两个 Rex 版本都量过，用 `rex split`）：默认的数据目录以外的事，在那里敲 `fw ctl` 要自己写明 `FW_HOME`。
+
 ## 命令
 
 | 命令 | 做什么 |

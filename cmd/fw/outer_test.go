@@ -34,6 +34,8 @@ type outerView struct {
 	Says                           []string // 有效的信里该有的原话
 	Sent                           []string // 裁定时带的话里，已经跟着办完的信送到了的
 	Done                           bool
+	Doubt                          bool // 有一条坏了的开始还没着落
+	Asked                          bool // 因为它停下来问你了
 }
 
 // outerOld 是换启动号之前，旧客户端最后留下的文件。
@@ -55,6 +57,9 @@ type outerOp struct {
 	Late, Noise, Spoil       string // 迟到的是哪种钩子；干到一半来的坏钩子；搁过半份的是哪一个文件
 	Extra                    int    // 切过去的会话在别处多了的那一轮
 	Ended                    bool   // 那一轮写了结束没有
+	Src, Name                string // 会话消息说的是哪种开场；写坏的是哪一份
+	First                    bool   // 会话消息来的时候，记录里已经有它的第一轮
+	NoEnd                    bool   // 记录里没写结束
 	New, Quota, Receipt      bool
 	Kept, Slow, No           bool
 	Side, Proof, Text        string
@@ -68,7 +73,7 @@ type outerOp struct {
 func outerState(j *runner) outerView {
 	g := j.Gate
 	v := outerView{Todo: []string{}, Open: slices.Clone(g.Open), Ruled: slices.Clone(g.Ruled), Contract: g.Contract, Launch: g.Launch,
-		Paused: g.Paused, Quota: g.Quota, Check: g.Check != nil, Upgraded: g.Upgraded, Session: j.Session, Says: []string{}, Sent: []string{}, Done: g.Done}
+		Paused: g.Paused, Quota: g.Quota, Check: g.Check != nil, Upgraded: g.Upgraded, Session: j.Session, Says: []string{}, Sent: []string{}, Done: g.Done, Asked: slices.Contains(j.Held, "hook")}
 	if w := g.Wait; w != nil {
 		v.Wait = []string{w.Kind, w.Arg}
 		switch w.Kind {
@@ -163,6 +168,7 @@ func outerDuel(t *testing.T, runs int, edit [][3]string) (bool, string) {
 
 // outerSeams 只在对拍自己编的那一份里换。judge.go 里的几处换成 outer_seam_test.go 里的替身。
 var outerSeams = [][3]string{
+	{"../../internal/proc/proc.go", "return r.Born != 0 && Lookup(", "return r.Born != 0 && r.PID == os.Getpid() || r.Born != 0 && Lookup("}, // 还等着的钩子也一条比一条晚生
 	{"../../internal/task/task.go", "\tMust(parent.Sync())\n", ""},
 	{"../../internal/task/task.go", "f.Sync()", "error(nil)"},
 	{"../../internal/task/task.go", "return time.Now().UnixMilli()", `n, _ := strconv.ParseInt(os.Getenv("FW_OUTER_SKEW"), 10, 64); return time.Now().UnixMilli() + n`},
