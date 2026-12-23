@@ -250,3 +250,31 @@ func TestRemindersAreLiftedForTheirOwnReason(t *testing.T) {
 	g5Resume(t, j)
 	seen("你看过、按了继续")
 }
+
+// 你在客户端里撤回一轮，会话号没变，记录换了一份文件（真的 Codex 就是这样）；裁判正好不在，那一轮的开始等满走了。
+// 回来时那一轮已经做完，下一轮正干着，它的钩子还没到：新的那份从头读，看得见在忙，合并不能收。
+func TestRewindIntoANewTranscriptDoesNotMerge(t *testing.T) {
+	for what, moved := range map[string]bool{"换了一份记录": true, "还是原来那份（对照）": false} {
+		t.Run(what, func(t *testing.T) {
+			j := t3Page(t)
+			v6Short(t)
+			chat := j.Transcript
+			if moved {
+				chat = task.Dir + "chat-after-rewind"
+			}
+			v6Post(j, task.Message{Op: "session", Session: "s"}, j.Transcript, 0, true)
+			for _, line := range []string{`{"type":"start","turn":"t5","prompt":"换个说法"}`, `{"type":"end","turn":"t5","how":"done"}`, `{"type":"start","turn":"t6","prompt":"接着改"}`} {
+				v6Line(t, chat, line)
+			}
+			v6Post(j, task.Message{Op: "start", Session: "s", Turn: "t5", Prompt: "换个说法"}, chat, 1, false)
+			v5Looks(j, 2)
+			if t3Merge(j) || j.Session != "busy" || j.Turn != "t6" {
+				t.Fatalf("第 6 轮正干着，合并收下了=%v：%s", j.Gate.Done, v5Show(j))
+			}
+			v6Line(t, chat, `{"type":"end","turn":"t6","how":"done"}`)
+			if !v6Until(j, func() bool { return j.Session == "idle" }) || !t3Merge(j) {
+				t.Errorf("第 6 轮停了，该收下合并：%s", v5Show(j))
+			}
+		})
+	}
+}
