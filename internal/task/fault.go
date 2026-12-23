@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -315,4 +317,68 @@ func Point(name string) {
 			}
 		}
 	}
+}
+
+// blind 是一条“系统这一眼读不了”：谁（Role，空的不管是谁）、读哪个文件（File，正则）、从哪段程序里走到这里（In，正则，对着函数名，
+// 从外往里用空格连着），放过前几眼（Skip），读不了几眼（Times，0 是一直读不了）。
+type blind struct {
+	Role, File, In string
+	Skip, Times    int
+}
+
+// Reading 由测试版在每次打开、列目录、看一眼文件之前叫一次（见 internal/e2e/review5_unread_test.go）。
+// 几眼是所有进程一起数的，数在 Home/unreadable.log 里：测试靠它知道哪一眼读不了、隔了多久、是谁。
+func Reading(path string) error {
+	b, err := os.ReadFile(Home + "/unreadable.json")
+	if err != nil {
+		return nil
+	}
+	var rules []blind
+	if json.Unmarshal(b, &rules) != nil {
+		return nil
+	}
+	for i, r := range rules {
+		if r.Role != "" && r.Role != Role || !regexp.MustCompile(r.File).MatchString(path) || r.In != "" && !regexp.MustCompile(r.In).MatchString(callers()) {
+			continue
+		}
+		f, err := os.OpenFile(Home+"/unreadable.log", os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
+		if err != nil {
+			faultError("打开读不了的记录", err)
+			return nil
+		}
+		defer f.Close()
+		if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+			faultError("锁读不了的记录", err)
+			return nil
+		}
+		old, _ := os.ReadFile(Home + "/unreadable.log")
+		n := 0
+		for _, line := range strings.Split(string(old), "\n") {
+			if strings.HasPrefix(line, fmt.Sprintf("%d ", i)) {
+				n++
+			}
+		}
+		bad := n >= r.Skip && (r.Times == 0 || n < r.Skip+r.Times)
+		fmt.Fprintf(f, "%d %t %d %s %d %s\n", i, bad, os.Getpid(), Role, time.Now().UnixMilli(), path)
+		if bad {
+			return &os.PathError{Op: "open", Path: path, Err: syscall.EIO}
+		}
+	}
+	return nil
+}
+
+// callers 是走到这里的函数名，从外往里。
+func callers() string {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	var names []string
+	for {
+		f, more := frames.Next()
+		names = append(names, f.Function[strings.LastIndex(f.Function, "/")+1:])
+		if !more {
+			break
+		}
+	}
+	slices.Reverse(names)
+	return strings.Join(names, " ")
 }

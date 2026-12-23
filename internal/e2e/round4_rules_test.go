@@ -40,6 +40,14 @@ type r4Build struct {
 
 func r4OverlayFw(t *testing.T, name, file, old, new string, imports ...string) string {
 	t.Helper()
+	return overlayFw(t, name, []edit{{file, old, new}}, imports...)
+}
+
+// edit 是测试版程序里的一处改法：哪个文件，哪一段原文，换成什么。
+type edit struct{ file, old, new string }
+
+func overlayFw(t *testing.T, name string, edits []edit, imports ...string) string {
+	t.Helper()
 	v, _ := r4Built.LoadOrStore(name, &r4Build{})
 	b := v.(*r4Build)
 	b.Do(func() {
@@ -51,26 +59,29 @@ func r4OverlayFw(t *testing.T, name, file, old, new string, imports ...string) s
 			}
 			replace = over.Replace
 		}
-		abs, _ := filepath.Abs(file)
-		text := read(abs)
-		if over := replace[abs]; over != "" {
-			text = read(over)
-		}
-		if strings.Count(text, old) != 1 {
-			b.err = fmt.Errorf("%s 里找不到 %q，这一版测试程序的改法对不上原文", file, old)
-			return
-		}
-		text = strings.Replace(text, old, new, 1)
-		for _, pkg := range imports {
-			if !strings.Contains(text, pkg) {
-				text = strings.Replace(text, "import (", "import (\n\t"+pkg, 1)
-			}
-		}
 		dir := filepath.Join(built.dir, name)
-		if b.err = os.WriteFile(dir+".go", []byte(text), 0o600); b.err != nil {
-			return
+		for i, e := range edits {
+			abs, _ := filepath.Abs(e.file)
+			text := read(abs)
+			if over := replace[abs]; over != "" {
+				text = read(over)
+			}
+			if strings.Count(text, e.old) != 1 {
+				b.err = fmt.Errorf("%s 里找不到 %q，这一版测试程序的改法对不上原文", e.file, e.old)
+				return
+			}
+			text = strings.Replace(text, e.old, e.new, 1)
+			for _, pkg := range imports {
+				if !strings.Contains(text, pkg) {
+					text = strings.Replace(text, "import (", "import (\n\t"+pkg, 1)
+				}
+			}
+			out := fmt.Sprintf("%s-%d.go", dir, i)
+			if b.err = os.WriteFile(out, []byte(text), 0o600); b.err != nil {
+				return
+			}
+			replace[abs] = out
 		}
-		replace[abs] = dir + ".go"
 		js, _ := json.Marshal(map[string]any{"Replace": replace})
 		if b.err = os.WriteFile(dir+".json", js, 0o600); b.err != nil {
 			return
