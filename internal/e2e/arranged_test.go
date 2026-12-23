@@ -230,9 +230,19 @@ func endInHook(l *lab) {
 	}()
 }
 
+// 停下的钩子在两眼之间到了，收完还没到下一眼：裁判换到“收件”，写自己的登记。平常那条路是收完就看，走不到这里
+// （`b738d758` 上逐点强杀 claude 那一遍，十二遍没够着的就是这两步）。
 func endInHookTargets(all []point) []target {
-	return through(all, lineOf("cmd/fw/judge.go", "func (j *runner) receiveHook(", "j.transcript(t)"),
+	out := through(all, lineOf("cmd/fw/judge.go", "func (j *runner) receiveHook(", "j.transcript(t)"),
 		lineOf("cmd/fw/turn.go", "func (j *runner) lines(", "j.record(kind, facts{ID: e.Turn, Gen: gen, Cursor: pos})"))
+	var after []point
+	for _, p := range all {
+		if !strings.HasSuffix(p.place, "<hook.stop") {
+			p.place += "<不算" // 只要“停下”刚记完的那一次；号还得照原来的数，不能把别的拿掉
+		}
+		after = append(after, p)
+	}
+	return append(out, through(after, lineOf("cmd/fw/judge.go", "func judge(", `status.Enter("收件")`), []string{"<hook.stop"})...)
 }
 
 // startInScan 摆出来：返工那一封敲到了，“开始”先不写。git 换成替身：裁判扫代码、要列文件的时候放行，
