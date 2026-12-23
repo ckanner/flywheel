@@ -17,8 +17,8 @@ import (
 
 // 信箱那一批的评审（AC01–AC10）。
 
-// r5Command 认得出话里叫人敲的命令：前面可以写明数据目录，带空格的要用引号括好。
-var r5Command = regexp.MustCompile(`(?:FW_HOME=(?:'[^']*'|"[^"]*"|\S+) )?fw ctl [a-z]+ [A-Za-z0-9_-]+`)
+// r5Command 认得出话里叫人敲的命令：前面可以去掉终端里带着的几样，也可以写明数据目录，带空格的要用引号括好。
+var r5Command = regexp.MustCompile(`(?:env (?:-u [A-Z_]+ )+)?(?:FW_HOME=(?:'[^']*'|"[^"]*"|\S+) )?fw ctl [a-z]+ [A-Za-z0-9_-]+`)
 
 // r5Follow 把话里叫人敲的命令，一条一条原样敲一遍，条条都要敲得成。返回敲了哪几条。
 func (l *lab) r5Follow(said string) (typed []string) {

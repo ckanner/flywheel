@@ -12,7 +12,7 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-// 起一份 fw run，等它自己退：退出码、说了什么、花了多久。ms 是配置里的 ms.run，0 是不写。
+// 起一份带着身份的 fw run，等它自己退：退出码、说了什么、花了多久。ms 是配置里的 ms.run，0 是不写。
 func s7Run(t *testing.T, block string, ms int) (int, string, time.Duration) {
 	t.Helper()
 	spec := task.Spec{}
@@ -39,7 +39,7 @@ func s7Home(t *testing.T) {
 	task.Mk(task.Dir)
 }
 
-// 找回开格的同时，你在另一格里也手动起了一份：两份抢同一把锁，输的那一份没轮到。
+// 同一次开格的命令起来了两份（重启带回来一份、抄来一份）：两份抢同一把锁，输的那一份没轮到。
 // 这是正常的事，不是出错：说清楚已经有一份在跑、在哪，自己退，不许在你眼前崩一屏，也不动赢家的登记。
 func TestSecondRunLeavesQuietly(t *testing.T) {
 	s7Home(t)
@@ -51,7 +51,7 @@ func TestSecondRunLeavesQuietly(t *testing.T) {
 	for what, c := range map[string]struct {
 		block    string
 		min, max time.Duration
-	}{"在窗格里，等满期限": {"second", 2500 * time.Millisecond, 4600 * time.Millisecond}, "在你自己的终端里，当场就退": {"", 0, 2 * time.Second}} {
+	}{"在窗格里，等满期限": {"second", 2500 * time.Millisecond, 4600 * time.Millisecond}, "不在窗格里，当场就退": {"", 0, 2 * time.Second}} {
 		s7Run(t, "", 2500)                         // 跑热
 		code, out, took := s7Run(t, c.block, 2500) // 期限给长：带竞态检测时光起进程就要一秒，“当场”和“等满”要分得开
 		if took < c.min || took > c.max {
@@ -85,5 +85,56 @@ func TestSecondRunReportsBrokenLock(t *testing.T) {
 	task.Mk(task.Dir + "run.lock")
 	if code, out, _ := s7Run(t, "second", 300); code == 0 || !strings.Contains(out, "run.lock") {
 		t.Errorf("锁打不开，退出 %d，说的是：%s", code, out)
+	}
+}
+
+// AF07 参数里的编号是上一次开格的（环境里没有别的可认）：不接手，什么都不写。
+func TestRunOfAnEarlierPaneWritesNothing(t *testing.T) {
+	s7Home(t)
+	c := testRun() // host.json 里登记的是 r2
+	c.Args[len(c.Args)-1] = "r1"
+	c.Env = append(os.Environ(), "REX_BLOCK=another")
+	out, err := c.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "fw ctl find T1") {
+		t.Errorf("过期的编号，没说该怎么办（%v）：%s", err, out)
+	}
+	for _, path := range []string{task.Dir + "run.json", task.Dir + "judge.json", task.Generation("r1").Starting(), task.Generation("r2").Starting()} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("过期的编号，却写了 %s（%v）", path, err)
+		}
+	}
+}
+
+// AF07 等锁的时候换了一次开格：拿到锁以后再认一遍，不许接手。
+func TestRunReplacedWhileWaitingForTheLock(t *testing.T) {
+	s7Home(t)
+	spec := task.Spec{}
+	spec.MS.Run = 20000
+	task.Save(task.Dir+"spec.json", spec)
+	lock := MustLock(task.Dir+"run.lock", time.Time{})
+	c := testRun()
+	c.Env = append(os.Environ(), "REX_BLOCK=another")
+	task.Must(c.Start())
+	done := make(chan error, 1)
+	go func() { done <- c.Wait() }()
+	for end := time.Now().Add(15 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(task.Generation("r2").Starting()); err == nil { // 留了身份，接着就去等锁
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("没摆成：没看到它起来")
+		}
+	}
+	task.Save(task.Dir+"host.json", map[string]any{"Panes": map[string]any{"run": map[string]any{"Gen": "r3", "Phase": "ready", "Launch": 0}}})
+	lock.Close()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		c.Process.Kill()
+		<-done
+		t.Fatal("换了一次开格，它还接手了")
+	}
+	if _, err := os.Stat(task.Dir + "run.json"); !os.IsNotExist(err) {
+		t.Errorf("换了一次开格，它还登记了自己（%v）", err)
 	}
 }

@@ -81,6 +81,7 @@ case "$2" in
 esac
 `), 0700)
 	Load(true)
+	t.Setenv("REX_SERVER", "") // 裁判的环境里没有，也要指明登记的那一个
 	task.Init("judge", "T1")
 	h, err := ClaimFor("", os.Getenv("REX_BLOCK"))
 	if err != nil {
