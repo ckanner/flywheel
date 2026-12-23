@@ -81,15 +81,13 @@ func Attach() bool {
 	return true
 }
 
-var MissingInstance = errors.New("缺少任务编号文件")
-
 // 任务侧的信箱编号从开任务起保留，释放工作树信箱也不删。重启或搬盘不能靠文件号认它。
 func ReadInstance() (string, error) {
 	path := Dir + "mailbox.json"
 	var id string
 	if err := ReadJSON(path, &id); err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("%w：%s", MissingInstance, path)
+			return "", fmt.Errorf("缺少任务编号文件：%s", path)
 		}
 		return "", fmt.Errorf("无法确认任务编号 %s：%w", path, err)
 	}
@@ -133,7 +131,7 @@ func mayUseBackup(op, want string) bool {
 
 type identity struct{ Instance, Task, Tree string }
 
-func BindInstance(op, want string) (bool, string) {
+func BindInstance(op, want string) (bool, string, error) {
 	id, err := ReadInstance()
 	var saved identity
 	if ReadJSON(Dir+"host.json", &saved) != nil {
@@ -141,7 +139,7 @@ func BindInstance(op, want string) (bool, string) {
 	}
 	// 备用编号只能补缺，不能推翻读得到的编号。
 	if err != nil {
-		if !ValidInstance(saved.Instance) || !mayUseBackup(op, want) {
+		if !ValidInstance(saved.Instance) || (Role != "ctl" || op == "open") && !mayUseBackup(op, want) {
 			Check(err)
 		}
 		id = saved.Instance
@@ -154,7 +152,7 @@ func BindInstance(op, want string) (bool, string) {
 			ExpiredPane()
 		}
 		if Role == "hook" {
-			return false, ""
+			return false, "", nil
 		}
 		Check(fmt.Errorf("原任务目录已换或任务编号不符：%smailbox.json", Dir))
 	}
@@ -166,7 +164,7 @@ func BindInstance(op, want string) (bool, string) {
 		FixedTree = ""
 	}
 	Must(os.Setenv(instanceEnv, id))
-	return true, saved.Task
+	return true, saved.Task, err
 }
 
 func Instance() string {

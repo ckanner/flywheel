@@ -268,6 +268,8 @@ func (d *Delivery) stop() {
 	d.run = host.StartStop()
 }
 
+const PaneClosed = "飞轮窗格已关闭"
+
 func (d *Delivery) Check() (string, error) {
 	if d.waiting != "" || time.Now().Before(d.next) {
 		return d.waiting, d.last
@@ -291,7 +293,7 @@ func (d *Delivery) Check() (string, error) {
 		case "held":
 			d.waiting, d.last = w.Reason, nil
 		case "closed":
-			d.waiting, d.last = "飞轮窗格已关闭，请执行 "+task.Ctl("find", task.ID, task.Home), nil
+			d.waiting, d.last = PaneClosed, nil
 		case "failed":
 			task.Check(w.Exit)
 		}

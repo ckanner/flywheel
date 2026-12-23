@@ -300,7 +300,7 @@ func RequireParent() {
 		if Registration().Exit == Stopped {
 			task.Check(errors.New(Stopped))
 		}
-		task.Check(fmt.Errorf("开窗后等待 %s 仍未确认父进程报到，请查看 %srun.json", task.RunWait(), task.Dir))
+		task.Check(fmt.Errorf("开窗后等待 %s 仍未确认父进程报到，登记在 %srun.json", task.RunWait(), task.Dir))
 	}
 }
 

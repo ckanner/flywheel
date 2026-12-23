@@ -169,7 +169,7 @@ func judge(parent int, status *proc.Judge) {
 			next = j.nextLook()
 		}
 		// 等信箱时已能收件。open 可以报告进度，find 仍要等认领的答复。
-		why := cmp.Or(j.Mailbox, j.Problem)
+		why := cmp.Or(mailDisplay(j.State, j.Mailbox), j.Problem)
 		waiting := j.issues[mailSource].reason
 		if waiting != "" {
 			why = waiting
@@ -296,6 +296,9 @@ func (j *runner) receive(p string) {
 				return
 			}
 		}
+		if m.Op == "resume" && len(j.MailProof) != 0 {
+			reply = strings.Replace(reply, noMailbox, noMailbox+"："+mailDisplay(j.State, j.Mailbox), 1)
+		}
 		task.Reply(p, reply)
 	}
 }
@@ -410,7 +413,7 @@ func (j *runner) find() (string, bool) {
 		return "", true
 	}
 	if j.Mailbox != "" {
-		return "找回后信箱仍不可用：" + j.Mailbox, true
+		return "找回后信箱仍不可用：" + mailDisplay(j.State, j.Mailbox), true
 	}
 	if j.Problem != "" {
 		return "找回后仍需处理：" + j.Problem, true
@@ -470,7 +473,7 @@ func (j *runner) prepareResume(d *facts) bool {
 		return false
 	}
 	if j.Mailbox != "" {
-		d.Refusal = "继续未能领到信箱"
+		d.Refusal = noMailbox
 	}
 	if j.Cleanup {
 		d.Refusal = strings.TrimSpace(d.Refusal + "\n继续未能收完进程：" + j.Problem)
@@ -516,7 +519,7 @@ func (j *runner) prepareReopen(role string, d *facts) bool {
 		d.Refusal = "尚未完成重开 " + j.Reopen
 	}
 	if !pending && !slices.Contains(j.Held, role) {
-		d.Refusal = "未收下，请核对要重开的窗格"
+		d.Refusal = "未收下，要重开的窗格不对"
 	}
 	return true
 }
@@ -543,7 +546,7 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 			return "", false
 		}
 		if !ready && d.Refusal == "" {
-			d.Refusal = "交付页暂不可用，请等会话空闲并确认窗格已打开"
+			d.Refusal = "交付页暂不可用，会话未空闲或窗格未就绪"
 		}
 	}
 	if task.Orphaned() {
@@ -648,7 +651,7 @@ func (j *runner) page(d *facts) bool {
 	d.Code, d.Table = t.Code, t.Table
 	// 是否放行由 gate.onPage 判断。这里只为版本过期给出具体的拒绝原因。
 	if page := j.Gate.Wait; page != nil && page.Kind == "deliver" && *page.Key != j.version(t) {
-		d.Refusal = "交付页对应的代码、用例表或约定已变，请等待重新检查"
+		d.Refusal = "交付页对应的代码、用例表或约定已变，交付页已失效"
 		return false
 	}
 	return j.Session == "idle"
@@ -730,7 +733,7 @@ func (j *runner) result(source string, err error) {
 		}
 		trouble, mail := err.(mailTrouble)
 		if mail {
-			path = trouble.kind
+			path = trouble.Kind
 			r.since = time.Now()
 		}
 		if r.since.IsZero() || r.path != path || r.receipt != role {
@@ -739,18 +742,15 @@ func (j *runner) result(source string, err error) {
 		r.lock = file != nil && file.Err == os.ErrDeadlineExceeded
 		r.count++
 		r.reason = err.Error()
-		if receipt != nil {
-			r.reason += "，请找回或重开"
-		}
 		pending := r.lock && j.waitingForLock(&r)
 		j.issues[source] = r
 		if mail && r.count >= readLimit {
 			delete(j.issues, source)
-			why := fmt.Sprintf("连续 %d 次未能确认信箱：%s", r.count, r.reason)
+			trouble.Issue = fmt.Sprintf("连续 %d 次未能确认信箱：%s", r.count, trouble.Issue)
 			if path == "等" && (j.mailOp == "resume" || j.mailOp == "find") {
-				j.lockTimeout = mailAdvice(why, trouble.next)
+				j.lockTimeout = mailReason(trouble.MailEvidence, path)
 			}
-			j.record("mailbox", facts{ID: why, MailNext: trouble.next})
+			j.record("mailbox", trouble.facts())
 			j.cancel()
 		} else if !pending && r.count >= readLimit && j.Problem == "" {
 			d := facts{ID: fmt.Sprintf("连续 %d 次失败，最近一次：%s", r.count, r.reason), BadReceipt: role, Broken: broken}
@@ -794,7 +794,7 @@ func (j *runner) warnings() string {
 	}
 	for role, seat := range j.Seats {
 		if seat.Phase == "starting" && !seat.Since.IsZero() && time.Since(seat.Since) >= task.SeatWait() {
-			reasons = append(reasons, fmt.Sprintf("%s 座位超过 %s 仍未确认登记，请查看启动进程", role, task.SeatWait()))
+			reasons = append(reasons, fmt.Sprintf("%s 座位超过 %s 仍未确认登记", role, task.SeatWait()))
 		}
 	}
 	slices.Sort(reasons)

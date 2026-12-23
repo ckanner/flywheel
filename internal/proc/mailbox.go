@@ -18,8 +18,14 @@ type MailScene struct {
 	Stray, Moved, Busy                      bool
 }
 
-func (s MailScene) Occupied() bool {
-	return s.Box == "别号" && (s.There == "在" || s.There == "合并")
+// 查不清的主人仍可能在干活。只有能排除这一点，才能建议动它的客户端。
+func (s MailScene) CanTouch() bool {
+	return s.Box == "没有信箱" || s.Box == "空的" || s.Box == "本号" && s.Place == "本处" ||
+		(s.Box == "本号" || s.Box == "别号") && slices.Contains([]string{"停完", "没了", "空了", "换号"}, s.There)
+}
+
+func (s MailScene) Unnamed() bool {
+	return s.Box == "坏的" || s.Box == "有信"
 }
 
 // 先后与 mailbox_table_test.go、docs/files.md“信箱只归一件事”一致，改动时三处同步。
@@ -64,9 +70,11 @@ func (s MailScene) Verdict() string {
 		switch {
 		case s.Box == "没有信箱":
 			return "空"
-		case s.Occupied() && s.Me == "停完":
+		case s.Box == "别号" && s.Me == "停完":
 			return "归"
-		case s.Occupied() || own && !away && s.Me != "停完":
+		case s.Me == "停完" && s.Unnamed() || s.Box == "别号" && unknown:
+			return "疑"
+		case s.Box == "别号" && !s.CanTouch() || own && !away && s.Me != "停完":
 			return "拒"
 		case s.Client == "活着":
 			return "活"
@@ -97,7 +105,7 @@ func (s MailScene) Verdict() string {
 		return "用"
 	case own && s.Client == "活着" && !s.Stray:
 		return "同"
-	case (own || s.Box == "有信" || s.Box == "坏的") && s.Client == "活着":
+	case (own || s.Unnamed()) && s.Client == "活着":
 		return "活"
 	}
 	return "疑"
@@ -106,7 +114,7 @@ func (s MailScene) Verdict() string {
 type MailEvidence struct {
 	MailScene
 	ID, Path, Issue, ClientIssue string
-	Retry, ClientIO              bool
+	Failed, Retry, ClientIO      bool
 	Broken                       []string
 }
 
@@ -311,6 +319,10 @@ func inspectOwner(op string) MailEvidence {
 
 var ErrCopy = errors.New("这是复制品")
 
+func (m MailEvidence) CopyError() error {
+	return fmt.Errorf("%w，原件在 %s。%s", ErrCopy, m.Path, m.Issue)
+}
+
 func CheckOriginal() error {
 	if task.Instance() == "" {
 		return nil
@@ -318,9 +330,9 @@ func CheckOriginal() error {
 	m := inspectOwner("stop")
 	switch m.Verdict() {
 	case "副":
-		return fmt.Errorf("%w，原件在 %s。%s", ErrCopy, m.Path, m.Issue)
+		return m.CopyError()
 	case "疑":
-		return fmt.Errorf("无法核对原件 %s：%s。请先恢复原位置或任务的 host.json", m.Path, m.Issue)
+		return fmt.Errorf("无法核对原件 %s：%s", m.Path, m.Issue)
 	}
 	return nil
 }
@@ -352,7 +364,7 @@ func InspectMail(op string, state *task.State) MailEvidence {
 		}
 	}
 	// 登记读不出时，客户端也可能属于正在干活的别人。
-	if !m.Occupied() && m.Box != "读不出" {
+	if (m.Box == "本号" || op != "stop" && m.Me != "停完") && (m.CanTouch() || m.Unnamed()) {
 		m.clients()
 	}
 	return m
@@ -395,13 +407,12 @@ func mailStatus(dir, otherwise string) string {
 		Gate                  struct{ Done bool }
 		Stopped, StopComplete bool
 	}
-	if task.ReadJSON(filepath.Join(dir, "state.json"), &s) == nil {
-		if s.StopComplete {
-			return "停完"
-		}
-		if s.Gate.Done && !s.Stopped {
-			return "合并"
-		}
+	err := task.ReadJSON(filepath.Join(dir, "state.json"), &s)
+	if err == nil && s.StopComplete || dir == task.Dir && os.IsNotExist(err) && StopComplete() {
+		return "停完"
+	}
+	if err == nil && s.Gate.Done && !s.Stopped {
+		return "合并"
 	}
 	return otherwise
 }

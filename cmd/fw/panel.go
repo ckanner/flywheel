@@ -66,7 +66,7 @@ func (j *runner) draw() {
 	var screen strings.Builder
 	defer func() { j.display(screen.String()) }()
 	line := func(args ...any) { fmt.Fprintln(&screen, args...) }
-	line(id, task.Config.Name, "·", j.Line)
+	line(id, task.Config.Name, "·", mailDisplay(j.State, j.Line))
 	if j.Warning != "" {
 		line(j.Warning)
 	}
@@ -74,7 +74,7 @@ func (j *runner) draw() {
 		line(j.Problem)
 	}
 	if j.StopComplete && j.ReleaseWarning != "" {
-		line(mailAdvice(j.ReleaseWarning, "release"))
+		line(mailDisplay(j.State, j.ReleaseWarning))
 	}
 	if j.Stopped || g.Done {
 		return

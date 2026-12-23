@@ -35,6 +35,9 @@ func FromEnv() *Host {
 	h := &Host{Instance: task.MailID(), Blocks: map[string]string{}, Panes: map[string]Pane{}}
 	h.Server, h.Rex = serverPath(os.Getenv("REX_SERVER")), absolute(os.Getenv("FW_REX"))
 	h.Mode = cmp.Or(os.Getenv("FW_HOST"), "rex")
+	if h.oldServer() {
+		task.Check(errors.New("unix:// 后面要写全路径"))
+	}
 	if h.Mode != "none" && h.Server == "" {
 		panic("请设置 REX_SERVER")
 	}
@@ -46,7 +49,7 @@ func Load() *Host {
 	var h Host
 	task.Check(task.ReadJSON(task.Dir+"host.json", &h))
 	if err := task.Try(h.validate); err != nil {
-		if h.oldServer() {
+		if task.Role == "ctl" && h.oldServer() {
 			err = fmt.Errorf("%w，请停掉重开", err)
 		}
 		task.Check(err)
@@ -334,8 +337,11 @@ func (h *Host) CheckBlock(gen task.Generation) {
 		task.Check(err)
 		id, _, _ = parseReceipt(b, h.Session)
 	}
-	var first proc.Record
-	if id == "" && task.ReadJSON(gen.Starting(), &first) == nil {
+	if id == "" {
+		var first proc.Record
+		if err := first.Load(gen.Starting()); err != nil && !os.IsNotExist(err) {
+			task.Check(fmt.Errorf("%w，请执行 %s", err, task.Ctl("find", task.ID, task.Home)))
+		}
 		id = first.Block
 	}
 	if id != "" && id != block {

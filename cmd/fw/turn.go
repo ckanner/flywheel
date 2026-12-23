@@ -61,7 +61,7 @@ func (j *runner) readRequest(name string, used map[string]bool) *task.Request {
 			return nil
 		}
 		if sameSource {
-			invalid("同一编号的内容已改变，请使用新编号")
+			invalid("同一编号的内容已改变")
 		}
 	}
 	if used[q.Key()] {

@@ -270,14 +270,11 @@ func (j *runner) recoverGroups() {
 		j.job = nil
 		// 先把信号发完，删副本不能占掉后面座位的清理时间。
 		if j.sweep(true, end) {
-			_, why := releaseMail("stop", end)
+			v, m := tryMail("stop", end, nil, nil)
 			if task.Orphaned() {
 				return
 			}
-			if why != "" {
-				why = "任务已停止，信箱没放开。" + why
-			}
-			j.record("stopped", facts{Problem: why})
+			j.record("stopped", mailTrouble{m, v}.facts())
 			// 重放停止时还没认领窗格。回收不是收组的前提。
 			task.Try(func() {
 				h := j.h

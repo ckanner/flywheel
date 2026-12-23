@@ -291,46 +291,51 @@ func SaveIf(path string, v any, current func() bool) bool {
 }
 
 func put(path string, b []byte, mode os.FileMode, current func() bool) bool {
-	name := filepath.Base(path)
+	dir, name := filepath.Dir(path), filepath.Base(path)
 	var d *os.Root
 	var err error
-	if dir, ok := relative(filepath.Dir(path)); ok {
-		Check(checkDir(dir))
+	if rel, ok := relative(dir); ok {
+		Check(checkDir(rel))
 		if current == nil && Instance() != "" {
 			current = Current
 			if !current() {
 				return false
 			}
 		}
-		d, err = root.OpenRoot(dir)
+		d, err = root.OpenRoot(rel)
 	} else {
-		d, err = os.OpenRoot(filepath.Dir(path))
+		d, err = os.OpenRoot(dir)
 	}
 	if current != nil && os.IsNotExist(err) {
 		return false
 	}
-	Must(err)
+	mustWrite(dir, err)
 	defer d.Close()
-	tmp := name + "." + Token() + ".tmp"
+	tmpPath := path + "." + Token() + ".tmp"
+	tmp := filepath.Base(tmpPath)
 	Point("write")
 	f, err := d.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
-	Must(err)
+	mustWrite(tmpPath, err)
 	defer func() {
 		if tmp != "" {
 			d.Remove(tmp)
 		}
 	}()
-	syncWrite(f, b)
+	syncWrite(tmpPath, f, b)
 	Point("rename")
 	if current != nil && !current() {
 		return false
 	}
-	Must(d.Rename(tmp, name))
+	err = d.Rename(tmp, name)
+	if e, ok := err.(*os.LinkError); ok {
+		e.Old, e.New = tmpPath, path
+	}
+	Must(err)
 	tmp = ""
 	parent, err := d.Open(".")
-	Must(err)
+	mustWrite(dir, err)
 	defer parent.Close()
-	Must(parent.Sync())
+	mustWrite(dir, parent.Sync())
 	return true
 }
 func Files(dir string) []string {
@@ -518,7 +523,8 @@ type State struct {
 	Problem, Proof, Stage, Reopen        string
 	Stopped, StopComplete, Cleanup       bool
 	JobWarning, Mailbox                  string
-	ReleaseWarning                       string `json:",omitempty"`
+	MailProof                            json.RawMessage `json:",omitempty"`
+	ReleaseWarning                       string          `json:",omitempty"`
 	Seats                                map[string]*SeatStart
 	Redelivery                           bool
 }
@@ -592,14 +598,23 @@ func Append(data []byte) {
 	f, err := OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
 	// 裁判已试算了这一步，不能把写入失败当作一次可跳过的读取失败。
 	Must(err)
-	syncWrite(f, append(data, '\n'))
+	syncWrite(path, f, append(data, '\n'))
 }
-func syncWrite(f *os.File, b []byte) {
+
+// Root 只知道相对名，目录改过名时也不能用文件句柄上的旧路径。
+func mustWrite(path string, err error) {
+	if e, ok := err.(*os.PathError); ok {
+		e.Path = path
+	}
+	Must(err)
+}
+
+func syncWrite(path string, f *os.File, b []byte) {
 	_, err := f.Write(b)
 	if err == nil {
 		err = f.Sync()
 	}
 	closed := f.Close()
-	Must(err)
-	Must(closed)
+	mustWrite(path, err)
+	mustWrite(path, closed)
 }

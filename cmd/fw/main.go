@@ -79,7 +79,7 @@ func main() {
 	}
 	stopRun := role == "run" && len(a) == 3 && strings.HasPrefix(a[2], "--stop")
 	var stopped bool
-	var stateErr error
+	var stateErr, numberErr error
 	if role == "ctl" && op != "state" || role == "run" || role == "seat" {
 		stopped, stateErr = proc.ReadStop()
 	}
@@ -98,7 +98,7 @@ func main() {
 	}
 	var bound bool
 	var name string
-	err := task.Try(func() { bound, name = task.BindInstance(bind, want) })
+	err := task.Try(func() { bound, name, numberErr = task.BindInstance(bind, want) })
 	// 绑定成功以前，环境里的编号可能属于敲命令的那一格。
 	if bound {
 		task.Config.Tree = task.FixedTree
@@ -112,7 +112,14 @@ func main() {
 		}
 		err = proc.CheckOriginal()
 		if err != nil && (!stopped || errors.Is(err, proc.ErrCopy)) {
-			panic(hook.Exit{Code: 4, Reason: err.Error()})
+			why := err.Error()
+			if role == "ctl" && !errors.Is(err, proc.ErrCopy) {
+				if op == "release" && proc.InspectMail(op, nil).Me == "合并" {
+					op = "stop"
+				}
+				why += "。请先恢复原位置或任务的 host.json，再执行 " + task.Ctl(op, id, task.Home, a[3:]...)
+			}
+			panic(hook.Exit{Code: 4, Reason: why})
 		}
 		if err == nil && name != "" && name != id {
 			task.Check(fmt.Errorf("目录名是 %s，里面登记的是 %s，请改回原名", id, name))
@@ -131,12 +138,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, msg)
 		return
 	}
-	if (op == "find" || op == "resume") && errors.Is(err, task.MissingInstance) {
-		panic(hook.Exit{Code: 1, Reason: mailAdvice(err.Error()+"。请恢复任务编号文件。", op)})
-	}
 	task.Check(err)
 	if !stopRun && op != "stop" {
 		task.Check(stateErr)
+		if role == "ctl" && op != "release" && numberErr != nil {
+			panic(hook.Exit{Code: 1, Reason: numberErr.Error() + "。请先恢复任务编号文件，再执行 " + task.Ctl(op, id, task.Home, a[3:]...)})
+		}
 	}
 	if role == "run" && (len(a) != 3 || a[2] == "") || role == "seat" && (len(a) != 5 || a[4] == "") {
 		panic(hook.Exit{Code: 1, Reason: "请用 " + task.Ctl("find", id, task.Home)})
@@ -169,7 +176,7 @@ func main() {
 				var s published
 				path := task.Dir + "state.json"
 				if task.ReadJSON(path, &s) == nil && s.State != nil && s.StopComplete && s.ReleaseWarning != "" {
-					s.ReleaseWarning = ""
+					s.ReleaseWarning, s.MailProof = "", nil
 					task.Save(path, s)
 				}
 				return
@@ -194,9 +201,9 @@ func main() {
 				return
 			}
 			warning := host.CloseStopped(end)
-			var state struct{ ReleaseWarning string }
+			var state task.State
 			if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.ReleaseWarning != "" {
-				fmt.Fprintln(os.Stderr, mailAdvice(state.ReleaseWarning, "release"))
+				fmt.Fprintln(os.Stderr, mailDisplay(&state, state.ReleaseWarning))
 			}
 			if warning != "" {
 				fmt.Fprintln(os.Stderr, warning)
@@ -281,9 +288,9 @@ func renameExclusive(from, to string) error {
 	}
 	switch err {
 	case unix.ENOTSUP, unix.EOPNOTSUPP, unix.ENOSYS:
-		return fmt.Errorf("%s 所在的盘不支持不覆盖的改名，无法将 %s 改为 %s，请换到支持独占改名的盘（如 APFS）：%w", filepath.Dir(to), from, to, err)
+		return fmt.Errorf("%s 所在的盘不支持不覆盖的改名，无法将 %s 改为 %s，需要支持独占改名的盘（如 APFS）：%w", filepath.Dir(to), from, to, err)
 	case unix.EINVAL:
-		return fmt.Errorf("%s 改为 %s 的参数无效或盘不支持独占改名，请核对路径或换到 APFS 盘：%w", from, to, err)
+		return fmt.Errorf("%s 改为 %s 的参数无效或盘不支持独占改名（APFS 支持独占改名）：%w", from, to, err)
 	case unix.EEXIST:
 		return fmt.Errorf("%s 已存在，不能把 %s 改成这个名字：%w", to, from, err)
 	}
@@ -344,16 +351,13 @@ func ctl(op string, args []string) string {
 
 func reportPending() {
 	// 暂停或用完额度可以已经生效，而这次取消的检查还没有收干净。
-	var state struct {
-		Cleanup          bool
-		Problem, Mailbox string
-	}
+	var state task.State
 	if err := task.ReadJSON(task.Dir+"state.json", &state); err == nil {
 		if state.Cleanup {
 			fmt.Fprintln(os.Stderr, "请求已收下，进程仍未收完："+state.Problem)
 		}
 		if state.Mailbox != "" {
-			fmt.Fprintln(os.Stderr, "请求已收下，信箱仍不可用："+state.Mailbox)
+			fmt.Fprintln(os.Stderr, "请求已收下，信箱仍不可用："+mailDisplay(&state, state.Mailbox))
 		}
 	} else if !os.IsNotExist(err) {
 		fmt.Fprintln(os.Stderr, "请求已收下，读取现状失败：", err)
@@ -456,6 +460,9 @@ func await(m task.Message, restart func()) {
 		} else if m.Op != "retire" {
 			wait, err := delivery.Check()
 			issue = wait
+			if wait == hook.PaneClosed {
+				issue += "，请执行 " + task.Ctl("find", task.ID, task.Home)
+			}
 			if err != nil {
 				issue = err.Error()
 			}

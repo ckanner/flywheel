@@ -13,6 +13,8 @@ func noArgs(op string) bool {
 	return slices.Contains([]string{"find", "release", "state", "pause", "resume", "stop", "retire"}, op)
 }
 
+const noMailbox = "继续未能领到信箱"
+
 func (j *runner) applyControl(d *facts, w gate.Seen) bool {
 	if why, decided := j.Decisions[d.ID]; decided {
 		return why == ""
@@ -22,13 +24,13 @@ func (j *runner) applyControl(d *facts, w gate.Seen) bool {
 	}
 	// 交付页当时可能不可用。重放时若再验一次，本来拒绝的命令就可能生效。
 	if d.Refusal == "" && !j.control(*d.Message, w) {
-		d.Refusal = "未收下，请核对当前状态、编号和版本"
+		d.Refusal = "未收下，当前状态、编号或版本不符"
 	}
 	j.Decisions[d.ID] = d.Refusal
 	if d.Message.Op == "resume" && j.Gate.Done && len(d.Message.Args) == 0 {
 		j.Decisions[d.ID] = "任务已合并"
-	} else if d.Message.Op == "resume" && d.Refusal != "" && j.Mailbox != "" {
-		j.Decisions[d.ID] += "：" + j.Mailbox
+	} else if d.Message.Op == "resume" && j.Mailbox != "" && len(j.MailProof) == 0 {
+		j.Decisions[d.ID] = strings.Replace(d.Refusal, noMailbox, noMailbox+"："+j.Mailbox, 1)
 	}
 	return d.Refusal == ""
 }

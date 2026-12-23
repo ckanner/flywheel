@@ -28,7 +28,7 @@ type facts struct {
 	Receipt    int             `json:",omitempty"`
 	Lost       bool            `json:",omitempty"`
 	ID         string          `json:",omitempty"`
-	MailNext   string          `json:",omitempty"`
+	Mail       *mailTrouble    `json:",omitempty"`
 	Problem    string          `json:",omitempty"`
 	BadReceipt string          `json:",omitempty"`
 	Broken     *badLine        `json:",omitempty"`
@@ -111,8 +111,11 @@ func (j *runner) apply(e *event) string {
 	action := ""
 	switch e.Kind {
 	case "mailbox":
-		s.Mailbox = mailAdvice(d.ID, d.MailNext)
-		s.Hold("mailbox", d.ID != "")
+		s.Mailbox, s.MailProof = d.ID, nil
+		if d.Mail != nil {
+			s.Mailbox, s.MailProof = d.Mail.Error(), task.JSON(d.Mail)
+		}
+		s.Hold("mailbox", s.Mailbox != "")
 	case "launch":
 		if d.ID == "dev" && j.betweenSessions() {
 			j.retireRequests(d)
@@ -155,7 +158,10 @@ func (j *runner) apply(e *event) string {
 		}
 		s.Reopen = ""
 	case "stopped":
-		s.ReleaseWarning = d.Problem
+		s.ReleaseWarning, s.MailProof = d.Problem, nil
+		if d.Mail != nil {
+			s.ReleaseWarning, s.MailProof = "任务已停止，信箱没放开。"+d.Mail.Error(), task.JSON(d.Mail)
+		}
 		s.Mailbox = ""
 		s.Held = slices.DeleteFunc(s.Held, func(h string) bool { return h == "mailbox" })
 		j.stopped(false, e.At, d, w)

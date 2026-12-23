@@ -91,7 +91,7 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 		save()
 		j.success = ok && j.failure == nil && j.cleanup.Load() == nil
 		if r.Kind == "queue" && !ok && j.failure == nil && j.cleanup.Load() == nil {
-			j.failure = fmt.Errorf("queue 排队未成功，请查看 %s/command.out", r.Out)
+			j.failure = fmt.Errorf("queue 排队未成功，输出在 %s/command.out", r.Out)
 		}
 	}()
 	select {
@@ -139,9 +139,9 @@ func (r JobRecord) startupFailure() error {
 	}
 	switch got.Phase {
 	case "leader", "ready":
-		return fmt.Errorf("%s 组长在启动完成前退出，请查看 %s/job.out", r.Kind, r.Out)
+		return fmt.Errorf("%s 组长在启动完成前退出，输出在 %s/job.out", r.Kind, r.Out)
 	case "worker":
-		return fmt.Errorf("%s worker 未登记为运行中，请查看 %s/worker.out", r.Kind, r.Out)
+		return fmt.Errorf("%s worker 未登记为运行中，输出在 %s/worker.out", r.Kind, r.Out)
 	}
 	return nil
 }

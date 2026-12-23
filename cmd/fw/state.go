@@ -100,14 +100,18 @@ func printState() {
 	if issue := task.CheckInstance(false); issue != nil {
 		result.Warning = strings.TrimSpace(result.Warning + "\n" + issue.Error())
 	}
+	if result.Mailbox != "" && issue == nil {
+		result.Line, result.Mailbox = mailDisplay(result.State, result.Line), mailDisplay(result.State, result.Mailbox)
+	}
 	if result.StopComplete && result.ReleaseWarning != "" {
 		switch proc.InspectMail("release", result.State).Verdict() {
 		case "空", "归":
 			result.ReleaseWarning = ""
 		default:
-			result.ReleaseWarning = mailAdvice(result.ReleaseWarning, "release")
+			result.ReleaseWarning = mailDisplay(result.State, result.ReleaseWarning)
 		}
 	}
+	result.MailProof = nil
 	_, err = fmt.Println(string(task.JSON(result)))
 	task.Must(err)
 }

@@ -464,7 +464,7 @@ func (p Pane) closeChecked(ctx context.Context, h *Host, role string, winner fun
 			if winner != nil {
 				return
 			}
-			task.Check(fmt.Errorf("窗格 %s 的飞轮尚未确认退出，请查看 %srun.json", p.Block, task.Dir))
+			task.Check(fmt.Errorf("窗格 %s 的飞轮尚未确认退出，登记在 %srun.json", p.Block, task.Dir))
 		}
 	}
 	if stopped {
