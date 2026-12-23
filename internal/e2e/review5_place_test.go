@@ -44,9 +44,10 @@ func TestCommandsAlwaysNameTheirDataDirectory(t *testing.T) {
 func TestStoppedThenMovedNamesTheNewPlace(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		l.r5One()
-		l.write(l.mail()+"mailbox.json", `"17979`)
+		open := l.r5LockMail()
 		l.must("stop")
 		l.poll("都退了", l.noRun)
+		open()
 		if b := read(l.taskDir() + "/events.jsonl"); strings.Contains(b, "fw ctl ") {
 			l.fail("命令连同那时候的数据目录记进了流水：%s", b)
 		}

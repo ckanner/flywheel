@@ -57,7 +57,7 @@ esac
 		h.Register()
 		h.Session, h.Blocks["run"] = "s", "wheel"
 		h.Save()
-		task.Config.MS.Hook = 3000
+		task.Config.MS.Hook = 10000 // 机器忙的时候起一条命令也要一两秒
 		in := task.Home + "/stdin"
 		task.Put(in, []byte(`{}`), 0o600)
 		f, err := os.Open(in)

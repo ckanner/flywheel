@@ -132,6 +132,43 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 		b := read(l.taskDir() + "/spec.json")
 		l.write(l.taskDir()+"/spec.json", strings.Replace(b, l.tree+`"`, l.dir+`/别的树"`, 1))
 	}
+	// 登记坏了就看不出是谁的：停完了的不去放它，也用不着它，不叫人做什么。下一件用这棵树的停在这个信箱上，由人在那一件里确认、放开。
+	unowned := func(breaks func(l *lab)) func(l *lab) {
+		return func(l *lab) {
+			client, file := l.r5One(), l.mail()+"mailbox.json"
+			breaks(l)
+			check := func(what, said string) {
+				if !strings.Contains(said, file) || !strings.Contains(said, "可以不管") || !strings.Contains(said, "下一件") || strings.Contains(said, "fw ctl") || strings.Contains(said, "恢复") {
+					l.fail("%s，该说看到了什么、这一件可以不管、下一件会停在这儿，不给命令，也不叫人去恢复登记：%s", what, said)
+				}
+			}
+			code, out := l.r5Typed("ctl", "stop", "T1")
+			if code != 0 || !client.gone() {
+				l.fail("停止，退出 %d，客户端没了=%v：%s", code, client.gone(), out)
+			}
+			check("停的答复", out)
+			l.poll("都退了", l.noRun)
+			box := l.r5Box()
+			code, out = l.r5Typed("ctl", "release", "T1")
+			if code == 0 {
+				l.fail("看不出是谁的，按放开退出 0：%s", out)
+			}
+			check("按放开", out)
+			l.r5Same("停完了的按放开", box)
+			if check("现状里", l.r5Says()); l.state().NeedsYou {
+				l.fail("可以不管的，却说需要人来：%s", l.r5Says())
+			}
+			l.r5Open("T3")
+			said := l.r5Refused(box, file)
+			if ask := strings.Index(said, "确认"); ask < 0 || strings.Index(said, "fw ctl release") < ask {
+				l.fail("该先请人确认，再给放开：%s", said)
+			}
+			l.r5Follows(said, "fw ctl release T3", "fw ctl resume T3")
+			l.untilWait("deliver")
+			l.settled()
+		}
+	}
+	broken := func(l *lab) { l.write(l.mail()+"mailbox.json", `"17979`) }
 	scenes := map[string]func(l *lab){
 		"占着的那件正在干": func(l *lab) {
 			client := l.r5One()
@@ -203,8 +240,8 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 			l.r5Follow(found + "\n" + resumed + "\n" + l.r5Says())
 			l.r5Next()
 		},
-		"登记坏了，这时停":            stopped(func(l *lab) { l.write(l.mail()+"mailbox.json", `"17979`) }, func(*lab) {}, "mailbox.json"),
-		"登记坏了，规格里的工作树又改过，这时停": stopped(func(l *lab) { l.write(l.mail()+"mailbox.json", `"17979`); otherTree(l) }, func(*lab) {}, "mailbox.json"),
+		"登记坏了，这时停":            unowned(broken),
+		"登记坏了，规格里的工作树又改过，这时停": unowned(func(l *lab) { broken(l); otherTree(l) }),
 		"登记读不出，这时停":           stopped(mode("/.fw/mail/mailbox.json", 0), mode("/.fw/mail/mailbox.json", 0o600), "mail/mailbox.json"),
 		"整个 .fw 不让进，这时停":      stopped(mode("/.fw", 0), mode("/.fw", 0o700), "/.fw"),
 		"信箱锁打不开，这时停":          stopped(mode("/.fw/mailbox.lock", 0), mode("/.fw/mailbox.lock", 0o600), "mailbox.lock"),

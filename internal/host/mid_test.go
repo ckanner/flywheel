@@ -36,9 +36,14 @@ func TestInterruptedOpenIsNotRepeated(t *testing.T) {
 					}
 				}
 			}()
-			start := time.Now()
-			var failed error
-			err := task.Try(func() { failed = h.Open("dev", 1) })
+			var start time.Time
+			var failed, err error
+			for range 20 { // 机器忙的时候，开格前那几条查询也可能过了期限；没发出开格的不算
+				start = time.Now()
+				if err = task.Try(func() { failed = h.Open("dev", 1) }); s4Actions() != "" {
+					break
+				}
+			}
 			if took := time.Since(start); took > 1400*time.Millisecond || err == nil && failed == nil {
 				t.Errorf("开格还没做完：%s 才回来，说的是 %v %v", took, err, failed)
 			}

@@ -16,7 +16,7 @@ func TestCheckBlock(t *testing.T) {
 	const good = `{"block_ids":["wheel"]}`
 	for name, c := range map[string]struct {
 		receipt string // "没有"就是没有这个文件
-		first   string // 这一代头一回起来时记下的格号，空的是没起来过
+		first   string // 这一代头一回起来时记下的格号，空的是没起来过；“坏：”后面是文件里写的字，“不让读”是系统说读不了
 		block   string // 现在站在哪一格
 		want    string // 空的是照起
 	}{
@@ -34,6 +34,12 @@ func TestCheckBlock(t *testing.T) {
 		"回执只有半份，头一回就是这一格":   {good[:12], "wheel", "wheel", ""},
 		"回执只有半份，头一回是另一格":    {good[:12], "wheel", "mine", "过期"},
 		"回执没了，头一回起来的记录没有格号": {"没有", "没记", "wheel", ""},
+		// AL06 只有文件不存在才算没有。读出来是坏的、系统说读不了，都不起，说清是哪个文件
+		"没有回执，头一回的记录是空的":   {"没有", "坏：", "wheel", "starting.json"},
+		"没有回执，头一回的记录只有半份":  {"没有", `坏：{"pid":7`, "wheel", "starting.json"},
+		"没有回执，头一回的记录不让读":   {"没有", "不让读", "wheel", "starting.json"},
+		"回执是空的，头一回的记录只有半份": {"", `坏：{"pid":7`, "wheel", "starting.json"},
+		"回执对得上，头一回的记录坏了不碍": {good, `坏：{"pid":7`, "wheel", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, gen := closable(t), task.Generation("1798004384692580000-6cd3770e117029ff")
@@ -41,7 +47,11 @@ func TestCheckBlock(t *testing.T) {
 			if c.receipt != "没有" {
 				task.Put(gen.Receipt(), []byte(c.receipt), 0o600)
 			}
-			if c.first != "" {
+			if text, ok := strings.CutPrefix(c.first, "坏："); ok {
+				task.Put(gen.Starting(), []byte(text), 0o600)
+			} else if c.first == "不让读" {
+				task.Put(gen.Starting(), []byte("{}"), 0)
+			} else if c.first != "" {
 				task.Save(gen.Starting(), proc.Record{PID: 999999, Born: 1, Block: strings.TrimPrefix(c.first, "没记")})
 			}
 			t.Setenv("REX_BLOCK", c.block)
@@ -126,6 +136,19 @@ func TestRelativeServerIsRecordedInFull(t *testing.T) {
 		t.Setenv("REX_SERVER", in)
 		if got := FromEnv().Server; got != want {
 			t.Errorf("写的是 %q，记的是 %q，该是 %q", in, got, want)
+		}
+	}
+}
+
+// AL10 unix:// 后面跟相对路径的，不知道是哪儿的，开的时候就拒绝，不记下来等以后认不出。
+func TestRelativeUnixAddressIsRefused(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	t.Setenv("FW_HOST", "rex")
+	task.Init("ctl", "T1")
+	for _, in := range []string{"unix://my.sock", "unix://./my.sock", "unix://a/my.sock", "unix://"} {
+		t.Setenv("REX_SERVER", in)
+		if err := task.Try(func() { t.Errorf("写的是 %q，记成了 %q", in, FromEnv().Server) }); err == nil || !strings.Contains(err.Error(), "unix:// 后面要写全路径") {
+			t.Errorf("写的是 %q，该拒绝并说清怎么写，得到 %v", in, err)
 		}
 	}
 }

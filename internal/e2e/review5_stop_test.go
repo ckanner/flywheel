@@ -489,7 +489,7 @@ exec '`+rexApp+`' "$@"
 		{name: "43 state.json 坏了", do: dead(func(l *lab) { l.write(l.taskDir()+"/state.json", "{") })},
 		{name: "44 failure.json 坏了", do: dead(func(l *lab) { l.write(l.taskDir()+"/failure.json", "{") })},
 		{name: "45 run.json 坏了", do: dead(func(l *lab) { l.write(l.taskDir()+"/run.json", "{") })},
-		{name: "46 停在信箱上", says: []string{"fw ctl release T1"}, do: func(l *lab) (int, string) {
+		{name: "46 停在信箱上", says: []string{"/.fw/mail/mailbox.json", "可以不管"}, do: func(l *lab) (int, string) {
 			l.write(l.mail()+"mailbox.json", `"17979`)
 			l.until("停在信箱上", func(s status) bool { return slices.Contains(s.Held, "mailbox") })
 			return l.halt()
