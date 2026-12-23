@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -12,7 +13,7 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-// 迟到的、对不上的钩子和记录，不能翻动正干着的那一轮，也不能替坏了的开始作证。随机对拍排不出这几样，单独摆。
+// 迟到的、对不上的钩子和记录，不能翻动正干着的那一轮，也不能替坏了的开始把闸打开。随机对拍排不出这几样，单独摆。
 
 // v6Post 递一条钩子。born 是它比客户端晚生多少；alive 说它还等着。
 func v6Post(j *runner, m task.Message, chat string, born int64, alive bool) {
@@ -99,87 +100,92 @@ func TestTheTurnRunningAtTheSwitchIsSeen(t *testing.T) {
 	}
 }
 
-// 第 5 轮记录里已经结束、正等它停下，第 6 轮坏了的开始到了。第 5 轮等够了，说明不了第 6 轮停了。
-func TestAnotherTurnEndingDoesNotVouchForTheBadStart(t *testing.T) {
-	for what, bad := range map[string]task.Message{
-		"缺原话":  {Op: "start", Session: "s", Turn: "t6", InputError: "缺少 prompt"},
-		"缺轮号":  {Op: "start", Session: "s", Prompt: "聊", InputError: "缺少 turn_id 或 prompt_id"},
-		"缺会话号": {Op: "start", Turn: "t6", Prompt: "聊", InputError: "缺少 session_id"},
+// 坏的开始一来就记着，不管它说的是哪一轮、是不是过去的事；到你按合并才问。
+func TestEveryBadStartAsksOnce(t *testing.T) {
+	for what, c := range map[string]struct {
+		bad  task.Message
+		born int64
+	}{
+		"缺原话，说的是早就结了的那一轮": {task.Message{Op: "start", Session: "s", Turn: "t5", InputError: "缺少 prompt"}, 99},
+		"缺轮号，生得比那一轮停下还早":  {task.Message{Op: "start", Session: "s", Prompt: "聊", InputError: "缺少 turn_id 或 prompt_id"}, 1},
+		"缺会话号": {task.Message{Op: "start", Turn: "t6", Prompt: "聊", InputError: "缺少 session_id"}, 99},
 	} {
 		t.Run(what, func(t *testing.T) {
 			j := t3Page(t)
-			v6Short(t)
 			v6Post(j, task.Message{Op: "start", Session: "s", Turn: "t5", Prompt: "聊一句"}, j.Transcript, 0, true)
-			t3Chat(j, `{"type":"start","turn":"t5","prompt":"聊一句"}`)
-			t3Chat(j, `{"type":"end","turn":"t5","how":"done"}`)
-			v5Looks(j, 1)
-			v6Post(j, bad, j.Transcript, 9, false)
-			if !v6Until(j, func() bool { return j.Session == "idle" }) {
-				t.Fatalf("没摆成：第 5 轮等够了该闲下来：%s", v5Show(j))
+			v6Post(j, task.Message{Op: "stop", Session: "s", Turn: "t5"}, j.Transcript, 50, false)
+			v6Post(j, c.bad, j.Transcript, c.born, false)
+			if v5Looks(j, 2); len(j.Held) != 0 || j.Session != "idle" {
+				t.Fatalf("还没有收不回来的事要做：停着 %v，%s", j.Held, v5Show(j))
 			}
 			if t3Merge(j) || !slices.Equal(j.Held, []string{"hook"}) {
-				t.Fatalf("第 6 轮说不定正干着，没问你就收下合并=%v，停着 %v", j.Gate.Done, j.Held)
+				t.Fatalf("没问你就收下合并=%v，停着 %v", j.Gate.Done, j.Held)
 			}
-			t3Chat(j, `{"type":"start","turn":"t6","prompt":"聊"}`)
-			if v5Looks(j, 1); j.Session != "busy" || !slices.Equal(j.Held, []string{"hook"}) {
-				t.Errorf("记录里看见第 6 轮在忙，闸还该落着：停着 %v，%s", j.Held, v5Show(j))
-			}
-			t3Chat(j, `{"type":"end","turn":"t6","how":"done"}`)
-			if !v6Until(j, func() bool { return len(j.Held) == 0 }) || !t3Merge(j) {
-				t.Errorf("第 6 轮等够了，闸该自己开、合并收得下：停着 %v，%s", j.Held, v5Show(j))
+			g5Resume(t, j)
+			if v5Looks(j, 1); !t3Merge(j) {
+				t.Errorf("问过一次就够了：停着 %v，%s", j.Held, v5Show(j))
 			}
 		})
 	}
 }
 
-// 什么算“它停了”：晚生的停下、清空报的会话消息算；早生的停下晚收到不算；坏开始比最近一条停下还早，说的是过去的事，不留闸。
-func TestWhatVouchesForTheBadStart(t *testing.T) {
-	for what, c := range map[string]struct {
-		before, after *task.Message
-		bBorn, aBorn  int64
-		asks          bool
-	}{
-		"后来的停下，别的一轮":  {nil, &task.Message{Op: "stop", Turn: "t9"}, 0, 60, false},
-		"早生的停下，晚收到":   {nil, &task.Message{Op: "stop", Turn: "t4"}, 0, 40, true},
-		"后来的会话消息":     {nil, &task.Message{Op: "session"}, 0, 60, false},
-		"后来的停下也坏了":    {nil, &task.Message{Op: "stop", Turn: "t9", InputError: "缺少 session_id"}, 0, 60, true},
-		"坏开始比最近的停下还早": {&task.Message{Op: "stop", Turn: "t9"}, nil, 60, 0, false},
-		"坏开始和最近的停下同刻": {&task.Message{Op: "stop", Turn: "t9"}, nil, 50, 0, true},
-	} {
-		t.Run(what, func(t *testing.T) {
-			j := t3Page(t)
-			send := func(m *task.Message, born int64) {
-				if m != nil {
-					m := *m
-					m.Session = "s"
-					v6Post(j, m, j.Transcript, born, false)
-				}
-			}
-			send(c.before, c.bBorn)
-			send(&g5Bad, 50)
-			send(c.after, c.aBorn)
-			v5Looks(j, 1)
-			if did := t3Merge(j); did == c.asks || slices.Equal(j.Held, []string{"hook"}) != c.asks {
-				t.Errorf("该先问你=%v；合并收下了=%v，停着 %v：%s", c.asks, did, j.Held, v5Show(j))
-			}
-		})
-	}
-}
-
-// 见过的旧会话迟到的停下，额度也不认，连提醒都没有；从没见过的会话报的，额度照认、提醒一句。
+// 别的会话报的停下，会话都不跟着切。没见过的会话：提醒一句，额度照记。见过的旧会话：切走以后才生的一样办，切走以前的丢，连提醒都没有。
 func TestLateStopOfAnotherSession(t *testing.T) {
-	for what, known := range map[string]bool{"见过的旧会话": true, "没见过的会话": false} {
+	for what, c := range map[string]struct {
+		from string
+		born int64
+		kept bool
+	}{"见过的旧会话，切走以前": {"s1", 7, false}, "见过的旧会话，切走以后": {"s1", 10, true}, "没见过的会话": {"s77", 10, true}} {
 		t.Run(what, func(t *testing.T) {
 			j := t3Page(t)
 			v6Post(j, task.Message{Op: "session", Session: "s1"}, j.Transcript, 5, false)
 			v6Post(j, task.Message{Op: "session", Session: "s2"}, task.Dir+"chat2", 9, false)
-			from := map[bool]string{true: "s1", false: "s77"}[known]
-			v6Post(j, task.Message{Op: "stop", Session: from, Turn: "t3", Error: "quota"}, task.Dir+"chat3", 10, false)
+			v6Post(j, task.Message{Op: "stop", Session: c.from, Turn: "t3", Error: "quota"}, task.Dir+"chat3", c.born, false)
 			j.publish()
-			if j.Gate.Quota == known || (j.Warning == "") != known {
-				t.Errorf("额度记了=%v，提醒 %q", j.Gate.Quota, j.Warning)
+			if j.Gate.Quota != c.kept || (j.Warning != "") != c.kept || j.Thread != "s2" {
+				t.Errorf("额度记了=%v，提醒 %q，会话 %q", j.Gate.Quota, j.Warning, j.Thread)
 			}
 		})
+	}
+}
+
+// 裁判离开时攒了一批：切到 s2，又回 s，说了第 8 句。办第一条的时候，不许把第 8 轮先从记录里读出来、跟着切走结掉。
+func TestABatchIsHandledInItsOwnTime(t *testing.T) {
+	for what, bad := range map[string]string{"第 8 轮的开始好好的": "", "第 8 轮的开始是坏的": "缺少 prompt"} {
+		for _, early := range []bool{false, true} {
+			t.Run(what+map[bool]string{false: "", true: "，回来的会话消息见得到第 8 轮"}[early], func(t *testing.T) {
+				j := t3Page(t)
+				me := proc.Self()
+				n, seen := int64(0), int64(0)
+				put := func(m task.Message, chat, src string) {
+					n++
+					m.Launch, m.SeatGen, m.PID, m.Path, m.HookPID, m.HookBorn = 1, s10Gen, me.PID, chat, 99999999, me.Born+n
+					var raw map[string]any
+					task.Must(json.Unmarshal(task.JSON(m), &raw))
+					raw["source"], raw["ChatSize"] = src, seen
+					task.Save(task.Dir+"in/"+task.Num(int(9-n))+".json", raw) // 文件名的次序倒过来：先后只看出生
+				}
+				size := func() int64 { i, err := os.Stat(j.Transcript); task.Must(err); return i.Size() }
+				t3Chat(j, `{"type":"note"}`)
+				put(task.Message{Op: "session", Session: "s2"}, task.Dir+"chat2", "clear")
+				if early {
+					t3Chat(j, `{"type":"start","turn":"t8","prompt":"聊一句"}`)
+				}
+				seen = size()
+				put(task.Message{Op: "session", Session: "s"}, j.Transcript, "resume")
+				if !early {
+					t3Chat(j, `{"type":"start","turn":"t8","prompt":"聊一句"}`)
+				}
+				seen = size()
+				put(task.Message{Op: "start", Session: "s", Turn: "t8", Prompt: "聊一句", InputError: bad}, j.Transcript, "")
+				j.nextRetry = 0
+				j.input(task.Files("in"))
+				v5Looks(j, 2)
+				if j.Session != "busy" || j.Turn != "t8" || t3Merge(j) {
+					t.Errorf("第 8 轮正干着，合并收下了=%v：%s", j.Gate.Done, v5Show(j))
+				}
+			})
+		}
 	}
 }
 
@@ -209,7 +215,7 @@ func TestYourChangesWaitBehindAHookLeftOver(t *testing.T) {
 	}
 }
 
-// 提醒各撤各的：坏的停下，有一轮结掉就撤；坏的开始，别的轮结掉不撤，按继续、等到它停了才撤。
+// 提醒各撤各的：坏的停下，有一轮结掉就撤；坏的开始，哪一轮结掉都不撤，问过你、你按了继续才撤。
 func TestRemindersAreLiftedForTheirOwnReason(t *testing.T) {
 	j := t3Page(t)
 	v6Short(t)
@@ -234,5 +240,10 @@ func TestRemindersAreLiftedForTheirOwnReason(t *testing.T) {
 	v6Until(j, func() bool { return j.Session == "idle" })
 	seen("第 5 轮等够了结掉", "start")
 	v6Post(j, task.Message{Op: "stop", Session: "s", Turn: "t6"}, j.Transcript, 12, false)
-	seen("第 6 轮停了")
+	seen("第 6 轮停了", "start")
+	if t3Merge(j) {
+		t.Fatal("没问你就合并了")
+	}
+	g5Resume(t, j)
+	seen("你看过、按了继续")
 }

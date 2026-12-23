@@ -93,8 +93,13 @@ func TestBadHookIsAsIfItNeverCame(t *testing.T) {
 				}
 				t3Hook(j, task.Message{Op: "stop", Turn: "t9"})
 				j.publish()
-				if j.Warning != "" || j.Session != "idle" {
-					t.Errorf("一轮好好停下了，提醒还挂着：%q，会话 %s", j.Warning, j.Session)
+				if bad.Op == "start" { // 坏的开始，提醒和闸一起在：看着像停了也不撤
+					warned("又一轮好好停下了")
+				} else if j.Warning != "" {
+					t.Errorf("一轮好好停下了，提醒还挂着：%q", j.Warning)
+				}
+				if j.Session != "idle" || len(j.Held) != 0 {
+					t.Errorf("一轮好好停下了，会话 %s，停着 %v", j.Session, j.Held)
 				}
 			})
 		}
@@ -209,12 +214,25 @@ func g5Free(t *testing.T, j *runner, when string) {
 	}
 }
 
+// g5Resume 照 fw ctl resume 那样按继续：带上这一刻现状里写给你看过的是哪几条坏开始（HookAsked，收件的文件名）。
+func g5Resume(t *testing.T, j *runner) {
+	t.Helper()
+	t3Ask(t, j, "resume", g5Asked(j)...)
+}
+
+func g5Asked(j *runner) []string {
+	j.publish()
+	var s struct{ HookAsked []string }
+	task.Must(task.ReadJSON(task.Dir+"state.json", &s))
+	return s.HookAsked
+}
+
 var g5Bad = task.Message{Op: "start", Turn: "t1", InputError: "缺少 prompt"}
 
-// 坏的是一轮开始，交付页摆着：你按合并、点头、返工，先停下来问你一次。它停了，自己接着走；你按继续，也接着走。
+// 坏的是一轮开始，交付页摆着：你按合并、点头、返工，先停下来问你一次。只有你看过、按了继续，才接着走；后来看着像停了，不算。
 func TestBadStartAsksBeforeYouAct(t *testing.T) {
 	for _, op := range []string{"merge", "ack", "rework"} {
-		for how, ends := range map[string]bool{"按继续": true, "它停了": true, "记录里结束又等够了": true, "停下也坏了": false, "早就结了的那一轮又停一次": false, "换了裁判": false} {
+		for _, how := range []string{"马上按继续", "它停了", "记录里结束又等够了", "停下也坏了", "清空了对话", "早就结了的那一轮又停一次", "换了裁判"} {
 			t.Run(op+"/"+how, func(t *testing.T) {
 				j := t3Page(t)
 				t3Hook(j, task.Message{Op: "start", Turn: "t0", Prompt: "早先聊的"})
@@ -240,38 +258,105 @@ func TestBadStartAsksBeforeYouAct(t *testing.T) {
 				}
 				g5Held(t, j, "按了 "+op)
 				switch how {
-				case "按继续":
-					t3Ask(t, j, "resume")
 				case "它停了":
 					t3Hook(j, task.Message{Op: "stop", Turn: "t1"})
 				case "记录里结束又等够了":
 					v6Short(t)
 					t3Chat(j, `{"type":"start","turn":"t1","prompt":"聊一句"}`)
 					v5Looks(j, 2)
-					g5Held(t, j, "记录里看到它在忙")
 					t3Chat(j, `{"type":"end","turn":"t1","how":"done"}`)
-					for end := time.Now().Add(3 * time.Second); len(j.Held) != 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-						v5Looks(j, 1)
+					if !v6Until(j, func() bool { return j.Session == "idle" }) {
+						t.Fatalf("没摆成：这一轮该等够了：%s", v5Show(j))
 					}
 				case "停下也坏了":
 					t3Hook(j, task.Message{Op: "stop", Turn: "t1", InputError: "缺少 session_id"})
+				case "清空了对话":
+					v6Post(j, task.Message{Op: "session", Session: "s2"}, task.Dir+"chat2", 99, false)
 				case "早就结了的那一轮又停一次":
 					t3Hook(j, task.Message{Op: "stop", Turn: "t0"})
 				case "换了裁判":
 					j = r5Next(j)
 				}
 				v5Looks(j, 2)
-				if !ends {
-					g5Held(t, j, how)
-					return
-				}
-				g5Free(t, j, how)
+				g5Held(t, j, how)
+				g5Resume(t, j)
+				v5Looks(j, 2)
+				g5Free(t, j, "你看过、按了继续")
 				if press(); !did() {
-					t.Errorf("%s 以后再按 %s，该收下：%s", how, op, v5Show(j))
+					t.Errorf("你按了继续，再按 %s 该收下：%s", op, v5Show(j))
 				}
 			})
 		}
 	}
+}
+
+// 按继续只算你看过的：没问过就按的不算；按的时候刚来、还没写给你看的留着，到时候再问。客户端换了一代，全撤。
+func TestResumeCountsOnlyWhatYouWereShown(t *testing.T) {
+	bad := func(turn string) task.Message { m := g5Bad; m.Turn = turn; return m }
+	asks := func(t *testing.T, j *runner, when string) {
+		t.Helper()
+		if t3Merge(j) {
+			t.Fatalf("%s：没问你就合并了", when)
+		}
+		g5Held(t, j, when)
+	}
+	t.Run("没问过你就按的继续", func(t *testing.T) {
+		j := t3Page(t)
+		t3Ask(t, j, "pause")
+		t3Hook(j, bad("t1"))
+		g5Resume(t, j)
+		if v5Looks(j, 1); j.Gate.Paused {
+			t.Fatalf("你自己按的暂停该解开：%v", j.Held)
+		}
+		asks(t, j, "暂停的时候来的坏开始")
+		g5Resume(t, j)
+		if g5Free(t, j, "这回看过了"); !t3Merge(j) {
+			t.Errorf("该收下合并：%s", v5Show(j))
+		}
+	})
+	t.Run("按的时候又来了一条", func(t *testing.T) {
+		j := t3Page(t)
+		t3Hook(j, bad("t1"))
+		asks(t, j, "第一条")
+		seen := g5Asked(j)
+		t3Hook(j, bad("t2"))
+		t3Ask(t, j, "resume", seen...) // 你按的时候，眼前只有第一条
+		if v5Looks(j, 1); j.Gate.Paused {
+			t.Fatalf("该先接着走：%v", j.Held)
+		}
+		asks(t, j, "后来的那条没给你看过")
+	})
+	t.Run("停着的时候又来一条，也写出来了", func(t *testing.T) {
+		j := t3Page(t)
+		t3Hook(j, bad("t1"))
+		asks(t, j, "第一条")
+		t3Hook(j, bad("t2"))
+		v5Looks(j, 1)
+		if n := len(g5Asked(j)); n != 2 {
+			t.Fatalf("两条都该写给你看，写了 %d 条", n)
+		}
+		g5Resume(t, j)
+		if v5Looks(j, 1); !t3Merge(j) {
+			t.Errorf("两条都看过了，该收下合并：%s", v5Show(j))
+		}
+	})
+	t.Run("同一份原件没删成，又收到", func(t *testing.T) {
+		j := t3Page(t)
+		m := bad("t1")
+		give := func() {
+			m.Launch, m.SeatGen, m.PID, m.HookPID, m.HookBorn, m.Path, m.Session = 1, s10Gen, os.Getpid(), 99999999, 1, j.Transcript, "s"
+			task.Save(task.Dir+"in/same.json", m)
+			j.nextRetry = 0
+			j.input(task.Files("in"))
+		}
+		give()
+		asks(t, j, "第一回")
+		g5Resume(t, j)
+		give()
+		if v5Looks(j, 1); !t3Merge(j) || len(v5Events("hook.bad", "缺少 prompt")) != 1 {
+			t.Errorf("同一份不该再问一遍：%s", v5Show(j))
+		}
+	})
 }
 
 // 场面甲：检查没过、没进展，要换启动号收掉客户端，可是来过一条坏了的开始。先问你，客户端不动。
@@ -296,7 +381,7 @@ func TestBadStartAsksBeforeUpgrade(t *testing.T) {
 		t.Fatalf("没问你就换了启动号：第 %d 次启动", j.Gate.Launch)
 	}
 	g5Held(t, j, "要升档")
-	t3Ask(t, j, "resume")
+	g5Resume(t, j)
 	r5Look(j)
 	if j.Gate.Launch != 2 {
 		t.Errorf("你看过、按了继续，该照升：第 %d 次启动，%s", j.Gate.Launch, v5Show(j))
@@ -322,9 +407,12 @@ func TestBadStartAsksBeforeANewPage(t *testing.T) {
 	t3Edit("改完了")
 	t3Hook(j, task.Message{Op: "stop", Turn: "t1"})
 	r5Look(j)
-	g5Free(t, j, "它停了")
+	g5Held(t, j, "它停了，还等你看一眼")
+	g5Resume(t, j)
+	r5Look(j)
+	g5Free(t, j, "你按了继续")
 	if j.Stage != "check" || j.Gate.Wait != nil {
-		t.Errorf("它停了，该查它最后留下的那一份，实际 %q：%s", j.Stage, v5Show(j))
+		t.Errorf("该查它最后留下的那一份，实际 %q：%s", j.Stage, v5Show(j))
 	}
 }
 
