@@ -11,13 +11,14 @@ import (
 	"time"
 )
 
-// 会话和请求归谁，规矩先在小模型（testdata/model.py）上跑通，再写程序。这里守着模型自己：四样检验各看一面，
+// 会话和请求归谁，规矩先在小模型（testdata/model.py）上跑通，再写程序。这里守着模型自己：五样检验各看一面，
 // 不碰程序，也不看程序。真程序接上以后，用同一个 fuzz.py 再查一遍。
 //
 //	手排  hand.py   固定的场面，每一处写明该是什么
 //	对拍  model.py  和生成器 outer.py 逐步比，两边各写各的
 //	乱走  fuzz.py   一个随机的客户端自己记着真忙还是真闲，查有没有误放、有没有说不清来由的拦着
 //	攒着办 fuzz.py split  同一串事攒成几批办和一条一条办，走到同一处
+//	定好的 fuzz.py cases  随机走看不出来的几串，模型和真程序走同一份
 //
 // 平常每样跑几百串；FW_FUZZ 写串数，验收时两万。
 
@@ -28,13 +29,17 @@ var sessionChecks = []struct {
 	Tail []string
 }{
 	{"手排", []string{"hand.py"}, "", nil},
+	{"定好的几串", []string{"fuzz.py"}, "1", []string{"cases"}},
 	{"对拍", []string{"model.py"}, "300", nil},
+	{"攒着办", []string{"fuzz.py"}, "300", []string{"split"}},
 	{"乱走", []string{"fuzz.py"}, "300", []string{""}},
 	{"乱走，你随时按暂停、继续", []string{"fuzz.py"}, "300", []string{"resume"}},
 	{"乱走，等满走了的开始", []string{"fuzz.py"}, "300", []string{"expired"}},
 	{"乱走，乱序、重复、崩了", []string{"fuzz.py"}, "300", []string{"rough"}},
 	{"乱走，全加上", []string{"fuzz.py"}, "300", []string{"resume,expired,rough"}},
-	{"攒着办", []string{"fuzz.py"}, "300", []string{"split"}},
+	{"乱走，两条钩子倒了半拍", []string{"fuzz.py"}, "300", []string{"flip,expired"}},
+	{"乱走，开发问问题", []string{"fuzz.py"}, "300", []string{"resume,ask,rough"}},
+	{"乱走，查不出文件身份", []string{"fuzz.py"}, "300", []string{"blind,resume"}},
 }
 
 func sessionCheck(t *testing.T, i int, runs, broken string) (string, error) {
@@ -74,7 +79,7 @@ func TestSessionModel(t *testing.T) {
 	}
 }
 
-// 模型里每一处规矩都留了一个改坏的开关。一处改坏了四样检验都看不出来，就是没有东西守着它。
+// 模型里每一处规矩都留了一个改坏的开关。一处改坏了五样检验都看不出来，就是没有东西守着它。
 func TestSessionChecksCatchMistakes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("要一两分钟")
@@ -89,7 +94,7 @@ func TestSessionChecksCatchMistakes(t *testing.T) {
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	if len(names) < 20 {
+	if len(names) < 30 {
 		t.Fatalf("没找全改坏的开关：%v", names)
 	}
 	for _, name := range names {

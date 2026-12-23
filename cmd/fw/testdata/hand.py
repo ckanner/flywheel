@@ -51,12 +51,12 @@ for i in range(1, 9):
     o.post("start", i, lack="session", knock=kn(o), alive=True); o.line("start", i, kn(o)); o.settle(); o.missed = True; o.settle()
 eq("2 三回没送到，来叫人", (o.j.wait[0], o.j.wait[2], bool(o.notes)), ("stuck", "nodoor", True))
 
-# 3 切换那条开始所见的记录里，自己这一轮后面还写着别的轮：别的都是历史
+# 3 切换那条开始所见的记录里，写着同号的一轮已经结束、别的一轮没结束：都是历史。开始的钩子起来时，它自己那一轮不可能已经写了结束
 o = new(); o.phys = "s2"
 o.line("start", 1); o.line("end", 1, "done"); o.line("start", 2)
 o.post("start", 1, alive=True); o.settle()
-eq("3 只有自己这一轮不算历史", (o.turn and o.turn["no"], o.turn and o.turn["end"], o.session()), (1, "done", "grace"))
-o.over(); eq("3 结了以后，别的也不冒出来", o.session(), "idle")
+eq("3 写着结束的是以前同号的，这一轮在忙", (o.turn and o.turn["no"], o.turn and o.turn["end"], o.session()), (1, None, "busy"))
+o.post("stop", 1); o.settle(); o.over(); eq("3 结了以后，别的也不冒出来", o.session(), "idle")
 
 # 4 切回见过的会话，它在别处多了一轮没写完的：历史，不算忙
 o = new(); o.post("start", 1, alive=True); o.post("stop", 1); o.settle(); o.phys = "s2"; o.post("session"); o.settle()
@@ -73,11 +73,11 @@ o = new(); o.hook("stop", 1, sid="s2", alive=True, born=9); eq("5 停下不切�
 for wrote in (True, False):
     o = page(); eq("6 摆成了交付页", o.j.wait and o.j.wait[0], "deliver"); wait = o.j.wait[1]
     o.hook("start", 5, sid="s1", alive=False, born=9)
-    eq("6 这一眼放着，不问人", (o.page(lambda: o.j.merge(wait)), o.asked, o.j.paused), (False, False, False)); o.settle()
-    eq("6 不到一秒又看一眼，还放着", o.page(lambda: o.j.merge(wait)), False)
+    eq("6 这一眼先留着，不问人", (o.page(lambda: o.j.merge(wait)), o.asked, o.j.paused), (None, False, False)); o.settle()
+    eq("6 不到一秒又看一眼，还留着", (o.j.done, len(o.reqs)), (False, 1))
     if wrote: o.line("start", 5)
-    o.tick(); o.page(lambda: o.j.merge(wait))
-    eq("6 隔一眼，记录里%s" % ("有这一轮，不合并" if wrote else "没有，合并"), o.j.done, not wrote)
+    o.tick()
+    eq("6 不用再按，隔一眼，记录里%s" % ("有这一轮，不合并" if wrote else "没有，合并"), o.j.done, not wrote)
 def fail_ready():
     """k1 没过一次；信办完，检查在跑；再没过就换启动号。"""
     o = new(); o.post("start", 1, knock=kn(o), alive=True); o.code = 1; o.receipts.add(o.j.letter["id"]); o.post("stop", 1); o.settle(); res(o, stage="checks", fails={"k1"})
@@ -252,7 +252,7 @@ o = page(); m = lambda op="start", **k: o.hook(op, 5, id="同一份", born=200, 
 o = page(); m("stop", sid="别处", quota=True); o.j.quota = False; m("stop", sid="别处", quota=True); eq("25 同一份陌生停下又收到：额度不重记", (o.j.quota, o.notes), (False, ["stop"]))
 
 o = page(); m("stop", sid="s1"); o.line("start", 5); o.settle(); eq("25 停下先到，记录后来写出开始：刚停下", o.session(), "grace"); m("stop", sid="s1"); o.settle(); eq("25 同一份停下又收到：不提前结轮", (o.session(), o.page(lambda: o.j.merge(o.j.wait[1]))), ("grace", False))
-o = page(); o.hook("start", 5, sid="s1", alive=False, born=9); o.blind = True; o.tick(); o.blind = False; eq("25 隔的那一眼没读成记录：不算等过", o.page(lambda: o.j.merge(o.j.wait[1])), False); o.settle(); o.tick(); eq("25 读成了，还是没有：办", bool(o.page(lambda: o.j.merge(o.j.wait[1]))), True)
+o = page(); o.hook("start", 5, sid="s1", alive=False, born=9); o.blind = True; o.tick(); o.blind = False; eq("25 隔的那一眼没读成记录：不算等过", (o.page(lambda: o.j.merge(o.j.wait[1])), o.j.done), (None, False)); o.settle(); o.tick(); eq("25 读成了，还是没有：办", o.j.done, True)
 
 # 26 GPT 找到的：切回来以后已经开过新的一轮，历史里那一轮的开始才迟到。不能拿它结掉正干着的
 for ended in (True, False):
@@ -298,5 +298,25 @@ o.post("start", 2, alive=True); eq("28 又开一轮，前一轮结了：撤", o.
 o = page(); o.post("start", 6, lack="prompt", alive=True); o.post("session", lack="path"); o.press(); eq("28 没问过就按继续：都还在", o.reminds(), ["start", "session"])
 o.page(lambda: 1); o.press(); eq("28 问过再按：只撤开始那一条", o.reminds(), ["session"])
 o = page(); o.post("start", 6, lack="prompt", alive=True); o.post("start", 7, alive=True); o.post("stop", 7); o.settle(); eq("28 别的轮结了，坏开始的提醒还在", o.reminds(), ["start"])
+
+# 29 最后按的作数。别的场面在 fuzz.py 的“定好的几串”里，这里只有模型摆得出的
+o = page(); o.pause(); o.blind = True; o.press(); o.pause(); o.blind = False; o.settle(); eq("29 查不出文件身份时按继续、再按暂停：停着", (o.user, o.j.paused), (True, True))
+o = page(); o.post("start", 5, lack="prompt", alive=True); o.page(lambda: 1); o.blind = True; o.press(); o.pause(); o.blind = False; o.settle(); eq("29 早按的继续照样消掉看过的坏开始，只是解不开晚按的暂停", (o.doubt, o.asked, o.user, o.j.paused), ([], False, True, True))
+o.press(); eq("29 再按继续就开", o.j.paused, False)
+# 30 继续说得出这一回消掉了哪几条；停着的时候又来的一条，写出来了也在里面
+o = page(); o.post("start", 5, lack="prompt", alive=True); o.page(lambda: 1); o.post("start", 6, lack="prompt", alive=True); o.settle(); want = list(o.doubt); o.press(); eq("30 消掉的两条都说出来", (len(want), o.told), (2, want)); o.press(); eq("30 再按，没有可消的", o.told, [])
+# 31 往回翻旧记录有上限：一眼翻不完的下一眼接着翻，翻完以前不当成它没写
+for far, looks in ((None, 0), (3, 3)):
+    o = page(); o.phys = "s2"; o.line("start", 8); [o.line("start", 8) for _ in range(9)]; o.far = far; o.post("session", src="resume"); o.post("start", 8, alive=False); o.settle(); n = 0
+    while o.unheard and n < 20: eq("31 没翻完：先留着", o.page(lambda: 1), None); o.reqs = []; o.tick(); n += 1
+    eq("31 上限 %s：翻得到，在忙" % far, (n, o.session(), o.turn and o.turn["no"]), (looks, "busy", 8))
+o = page(); o.phys = "s2"; [o.line(k, i, "done") for i in range(1, 6) for k in ("start", "end")]; o.far = 3; o.post("session", src="resume"); o.post("start", 8, alive=False); o.settle(); [o.tick() for _ in range(6)]; eq("31 翻到头也没有：放掉", (o.unheard, o.dig, o.session()), ({}, {}, "idle"))
+# 32 缺会话号、可是报了记录路径的坏钩子：照它看见的长度截，和报了会话号的一样
+for lack in ("session", "prompt"):
+    o = page(); o.add(("start", 6), dict(sid="s1", born=90, length=0, lack=lack, alive=True)); o.line("start", 6); o.add(("session",), dict(sid="s1", born=91, length=1, src="compact")); eq("32 缺 %s：读到它看见的地方" % lack, o.upto(), 0)
+# 33 隔离着的时候旧客户端的话、记录都不算；换代以后没有它留下的一轮
+o = new()
+for i in (1, 2): o.post("start", i, knock=kn(o), alive=True); o.post("stop", i); o.settle()
+o.next = "s2"; o.j.unstick(o.j.wait[1], "fresh", 9); o.leaving(); o.post("start", 3, alive=True); o.line("start", 3); eq("33 隔离着：没有一轮", o.turn, None); o.settle(); eq("33 换代以后闲着，信敲了", (o.gen, o.session(), o.j.letter["state"]), (2, "idle", "knocked"))
 
 print("不对的 %d 处" % wrong); sys.exit(wrong > 0)
