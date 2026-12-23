@@ -239,12 +239,12 @@ func TestMailboxRulesHoldEverywhere(t *testing.T) {
 	}
 }
 
-// 话里叫人敲的每一条命令，在说这句话的那个局面下必须敲得成。这里管自己这一件的，照话先把该关的关了、锁也等到了；
-// 说的是别的一件的，端到端照抄一遍（TestEveryCommandWeSuggestWorks）。
+// 话里叫人敲的每一条命令，在说这句话的那个局面下必须敲得成，最后一条敲完就接着干。这里照着一步步推：先照话把该关的关了、该修的修好、
+// 该等的等到，再一条条敲。端到端真的照抄一遍（TestEveryCommandWeSuggestWorks）。
 func TestSuggestedCommandsWork(t *testing.T) {
 	task.ID = "T1"
 	wrong, seen := 0, 0
-	works := map[string][]string{"open": {"认"}, "find": {"认", "用", "同", "搬", "搬停"}, "resume": {"认", "用", "同"}, "stop": {"停", "停放", "停留"}, "release": {"放", "空", "归"}}
+	works := map[string][]string{"find": {"认", "用", "同", "搬", "搬停"}, "resume": {"认", "用", "同"}, "stop": {"停", "停放", "停留"}, "release": {"放", "空", "归"}}
 	for _, row := range mailTable() {
 		for _, op := range mailOps {
 			for _, client := range mailClients {
@@ -257,33 +257,82 @@ func TestSuggestedCommandsWork(t *testing.T) {
 				if s.Box == "本号" {
 					m.ID, m.Path = "1-自己的号", "/别处/tasks/T1"
 				}
-				said := mailReason(m, askMail(t, s))
-				if s.Box == "别号" && s.There == "在" && strings.Contains(said, "fw ctl stop T9") {
-					t.Errorf("%s，按 %s：T9 正在干活，不许叫人去停它：%s", row.name, op, said)
-				}
-				if v := askMail(t, s); op == "stop" && (v == "停" || v == "停留") && slices.Contains([]string{"本号", "坏的", "有信", "读不出"}, s.Box) && !regexp.MustCompile(`fw ctl release T1。?$`).MatchString(said) {
-					t.Errorf("%s，客户端%s，停了没放开，最后要说修好以后按哪条：%s", row.name, client, said)
-				}
-				for _, at := range mailCommand.FindAllStringSubmatchIndex(said, -1) {
-					c := []string{said[at[0]:at[1]], "", said[at[4]:at[5]], said[at[6]:at[7]]}
-					if c[3] != "T1" { // 任务都叫 T1，前面带没带数据目录都是自己这一件
-						continue
+				v := askMail(t, s)
+				said := mailReason(m, v)
+				bad := func(format string, args ...any) {
+					if wrong++; wrong <= 20 {
+						t.Errorf("%s，按 %s，客户端%s，%s：%s", row.name, op, client, fmt.Sprintf(format, args...), said)
 					}
-					seen++
+				}
+				var cmds [][]string // 整条、动作、哪一件
+				for _, c := range mailCommand.FindAllStringSubmatch(said, -1) {
+					cmds = append(cmds, []string{c[0], c[2], c[3]})
+				}
+				seen += len(cmds)
+				if n := strings.Count(said, "fw ctl "); n != len(cmds) {
+					bad("%d 条命令里只有 %d 条写明了数据目录", n, len(cmds))
+				}
+				if s.Box == "别号" && s.There == "在" && strings.Contains(said, "fw ctl stop T9") {
+					bad("T9 正在干活，不许叫人去停它")
+				}
+				if strings.Contains(said, "按继续") {
+					bad("说按继续，没给出命令")
+				}
+				if op == "stop" {
+					if (v == "停" || v == "停留") && slices.Contains([]string{"本号", "坏的", "有信", "读不出"}, s.Box) && (len(cmds) == 0 || cmds[len(cmds)-1][1] != "release") {
+						bad("停了没放开，最后要说修好以后按哪条")
+					}
+				} else if s.Me != "停完" && s.Me != "合并" && slices.Contains([]string{"占", "拒", "先找", "活", "疑", "失"}, v) && (len(cmds) == 0 || cmds[len(cmds)-1][2] != "T1") {
+					bad("最后一步没给出自己这一件该敲的命令")
+				}
+				// 照话做：占着的已经合并，停它是一条路，停不掉、整个挪走是另一条
+				for _, moved := range []bool{false, true} {
 					next := s
-					next.Op, next.Client, next.Busy = c[2], "没了", false
-					if s.Box == "读不出" && strings.Contains(said[:at[0]], "修复") { // 前面先叫人修好权限或磁盘
-						next.Box, next.Place = "本号", "本处"
+					next.Client, next.Busy, next.Moved = "没了", false, false
+					if next.Me == "编号坏了" {
+						next.Me = "在干"
+					}
+					if next.Home == "查不清" {
+						next.Home = "没有"
+					}
+					if s.Box == "本号" && (s.There == "查不清" || s.There == "链接") { // 原位置修好了，里面已经不是这一件
+						next.There = "没了"
+					}
+					if s.Box == "读不出" && strings.Contains(said, "修复") {
+						next.Box, next.Place, next.There = "本号", "本处", "在"
+					}
+					if s.Box == "别号" && s.There == "在" && strings.Contains(said, "等它停下") {
+						next.Box = "没有信箱"
+					}
+					if moved && s.Box == "别号" && s.There == "合并" {
+						next.There = "没了"
 					}
 					if op == "stop" { // 说这句话的时候已经停完了
 						next.Me = "停完"
 					}
-					if strings.Contains(said[:at[0]], "挪走") && s.Box == "别号" { // 前面先叫人把占着的那一件挪走
-						next.There = "没了"
-					}
-					if got := askMail(t, next); !slices.Contains(works[c[2]], got) {
-						if wrong++; wrong <= 20 {
-							t.Errorf("%s，按 %s，客户端%s，叫人敲 %s，可那样得到的是 %s：%s", row.name, op, client, c[0], got, said)
+					for _, c := range cmds {
+						if c[2] != "T1" {
+							if c[1] != "stop" || s.There != "合并" {
+								bad("叫人去动别的一件：%s", c[0])
+							} else if !moved {
+								next.Box = "没有信箱" // 停完自己放开
+							}
+							continue
+						}
+						next.Op = c[1]
+						got := askMail(t, next)
+						if !slices.Contains(works[c[1]], got) {
+							bad("叫人敲 %s，可那样得到的是 %s", c[0], got)
+							break
+						}
+						switch got {
+						case "放":
+							next.Box, next.Place, next.There = "没有信箱", "", ""
+						case "搬", "认":
+							next.Box, next.Place, next.There = "本号", "本处", "在"
+						}
+						if c[1] == "stop" {
+							next.Me = "停完"
 						}
 					}
 				}
@@ -293,6 +342,20 @@ func TestSuggestedCommandsWork(t *testing.T) {
 	if seen < 50 {
 		t.Errorf("只找到 %d 句命令，没认出来", seen)
 	}
+	if wrong > 20 {
+		t.Errorf("一共 %d 处", wrong)
+	}
 }
 
-var mailCommand = regexp.MustCompile(`(FW_HOME=(?:'[^']*'|\S+) )?fw ctl ([a-z]+) ([A-Za-z0-9_-]+)`)
+// AJ09 已经合并、规格又换了工作树，按放开：终态排在前面，直接说该 stop，不先叫人去恢复 spec.json。
+func TestMergedTaskIsToldToStop(t *testing.T) {
+	task.ID = "T1"
+	s := mailScene{Op: "release", Box: "本号", Place: "本处", There: "在", Me: "合并", Moved: true, Client: "没了"}
+	m := proc.MailEvidence{MailScene: mailWire(s), ID: "1-自己的号", Path: "/别处/tasks/T1", Issue: "规格里的工作树是 /b，建立时是 /a"}
+	said := mailReason(m, askMail(t, s))
+	if strings.Contains(said, "spec.json") || strings.Contains(said, "规格") || !strings.Contains(said, "fw ctl stop T1") {
+		t.Errorf("该直接说停：%s", said)
+	}
+}
+
+var mailCommand = regexp.MustCompile(`(FW_HOME=(?:'[^']*'|\S+) )fw ctl ([a-z]+) ([A-Za-z0-9_-]+)`)

@@ -396,3 +396,61 @@ func TestMailboxTroublesAreCountedApart(t *testing.T) {
 		t.Errorf("没说停下来的真正原因：%s", j.Mailbox)
 	}
 }
+
+// AJ04 收证据的只记事实：看到了哪个角色、哪个进程、向哪儿报信、哪个文件读不出。叫人做什么，只在出话的那一处定。
+// 占着信箱的是正在干活的别人：不管哪个出口，都不提它的客户端。
+func TestEvidenceOnlyStatesFacts(t *testing.T) {
+	for what, break_ := range map[string]func(t *testing.T){
+		"编号文件好好的": func(*testing.T) {},
+		"编号文件读不出": func(t *testing.T) { mailShut(t, mailHere()+"/mailbox.json") },
+		"编号文件没了":  func(*testing.T) { task.Must(os.Remove(mailHere() + "/mailbox.json")) },
+		"规格换了工作树": func(*testing.T) { mailPut(mailHere()+"/spec.json", `{"tree":"/别的树"}`) },
+		"规格读不出":   func(t *testing.T) { mailShut(t, mailHere()+"/spec.json") },
+		"信箱锁被占着":  mailBusy,
+		"信箱锁打不开": func(t *testing.T) {
+			mailPut(filepath.Dir(filepath.Clean(mailDir()))+"/mailbox.lock", "")
+			mailShut(t, filepath.Dir(filepath.Clean(mailDir()))+"/mailbox.lock")
+		},
+		"另一份登记是残的": func(*testing.T) { mailPut(mailDir()+"plan.json", `{"pid"`) },
+	} {
+		t.Run(what, func(t *testing.T) {
+			first := mailScenery(t)
+			dir := mailHome(first, task.Config.Tree)
+			task.Must(os.Rename(dir, first+"/tasks/T9"))
+			dir = first + "/tasks/T9"
+			mailPut(dir+"/mailbox.json", `"`+mailOther+`"`)
+			mailPut(dir+"/host.json", `{"Instance":"`+mailOther+`","Task":"T9"}`)
+			mailSay(mailOther, dir)
+			c := proc.Client{Record: proc.Self(), Home: first, Launch: 1} // T9 正在干活的客户端
+			c.SeatGen = "dev1"
+			task.Save(mailDir()+"dev.json", c)
+			break_(t)
+			check := func(where, said string) {
+				if strings.Contains(said, task.Num(c.PID)) || strings.Contains(said, "报信") || strings.Contains(said, "关闭") || strings.Contains(said, "关掉") {
+					t.Errorf("%s，T9 正在干活，却提起它的客户端：%s", where, said)
+				}
+			}
+			for _, op := range mailOps {
+				if said := string(task.JSON(proc.InspectMail(op, nil))); strings.Contains(said, "请") {
+					t.Errorf("按 %s，收证据的在叫人做事：%s", op, said)
+				}
+				_, why := mailAction(op, time.Now().Add(time.Second), nil, nil)
+				check("按 "+op, why)
+			}
+			if f, err := proc.UseMail(); err == nil {
+				f.Close()
+				t.Error("信箱是别人的，座位却用上了")
+			} else {
+				check("座位登记", err.Error())
+			}
+		})
+	}
+}
+
+func mailBusy(t *testing.T) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Dir(filepath.Clean(mailDir()))+"/mailbox.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	task.Must(err)
+	task.Must(unix.Flock(int(f.Fd()), unix.LOCK_EX))
+	t.Cleanup(func() { f.Close() })
+}

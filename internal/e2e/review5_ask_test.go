@@ -5,36 +5,45 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 )
 
 // 飞轮那一格起来，拿自己的格号和这一次开格的回执比，不问 Rex“我在不在”。
 
-// slowReceipt 换上一个 rex：开格的命令真的做了，回执过 wait 才交回来。格子里的程序总比回执先到。
-func (l *lab) slowReceipt(wait string) {
-	l.Helper()
-	l.rexBin = l.dir + "/rex"
-	l.write(l.rexBin, fmt.Sprintf(`#!/bin/sh
-case "$2" in new|split|window)
-	out=$('%s' "$@") || exit $?
-	sleep %s
-	printf '%%s\n' "$out"
-	exit 0 ;;
-esac
-exec '%[1]s' "$@"
-`, rexApp, wait))
-	l.ok(os.Chmod(l.rexBin, 0o700))
-}
-
-// 回执比程序晚到两秒：等它落定再认，照样开得成，一路走到合并。
+// 开格的命令真的做了，回执却扣着不交，直到格子里的程序已经等在回执上；飞轮、开发两格都这样来一回。照样开得成，一路走到合并。
 func TestPaneWaitsForItsReceipt(t *testing.T) {
 	r4Doors(t, host(), func(t *testing.T, l *lab) {
 		if l.host != "rex" {
 			t.Skip("没有 Rex，没跑")
 		}
-		l.slowReceipt("2")
+		l.rexBin = l.dir + "/rex"
+		l.write(l.rexBin, fmt.Sprintf(`#!/bin/sh
+case "$2" in new|split|window)
+	out=$('%s' "$@") || exit $?
+	mkdir '%[2]s/扣着1' 2>/dev/null && n=1 || { mkdir '%[2]s/扣着2' 2>/dev/null && n=2; }
+	while [ -n "$n" ] && ! [ -e "%[2]s/交$n" ]; do sleep 0.05; done
+	printf '%%s\n' "$out"
+	exit 0 ;;
+esac
+exec '%[1]s' "$@"
+`, rexApp, l.dir))
+		l.ok(os.Chmod(l.rexBin, 0o700))
 		l.oneReturn()
-		l.open()
+		l.writeSpec(l.dir + "/spec.json")
+		opened := l.later("open", l.task, l.dir+"/spec.json")
+		for n, role := range []string{"run", "seat"} {
+			l.poll(role+" 那一格等在自己的回执上", func() bool {
+				for _, p := range l.procs() {
+					if f := strings.Fields(p.Args); strings.HasPrefix(p.Args, l.fw+" "+role+" ") && waitsAt(p.Pid, l.taskDir()+"/panes/"+f[len(f)-1]+"/receipt.json") {
+						return true
+					}
+				}
+				return false
+			})
+			l.write(fmt.Sprintf("%s/交%d", l.dir, n+1), "")
+		}
+		if code, out := opened(); code != 0 {
+			l.fail("开不了，退出 %d：%s", code, out)
+		}
 		l.merge(expect{})
 	})
 }
@@ -60,7 +69,6 @@ func TestPaneNeedsNoAnswerFromRex(t *testing.T) {
 				l.oneReturn()
 				l.open()
 				l.untilWait("deliver")
-				time.Sleep(2500 * time.Millisecond) // 格子刚开，Rex 还没存好盘
 				run := l.pane("run")
 				l.stopRex(false)
 				l.poll("都没了", l.noRun)
@@ -75,6 +83,9 @@ func TestPaneNeedsNoAnswerFromRex(t *testing.T) {
 				if code, out := l.ctl("find"); code != 0 {
 					l.fail("Rex 好了以后按找回，退出 %d：%s", code, out)
 				}
+				if len(l.state().Held) > 0 { // Rex 正在退，裁判偶尔把两格当成你关掉的，停下来等你：归原则六改，这里照提示按继续
+					l.must("resume")
+				}
 				l.merge(expect{})
 			})
 		})
@@ -88,7 +99,6 @@ func (l *lab) heldReceipt(ms int) (run *block, screen func() string, release fun
 	l.spec["ms"] = map[string]int{"poll": 50, "grace": 500, "lost": 700, "hook": 5000, "rex": ms}
 	l.open()
 	l.untilWait("deliver")
-	time.Sleep(2500 * time.Millisecond) // 格子刚开，Rex 还没存好盘
 	run = l.pane("run")
 	l.stopRex(false)
 	l.poll("都没了", l.noRun)

@@ -1,0 +1,314 @@
+package e2e
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// 第十三轮评审（AJ01–AJ11）：话里的命令站在哪儿敲都动的是同一件；收证据的只记事实，叫人做什么在出话的那一处现算。
+
+// AJ01 数据目录就是默认的那一个，话里照样写明。人站在设了另一个 FW_HOME 的终端里照抄，动的还是说话的这一件，不是那边同名的。
+func TestCommandsAlwaysNameTheirDataDirectory(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.home = l.dir + "/user/.flywheel/rex"
+		l.ok(os.MkdirAll(l.home, 0o700))
+		mine := l.r5One()
+		other := newLab(t, l.door, "none")
+		other.home = l.dir + "/别处的 h" // 就是“别的数据目录下”那个终端里写的
+		other.ok(os.Mkdir(other.home, 0o700))
+		theirs := other.r5One()
+
+		l.place = "别的数据目录下"
+		code, said := l.at(nil, "ctl", "release", "T1")
+		if code == 0 {
+			l.fail("自己还在干，放开退出 0：%s", said)
+		}
+		l.r5Follows(said, "fw ctl stop T1")
+		if !mine.gone() || theirs.gone() {
+			l.fail("照抄默认数据目录里那一件的话：该停的停了=%v，另一个目录里同名的那件也停了=%v：%s", mine.gone(), theirs.gone(), said)
+		}
+		l.poll("都退了", l.noRun)
+		other.release("一干着")
+		other.untilWait("deliver")
+		other.settled()
+	})
+}
+
+// AJ02 停的时候信箱没放开，整个数据目录后来搬走了：现状里那一条写的是现在的位置，照着敲就成。流水里不留命令。
+func TestStoppedThenMovedNamesTheNewPlace(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r5One()
+		l.write(l.mail()+"mailbox.json", `"17979`)
+		l.must("stop")
+		l.poll("都退了", l.noRun)
+		if b := read(l.taskDir() + "/events.jsonl"); strings.Contains(b, "fw ctl ") {
+			l.fail("命令连同那时候的数据目录记进了流水：%s", b)
+		}
+		l.ok(os.Rename(l.home, l.home+"-搬了"))
+		l.home += "-搬了"
+		l.r5Follows(l.r5Says(), "fw ctl release T1")
+		if all := l.r5Says(); strings.Contains(all, "没放开") {
+			l.fail("放开了，现状还说没放开：%s", all)
+		}
+		l.r5Next()
+	})
+}
+
+// AJ03 在同一个数据目录里整份拷了一份：不管原来那件停没停，对拷的这份说它是谁的复制品，一样不动。
+// 真的只是改了名（原来的位置没有它了），才叫人改回原名。
+func TestCopyBesideTheOriginalIsNamedAsACopy(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		client := l.r5One()
+		first := l.taskDir()
+		beside := l.home + "/tasks/T1bak"
+		copied := func() {
+			l.Helper()
+			l.poll("清掉上一份", func() bool { return os.RemoveAll(beside) == nil })
+			if out, err := exec.Command("cp", "-Rp", first, beside).CombinedOutput(); err != nil {
+				l.fail("拷不出来：%v %s", err, out)
+			}
+			before, own := r5Files(l, beside), r5Files(l, first)
+			for _, op := range []string{"find", "resume", "pause", "release", "stop"} {
+				code, out := l.at(nil, "ctl", op, "T1bak")
+				if !strings.Contains(out, "复制品") || !strings.Contains(out, first) || strings.Contains(out, "改回原名") || strings.Contains(out, "panic") {
+					l.fail("对拷来的那份按 %s，退出 %d，该说它是 %s 的复制品：%s", op, code, first, out)
+				}
+			}
+			if now := r5Files(l, beside); now != before {
+				l.fail("动了拷来的那份：\n原来\n%s现在\n%s", before, now)
+			}
+			if now := r5Files(l, first); l.noRun() && now != own {
+				l.fail("动了原来那件：\n原来\n%s现在\n%s", own, now)
+			}
+		}
+		l.untilLog("在干", 1, holding("一干着"))
+		copied()
+		if client.gone() {
+			l.fail("在复制品里敲，把原来那件的客户端收了")
+		}
+		l.must("stop")
+		l.poll("都退了", l.noRun)
+		copied()
+		l.poll("清掉拷来的", func() bool { return os.RemoveAll(beside) == nil })
+		l.ok(os.Rename(first, beside))
+		if code, out := l.at(nil, "ctl", "find", "T1bak"); code == 0 || !strings.Contains(out, "改回原名") || strings.Contains(out, "复制品") {
+			l.fail("只是改了名，退出 %d，该叫人改回原名：%s", code, out)
+		}
+		l.ok(os.Rename(beside, first))
+		l.r5Next()
+	})
+}
+
+// AJ04 占着信箱的是正在干活的别人：不管从哪个出口说，都不提它的客户端，更不叫人关。
+// 这里走“重看”那条路：自己的编号文件读不出来，裁判又重起了，隔一秒看一回，看三回才停。
+func TestNeverPointsAtTheOwnersClient(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		client := l.r5One()
+		l.r5Open("T2")
+		l.r5Refused(l.r5Box())
+		number := l.taskDir() + "/mailbox.json"
+		l.Cleanup(func() { os.Chmod(number, 0o600) })
+		l.ok(os.Chmod(number, 0))
+		l.s3KillJudge()
+		look := func() string {
+			said := l.r5Says() + read(l.taskDir()+"/run.out")
+			if strings.Contains(said, strconv.Itoa(client.Pid)) || strings.Contains(said, "还在向") {
+				l.fail("T1 正在干活，T2 却提起它的客户端 %d：%s", client.Pid, said)
+			}
+			return said
+		}
+		l.poll("看了三回，停下来说编号文件读不出", func() bool {
+			return strings.Contains(look(), "连续 3 次")
+		})
+		l.ok(os.Chmod(number, 0o600))
+		said := l.r5Says()
+		if client.gone() {
+			l.fail("T1 的客户端没了")
+		}
+		l.r5Other(l.home, "T1", func() { l.must("stop") })
+		l.r5Follow(said)
+		l.must("resume")
+		l.untilWait("deliver")
+		l.settled()
+	})
+}
+
+// AJ07 停在信箱上，话的最后一步都是一条照抄就成的命令：先照话里说的修好，再敲它，接着干到交付。
+func TestMailboxTroubleEndsWithACommand(t *testing.T) {
+	type trouble struct {
+		breaks, fix func(l *lab)
+		says        string
+	}
+	mode := func(path string) trouble {
+		return trouble{func(l *lab) {
+			l.Cleanup(func() { os.Chmod(l.tree+path, 0o700) })
+			l.ok(os.Chmod(l.tree+path, 0))
+		}, func(l *lab) { l.ok(os.Chmod(l.tree+path, 0o700)) }, path}
+	}
+	for what, c := range map[string]trouble{
+		"编号文件没了": {func(l *lab) { l.ok(os.Rename(l.taskDir()+"/mailbox.json", l.dir+"/挪走的编号")) },
+			func(l *lab) { l.ok(os.Rename(l.dir+"/挪走的编号", l.taskDir()+"/mailbox.json")) }, "tasks/T1/mailbox.json"},
+		"规格换了工作树": {func(l *lab) {
+			l.write(l.dir+"/好的规格", read(l.taskDir()+"/spec.json"))
+			l.write(l.taskDir()+"/spec.json", strings.Replace(read(l.taskDir()+"/spec.json"), l.tree+`"`, l.dir+`/别的树"`, 1))
+		}, func(l *lab) { l.write(l.taskDir()+"/spec.json", read(l.dir+"/好的规格")) }, "规格里的工作树"},
+		"信箱登记不让读": mode("/.fw/mail/mailbox.json"),
+		"信箱锁打不开":  mode("/.fw/mailbox.lock"),
+	} {
+		t.Run(what, func(t *testing.T) {
+			r4Doors(t, "none", func(t *testing.T, l *lab) {
+				l.r5One()
+				c.breaks(l)
+				l.release("一干着")
+				l.until("停在信箱上", func(s status) bool { return s.NeedsYou && slices.Contains(s.Held, "mailbox") })
+				said := l.r5Says()
+				if !strings.Contains(said, c.says) {
+					l.fail("没说清是哪儿的毛病，该有 %q：%s", c.says, said)
+				}
+				page := read(l.taskDir() + "/run.out")
+				if !strings.Contains(page[strings.LastIndex(page, c.says):], "fw ctl resume T1") {
+					l.fail("面板上没给出下一步：%s", page)
+				}
+				c.fix(l)
+				l.r5Follows(said, "fw ctl resume T1")
+				l.untilWait("deliver")
+				l.settled()
+			})
+		})
+	}
+}
+
+// AJ11 开的时候写的 FW_HOST、FW_REX 不漏进客户端：客户端里再敲 open，照它自己那时候写的办。
+func TestOpeningSettingsDoNotReachTheClient(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		out := l.dir + "/客户端的环境"
+		l.book("turn", rule{"when": "start 1", "code": "乙", "shell": []string{"/bin/sh", "-c", "env > '" + out + ".new'; mv '" + out + ".new' '" + out + "'"}})
+		l.writeSpec(l.dir + "/spec.json")
+		where := []string{"FW_REX=/写在终端里的"}
+		if l.host == "rex" {
+			l.watchRex()
+			where = []string{"FW_REX=" + l.rexBin, "REX_SERVER=" + l.socket(), "FW_HOST=rex"}
+		} else {
+			where = append(where, "FW_HOST=none")
+		}
+		if code, said := l.at(where, "ctl", "open", "T1", l.dir+"/spec.json"); code != 0 {
+			l.fail("开不了，退出 %d：%s", code, said)
+		}
+		l.untilWait("deliver")
+		l.poll("客户端写下了自己的环境", func() bool { return read(out) != "" })
+		for _, line := range strings.Split(read(out), "\n") {
+			if k, _, _ := strings.Cut(line, "="); k == "FW_HOST" || k == "FW_REX" {
+				l.fail("客户端里还有 %s", line)
+			}
+		}
+		l.settled()
+	})
+}
+
+// AJ05 回执没了、空了、只有半份：这一代头一回起来时记下的格号还在，照它认。原来那一格被 Rex 带回来，起得来；
+// 整行抄到同一个服务的另一格里，不起，不写。
+func TestPaneIsKnownWithoutItsReceipt(t *testing.T) {
+	for what, spoil := range map[string]func(l *lab, path string){
+		"回执没了":   func(l *lab, path string) { l.ok(os.Remove(path)) },
+		"回执是空的":  func(l *lab, path string) { l.write(path, "") },
+		"回执只有半份": func(l *lab, path string) { b := read(path); l.write(path, b[:len(b)/2]) },
+	} {
+		t.Run(what, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				if l.host != "rex" {
+					t.Skip("没有 Rex，没跑")
+				}
+				l.r5One()
+				args, env := l.sameRun()
+				seat := l.r5Pane("dev")
+				mine := l.ownPane(l.pane("dev").ID)
+				l.killBoth()
+				for _, role := range []string{"run", "dev"} {
+					spoil(l, l.taskDir()+"/panes/"+l.r5Pane(role)+"/receipt.json")
+				}
+				extra := append(slices.Clone(env), "REX_SERVER="+l.socket(), "REX_BLOCK="+mine)
+				l.stale("同一个服务的另一格里", "find", extra, args...)
+				l.stale("同一个服务的另一格里", "find", extra, "seat", "T1", "dev", "1", seat)
+				l.rex("block", "close", "-s", l.blocks()[0].Session, mine)
+				l.stopRex(false) // 带回来的起得来。强杀那一半见 Test27RestartRex
+				l.poll("都没了", l.noRun)
+				l.startRex()
+				l.poll("重启以后，飞轮那一格自己起来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
+				l.sameFirst("重启带回来", "run")
+				l.release("一干着")
+				l.must("find")
+				l.untilWait("deliver")
+				l.settled()
+			})
+		})
+	}
+}
+
+// AJ05 不许误挡的另两样：找回、重开新开的一代，格号和上一代不一样；开格的命令做成了、一个字没回，回执从来是空的。
+func TestNewPaneIsNotMistakenForAStranger(t *testing.T) {
+	r4Doors(t, host(), func(t *testing.T, l *lab) {
+		if l.host != "rex" {
+			t.Skip("没有 Rex，没跑")
+		}
+		l.rexBin = l.dir + "/rex"
+		dumb := l.dir + "/哑了"
+		l.write(l.rexBin, "#!/bin/sh\ncase \"$2\" in new|split|window) if [ -e '"+dumb+"' ]; then '"+rexApp+"' \"$@\" > /dev/null; exit 0; fi ;; esac\nexec '"+rexApp+"' \"$@\"\n")
+		l.ok(os.Chmod(l.rexBin, 0o700))
+		l.oneReturn()
+		l.open()
+		page := l.untilWait("deliver")
+		old := l.r5Pane("run")
+		block := l.pane("run").ID
+		l.killBoth()
+		l.rex("block", "close", "-s", l.blocks()[0].Session, block)
+		l.must("find")
+		if l.r5Pane("run") == old || l.pane("run").ID == block {
+			l.fail("没摆成：找回没有另开一代")
+		}
+		l.sameFirst("找回新开的一代", "run")
+		seat := l.pane("dev").ID
+		l.rex("block", "close", "-s", l.blocks()[0].Session, seat)
+		l.until("开发那格关了", func(s status) bool { return slices.Contains(s.Held, "dev") })
+		l.must("reopen", "dev")
+		l.poll("开发那格又开了", func() bool { b := l.pane("dev"); return b != nil && b.ID != seat })
+		l.sameFirst("重开新开的一代", "dev")
+		// 关掉飞轮那一格再找回，这一回开格的命令不回话
+		b := l.pane("run").ID
+		l.killBoth()
+		l.rex("block", "close", "-s", l.blocks()[0].Session, b)
+		l.write(dumb, "")
+		l.ctl("find")
+		l.poll("没有回执的那一格起来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
+		if s := read(l.taskDir() + "/panes/" + l.r5Pane("run") + "/receipt.json"); s != "" {
+			l.fail("没摆成：回执不是空的：%s", s)
+		}
+		l.sameFirst("开格的死在写回执以前", "run")
+		l.ok(os.Remove(dumb))
+		l.stopRex(false)
+		l.poll("都没了", l.noRun)
+		l.startRex()
+		l.poll("重启带回来，照样起", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
+		l.sameFirst("重启带回来", "run")
+		l.must("find")
+		l.until("还在那一页", func(s status) bool { return s.wait() == "deliver" && s.Gate.Wait.ID >= page })
+		l.must("stop")
+		l.poll("都退了", l.noRun)
+	})
+}
+
+// sameFirst 这一代头一回起来时记下的格号，就是它现在真的在的那一格。
+func (l *lab) sameFirst(when, role string) {
+	l.Helper()
+	var first struct{ Block string }
+	path := l.taskDir() + "/panes/" + l.r5Pane(role) + "/starting.json"
+	l.poll(when+"，记下了格号", func() bool { return json.Unmarshal([]byte(read(path)), &first) == nil && first.Block != "" })
+	if b := l.pane(role); b == nil || b.ID != first.Block {
+		l.fail("%s，%s 记下的格号是 %s，它在的是 %+v", when, role, first.Block, b)
+	}
+	l.Logf("%s：%s 记下的和真在的是同一格 %s", when, role, first.Block)
+}

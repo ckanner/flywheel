@@ -16,8 +16,8 @@ import (
 // r5Word 是命令行里的一个词，带特别的字的用引号括好。
 const r5Word = `(?:'[^']*'|\\'|[^\s'"\\，。；：、（）“”<>])+`
 
-// r5Command 认得出话里叫人敲的命令：数据目录不是默认的那个，前面写明是哪一个。后面跟着的编号、角色、选项也算。
-var r5Command = regexp.MustCompile(`(?:FW_HOME=` + r5Word + ` )?fw ctl [a-z]+ ` + r5Word + `(?: (?:dev|plan|back|review|keep|fresh|[0-9]+)\b)*`)
+// r5Command 认得出话里叫人敲的命令：前面一律写明是哪个数据目录。后面跟着的编号、角色、选项也算。
+var r5Command = regexp.MustCompile(`FW_HOME=` + r5Word + ` fw ctl [a-z]+ ` + r5Word + `(?: (?:dev|plan|back|review|keep|fresh|[0-9]+)\b)*`)
 
 // r5Places 是人可能站的地方：只有这几样环境。
 func (l *lab) r5Places() map[string][]string {
@@ -29,10 +29,11 @@ func (l *lab) r5Places() map[string][]string {
 		return []string{"FW_HOME=" + l.home, "FW_TASK=" + task, "FW_TASK_ROOT=" + root, "FW_SEAT=dev", "FW_LAUNCH=1", "FW_PID=1", "FW_SEAT_GEN=旧的"}
 	}
 	return map[string][]string{
-		"普通终端":     nil,
-		"客户端里":     append(client(l.task, id(l.taskDir())), "FW_HOST="+l.host),
-		"别的任务的格子里": append(client("T9", "1797966512729609000-82830179f255fe7c"), l.elsewhere(), "FW_HOST=rex", "REX_BLOCK=block:00000000-0000-0000-0000-000000000000"),
-		"别的数据目录下":  {"FW_HOME=" + l.dir + "/别处的 h", l.elsewhere(), "FW_HOST=rex", "FW_REX=/没有这个程序"},
+		"普通终端":        nil,
+		"客户端里":        append(client(l.task, id(l.taskDir())), "FW_HOST="+l.host),
+		"别的任务的格子里":    append(client("T9", "1797966512729609000-82830179f255fe7c"), l.elsewhere(), "FW_HOST=rex", "REX_BLOCK=block:00000000-0000-0000-0000-000000000000"),
+		"HOME 不一样的终端": {"HOME=" + l.dir + "/别人的家"},
+		"别的数据目录下":     {"FW_HOME=" + l.dir + "/别处的 h", l.elsewhere(), "FW_HOST=rex", "FW_REX=/没有这个程序"},
 	}
 }
 
@@ -47,6 +48,9 @@ func (l *lab) r5Follow(said string) (typed []string) {
 	place, ok := l.r5Places()[l.place]
 	if !ok && l.place != "" {
 		l.fail("没有这个地方：%s", l.place)
+	}
+	if all, whole := strings.Count(said, "fw ctl "), len(r5Command.FindAllString(said, -1)); all != whole {
+		l.fail("话里有 %d 条命令，写明数据目录的只有 %d 条：%s", all, whole, said)
 	}
 	for _, line := range r5Command.FindAllString(said, -1) {
 		short := line
@@ -133,11 +137,16 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 			client := l.r5One()
 			l.r5Open("T2")
 			said := l.r5Refused(l.r5Box())
-			if typed := l.r5Follow(said); len(typed) != 0 || client.gone() || !strings.Contains(said, "等") {
-				l.fail("T1 正在干活，该说它在用、这里等它，不叫人去动它。叫人敲了 %q，它的客户端没了=%v：%s", typed, client.gone(), said)
+			if typed := r5Command.FindAllString(said, -1); len(typed) == 0 || slices.ContainsFunc(typed, func(c string) bool { return !strings.HasSuffix(c, " fw ctl resume T2") }) || !strings.Contains(said, "等它停下") {
+				l.fail("T1 正在干活，该说它在用、等它停下再按这一件的继续。叫人敲的是 %q：%s", typed, said)
+			}
+			if client.gone() {
+				l.fail("T1 的客户端没了")
 			}
 			l.r5Other(l.home, "T1", func() { l.must("stop") })
-			next(l)
+			l.r5Follows(said, "fw ctl resume T2")
+			l.untilWait("deliver")
+			l.settled()
 		},
 		"占着的那件已经合并，在另一个数据目录，还同名": func(l *lab) {
 			l.book("turn", rule{"when": "start 1", "code": "乙"})
@@ -166,7 +175,7 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 			l.r5Open("T2")
 			_, out := l.r5Typed("ctl", "release", "T2")
 			l.kill(client.Pid, client.Born)
-			l.r5Follows(out, "fw ctl release T2")
+			l.r5Follows(out, "fw ctl release T2", "fw ctl resume T2")
 			next(l)
 		},
 		"搬了家，没找回就按继续": func(l *lab) {
@@ -321,13 +330,13 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 				l.fail("还差点头，合并按不成，面板上照样摆着：%s", last)
 			}
 			all := page()
-			l.r5Follow(regexp.MustCompile(`(?:FW_HOME=\S+ )?fw ctl ack T1 \d+ \d+`).FindString(all[max(0, strings.LastIndex(all, "fw ctl ack T1")-300):]))
+			l.r5Follow(regexp.MustCompile(`FW_HOME=\S+ fw ctl ack T1 \d+ \d+`).FindString(all[max(0, strings.LastIndex(all, "fw ctl ack T1")-300):]))
 			l.poll("点完头，面板上摆出合并", func() bool {
 				all := page()
 				return strings.LastIndex(all, "fw ctl merge T1") > strings.LastIndex(all, "fw ctl ack T1")
 			})
 			all = page()
-			l.r5Follow(regexp.MustCompile(`(?:FW_HOME=\S+ )?fw ctl merge T1 \d+`).FindString(all[max(0, strings.LastIndex(all, "fw ctl merge T1")-300):]))
+			l.r5Follow(regexp.MustCompile(`FW_HOME=\S+ fw ctl merge T1 \d+`).FindString(all[max(0, strings.LastIndex(all, "fw ctl merge T1")-300):]))
 			l.until("合并了", func(s status) bool { return s.Gate.Done })
 			l.must("stop")
 		},
@@ -356,7 +365,7 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 	}
 	n := 0
 	for name, scene := range scenes {
-		for _, place := range []string{"普通终端", "客户端里", "别的任务的格子里", "别的数据目录下"} {
+		for _, place := range []string{"普通终端", "客户端里", "别的任务的格子里", "HOME 不一样的终端", "别的数据目录下"} {
 			door := []string{"claude", "codex"}[n%2]
 			n++
 			t.Run(name+"/"+place, func(t *testing.T) {
