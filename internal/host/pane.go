@@ -239,6 +239,56 @@ func (h *Host) Close(role string) {
 	}
 }
 
+// 关飞轮格会挂断父进程。由收到停妥答复的 ctl 等父进程交回现场，再用剩下的时间关格。
+func CloseStopped(end time.Time) string {
+	// 本地模式也要等最后一次发布和退出登记，否则答复后目录还会变。
+	err := proc.WaitStopped(end)
+	var h Host
+	if readErr := task.ReadJSON(task.Dir+"host.json", &h); readErr != nil {
+		return fmt.Sprintf("任务已停止，无法核对 Rex 窗格：%v", readErr)
+	}
+	if h.Mode == "none" {
+		return ""
+	}
+	if err == nil {
+		err = task.Try(func() {
+			task.Check(proc.CheckOriginal())
+			h.checkCurrent()
+		})
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	var left []string
+	for _, role := range []string{"dev", "plan", "run"} {
+		p := h.Panes[role]
+		if p.Block == "" && !p.awaitingReceipt() {
+			continue
+		}
+		if err != nil || h.closeStoppedPane(ctx, role) != nil {
+			left = append(left, cmp.Or(h.Panes[role].Block, p.Block, role+"（格号未确认）"))
+		}
+	}
+	if len(left) != 0 {
+		return "任务已停止，未确认关掉窗格 " + strings.Join(left, "、") + "。Rex 恢复后，格子里的程序会自己退出，把这几格关掉就行。"
+	}
+	if err != nil {
+		return fmt.Sprintf("任务已停止，无法核对 Rex 窗格：%v", err)
+	}
+	return ""
+}
+
+func (h *Host) closeStoppedPane(ctx context.Context, role string) (err error) {
+	// 停止已经办成，写关格登记失败也要继续试其余各格。
+	defer func() {
+		if e := recover(); e != nil {
+			err = fmt.Errorf("%v", e)
+		}
+	}()
+	task.Check(ctx.Err())
+	h.Panes[role].closeChecked(ctx, h, role, nil)
+	return nil
+}
+
 // 输掉互斥的进程只留凭据。由赢家收它的旧格，不能把赢家认领的位置一起撤掉。
 func (h *Host) CloseLost(j *proc.Judge) {
 	p := h.Panes["run"]
@@ -256,7 +306,7 @@ func (h *Host) CloseLost(j *proc.Judge) {
 			r.Block == h.Blocks["run"] && r.Alive() && !task.Orphaned()
 	}
 	if verified() {
-		p.closeChecked(h, "run", verified)
+		p.closeChecked(context.Background(), h, "run", verified)
 	}
 }
 
@@ -294,14 +344,24 @@ func (p Pane) StarterExited() (exited, known bool, err error) {
 }
 
 func (p Pane) close(h *Host, role string) {
-	p.closeChecked(h, role, nil)
+	p.closeChecked(context.Background(), h, role, nil)
 }
 
-func (p Pane) closeChecked(h *Host, role string, winner func() bool) {
-	lock := p.lock(role, time.Now().Add(time.Second))
+func (p Pane) closeChecked(ctx context.Context, h *Host, role string, winner func() bool) {
+	end := time.Now().Add(time.Second)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(end) {
+		end = deadline
+	}
+	lock := p.lock(role, end)
 	defer lock.Close()
+	if p.awaitingReceipt() {
+		if !p.resolve(h, role, false, false) {
+			return
+		}
+		p = h.Panes[role]
+	}
 	// 上一条关格命令可能刚做完才放锁，锁前看到的格子已经不在了。
-	visible := h.HasBlock(p.Block)
+	visible := h.hasBlock(ctx, p.Block)
 	p.check(role)
 	if winner != nil && !winner() {
 		return
@@ -336,9 +396,10 @@ func (p Pane) closeChecked(h *Host, role string, winner func() bool) {
 		}
 		return
 	}
-	_, err := h.rex(context.Background(), lock, "block", "close", p.Block)
+	task.Check(ctx.Err())
+	_, err := h.rex(ctx, lock, "block", "close", p.Block)
 	if err != nil {
-		if interrupted(err) || h.HasBlock(p.Block) {
+		if interrupted(err) || h.hasBlock(ctx, p.Block) {
 			task.Check(fmt.Errorf("Rex block close %s：%w", p.Block, err))
 		}
 		return

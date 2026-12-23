@@ -143,6 +143,21 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 	return nil
 }
 
+func StartStop() <-chan error {
+	task.Check(task.CheckInstance(true))
+	log, err := task.OpenFile(task.Dir+"run.out", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	task.Check(err)
+	defer log.Close()
+	task.Point("run")
+	cmd, err := task.Launch(context.Background(), task.Self, []string{"run", task.ID, string(proc.StopRun())}, func(c *exec.Cmd) {
+		c.Env = append(os.Environ(), "REX_BLOCK=")
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		c.Stdout, c.Stderr = log, log
+	}, (*exec.Cmd).Start)
+	task.Check(err)
+	return cmd.Done
+}
+
 // 只等父进程报到，确认用户关了窗格才返回 false。交回 host.lock 后再问裁判就绪。
 func (h *Host) Wake(force bool) bool {
 	r := proc.Registration()
@@ -161,20 +176,14 @@ func (h *Host) Wake(force bool) bool {
 	if r.Alive() {
 		return true
 	}
-	if issue := task.CheckInstance(false); issue != nil || (!force && task.FixedTree == "" && task.PendingStop()) {
-		// 只为停机接手，不依赖原来的 Rex 格子还在，也不给收尾进程开新格。
-		if force || task.CheckInstance(true) != nil {
-			task.Check(issue)
-		}
-		task.Point("run")
-		_, err := task.Launch(context.Background(), task.Self, []string{"run", task.ID, string(proc.StopRun())}, func(c *exec.Cmd) {
-			c.Env = append(os.Environ(), "REX_BLOCK=")
-			c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-			c.Stdout, c.Stderr = os.Stdout, os.Stderr
-		}, (*exec.Cmd).Start)
-		task.Check(err)
-		proc.RequireParent()
-		return true
+	task.Check(task.CheckInstance(false))
+	if proc.StopComplete() {
+		task.Check(errors.New(proc.Stopped))
+	}
+	if task.PendingStop() {
+		// 按停止的人可能刚投完信就退出了。后来叫醒的人也只能接着停。
+		StartStop()
+		task.Check(errors.New("任务正在停止"))
 	}
 	h = Load(false)
 	if h.Mode == "none" {

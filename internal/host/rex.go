@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -25,10 +26,9 @@ type Host struct {
 }
 
 func FromEnv() *Host {
-	h := &Host{Instance: task.MailID()}
-	h.Server, h.Rex = os.Getenv("REX_SERVER"), os.Getenv("FW_REX")
+	h := &Host{Instance: task.MailID(), Blocks: map[string]string{}, Panes: map[string]Pane{}}
+	h.Server, h.Rex = serverPath(os.Getenv("REX_SERVER")), os.Getenv("FW_REX")
 	h.Mode = cmp.Or(os.Getenv("FW_HOST"), "rex")
-	h.Blocks, h.Panes = map[string]string{}, map[string]Pane{}
 	if h.Mode != "none" && h.Server == "" {
 		panic("请设置 REX_SERVER")
 	}
@@ -63,7 +63,7 @@ func (h *Host) claimBlock(block string) {
 		return
 	}
 	// 开窗命令可能没来得及保存返回值。
-	if !h.visible(block)[block] {
+	if !h.visible(context.Background(), block)[block] {
 		task.Check(fmt.Errorf("暂时找不到飞轮所在的窗格 %s", block))
 	}
 
@@ -134,10 +134,14 @@ func prepareChange(c *exec.Cmd, f *os.File, action string) {
 
 // 认领和退场依据进程自己报的格号，host.json 里的格号可能还没更新。
 func (h Host) HasBlock(id string) bool {
+	return h.hasBlock(context.Background(), id)
+}
+
+func (h Host) hasBlock(ctx context.Context, id string) bool {
 	if id == "" {
 		task.Check(errors.New("run.json 缺少窗格编号"))
 	}
-	return h.visible(id)[id]
+	return h.visible(ctx, id)[id]
 }
 
 func interrupted(err error) bool {
@@ -145,14 +149,14 @@ func interrupted(err error) bool {
 }
 
 func (h *Host) Visible() map[string]bool {
-	return h.visible("")
+	return h.visible(context.Background(), "")
 }
 
-func (h *Host) visible(target string) map[string]bool {
+func (h *Host) visible(parent context.Context, target string) map[string]bool {
 	if h.Mode == "none" {
 		return map[string]bool{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), task.RexWait())
+	ctx, cancel := context.WithTimeout(parent, task.RexWait())
 	defer cancel()
 	visible := map[string]bool{}
 	missing := func() bool {
@@ -273,8 +277,17 @@ func (h *Host) Save() {
 	task.Save(task.Dir+"host.json", h)
 }
 
+// 裸路径里的 %20 可能就是文件名的一部分。
+func serverPath(address string) string {
+	if raw, ok := strings.CutPrefix(address, "unix://"); ok {
+		if path, err := url.PathUnescape(raw); err == nil && strings.HasPrefix(path, "/") {
+			return path
+		}
+	}
+	return address
+}
+
 func sameServer(a, b string) bool {
-	a, b = strings.TrimPrefix(a, "unix://"), strings.TrimPrefix(b, "unix://")
 	if a == b {
 		return true
 	}
@@ -288,7 +301,7 @@ func (h *Host) checkAddress() {
 		task.Check(fmt.Errorf("请用 fw ctl find %s", task.ShellArg(task.ID)))
 	}
 	var why, unset string
-	if s := os.Getenv("REX_SERVER"); h.Mode != "none" && s != "" && !sameServer(s, h.Server) {
+	if s := os.Getenv("REX_SERVER"); h.Mode != "none" && s != "" && !sameServer(serverPath(s), h.Server) {
 		why = fmt.Sprintf("REX_SERVER 写的是 %s，登记的是 %s。", s, h.Server)
 		unset = " -u REX_SERVER"
 	}

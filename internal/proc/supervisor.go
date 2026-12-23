@@ -23,6 +23,19 @@ type RunRecord struct {
 
 const Stopped = "任务已停止"
 
+func StopComplete() bool {
+	var s struct{ StopComplete bool }
+	if task.ReadJSON(task.Dir+"state.json", &s) == nil {
+		return s.StopComplete
+	}
+	var r RunRecord
+	return task.ReadJSON(task.Dir+"run.json", &r) == nil && r.Exit == Stopped
+}
+
+func WaitStopped(end time.Time) error {
+	return protect(func() { task.Must(waitForExit(end, Registration().Alive)) })
+}
+
 type Failure struct {
 	Judge               Record
 	Role, Phase, Reason string

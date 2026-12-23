@@ -85,8 +85,11 @@ func judge(parent int, status *proc.Judge) {
 	status.Enter("发布现状")
 	j.publish()
 	j.record("restart", facts{})
-	status.Enter("清理旧进程")
-	j.recoverGroups()
+	// 待办的停止会按自己的总期限收组，不先替它扫一遍。
+	if j.Stopped || j.mailOp != "stop" {
+		status.Enter("清理旧进程")
+		j.recoverGroups()
+	}
 	if task.Orphaned() {
 		return
 	}
@@ -108,9 +111,16 @@ func judge(parent int, status *proc.Judge) {
 		} else {
 			status.Enter("收件")
 		}
-		// 任务编号丢失时仍要收停止。系统一时读不出则随信箱一起重看。
 		due := len(paths) > 0 || (j.Mailbox == "" && task.Now() >= next)
-		if due && !j.Stopped && !j.Gate.Done && j.issues[mailSource].count == 0 && task.CheckInstance(false) != nil {
+		if i := task.StopIndex(paths); i >= 0 {
+			// 先停，旧请求就能按已停止答复，不必再列格。
+			stop := paths[i]
+			copy(paths[1:i+1], paths[:i])
+			paths[0] = stop
+		} else if j.mailOp == "stop" {
+			// 停止原件已撤，专用裁判不能转去办普通任务。
+			return
+		} else if due && !j.Stopped && !j.Gate.Done && j.issues[mailSource].count == 0 && task.CheckInstance(false) != nil {
 			j.mail("复核", nil)
 		}
 		j.input(paths)

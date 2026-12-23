@@ -93,15 +93,19 @@ var ValidInstance = regexp.MustCompile(`^[0-9]+-[0-9a-f]{16}$`).MatchString
 
 // 只有收件夹里确实有待办的停止，才能用备用编号叫起父进程。
 func PendingStop() bool {
-	for _, p := range Files("in") {
+	return StopIndex(Files("in")) >= 0
+}
+
+func StopIndex(paths []string) int {
+	for i, p := range paths {
 		var m Message
 		if ReadJSON(p, &m) == nil && m.Launch == 0 && m.Op == "stop" && len(m.Args) == 0 {
 			if _, err := Lstat(ReplyPath(p)); os.IsNotExist(err) {
-				return true
+				return i
 			}
 		}
 	}
-	return false
+	return -1
 }
 
 func mayUseBackup(op, want string) bool {
@@ -123,14 +127,10 @@ func BindInstance(op string) bool {
 	id, err := ReadInstance()
 	want := os.Getenv(instanceEnv)
 	var saved identity
-	hostErr := ReadJSON(Dir+"host.json", &saved)
-	if hostErr != nil {
+	if ReadJSON(Dir+"host.json", &saved) != nil {
 		saved = identity{}
 	}
-	if hostErr == nil && saved.Task != ID && !(Role == "ctl" && op == "state") {
-		if saved.Task == "" {
-			Check(fmt.Errorf("%shost.json 缺少 Task（任务名）", Dir))
-		}
+	if saved.Task != "" && saved.Task != ID && !(Role == "ctl" && op == "state") {
 		Check(fmt.Errorf("目录名是 %s，里面登记的是 %s，请改回原名", ID, saved.Task))
 	}
 	// 备用编号只能补缺，不能推翻读得到的编号。
@@ -140,10 +140,10 @@ func BindInstance(op string) bool {
 		}
 		id = saved.Instance
 	}
-	if hostErr == nil && !ValidInstance(saved.Instance) {
+	if saved.Instance != "" && !ValidInstance(saved.Instance) {
 		Check(fmt.Errorf("%shost.json 缺少有效的 Instance（任务编号）", Dir))
 	}
-	if (want != "" && want != id) || (hostErr == nil && saved.Instance != id) {
+	if (want != "" && want != id) || (saved.Instance != "" && saved.Instance != id) {
 		if Role == "run" || Role == "seat" {
 			ExpiredPane()
 		}
@@ -243,7 +243,7 @@ func Current() bool {
 	if primary == nil && ValidInstance(id) && id != bound {
 		return false
 	}
-	if backup == nil && (saved.Task != ID || (ValidInstance(saved.Instance) && saved.Instance != bound)) {
+	if backup == nil && ((saved.Task != "" && saved.Task != ID) || (ValidInstance(saved.Instance) && saved.Instance != bound)) {
 		return false
 	}
 	return !os.IsNotExist(primary) || !os.IsNotExist(backup)

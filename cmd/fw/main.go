@@ -61,7 +61,15 @@ func main() {
 		open(a[3])
 		return
 	}
-	if !task.Attach() || !task.BindInstance(a[1]) {
+	if !task.Attach() {
+		return
+	}
+	// Rex 可能恢复已经在关的格子。先看停妥的事实，不再登记起动进程。
+	if (role == "seat" || role == "run" && !strings.HasPrefix(a[2], "--stop")) && proc.StopComplete() {
+		fmt.Fprintln(os.Stderr, proc.Stopped)
+		return
+	}
+	if !task.BindInstance(a[1]) {
 		return
 	}
 	task.Config.Tree = task.FixedTree
@@ -91,6 +99,9 @@ func main() {
 		hook.RunWake(task.Generation(a[2]), func() string { return ctl("find", nil) })
 	case "ctl":
 		op := a[1]
+		if op != "stop" && op != "state" && op != "release" && proc.StopComplete() {
+			panic(hook.Exit{Code: 4, Reason: proc.Stopped})
+		}
 		if op == "pause" || op == "stop" {
 			// 如需唤醒，只能用登记里的服务。
 			task.Must(os.Unsetenv("REX_SERVER"))
@@ -153,7 +164,7 @@ func main() {
 			panic("规格不完整：" + task.Dir + "spec.json")
 		}
 		status.Enter("核对 host.json")
-		if task.FixedTree != "" {
+		if task.FixedTree != "" && !task.PendingStop() {
 			host.Load(false)
 		}
 		judge(parent, &status)
@@ -251,6 +262,7 @@ func ctl(op string, args []string) string {
 		}
 		ms := task.OptionalSpec().MS
 		task.Config.MS.Rex, task.Config.MS.Run = ms.Rex, ms.Run
+		end := time.Now().Add(stopWait)
 		await(task.Message{Op: op}, nil)
 		if op == "resume" {
 			reportPending()
@@ -258,6 +270,9 @@ func ctl(op string, args []string) string {
 			var state struct{ ReleaseWarning string }
 			if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.ReleaseWarning != "" {
 				fmt.Fprintln(os.Stderr, state.ReleaseWarning)
+			}
+			if warning := host.CloseStopped(end); warning != "" {
+				fmt.Fprintln(os.Stderr, warning)
 			}
 		}
 		return ""
@@ -341,7 +356,7 @@ func find(h *host.Host, held bool) string {
 func await(m task.Message, restart func()) {
 	path := hook.Post(m)
 	// 离线叫醒可能要等 Rex。等待答复的十秒包括这段时间。
-	var delivery hook.Delivery
+	delivery := hook.Delivery{Stop: m.Op == "stop"}
 	var issue string
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		var reply task.ControlReply

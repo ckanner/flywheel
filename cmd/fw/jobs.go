@@ -260,9 +260,12 @@ func (j *runner) report(kind string, err error) {
 		j.record("cleanup", facts{ID: kind, Problem: msg})
 	}
 }
+
+const stopWait = 8 * time.Second
+
 func (j *runner) recoverGroups() {
 	if j.Stopped {
-		end := time.Now().Add(8 * time.Second)
+		end := time.Now().Add(stopWait)
 		j.report("jobs", proc.StopJobs(j.job, end))
 		j.job = nil
 		// 先把信号发完，删副本不能占掉后面座位的清理时间。

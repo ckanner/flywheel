@@ -237,10 +237,31 @@ func (w wake) run(find func() string) (out wake) {
 
 // 等的是原信被处理。父进程登记只能阻止重复启动，不能替收件人答复。
 type Delivery struct {
+	Stop    bool
+	run     <-chan error
 	gen     task.Generation
 	next    time.Time
 	waiting string
 	last    error
+}
+
+// 上一趟叫醒可能正拿着 wake.lock 等 Rex。停止直接交给专用父进程，
+// 它拿到 run.lock 后还会复核原件，不能在停止已经办完时接着干活。
+func (d *Delivery) stop() {
+	if d.run != nil {
+		select {
+		case err := <-d.run:
+			d.run = nil
+			task.Check(err)
+		default:
+			return
+		}
+	}
+	var r proc.RunRecord
+	if task.Try(func() { r = proc.Registration() }) == nil && r.Alive() {
+		return
+	}
+	d.run = host.StartStop()
 }
 
 func (d *Delivery) Check() (string, error) {
@@ -249,6 +270,11 @@ func (d *Delivery) Check() (string, error) {
 	}
 	d.next = time.Now().Add(100 * time.Millisecond)
 	err := task.Try(func() {
+		if d.Stop {
+			d.stop()
+			d.last = nil
+			return
+		}
 		if d.gen == "" && proc.Registration().Alive() {
 			d.last = nil
 			return
