@@ -557,7 +557,7 @@ func (s *session) fire(event string, more map[string]any, turn string) {
 			note("waiter", map[string]any{"pid": pid, "born": born(pid)})
 			go func() {
 				c.Wait()
-				note("waiter-exit", map[string]any{"of": pid})
+				note("waiter-exit", map[string]any{"of": pid, "exit": c.ProcessState.ExitCode(), "stderr": errs.String()})
 				if c.ProcessState.ExitCode() == 2 {
 					s.knocked(strings.TrimSpace(errs.String()))
 				}

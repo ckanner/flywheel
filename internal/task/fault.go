@@ -382,3 +382,11 @@ func callers() string {
 	slices.Reverse(names)
 	return strings.Join(names, " ")
 }
+
+// Writing 是写的那一侧：step 是写到哪一步，规则认“/写/<步>/<路径>”。
+func Writing(step, path string) error {
+	if Reading("/写/"+step+path) != nil {
+		return &os.PathError{Op: "write", Path: path, Err: syscall.ENOSPC}
+	}
+	return nil
+}
