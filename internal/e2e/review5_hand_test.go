@@ -210,6 +210,8 @@ func TestStopNeedsNoPane(t *testing.T) {
 				}
 				if down {
 					l.startRex()
+				} else if l.host == "rex" { // 连得上，就把自己开的那几格关掉
+					l.poll("飞轮和客户端两格都关了", func() bool { return l.pane("run") == nil && l.pane("dev") == nil })
 				}
 				for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 					for _, id := range ids() {
@@ -225,6 +227,58 @@ func TestStopNeedsNoPane(t *testing.T) {
 				if code, out := l.ctl("find"); code == 0 || !strings.Contains(out, "已停止") {
 					l.fail("停掉以后找回，退出 %d：%s", code, out)
 				}
+				l.settled()
+			})
+		})
+	}
+}
+
+// Rex 没了的时候停掉一件，Rex 回来把那几格又摆出来：飞轮那一格说一句任务已停就退，开发那一格不起客户端，什么登记都不动。
+// 停的时候说了是哪几格、怎么办，照着办就干净了。
+func TestStoppedTaskStaysStoppedWhenRexReturns(t *testing.T) {
+	for name, hard := range map[string]bool{"正常退出": false, "强杀": true} {
+		t.Run(name, func(t *testing.T) {
+			doors(t, func(t *testing.T, l *lab) {
+				if l.host != "rex" {
+					t.Skip("没有 Rex，没跑")
+				}
+				l.book("turn", rule{"when": "start 1", "hold": "一干着"})
+				l.open()
+				l.untilLog("一在干", 1, holding("一干着"))
+				time.Sleep(2500 * time.Millisecond) // 格子刚开，Rex 还没存好盘，强杀就带不回来了
+				run, dev := l.pane("run"), l.pane("dev")
+				if run == nil || dev == nil {
+					l.fail("没摆成：两格没开全")
+				}
+				l.stopRex(hard)
+				l.poll("都没了", l.noRun)
+				code, out := l.ctl("stop")
+				if code != 0 || !strings.Contains(out, run.ID) || !strings.Contains(out, dev.ID) {
+					l.fail("Rex 不在，按停止，退出 %d，该说清剩下 %s、%s 两格：%s", code, run.ID, dev.ID, out)
+				}
+				before := r5Files(l, l.taskDir())
+				l.startRex()
+				l.poll("Rex 把两格都摆回来了", func() bool { return len(l.blocks()) == 2 })
+				screen := ""
+				l.poll("飞轮那一格说任务已停", func() bool {
+					b, err := l.tryRex("capture", "-s", run.Session, "-b", run.ID)
+					screen = string(b)
+					return err == nil && strings.Contains(screen, "已停止")
+				})
+				l.poll("都退了", l.noRun)
+				if n := l.count(ev("open")); n != 1 {
+					l.fail("停掉的事又开了客户端：一共 %d 次。飞轮那一格写着：%s", n, screen)
+				}
+				if after := r5Files(l, l.taskDir()); after != before {
+					l.fail("停掉的事，格子回来以后又动了任务目录：\n原来\n%s现在\n%s", before, after)
+				}
+				for _, b := range []*block{run, dev} {
+					l.rex("block", "close", "-s", b.Session, b.ID)
+				}
+				l.poll("照它说的关掉，就都没了", func() bool {
+					sessions, err := l.tryRex("ls", "--json")
+					return err == nil && !strings.Contains(string(sessions), "session:")
+				})
 				l.settled()
 			})
 		})
