@@ -19,14 +19,15 @@ func TestLocalRunStillStartingIsNotReplaced(t *testing.T) {
 	self := task.Self
 	t.Cleanup(func() { task.Self = self })
 	task.Self = "/usr/bin/true" // 真起的话只起这个
-	h := Load(true)
+	h := FromEnv()
+	h.Register()
 	h.Panes["run"] = Pane{Gen: "r1", Phase: "local"}
 	h.Save()
 	task.Save(task.Generation("r1").Starting(), proc.Self()) // 起动的那个还活着
 	task.Config.MS.Run = 300
 	for _, force := range []bool{false, true} {
-		err := task.Try(func() { Load(false).Wake(force) })
-		if now := Load(false).Panes["run"].Gen; now != "r1" {
+		err := task.Try(func() { Load().Wake(force) })
+		if now := Load().Panes["run"].Gen; now != "r1" {
 			t.Fatalf("找回=%v：起动的那个还活着，又发了新号 %s 起了一份（%v）", force, now, err)
 		}
 		if err == nil || !strings.Contains(err.Error(), "run.json") {
@@ -43,7 +44,7 @@ func TestEmptyExecPIDDoesNotBlockForever(t *testing.T) {
 	h.Save()
 	task.Put(task.Generation("r1").ExecPID(), nil, 0o600) // 空的
 	task.Config.MS.Run = 300
-	err := task.Try(func() { Load(false).Wake(true) })
+	err := task.Try(func() { Load().Wake(true) })
 	if err != nil && strings.Contains(err.Error(), "起动进程号不完整") {
 		t.Fatalf("格子早没了，一个空的进程号文件让找回每次都卡住：%v", err)
 	}
@@ -60,14 +61,14 @@ func TestRetiredPaneWithoutBlockIsCollected(t *testing.T) {
 	h.Retired = map[task.Generation]string{g: ""}
 	h.Save()
 	for range 3 {
-		h = Load(false)
+		h = Load()
 		h.Collect(false)
 		h.Save()
 	}
 	if _, err := os.Stat(g.PaneDir()); err == nil {
 		t.Errorf("没拿到格号的旧一代，收了三眼还留着")
 	}
-	if _, ok := Load(false).Retired[g]; ok {
+	if _, ok := Load().Retired[g]; ok {
 		t.Errorf("没拿到格号的旧一代还记在待收的单子上")
 	}
 }

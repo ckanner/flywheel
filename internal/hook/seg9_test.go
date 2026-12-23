@@ -27,7 +27,8 @@ func s9Home(t *testing.T, block string) {
 	t.Setenv("FW_REX", task.Home+"/simulator")
 	task.Mk(task.Dir + "in")
 	task.Put(os.Getenv("FW_REX"), []byte("#!/bin/sh\ncase \"$2 $3\" in\n  \"ls --json\") echo '{\"sessions\":[{\"session_id\":\"s\"}]}' ;;\n  \"block ls\") "+block+" ;;\n  *) echo \"$2\" >> \"$FW_HOME/actions\"; exit 1 ;;\nesac\n"), 0o700)
-	h := host.Load(true)
+	h := host.FromEnv()
+	h.Register()
 	h.Session, h.Blocks["run"] = "s", "wheel"
 	h.Save()
 }

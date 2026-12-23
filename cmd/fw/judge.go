@@ -77,7 +77,7 @@ func judge(parent int, status *proc.Judge) {
 	defer j.cancel()
 	defer status.Leaving()
 	status.Enter("认领信箱")
-	if task.PendingStop() {
+	if len(status.Stops) != 0 || task.PendingStop() {
 		j.mailOp = "stop"
 	} else if !j.Gate.Done && !j.Stopped {
 		j.bindMailbox()
@@ -112,14 +112,16 @@ func judge(parent int, status *proc.Judge) {
 			status.Enter("收件")
 		}
 		due := len(paths) > 0 || (j.Mailbox == "" && task.Now() >= next)
-		if i := task.StopIndex(paths); i >= 0 {
+		stops := task.PendingStops(paths)
+		if j.mailOp == "stop" {
+			// 为停止重起的这一回不接普通请求，即使停不成也不恢复轮询。
+			status.Stops = stops
+			paths = stops
+		} else if len(stops) != 0 {
 			// 先停，旧请求就能按已停止答复，不必再列格。
-			stop := paths[i]
+			i := slices.Index(paths, stops[0])
 			copy(paths[1:i+1], paths[:i])
-			paths[0] = stop
-		} else if j.mailOp == "stop" {
-			// 停止原件已撤，专用裁判不能转去办普通任务。
-			return
+			paths[0] = stops[0]
 		} else if due && !j.Stopped && !j.Gate.Done && j.issues[mailSource].count == 0 && task.CheckInstance(false) != nil {
 			j.mail("复核", nil)
 		}
@@ -137,10 +139,16 @@ func judge(parent int, status *proc.Judge) {
 		if task.Orphaned() {
 			return
 		}
-		if j.retire || j.Stopped {
-			if j.Stopped && !j.Cleanup {
-				status.Phase = proc.Stopped
+		if j.Stopped || j.mailOp == "stop" {
+			if j.Cleanup {
+				status.Reason = j.Problem
+				status.Enter("停止收尾")
+			} else if j.Stopped {
+				status.Enter(proc.Stopped)
 			}
+			return
+		}
+		if j.retire {
 			status.Recover()
 			return
 		}
@@ -268,8 +276,11 @@ func (j *runner) receive(p string) {
 	if decided {
 		if m.Op == "stop" && reply == "" {
 			if j.Cleanup {
-				reply = "停止未能确认：" + j.Problem
+				reply = proc.StopFailure("停止收尾", j.Problem)
 				j.record("stop.failed", facts{ID: filepath.Base(p), Refusal: reply})
+				if j.mailOp == "stop" {
+					return
+				}
 			} else if j.stopping {
 				// 停止已经收下，清理被交接打断。原件留给接手的裁判收完再答。
 				return

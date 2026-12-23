@@ -136,7 +136,7 @@ func TestNoticeClearedOnResume(t *testing.T) {
 	j.record("ctl.pause", facts{ID: "p", Message: &task.Message{Op: "pause"}})
 	saveIn(task.Dir+"in/r.json", task.Message{Op: "resume"})
 	j.input(task.Files("in"))
-	if n := host.Load(false).Notice; n != "" {
+	if n := host.Load().Notice; n != "" {
 		t.Fatalf("按了继续，那句提醒还在：%q", n)
 	}
 }

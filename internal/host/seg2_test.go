@@ -17,7 +17,7 @@ func TestClaimTimesOutWithoutOverwritingHost(t *testing.T) {
 	t.Setenv("FW_HOST", "none")
 	task.Init("judge", "T1")
 	task.Mk(task.Dir)
-	Load(true)
+	FromEnv().Register()
 	before, err := os.ReadFile(task.Dir + "host.json")
 	task.Must(err)
 	held := proc.MustLock(task.Dir+"host.lock", time.Time{})

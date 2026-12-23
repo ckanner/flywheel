@@ -118,7 +118,7 @@ func TestLaunchRecordedBeforeSeatStarts(t *testing.T) {
 	if failed == nil {
 		t.Fatal("没摆成要验的样子：起进程该失败")
 	}
-	gen := host.Load(false).Panes["dev"].Gen
+	gen := host.Load().Panes["dev"].Gen
 	if gen == "" {
 		t.Fatalf("没摆成要验的样子：开格该登记一代（%v）", failed)
 	}

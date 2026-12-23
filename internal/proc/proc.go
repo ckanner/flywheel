@@ -270,7 +270,7 @@ type LostRun struct {
 func reportOtherRun(g task.Generation) {
 	var run RunRecord
 	var alive bool
-	err := protect(func() {
+	err := Protect(func() {
 		run = Registration()
 		alive = run.Alive()
 		if alive && os.Getenv("REX_BLOCK") != "" && g.CurrentPane("run", 0) {
@@ -326,6 +326,6 @@ func Run(g task.Generation) {
 	task.Must(err)
 	defer lock.Close()
 	if current() {
-		supervise(lock)
+		supervise(lock, stop)
 	}
 }

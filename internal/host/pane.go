@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -50,6 +51,10 @@ func (h *Host) Unsettled() bool {
 }
 
 func (h *Host) validate() {
+	h.validateAddress()
+	if h.Mode != "none" && strings.HasPrefix(h.Server, "unix://") {
+		task.Check(fmt.Errorf("%shost.json：这件事是旧程序开的，请停掉重开", task.Dir))
+	}
 	if h.Panes == nil {
 		task.Check(fmt.Errorf("%shost.json：缺少开窗登记", task.Dir))
 	}
@@ -71,15 +76,15 @@ func (h *Host) validate() {
 	}
 }
 
-// 开窗方持有 host.lock，接管后由持有 run.lock 的裁判更新。等过 CLI 后仍要验代。
+// 等过 CLI 后仍要验代。
 func (h *Host) checkCurrent() {
-	if !maps.Equal(Load(false).Panes, h.Panes) {
+	if !maps.Equal(Load().Panes, h.Panes) {
 		task.Check(fmt.Errorf("%shost.json：开窗登记已变", task.Dir))
 	}
 }
 
 func (p Pane) check(role string) {
-	current := Load(false).Panes[role]
+	current := Load().Panes[role]
 	if !current.Gen.Matches(p.Gen) || current != p {
 		task.Check(fmt.Errorf("%shost.json：%s 开窗登记已变", task.Dir, role))
 	}
@@ -209,11 +214,12 @@ func ClaimFor(retry, block string) (*Host, error) {
 		return nil, err
 	}
 	defer lock.Close()
-	h := Load(false)
+	h := Load()
 	if err := h.Reconcile(end, retry); err != nil {
 		return nil, err
 	}
 	h.claimBlock(block)
+	h.saved = string(task.JSON(h))
 	return h, nil
 }
 
@@ -241,52 +247,86 @@ func (h *Host) Close(role string) {
 
 // 关飞轮格会挂断父进程。由收到停妥答复的 ctl 等父进程交回现场，再用剩下的时间关格。
 func CloseStopped(end time.Time) string {
-	// 本地模式也要等最后一次发布和退出登记，否则答复后目录还会变。
+	// 开格的可能还在等回执。交回锁之前，不能拿旧的登记去关。
+	var lockErr error
 	err := proc.WaitStopped(end)
+	if err != nil {
+		err = fmt.Errorf("父进程尚未确认退出：%w", err)
+	} else if lock, e := proc.Lock(task.Dir+"host.lock", end); e != nil {
+		lockErr = fmt.Errorf("%w，可能还有正在开的格子", e)
+	} else {
+		defer lock.Close()
+	}
 	var h Host
-	if readErr := task.ReadJSON(task.Dir+"host.json", &h); readErr != nil {
-		return fmt.Sprintf("任务已停止，无法核对 Rex 窗格：%v", readErr)
-	}
+	check := proc.Protect(func() {
+		task.Check(task.ReadJSON(task.Dir+"host.json", &h))
+		h.validate()
+		if task.Instance() != "" && (h.Instance != task.Instance() || !filepath.IsAbs(h.Tree)) {
+			task.Check(fmt.Errorf("%shost.json：任务编号或工作树不完整", task.Dir))
+		}
+		task.Check(proc.CheckOriginal())
+	})
 	if h.Mode == "none" {
+		if problem := errors.Join(err, check); problem != nil {
+			return "任务已停止，" + problem.Error()
+		}
 		return ""
-	}
-	if err == nil {
-		err = task.Try(func() {
-			task.Check(proc.CheckOriginal())
-			h.checkCurrent()
-		})
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
-	var left []string
+	blocked := errors.Join(err, lockErr, check)
+	var notes, left []string
+	if blocked != nil {
+		notes = append(notes, "窗格无法核对："+blocked.Error())
+	}
+	var when string
+	// 出错时保留这一格的原因，仍然检查其余格子。
+	try := func(fn func()) (why, after string) {
+		if blocked != nil {
+			return "", ""
+		}
+		if ctx.Err() != nil {
+			return "：关格期限已到", ""
+		}
+		if err := proc.Protect(fn); err != nil {
+			why = "：" + err.Error()
+			// Rex 1.1.0-preview.2 连不上服务时退出 4，不靠措辞认错。
+			if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 4 || errors.Is(err, context.DeadlineExceeded) {
+				after = "Rex 恢复后，"
+			}
+		}
+		return why, after
+	}
 	for _, role := range []string{"dev", "plan", "run"} {
-		p := h.Panes[role]
-		if p.Block == "" && !p.awaitingReceipt() {
-			continue
+		p, using := h.Panes[role], h.Blocks[role]
+		// 实际使用位置和回执可能是两个格子。只能关回执那一个。
+		if using != "" && using != p.Block {
+			visible := true
+			why, _ := try(func() { visible = h.hasBlock(ctx, using) })
+			if visible {
+				notes = append(notes, using+" 不是飞轮开的，飞轮不关"+why)
+			}
 		}
-		if err != nil || h.closeStoppedPane(ctx, role) != nil {
-			left = append(left, cmp.Or(h.Panes[role].Block, p.Block, role+"（格号未确认）"))
+		var why, after string
+		if p.Block != "" || p.awaitingReceipt() {
+			why, after = try(func() { p.closeChecked(ctx, &h, role, nil) })
+			p = h.Panes[role]
+		}
+		switch {
+		case p.Block != "" && (why != "" || blocked != nil):
+			left = append(left, p.Block+why)
+			when = cmp.Or(when, after)
+		case why != "", p.awaitingReceipt(), p.Phase == "unknown", p.Phase == "attached" && using == "":
+			notes = append(notes, role+" 格号未确认"+why)
 		}
 	}
-	if len(left) != 0 {
-		return "任务已停止，未确认关掉窗格 " + strings.Join(left, "、") + "。Rex 恢复后，格子里的程序会自己退出，把这几格关掉就行。"
+	if len(left) > 0 {
+		notes = append(notes, "飞轮开的这些窗格还没确认关掉："+strings.Join(left, "；")+"。"+when+"格子里的程序看到任务已停止会自己退出，把这些格子关掉就行")
 	}
-	if err != nil {
-		return fmt.Sprintf("任务已停止，无法核对 Rex 窗格：%v", err)
+	if len(notes) == 0 {
+		return ""
 	}
-	return ""
-}
-
-func (h *Host) closeStoppedPane(ctx context.Context, role string) (err error) {
-	// 停止已经办成，写关格登记失败也要继续试其余各格。
-	defer func() {
-		if e := recover(); e != nil {
-			err = fmt.Errorf("%v", e)
-		}
-	}()
-	task.Check(ctx.Err())
-	h.Panes[role].closeChecked(ctx, h, role, nil)
-	return nil
+	return "任务已停止，" + strings.Join(notes, "。") + "。"
 }
 
 // 输掉互斥的进程只留凭据。由赢家收它的旧格，不能把赢家认领的位置一起撤掉。
@@ -348,9 +388,9 @@ func (p Pane) close(h *Host, role string) {
 }
 
 func (p Pane) closeChecked(ctx context.Context, h *Host, role string, winner func() bool) {
-	end := time.Now().Add(time.Second)
-	if deadline, ok := ctx.Deadline(); ok && deadline.Before(end) {
-		end = deadline
+	end, stopped := ctx.Deadline()
+	if !stopped {
+		end = time.Now().Add(time.Second)
 	}
 	lock := p.lock(role, end)
 	defer lock.Close()
@@ -366,7 +406,7 @@ func (p Pane) closeChecked(ctx context.Context, h *Host, role string, winner fun
 	if winner != nil && !winner() {
 		return
 	}
-	if visible && role == "run" {
+	if visible && role == "run" && !stopped {
 		// 回执证明格子的来历，不能证明等锁期间没人接手这一格。
 		if r := proc.Registration(); r.Block == p.Block && r.Alive() {
 			return
@@ -381,10 +421,13 @@ func (p Pane) closeChecked(ctx context.Context, h *Host, role string, winner fun
 			task.Check(fmt.Errorf("窗格 %s 的飞轮尚未确认退出，请查看 %srun.json", p.Block, task.Dir))
 		}
 	}
+	if stopped {
+		task.Check(proc.CheckOriginal())
+	}
 	if p.Phase == "ready" {
 		p.Phase = "closing"
 		h.Panes[role] = p
-		if winner == nil {
+		if winner == nil && h.Blocks[role] == p.Block {
 			delete(h.Blocks, role)
 		}
 		h.Save()
@@ -399,8 +442,14 @@ func (p Pane) closeChecked(ctx context.Context, h *Host, role string, winner fun
 	task.Check(ctx.Err())
 	_, err := h.rex(ctx, lock, "block", "close", p.Block)
 	if err != nil {
-		if interrupted(err) || h.hasBlock(ctx, p.Block) {
-			task.Check(fmt.Errorf("Rex block close %s：%w", p.Block, err))
+		// 复查本身也可能失败，不能让它盖掉 Rex 已经给出的原因。
+		visible := true
+		var query error
+		if !interrupted(err) {
+			query = task.Try(func() { visible = h.hasBlock(ctx, p.Block) })
+		}
+		if visible {
+			task.Check(fmt.Errorf("Rex block close %s：%w", p.Block, errors.Join(err, query)))
 		}
 		return
 	}

@@ -19,6 +19,7 @@ type RunRecord struct {
 	Gen, JudgeGen task.Generation
 	Since         int64
 	Exit          string `json:",omitempty"`
+	StopOnly      bool   `json:",omitempty"`
 }
 
 const Stopped = "任务已停止"
@@ -33,7 +34,7 @@ func StopComplete() bool {
 }
 
 func WaitStopped(end time.Time) error {
-	return protect(func() { task.Must(waitForExit(end, Registration().Alive)) })
+	return Protect(func() { task.Must(waitForExit(end, Registration().Alive)) })
 }
 
 type Failure struct {
@@ -46,6 +47,9 @@ type Failure struct {
 }
 
 func (f Failure) String() string {
+	if f.Count == 0 {
+		return f.Phase + "失败：" + f.Reason
+	}
 	return fmt.Sprintf("%s 在%s时失败（第 %d 次）：%s", f.Role, f.Phase, f.Count, f.Reason)
 }
 
@@ -55,15 +59,19 @@ type Judge struct {
 	Gen, RunGen      task.Generation
 	probe            *responder
 	Phase, Reason    string
+	Stops            []string `json:",omitempty"`
 	Since, Recovered int64
 	reported         time.Time
 }
 
 // 报错本身也可能写不进去。不能让它再把接管收件的父进程带走。
-func protect(fn func()) (err error) {
+func Protect(fn func()) (err error) {
 	defer func() {
 		if e := recover(); e != nil {
-			err = fmt.Errorf("%v", e)
+			var ok bool
+			if err, ok = e.(error); !ok {
+				err = fmt.Errorf("%v", e)
+			}
 		}
 	}()
 	fn()
@@ -85,7 +93,7 @@ func (j *Judge) Enter(phase string) {
 func (j *Judge) Report() {
 	if e := recover(); e != nil {
 		j.Reason = fmt.Sprint(e)
-		protect(func() { task.Save(task.Dir+"judge.json", j) })
+		Protect(func() { task.Save(task.Dir+"judge.json", j) })
 		os.Exit(1)
 	}
 }
@@ -106,28 +114,51 @@ func (j *Judge) Recover() {
 }
 
 type supervisor struct {
-	reg  RunRecord
-	lock *os.File
-	show func(string)
-	f    Failure
+	reg   RunRecord
+	lock  *os.File
+	show  func(string)
+	f     Failure
+	stops []string
+	tried []string
+	child Record
 }
 
 func (s *supervisor) save() {
-	if err := protect(func() { task.Save(task.Dir+"failure.json", s.f) }); err != nil {
+	if err := Protect(func() { task.Save(task.Dir+"failure.json", s.f) }); err != nil {
 		s.show(fmt.Sprintf("%s，写故障记录失败：%v\n", s.f, err))
 	}
 }
 
+func StopFailure(phase, reason string) string {
+	return "停止未能确认，清理可能未完成：" + phase + "：" + reason
+}
+
+// 答复写不出去时原件还在。只有新投的停止能越过暂停、免计一次连败。
+func (s *supervisor) newStop() bool {
+	return slices.ContainsFunc(s.stops, func(p string) bool { return !slices.Contains(s.tried, p) })
+}
+
 func (s *supervisor) fail(role, phase string, err error, progress int64) {
 	f := &s.f
-	if f.Role != role || f.Phase != phase || (f.Recovered != 0 && progress-f.Recovered >= 10000) {
-		f.Count = 0
+	// 为停止起的裁判不参加连败计数，也不能把上次故障算作已恢复。
+	if !s.newStop() {
+		if f.Role != role || f.Phase != phase || (f.Recovered != 0 && progress-f.Recovered >= 10000) {
+			f.Count = 0
+		}
+		f.Count++
+		f.Held = f.Count >= 3
+		f.Role, f.Judge = role, s.child
 	}
-	f.Count++
-	f.Role, f.Phase, f.Reason = role, phase, err.Error()
+	f.Phase, f.Reason = phase, err.Error()
 	f.At, f.Recovered = task.Now(), 0
-	f.Held = f.Count >= 3
 	s.save()
+	// 只在裁判退出、这次的原因落盘后才答。一个坏答复不能挡住同批其他人。
+	reply := StopFailure(phase, f.Reason)
+	for _, p := range task.PendingStops(s.stops) {
+		if err := Protect(func() { task.Reply(p, reply) }); err != nil {
+			s.show(err.Error() + "\n")
+		}
+	}
 	s.show(f.String() + "\n")
 }
 
@@ -140,9 +171,18 @@ func (s *supervisor) read(path string, v any) bool {
 }
 
 // 只看任务目录，不碰工作树，也不替裁判判普通请求。写完答复后断线只补删原件。
-func (s *supervisor) requests(retry bool) (start bool) {
-	err := protect(func() {
-		for _, p := range task.Files("in") {
+func (s *supervisor) requests() (start bool) {
+	paths, err := task.List("in")
+	if err != nil {
+		s.show(err.Error() + "\n")
+	}
+	// 先圈定这一次能答的全部停止。不能让同一批的找回先清掉连败次数。
+	s.stops = task.PendingStops(paths)
+	if start = s.newStop(); start || s.reg.StopOnly || !s.f.Held {
+		return start
+	}
+	err = Protect(func() {
+		for _, p := range paths {
 			var m task.Message
 			if !s.read(p, &m) || m.Launch != 0 || !slices.Contains([]string{"stop", "resume", "find"}, m.Op) {
 				continue
@@ -158,7 +198,10 @@ func (s *supervisor) requests(retry bool) (start bool) {
 				task.Reply(p, "未收下，"+m.Op+" 不接受额外参数")
 				continue
 			}
-			if retry && m.Op != "stop" && s.f.Held && name != s.f.Retry {
+			switch {
+			case m.Op == "stop":
+				continue
+			case name != s.f.Retry:
 				var saved Failure
 				if err := task.ReadJSON(task.Dir+"failure.json", &saved); err != nil && !os.IsNotExist(err) {
 					task.Reply(p, "无法重试："+err.Error())
@@ -168,16 +211,9 @@ func (s *supervisor) requests(retry bool) (start bool) {
 				s.save()
 				start = true
 				return
-			}
-			if m.Op == "stop" {
-				if !s.f.Held {
-					start = true
-					return
-				}
-				task.Reply(p, "停止未能确认，清理可能未完成："+s.f.String())
-			} else if s.f.Held && m.Op == "resume" {
+			case m.Op == "resume":
 				task.Reply(p, "继续未能确认："+s.f.String())
-			} else if s.f.Held && name == s.f.Retry {
+			default:
 				task.Reply(p, "找回失败："+s.f.String())
 			}
 		}
@@ -188,36 +224,38 @@ func (s *supervisor) requests(retry bool) (start bool) {
 	return start
 }
 
-func supervise(lock *os.File) {
+func supervise(lock *os.File, stopOnly bool) {
 	s := supervisor{lock: lock, show: Display(os.Stderr)}
+	s.reg.StopOnly = stopOnly
 	if err := task.ReadJSON(task.Dir+"failure.json", &s.f); err != nil && !os.IsNotExist(err) {
 		s.f = Failure{Held: true, At: task.Now(), Role: "run", Phase: "读取故障记录", Reason: err.Error(), Count: 1}
 	}
-	if s.f.Held {
-		if err := protect(s.register); err != nil {
+	if s.f.Held && !stopOnly {
+		if err := Protect(s.register); err != nil {
 			s.show(err.Error() + "\n")
 		}
 	}
 	for task.Current() {
-		if s.f.Held {
+		if s.f.Held && !stopOnly {
 			s.show(s.f.String() + "，已暂停重启。修复后执行 " + task.Ctl("find", task.ID, task.Home) + "\n")
-			for !s.requests(true) {
-				if !task.Current() {
-					return
-				}
-				time.Sleep(100 * time.Millisecond)
+		}
+		for !s.requests() && (stopOnly || s.f.Held) {
+			if stopOnly || !task.Current() {
+				return
 			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		if s.run() {
+		if s.run() || stopOnly || !task.Current() {
 			return
 		}
-		if !task.Current() {
-			return
-		}
-		if !s.f.Held && s.requests(false) {
+		if s.newStop() {
+			s.tried = s.stops
 			continue
 		}
-		if err := protect(func() {
+		if !s.f.Held && s.requests() {
+			continue
+		}
+		if err := Protect(func() {
 			jobs, seats := Sweep(time.Now().Add(ExitWait))
 			task.Must(errors.Join(jobs, seats))
 		}); err != nil && err.Error() != s.f.Reason {
@@ -227,7 +265,7 @@ func supervise(lock *os.File) {
 		}
 		end := time.Now().Add(time.Duration(s.f.Count) * time.Second)
 		for !s.f.Held && time.Now().Before(end) {
-			if s.requests(false) {
+			if s.requests() {
 				break
 			}
 			time.Sleep(50 * time.Millisecond)
@@ -238,7 +276,7 @@ func supervise(lock *os.File) {
 func (s *supervisor) register() {
 	if s.reg.Gen == "" {
 		s.reg.Gen.Next(nil, func(gen task.Generation) {
-			reg := RunRecord{Record: Self(), Gen: gen, Since: task.Now()}
+			reg := RunRecord{Record: Self(), Gen: gen, Since: task.Now(), StopOnly: s.reg.StopOnly}
 			task.Save(task.Dir+"run.json", reg)
 			s.reg = reg
 		})
@@ -249,9 +287,9 @@ func (s *supervisor) run() bool {
 	var cmd *exec.Cmd
 	var writer *os.File
 	phase := "登记父进程"
-	if err := protect(func() {
+	s.child = Record{}
+	if err := Protect(func() {
 		s.register()
-		s.f.Judge = Record{}
 		// 上一位已经 Wait 完才到这里。先撤掉它的登记，再发布下一位的代号。
 		s.reg.JudgeGen.Next(func() {
 			task.Remove(task.Dir + "judge.json")
@@ -285,7 +323,7 @@ func (s *supervisor) run() bool {
 		return false
 	}
 	defer writer.Close()
-	if err := protect(func() { s.f.Judge = Lookup(cmd.Process.Pid) }); err != nil {
+	if err := Protect(func() { s.child = Lookup(cmd.Process.Pid) }); err != nil {
 		s.show(fmt.Sprintf("无法核对裁判 %d：%v\n", cmd.Process.Pid, err))
 	}
 	return s.wait(cmd)
@@ -314,18 +352,18 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 		var j Judge
 		readErr := task.ReadJSON(task.Dir+"judge.json", &j)
 		if readErr == nil && s.reg.Matches(j) && j.PID == cmd.Process.Pid && j.Since > 0 &&
-			(s.f.Judge.Born == 0 || s.f.Judge.Born == j.Born) {
+			(s.child.Born == 0 || s.child.Born == j.Born) {
 			if j.Phase != stage.Phase || j.Since != stage.Since {
 				progress = time.Now()
 			}
-			stage, s.f.Judge = j, j.Record
-			if j.Recovered != 0 && s.f.At != 0 && s.f.Recovered == 0 {
+			stage, s.child = j, j.Record
+			if j.Recovered != 0 && !s.f.Held && !s.reg.StopOnly && s.f.At != 0 && s.f.Recovered == 0 {
 				s.f.Recovered = j.Recovered
 				s.save()
 			}
 		}
 		if exited {
-			if err == nil {
+			if err == nil && stage.Reason == "" {
 				// 仍持有 run.lock。只有 Wait 确认正常退出，才给这一代留下结论。
 				var current RunRecord
 				if s.read(task.Dir+"run.json", &current) && current == s.reg {
@@ -337,6 +375,13 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 				}
 				return true
 			}
+			// 裁判接管收件时还可能有后来投到的停止。
+			cleanup := err == nil
+			for _, p := range stage.Stops {
+				if filepath.Dir(p) == task.Dir+"in" && !slices.Contains(s.stops, p) {
+					s.stops = append(s.stops, p)
+				}
+			}
 			phase := "运行裁判"
 			if readErr != nil && !os.IsNotExist(readErr) {
 				err = errors.Join(err, readErr)
@@ -344,18 +389,18 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 				phase, err = stage.Phase, errors.New(stage.Reason)
 			}
 			s.fail("judge", phase, err, stage.Since)
-			return false
+			return cleanup && !s.f.Held
 		}
 		elapsed := time.Since(progress)
 		if elapsed < limit {
 			continue
 		}
 		// 只有 Wait 证实子进程已退，父进程才能重启或代答。
-		if err := protect(func() {
-			if s.f.Judge.Born == 0 {
+		if err := Protect(func() {
+			if s.child.Born == 0 {
 				panic(fmt.Sprintf("无法核对裁判 %d 的出生时间", cmd.Process.Pid))
 			}
-			task.Must(s.f.Judge.Kill(false, time.Now().Add(ExitWait)))
+			task.Must(s.child.Kill(false, time.Now().Add(ExitWait)))
 		}); err != nil {
 			s.show(fmt.Sprintf("裁判在%s超时，未能收回：%v\n", stage.Phase, err))
 			continue

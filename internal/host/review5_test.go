@@ -46,13 +46,13 @@ func TestLostReceiptIsNotReopenedOnItsOwn(t *testing.T) {
 			if b, err := os.ReadFile(gen.Receipt()); err != nil || len(b) != 0 || strings.Count(s4Actions(), "\n") != 1 {
 				t.Fatalf("没摆成要验的样子：回执 %q %v，动作 %q，头一次说 %v", b, err, s4Actions(), first)
 			}
-			next := task.Try(func() { task.Check(Load(false).Open("dev", 1)) })
+			next := task.Try(func() { task.Check(Load().Open("dev", 1)) })
 			if n := strings.Count(s4Actions(), "\n"); n != 1 {
-				t.Fatalf("头一次的结果不明（%v），接手的又开了一格：一共 %d 次，%v；登记里的提醒：%q", first, n, next, Load(false).Notice)
+				t.Fatalf("头一次的结果不明（%v），接手的又开了一格：一共 %d 次，%v；登记里的提醒：%q", first, n, next, Load().Notice)
 			}
 			// 不能就此卡死：人看过了、明确要重开这一格，就照样开得出来
 			if err := task.Try(func() {
-				h := Load(false)
+				h := Load()
 				task.Check(h.Reconcile(time.Now().Add(2*time.Second), "dev"))
 				task.Check(h.Open("dev", 1))
 			}); err != nil || strings.Count(s4Actions(), "\n") != 2 {
@@ -92,9 +92,9 @@ func TestHungOpenIsNamedNotKilled(t *testing.T) {
 	}
 	// 找回、重开、再开各来一次，等的时间都超过一次改格的期限：说得出是哪个进程、在做什么；开关格的命令照旧不杀
 	for what, f := range map[string]func(){
-		"找回": func() { task.Check(Load(false).Reconcile(time.Now().Add(1500*time.Millisecond), "find")) },
-		"重开": func() { task.Check(Load(false).Reconcile(time.Now().Add(1500*time.Millisecond), "dev")) },
-		"再开": func() { task.Check(Load(false).Open("dev", 1)) },
+		"找回": func() { task.Check(Load().Reconcile(time.Now().Add(1500*time.Millisecond), "find")) },
+		"重开": func() { task.Check(Load().Reconcile(time.Now().Add(1500*time.Millisecond), "dev")) },
+		"再开": func() { task.Check(Load().Open("dev", 1)) },
 	} {
 		if err := task.Try(f); err == nil || !strings.Contains(err.Error(), task.Num(pid)) || !strings.Contains(err.Error(), "split") {
 			t.Errorf("%s：开格的命令还卡着，该点名是哪个进程（%d）、在做什么（split），说的是：%v", what, pid, err)
@@ -154,7 +154,7 @@ func TestFindAfterWinnerOfMovedLoserExits(t *testing.T) {
 	run := task.Config.MS.Run
 	defer func() { task.Config.MS.Run = run }()
 	task.Config.MS.Run = 300 // 模拟的 Rex 不会真起 fw run
-	err := task.Try(func() { Load(false).Wake(true) })
+	err := task.Try(func() { Load().Wake(true) })
 	if s4Actions() == "" {
 		t.Errorf("赢家退了，找回既没关旧格也没开新格：%v", err)
 	}

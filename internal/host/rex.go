@@ -21,6 +21,8 @@ import (
 )
 
 type Host struct {
+	// 裁判在两次存盘之间不占 host.lock。
+	saved                                                  string
 	Home, Server, Mode, Rex, Session, Instance, Task, Tree string
 	// Blocks 只记使用位置。恢复后位置可能变，不会改变开窗归属。
 	Blocks  map[string]string
@@ -39,21 +41,19 @@ func FromEnv() *Host {
 	return h
 }
 
-func Load(open bool) *Host {
-	if open {
-		h := FromEnv()
-		h.Register()
-		return h
-	}
+func Load() *Host {
 	// 读入前保持零值，登记没写的字段不能由调用者的环境补上。
 	var h Host
 	task.Check(task.ReadJSON(task.Dir+"host.json", &h))
+	h.validate()
+	return &h
+}
+
+func (h *Host) validateAddress() {
 	if h.Home == "" || h.Task != task.ID || h.Blocks == nil || h.Mode == "" ||
 		h.Mode != "none" && h.Server == "" {
 		task.Check(fmt.Errorf("%shost.json：任务登记不全", task.Dir))
 	}
-	h.validate()
-	return &h
 }
 
 // 只认已核对的父进程登记的位置，不能从调用者的终端推断。
@@ -273,8 +273,19 @@ func (h *Host) Register() {
 }
 
 func (h *Host) Save() {
+	if h.saved != "" {
+		lock, err := proc.Lock(task.Dir+"host.lock", time.Now().Add(2*time.Second))
+		task.Check(err)
+		defer lock.Close()
+		if string(task.JSON(Load())) != h.saved {
+			task.Check(fmt.Errorf("%shost.json：登记已变，不能覆盖", task.Dir))
+		}
+	}
 	h.Home, h.Task = task.Home, task.ID
 	task.Save(task.Dir+"host.json", h)
+	if h.saved != "" {
+		h.saved = string(task.JSON(h))
+	}
 }
 
 const bundledRex = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"

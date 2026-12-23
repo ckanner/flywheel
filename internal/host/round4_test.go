@@ -39,7 +39,8 @@ case "$2 $3" in
   *) exit 1 ;;
 esac
 `), 0700)
-	h := Load(true)
+	h := FromEnv()
+	h.Register()
 	h.Session = "orig"
 	h.Blocks["run"], h.Blocks["dev"] = "wheel", "editor"
 	h.Panes["run"] = Pane{Gen: "r1", Phase: "ready", Block: "wheel"}
@@ -88,7 +89,8 @@ case "$2 $3" in
   *) exit 1 ;;
 esac
 `), 0700)
-	h := Load(true)
+	h := FromEnv()
+	h.Register()
 	h.Session = "orig"
 	h.Blocks["run"], h.Blocks["dev"] = "user", "editor"              // 飞轮在你的终端 user 里跑着
 	h.Panes["run"] = Pane{Gen: "r1", Phase: "ready", Block: "wheel"} // 飞轮自己开过的那一格，早就关了

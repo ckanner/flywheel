@@ -127,7 +127,8 @@ func mergeWhileListing(t *testing.T, edit bool) (j *runner, a task.Snapshot, why
 		script += "printf B > \"$REVIEW_PATH\"\n"
 	}
 	task.Put(os.Getenv("FW_REX"), []byte(script+"echo '{\"blocks\":[{\"block_id\":\"w\"},{\"block_id\":\"d\"}]}'\n"), 0700)
-	j.h = host.Load(true)
+	j.h = host.FromEnv()
+	j.h.Register()
 	j.h.Session = "s"
 	j.h.Blocks["dev"] = "d"
 	j.h.Blocks["run"] = "w"
@@ -179,7 +180,8 @@ func TestUnrecordedThirdStartStillCounts(t *testing.T) {
 	task.Config.Dev = task.Client{Door: "codex", Command: []string{"/usr/bin/true"}}
 	task.Config.Segments = 1
 	task.Save(task.Dir+"spec.json", task.Config)
-	j.h = host.Load(true)
+	j.h = host.FromEnv()
+	j.h.Register()
 	j.record("restart", facts{})
 	me := proc.Self()
 	dead := func(n int64) proc.Record { return proc.Record{PID: me.PID, Born: me.Born - n} } // 号对得上、出生时间对不上：已经没了
@@ -198,7 +200,7 @@ func TestUnrecordedThirdStartStillCounts(t *testing.T) {
 	// 第三次：开出来了、客户端也崩了，裁判还没结算这次早退就被杀。重放一遍，像重启以后那样接着看
 	for range 2 { // 重放两回，也只算一次
 		j = replay(true)
-		j.h = host.Load(false)
+		j.h = host.Load()
 		before := len(task.Events(false))
 		j.clients(map[string]bool{})
 		log := string(task.Events(false)[before:])
@@ -248,7 +250,8 @@ exec "$MY_BIN" "$@"
 	task.Config.MS.Seat = 1000 // 一秒没登记就再开一个：要验的正是先开的那个后来才醒
 	t.Cleanup(func() { task.Config.MS.Seat = 0 })
 	task.Save(task.Dir+"spec.json", task.Config)
-	j.h = host.Load(true)
+	j.h = host.FromEnv()
+	j.h.Register()
 	j.bindMailbox()
 	j.record("restart", facts{})
 	j.tick() // 起第一个座位：它卡在拿锁之前

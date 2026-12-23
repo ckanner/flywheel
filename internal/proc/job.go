@@ -246,7 +246,7 @@ func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.C
 	// 命令已经起了。即使登记 running 时出错，也要放开登记锁再收组。
 	var outcome string
 	defer func() { r.finishCommand(outcome) }()
-	err = protect(func() { task.Save(r.path(), r) })
+	err = Protect(func() { task.Save(r.path(), r) })
 	lock.Close()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -274,7 +274,7 @@ func (r JobRecord) finishCommand(outcome string) {
 	// 断线没有可交付的结果，直接收组。
 	if outcome != "" && err == nil && current == r {
 		r.Phase = outcome
-		if e := protect(func() { task.Save(r.path(), r) }); e != nil {
+		if e := Protect(func() { task.Save(r.path(), r) }); e != nil {
 			fmt.Fprintln(os.Stderr, e)
 		}
 		_, err = r.current()
@@ -308,7 +308,7 @@ func (r JobRecord) revokeStart() error {
 	switch r.Phase {
 	case "leader", "ready", "worker":
 		r.Phase = "stopping"
-		return protect(func() { task.Save(r.path(), r) })
+		return Protect(func() { task.Save(r.path(), r) })
 	}
 	return nil
 }
@@ -397,7 +397,7 @@ func StopJobs(active *JobRun, end time.Time) error {
 			continue
 		}
 		var err error
-		fault := protect(func() { _, err = cleanJob(path, nil, end) })
+		fault := Protect(func() { _, err = cleanJob(path, nil, end) })
 		jobs = errors.Join(jobs, err, fault)
 	}
 	return errors.Join(failed, jobs)

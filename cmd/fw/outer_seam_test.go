@@ -53,7 +53,8 @@ func outerJudge(t *testing.T) *runner {
 	task.Must(exec.Command("git", "init", "-q", tree).Run())
 	attach()
 	j := &runner{State: task.New()}
-	j.h = host.Load(true)
+	j.h = host.FromEnv()
+	j.h.Register()
 	j.bindMailbox()
 	j.record("restart", facts{})
 	return j

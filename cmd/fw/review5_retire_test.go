@@ -34,7 +34,8 @@ case "$2 $3" in
   *) echo "$2 $3" >> actions; exit 1 ;;
 esac
 `), 0o700)
-	h := host.Load(true)
+	h := host.FromEnv()
+	h.Register()
 	h.Session, h.Blocks["run"] = "A", "current"
 	h.Save()
 	lock := proc.MustLock(task.Dir+"run.lock", soon())

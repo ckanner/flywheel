@@ -55,12 +55,12 @@ func TestInterruptedOpenIsNotRepeated(t *testing.T) {
 			}
 			// 继续以后再来：认得出上一次已经开好了
 			var again *Host
-			err = task.Try(func() { again = Load(false); failed = again.Open("dev", 1) })
+			err = task.Try(func() { again = Load(); failed = again.Open("dev", 1) })
 			if n := strings.Count(s4Actions(), "\n"); n != 1 {
 				t.Errorf("上一次开格的结果还没核对，又开了一格：一共 %d 次", n)
 			}
-			if err != nil || failed != nil || Load(false).Blocks["dev"] != "new" {
-				t.Errorf("没认回上一次开的那一格：%v %v %v", err, failed, Load(false).Blocks)
+			if err != nil || failed != nil || Load().Blocks["dev"] != "new" {
+				t.Errorf("没认回上一次开的那一格：%v %v %v", err, failed, Load().Blocks)
 			}
 		})
 	}

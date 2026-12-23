@@ -112,7 +112,7 @@ func TestJudgeIgnoresMailboxAndConsumesHook(t *testing.T) {
 	t.Setenv("FW_HOST", "none")
 	t.Setenv("REX_SERVER", "")
 	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
-	host.Load(true)
+	host.FromEnv().Register()
 	judge(-1, &proc.Judge{})
 	task.Put(mailDir()+"done/1.json", []byte("{}"), 0600)
 	c := exec.Command("git", "-C", task.Config.Tree, "-c", "core.hooksPath=/dev/null", "status", "--porcelain", "--untracked-files=all")

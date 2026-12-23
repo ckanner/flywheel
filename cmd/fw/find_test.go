@@ -86,7 +86,8 @@ esac
 		task.Save(task.Home+"/visible", map[string]any{"blocks": []any{map[string]string{"block_id": id}}})
 	}
 	visible("current")
-	old := host.Load(true)
+	old := host.FromEnv()
+	old.Register()
 	old.Session, old.Blocks["run"] = "session", "old"
 	old.Save()
 	lock := proc.MustLock(task.Dir+"run.lock", soon())
@@ -95,7 +96,7 @@ esac
 	task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Self(), Gen: "p0", JudgeGen: "j0"})
 	j.h = mustClaim(t)
 	j.tick()
-	if len(j.Held) != 0 || host.Load(false).Blocks["run"] != "current" {
+	if len(j.Held) != 0 || host.Load().Blocks["run"] != "current" {
 		t.Fatal("旧格关闭影响了新裁判")
 	}
 	visible("old")
@@ -119,7 +120,7 @@ esac
 	parentReports(t, func() bool { _, err := os.Stat(task.Home + "/new"); return err == nil })
 	ctl("find", nil)
 	<-done
-	if !j.retire || host.Load(false).Blocks["run"] != "found" {
+	if !j.retire || host.Load().Blocks["run"] != "found" {
 		t.Fatal("找回时没让隐藏的裁判退出并开新格")
 	}
 	if b, _ := os.ReadFile(task.Home + "/closed"); string(b) == "old\n" {
@@ -185,7 +186,8 @@ case "$2 $3" in
     else echo '{"block_ids":["found"]}'; fi ;;
 esac
 `), 0700)
-	j.h = host.Load(true)
+	j.h = host.FromEnv()
+	j.h.Register()
 	j.h.Session = "old"
 	j.h.Blocks["run"], j.h.Blocks["dev"] = "wheel", "editor"
 	j.h.Save()
@@ -205,7 +207,7 @@ func TestFindMissingPanes(t *testing.T) {
 			if strings.Join(strings.Fields(string(b)), " ") != commands {
 				t.Fatalf("开窗顺序 %q，期望 %q", b, commands)
 			}
-			j.h = host.Load(false)
+			j.h = host.Load()
 			if j.h.Blocks["run"] != "found" {
 				t.Fatal("新格未登记")
 			}
@@ -222,7 +224,7 @@ func TestFindMissingPanes(t *testing.T) {
 			}
 			j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}}})
 			j.tick()
-			if host.Load(false).Blocks["dev"] != "reopened" || j.Gate.Paused {
+			if host.Load().Blocks["dev"] != "reopened" || j.Gate.Paused {
 				t.Fatal("重开后仍在等旧格")
 			}
 		})
@@ -249,7 +251,7 @@ func TestClientPaneFallback(t *testing.T) {
 			t.Run(role+"/"+scenario, func(t *testing.T) {
 				j := rexFixture(t, scenario)
 				j.h.Open(role, 1)
-				h := host.Load(false)
+				h := host.Load()
 				if h.Blocks[role] != "found" || (scenario == "gone") != (h.Session == "fresh") {
 					t.Fatal(h)
 				}
@@ -328,7 +330,7 @@ esac
 			}
 			for range 2 {
 				v := j.panes()
-				if !v["editor"] || !v["wheel"] || len(j.Held) != 0 || host.Load(false).Session != "new" {
+				if !v["editor"] || !v["wheel"] || len(j.Held) != 0 || host.Load().Session != "new" {
 					t.Fatalf("没跟上新会话 %+v %+v", v, j.Held)
 				}
 			}

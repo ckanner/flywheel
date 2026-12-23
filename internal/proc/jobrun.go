@@ -54,7 +54,7 @@ func Start(kind string, cmd []string, dir, out string, env []string, key ...stri
 	wait := task.HookWait()
 	go func() {
 		defer close(j.done)
-		if err := protect(func() { j.run(r, cmd, dir, env, wait) }); err != nil {
+		if err := Protect(func() { j.run(r, cmd, dir, env, wait) }); err != nil {
 			j.noteCleanup(fmt.Errorf("%s：%w", r.path(), err))
 		}
 	}()

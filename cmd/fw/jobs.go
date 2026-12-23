@@ -282,7 +282,7 @@ func (j *runner) recoverGroups() {
 			task.Try(func() {
 				h := j.h
 				if h == nil {
-					h = host.Load(false)
+					h = host.Load()
 				}
 				h.Collect(true)
 			})

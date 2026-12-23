@@ -31,7 +31,8 @@ case "$2 $3" in
   *) echo "$2 $3" >> actions; echo '{"block_ids":["new"]}' ;;
 esac
 `), 0o700)
-	h := Load(true)
+	h := FromEnv()
+	h.Register()
 	h.Session, h.Blocks["run"], h.Blocks["dev"] = "s", "wheel", "editor"
 	h.Save()
 	return h
@@ -103,7 +104,7 @@ func TestOpenKeepsMalformedReceipt(t *testing.T) {
 	task.Put(p.Receipt(), bad, 0o600)
 	for range 2 {
 		var failed error
-		err := task.Try(func() { failed = Load(false).Open("run", 0) })
+		err := task.Try(func() { failed = Load().Open("run", 0) })
 		if err == nil && failed == nil {
 			t.Error("回执坏了，还说开好了")
 		}

@@ -54,7 +54,7 @@ func (r RunRecord) ask(wait time.Duration) Answer {
 		return Answer{Phase: "等待裁判启动或重启"}
 	}
 	var path string
-	task.Check(protect(func() {
+	task.Check(Protect(func() {
 		path = task.Post("in/probe/", task.Message{Op: "probe", JudgeGen: j.Gen})
 	}))
 	reply := task.ReplyPath(path)
@@ -189,7 +189,7 @@ func (s *responder) respond(gen task.Generation) {
 			if task.Orphaned() || s.closing.Load() {
 				a.Ready, a.Phase = false, Closing
 			}
-			protect(func() { task.Reply(p, a) })
+			Protect(func() { task.Reply(p, a) })
 		}
 	}
 }
@@ -269,7 +269,7 @@ func takeRun(wait bool) (*os.File, error) {
 			return lock, err
 		}
 		var again bool
-		if protect(func() { again = w.waiting(Registration()) }) != nil {
+		if Protect(func() { again = w.waiting(Registration()) }) != nil {
 			// 登记有误也不能放弃原本的交接时间。
 			return Lock(path, w.end)
 		}

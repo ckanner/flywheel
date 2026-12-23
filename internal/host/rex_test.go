@@ -14,7 +14,8 @@ func TestHeadlessOutput(t *testing.T) {
 	t.Setenv("FW_HOME", t.TempDir())
 	t.Setenv("FW_HOST", "none")
 	task.Init("ctl", "T1")
-	h := Load(true)
+	h := FromEnv()
+	h.Register()
 	old := task.Self
 	t.Cleanup(func() { task.Self = old })
 	task.Self = task.Home + "/simulator"
@@ -48,14 +49,14 @@ func TestHostIsFixedAtOpen(t *testing.T) {
 	t.Setenv("FW_HOME", t.TempDir())
 	t.Setenv("REX_SERVER", "")
 	task.Init("ctl", "T1")
-	Load(true)
-	if Load(false).Mode != "none" {
+	FromEnv().Register()
+	if Load().Mode != "none" {
 		t.Fatal("没有记住界面")
 	}
 	// 以后只用记下的，环境里写什么都不看。
 	t.Setenv("FW_HOST", "rex")
 	t.Setenv("REX_SERVER", "private-test")
-	if h := Load(false); h.Mode != "none" || h.Server != "" {
+	if h := Load(); h.Mode != "none" || h.Server != "" {
 		t.Fatalf("开的时候定下不用 Rex，后来改用了环境里的：%+v", h)
 	}
 }
@@ -79,7 +80,7 @@ case "$2" in
  *) exit 1 ;;
 esac
 `), 0700)
-	Load(true)
+	FromEnv().Register()
 	t.Setenv("REX_SERVER", "") // 裁判的环境里没有，也要指明登记的那一个
 	task.Init("judge", "T1")
 	h, err := ClaimFor("", os.Getenv("REX_BLOCK"))
@@ -90,7 +91,7 @@ esac
 		t.Fatal(h)
 	}
 	task.Init("ctl", "T1")
-	if Load(false).Session != "ours" {
+	if Load().Session != "ours" {
 		t.Fatal("找回后没存下来")
 	}
 }
@@ -106,7 +107,8 @@ func TestClaimWaitsForOpen(t *testing.T) {
 test "$REX_SERVER" = private-test && test "$1" = --autostart=false && test "$5" = latest || exit 1
 echo '{"blocks":[{"block_id":"mine"}]}'
 `), 0700)
-	h := Load(true)
+	h := FromEnv()
+	h.Register()
 	lock := proc.MustLock(task.Dir+"host.lock", time.Now().Add(3*time.Second))
 	defer lock.Close()
 	claimed := make(chan *Host, 1)
@@ -126,7 +128,7 @@ echo '{"blocks":[{"block_id":"mine"}]}'
 	h.Blocks["dev"], h.Blocks["run"] = "editor", "other"
 	h.Save()
 	lock.Close()
-	for _, got := range []*Host{<-claimed, Load(false)} {
+	for _, got := range []*Host{<-claimed, Load()} {
 		if got.Session != "latest" || got.Blocks["dev"] != "editor" || got.Blocks["run"] != "mine" {
 			t.Fatalf("登记丢失 %+v", got)
 		}
@@ -166,7 +168,8 @@ case "$2 $3" in
   *) exit 1 ;;
 esac
 `), 0700)
-			h := Load(true)
+			h := FromEnv()
+			h.Register()
 			h.Session = "orig"
 			h.Blocks["run"], h.Blocks["dev"] = "wheel", "editor"
 			h.Panes["run"] = Pane{Gen: "r1", Phase: "ready", Block: "wheel"}

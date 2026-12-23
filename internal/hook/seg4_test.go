@@ -53,7 +53,8 @@ case "$2 $3" in
   *) echo "$2" >> "$FW_HOME/actions"; exit 1 ;;
 esac
 `), 0o700)
-		h := host.Load(true)
+		h := host.FromEnv()
+		h.Register()
 		h.Session, h.Blocks["run"] = "s", "wheel"
 		h.Save()
 		task.Config.MS.Hook = 3000

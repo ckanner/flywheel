@@ -106,19 +106,19 @@ var ValidInstance = regexp.MustCompile(`^[0-9]+-[0-9a-f]{16}$`).MatchString
 
 // 只有收件夹里确实有待办的停止，才能用备用编号叫起父进程。
 func PendingStop() bool {
-	return StopIndex(Files("in")) >= 0
+	return len(PendingStops(Files("in"))) != 0
 }
 
-func StopIndex(paths []string) int {
-	for i, p := range paths {
+func PendingStops(paths []string) (stops []string) {
+	for _, p := range paths {
 		var m Message
 		if ReadJSON(p, &m) == nil && m.Launch == 0 && m.Op == "stop" && len(m.Args) == 0 {
 			if _, err := Lstat(ReplyPath(p)); os.IsNotExist(err) {
-				return i
+				stops = append(stops, p)
 			}
 		}
 	}
-	return -1
+	return stops
 }
 
 func mayUseBackup(op, want string) bool {

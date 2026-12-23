@@ -25,7 +25,8 @@ func TestMergeRechecksTableAfterListingPanes(t *testing.T) {
 		t.Setenv("REX_SERVER", "fake-only")
 		t.Setenv("TREE", task.Config.Tree)
 		task.Put(os.Getenv("FW_REX"), []byte("#!/bin/sh\n"+script+"echo '{\"blocks\":[{\"block_id\":\"w\"},{\"block_id\":\"d\"}]}'\n"), 0700)
-		j.h = host.Load(true)
+		j.h = host.FromEnv()
+		j.h.Register()
 		j.h.Session = "s"
 		j.h.Blocks["dev"], j.h.Blocks["run"] = "d", "w"
 		a := j.snapshot()

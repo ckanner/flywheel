@@ -255,7 +255,7 @@ func (m *MailEvidence) owner() {
 }
 
 func (r Record) CheckAlive() (alive bool, err error) {
-	err = protect(func() { alive = r.Alive() })
+	err = Protect(func() { alive = r.Alive() })
 	return
 }
 

@@ -159,12 +159,19 @@ func Change(ctx context.Context, wait time.Duration, name string, args []string,
 	ctx, cancel := waiting(ctx, wait, "Rex")
 	defer cancel()
 	start := time.Now()
-	cmd, err := Launch(context.Background(), name, args, setup, (*exec.Cmd).Start)
+	diag := boundedOutput{left: 64 << 10, cancel: func() {}}
+	cmd, err := Launch(context.Background(), name, args, func(c *exec.Cmd) {
+		setup(c)
+		c.Stderr = &diag
+	}, (*exec.Cmd).Start)
 	if err != nil {
 		return nil, err
 	}
 	select {
 	case err := <-cmd.Done:
+		if why := strings.TrimSpace(diag.buf.String()); err != nil && why != "" {
+			err = fmt.Errorf("%w：%s", err, why)
+		}
 		return nil, err
 	case <-ctx.Done():
 		return nil, fmt.Errorf("等了 %s，结果未知：%w", time.Since(start).Round(time.Millisecond), ctx.Err())

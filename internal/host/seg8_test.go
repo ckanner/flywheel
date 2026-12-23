@@ -37,7 +37,7 @@ func TestWinnerClosesOnlyConfirmedLoser(t *testing.T) {
 		if closed := s4Actions() == "block close\n"; closed != c.closed || !closed && s4Actions() != "" {
 			t.Errorf("%s：该不该关：%v，动过的格子：%q", what, c.closed, s4Actions())
 		}
-		if now := Load(false); now.Blocks["run"] != "mine" {
+		if now := Load(); now.Blocks["run"] != "mine" {
 			t.Errorf("%s：赢的那一格的位置丢了：%+v", what, now.Blocks)
 		}
 		h.CloseLost(&j)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -54,6 +55,20 @@ func main() {
 		id = os.Getenv("FW_TASK")
 	}
 	task.Init(role, id)
+	if role == "ctl" && a[1] == "stop" {
+		// 收客户端会连同在它那一格敲的 ctl 一起收掉。另起会话，关完格才写终端。
+		const child = "_FW_STOP_CHILD"
+		if os.Getenv(child) != "1" {
+			c := exec.Command(task.Self, a...)
+			c.Env = append(os.Environ(), child+"=1")
+			c.SysProcAttr = &unix.SysProcAttr{Setsid: true}
+			c.Stdout, c.Stderr = os.Stdout, os.Stderr
+			task.Must(c.Start())
+			c.Wait()
+			os.Exit(c.ProcessState.ExitCode())
+		}
+		task.Must(os.Unsetenv(child))
+	}
 	if role == "ctl" && a[1] == "open" {
 		open(a[3])
 		return
@@ -81,7 +96,14 @@ func main() {
 			task.ExpiredPane()
 		}
 	}
-	if !task.BindInstance(a[1], want) {
+	stopped := role == "ctl" && a[1] == "stop" && proc.StopComplete()
+	if stopped {
+		// 关格还要单独核对原件。登记已坏时，不能再起一轮收组。
+		if err := task.Try(func() { task.BindInstance("stop", "") }); err != nil {
+			fmt.Fprintln(os.Stderr, "任务已停止，窗格无法核对：", err)
+			return
+		}
+	} else if !task.BindInstance(a[1], want) {
 		return
 	}
 	task.Config.Tree = task.FixedTree
@@ -89,7 +111,7 @@ func main() {
 		task.Config.Tree = task.OptionalSpec().Tree
 	}
 	// 看现状不要求有操作权。放开会在锁内核对原件，不提前动进程。
-	if role != "ctl" || (a[1] != "state" && a[1] != "release") {
+	if role != "ctl" || (!stopped && a[1] != "state" && a[1] != "release") {
 		if err := proc.CheckOriginal(); err != nil {
 			panic(hook.Exit{Code: 4, Reason: err.Error()})
 		}
@@ -100,7 +122,7 @@ func main() {
 	case "run":
 		if !stopRun {
 			task.Config.MS.Rex = task.OptionalSpec().MS.Rex
-			host.Load(false).CheckBlock(task.Generation(a[2]))
+			host.Load().CheckBlock(task.Generation(a[2]))
 		}
 		proc.Run(task.Generation(a[2]))
 	case "wake":
@@ -108,7 +130,7 @@ func main() {
 	case "ctl":
 		op := a[1]
 		if op != "pause" && op != "stop" && op != "state" && op != "release" {
-			host.Load(false)
+			host.Load()
 		}
 		if op == "release" {
 			v, why := releaseMail("release", time.Time{})
@@ -168,8 +190,12 @@ func main() {
 			panic("规格不完整：" + task.Dir + "spec.json")
 		}
 		status.Enter("核对 host.json")
-		if task.FixedTree != "" && !task.PendingStop() {
-			host.Load(false)
+		status.Stops = task.PendingStops(task.Files("in"))
+		if len(status.Stops) == 0 && r.StopOnly {
+			return
+		}
+		if task.FixedTree != "" && len(status.Stops) == 0 {
+			host.Load()
 		}
 		judge(parent, &status)
 	default:
@@ -180,7 +206,7 @@ func main() {
 		case "hook":
 			hook.Hook(a[2])
 		case "seat":
-			host.Load(false).CheckBlock(task.Generation(a[4]))
+			host.Load().CheckBlock(task.Generation(a[4]))
 			hook.Seat(a[2], number(a[3]), task.Generation(a[4]), func() *task.State { return replay(false).State })
 		default:
 			panic("未知命令")
@@ -258,33 +284,33 @@ func ctl(op string, args []string) string {
 		panic("原任务目录已不存在或已换：" + task.Dir)
 	}
 	if op == "stop" || op == "resume" {
-		if issue := task.CheckInstance(false); issue != nil {
-			fmt.Fprintln(os.Stderr, issue)
-		}
-		if err := task.Try(func() { proc.Registration() }); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-		}
-		ms := task.OptionalSpec().MS
-		task.Config.MS.Rex, task.Config.MS.Run = ms.Rex, ms.Run
 		end := time.Now().Add(stopWait)
-		await(task.Message{Op: op}, nil)
+		task.Config.MS = task.OptionalSpec().MS
+		if op == "resume" || !proc.StopComplete() {
+			warning := errors.Join(task.CheckInstance(false), task.Try(func() { proc.Registration() }))
+			if warning != nil {
+				defer fmt.Fprintln(os.Stderr, warning)
+			}
+			await(task.Message{Op: op}, nil)
+		}
 		if op == "resume" {
 			reportPending()
-		} else {
-			var state struct{ ReleaseWarning string }
-			if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.ReleaseWarning != "" {
-				fmt.Fprintln(os.Stderr, state.ReleaseWarning)
-			}
-			if warning := host.CloseStopped(end); warning != "" {
-				fmt.Fprintln(os.Stderr, warning)
-			}
+			return ""
+		}
+		warning := host.CloseStopped(end)
+		var state struct{ ReleaseWarning string }
+		if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.ReleaseWarning != "" {
+			fmt.Fprintln(os.Stderr, state.ReleaseWarning)
+		}
+		if warning != "" {
+			fmt.Fprintln(os.Stderr, warning)
 		}
 		return ""
 	}
 	var failure proc.Failure
 	held := task.Read(task.Dir+"failure.json", &failure) && failure.Held
 	if op == "find" {
-		return find(host.Load(false), held)
+		return find(host.Load(), held)
 	}
 	if held {
 		panic(failure.String() + "，修复后执行 " + task.Ctl("find", task.ID, task.Home))
@@ -326,7 +352,7 @@ func find(h *host.Host, held bool) string {
 	if !held && h.Mode != "none" {
 		// 格子恢复时 Blocks 可能还是旧位置。只问父进程自己登记的格号。
 		r := proc.Registration()
-		if r.Alive() && r.JudgeGen != "" && !h.HasBlock(r.Block) && r == proc.Registration() && r.Alive() {
+		if !r.StopOnly && r.Alive() && r.JudgeGen != "" && !h.HasBlock(r.Block) && r == proc.Registration() && r.Alive() {
 			await(task.Message{Op: "retire", JudgeGen: r.JudgeGen}, nil)
 			r.WaitExit()
 		}
@@ -341,7 +367,7 @@ func find(h *host.Host, held bool) string {
 		tookOver = true
 		h.Wake(true)
 	}
-	current := host.Load(false)
+	current := host.Load()
 	retried := held || h.Unsettled() || current.Unsettled() || current.Notice != ""
 	if retried {
 		await(task.Message{Op: "find"}, restart)

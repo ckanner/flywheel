@@ -43,7 +43,7 @@ func TestLateReceiptCannotReplaceCurrentPane(t *testing.T) {
 	old := Pane{Gen: "d1", Phase: "opening", Launch: 1}
 	h.Panes["dev"] = old
 	h.Save()
-	stale := Load(false)
+	stale := Load()
 	h.Panes["dev"] = Pane{Gen: "d2", Phase: "ready", Block: "new", Launch: 1}
 	h.Blocks["dev"] = "new"
 	h.Save()
@@ -56,7 +56,7 @@ func TestLateReceiptCannotReplaceCurrentPane(t *testing.T) {
 			t.Errorf("旧一代迟到来%s，没被拦住", what)
 		}
 	}
-	if now := Load(false); now.Panes["dev"].Block != "new" || now.Blocks["dev"] != "new" || s4Actions() != "" {
+	if now := Load(); now.Panes["dev"].Block != "new" || now.Blocks["dev"] != "new" || s4Actions() != "" {
 		t.Errorf("旧一代动了新的：%+v，%q", now, s4Actions())
 	}
 }
@@ -90,7 +90,7 @@ func TestInterruptedCloseIsNotRepeated(t *testing.T) {
 	}
 	task.Config.MS.Rex = rex
 	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-		next := Load(false)
+		next := Load()
 		var failed error
 		if err := task.Try(func() { failed = next.Open("dev", 2) }); err == nil && failed == nil {
 			break
@@ -115,7 +115,7 @@ func TestSuccessfulEmptyReceiptRequiresRecovery(t *testing.T) {
 	delete(h.Blocks, "dev")
 	h.Save()
 	for range 3 {
-		if err := task.Try(func() { task.Check(Load(false).Open("dev", 1)) }); err == nil {
+		if err := task.Try(func() { task.Check(Load().Open("dev", 1)) }); err == nil {
 			t.Fatal("没有回执，却说开好了")
 		}
 	}
@@ -123,12 +123,12 @@ func TestSuccessfulEmptyReceiptRequiresRecovery(t *testing.T) {
 		t.Errorf("没有回执，自动又开了：一共 %d 次", n)
 	}
 	task.Remove(task.Home + "/silent")
-	again := Load(false)
+	again := Load()
 	if err := again.Reconcile(time.Now().Add(time.Second), "find"); err != nil {
 		t.Fatal(err)
 	}
-	if err := again.Open("dev", 1); err != nil || Load(false).Blocks["dev"] != "new" {
-		t.Errorf("明说找回以后还是开不出来：%v %+v", err, Load(false).Blocks)
+	if err := again.Open("dev", 1); err != nil || Load().Blocks["dev"] != "new" {
+		t.Errorf("明说找回以后还是开不出来：%v %+v", err, Load().Blocks)
 	}
 }
 

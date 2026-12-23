@@ -90,7 +90,7 @@ func Guard(role string) {
 					break
 				}
 				// 仍持组锁，后继者还不能改写登记。写不成也得留下来收组。
-				if err := protect(func() {
+				if err := Protect(func() {
 					c := ClientAt(role, owner.Launch)
 					if c.Record == leader {
 						c.Healthy = true

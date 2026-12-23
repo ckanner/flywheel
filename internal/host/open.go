@@ -27,6 +27,7 @@ func (h *Host) issue(role string, n int) Pane {
 		if role == "run" && proc.Registration().Alive() {
 			return
 		}
+		checkOpening()
 		p = Pane{Gen: gen, Phase: "opening", Launch: n}
 		if h.Mode == "none" {
 			p.Phase = "local"
@@ -40,6 +41,21 @@ func (h *Host) issue(role string, n int) Pane {
 		h.Save()
 	})
 	return p
+}
+
+func checkOpening() {
+	// 停妥后原件就会撤走，先看原件再查停妥的事实。
+	pending := task.PendingStop()
+	if proc.StopComplete() {
+		task.Check(errors.New(proc.Stopped))
+	}
+	if pending {
+		// 投信的人可能已经退出。没有父进程接手时也只能接着停。
+		if !proc.Registration().Alive() {
+			StartStop()
+		}
+		task.Check(errors.New("任务正在停止"))
+	}
 }
 
 func (h *Host) Open(role string, n int) error {
@@ -77,6 +93,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		c.Args = append(c.Args, string(p.Gen))
 		c.Env = append(os.Environ(), "FW_HOME="+task.Home, "FW_HOST=none")
 		task.Point(role)
+		checkOpening()
 		task.Must(c.Start())
 		go c.Wait()
 		return nil
@@ -107,11 +124,14 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0.tmp" && /bin/mv -f "$0.tmp" "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
 		cmd = append(cmd, task.Self)
 		cmd = append(cmd, args...)
+		checkOpening()
 		_, failed = h.rex(context.Background(), f, append(cmd, string(p.Gen))...)
 		if interrupted(failed) {
 			task.Check(fmt.Errorf("%s：Rex %s：%w", f.Name(), cmd[0], failed))
 		}
 		if p.resolve(h, role, false, failed == nil) {
+			// 等回执期间可能已经停妥。先记格号，关格的才能接手。
+			checkOpening()
 			return true
 		}
 		var exit *exec.ExitError
@@ -161,7 +181,7 @@ func StartStop() <-chan error {
 // 只等父进程报到，确认用户关了窗格才返回 false。交回 host.lock 后再问裁判就绪。
 func (h *Host) Wake(force bool) bool {
 	r := proc.Registration()
-	if r.Exit == "" && r.Alive() {
+	if !r.StopOnly && r.Exit == "" && r.Alive() {
 		if a := r.Ask(); a.Phase != proc.Closing && r == proc.Registration() && r.Alive() {
 			return true
 		}
@@ -170,22 +190,12 @@ func (h *Host) Wake(force bool) bool {
 	end := time.Now().Add(task.WakeWait())
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
 	r = proc.Registration()
-	if force && r.Exit == proc.Stopped {
-		task.Check(errors.New(proc.Stopped))
-	}
+	checkOpening()
 	if r.Alive() {
 		return true
 	}
 	task.Check(task.CheckInstance(false))
-	if proc.StopComplete() {
-		task.Check(errors.New(proc.Stopped))
-	}
-	if task.PendingStop() {
-		// 按停止的人可能刚投完信就退出了。后来叫醒的人也只能接着停。
-		StartStop()
-		task.Check(errors.New("任务正在停止"))
-	}
-	h = Load(false)
+	h = Load()
 	if h.Mode == "none" {
 		p := h.Panes["run"]
 		if p.Phase == "local" {
@@ -224,6 +234,7 @@ func (h *Host) Wake(force bool) bool {
 		if proc.Registration().Alive() {
 			return true
 		}
+		checkOpening()
 		h.Close("run")
 	}
 	task.Must(h.Open("run", 0))

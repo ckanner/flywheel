@@ -72,7 +72,8 @@ func TestUnavailablePageRefusalStays(t *testing.T) {
 	t.Setenv("FW_REX", task.Home+"/simulator")
 	t.Setenv("REX_SERVER", "fake-only")
 	task.Put(os.Getenv("FW_REX"), []byte("#!/bin/sh\necho '{\"blocks\":[{\"block_id\":\"w\"},{\"block_id\":\"d\"}]}'\n"), 0700)
-	j.h = host.Load(true)
+	j.h = host.FromEnv()
+	j.h.Register()
 	j.h.Session = "s"
 	j.h.Blocks["dev"] = "d"
 	j.h.Blocks["run"] = "w"
