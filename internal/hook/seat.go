@@ -153,6 +153,7 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 	if !task.Current() {
 		return
 	}
+	// 等守护和重放期间，git clean 可能连座位登记一起清掉，别的任务也能认领了。
 	lock, err := proc.UseMail()
 	task.Check(err)
 	defer lock.Close()

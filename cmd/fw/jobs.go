@@ -262,11 +262,6 @@ func (j *runner) report(kind string, err error) {
 }
 func (j *runner) recoverGroups() {
 	if j.Stopped {
-		// 进门时离线的原盘可能已挂回。不能照备份里的 jobs/ 收原件的检查。
-		if err := proc.CheckOriginal(); err != nil {
-			j.report("seat", err)
-			return
-		}
 		end := time.Now().Add(8 * time.Second)
 		j.report("jobs", proc.StopJobs(j.job, end))
 		j.job = nil

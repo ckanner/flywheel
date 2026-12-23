@@ -93,13 +93,19 @@ func main() {
 		if op == "pause" {
 			// 如需唤醒，只能用登记里的服务。
 			task.Must(os.Unsetenv("REX_SERVER"))
-		} else if op != "state" && !(op == "stop" && task.FixedTree == "") {
+		} else if op != "state" && op != "release" && !(op == "stop" && task.FixedTree == "") {
 			host.Load(false)
 		}
 		if op == "release" {
 			v, why := releaseMail("release", time.Time{})
 			switch v {
 			case "放", "空":
+				var s published
+				path := task.Dir + "state.json"
+				if task.ReadJSON(path, &s) == nil && s.State != nil && s.StopComplete && s.ReleaseWarning != "" {
+					s.ReleaseWarning = ""
+					task.Save(path, s)
+				}
 				return
 			case "等":
 				panic(hook.Exit{Code: 5, Reason: why})
@@ -174,6 +180,7 @@ func open(path string) {
 
 // 发布任务和放开信箱都不能用先查后改代替独占改名。
 func renameExclusive(from, to string) error {
+	task.Point("exclusive")
 	err := unix.RenamexNp(from, to, unix.RENAME_EXCL)
 	if err == nil {
 		return nil
@@ -292,18 +299,6 @@ func readyNote(a proc.Answer) string {
 	return ""
 }
 
-// 就绪答话可能先于本轮轮询。找回不能沿用上一眼的归属。
-func needsClaim() bool {
-	if task.Instance() == "" {
-		return false
-	}
-	switch proc.InspectMail("find", nil).Verdict() {
-	case "合", "已停", "用", "同":
-		return false
-	}
-	return true
-}
-
 func find(h *host.Host, held bool) string {
 	if !held && h.Mode != "none" {
 		// 格子恢复时 Blocks 可能还是旧位置。只问父进程自己登记的格号。
@@ -329,7 +324,7 @@ func find(h *host.Host, held bool) string {
 		await(task.Message{Op: "find"}, restart)
 	}
 	a := proc.WaitReady(restart)
-	if !retried && (a.Cleanup || a.Mailbox || needsClaim()) {
+	if !retried && (a.Cleanup || a.Mailbox) {
 		await(task.Message{Op: "find"}, restart)
 		a = proc.WaitReady(restart)
 	}

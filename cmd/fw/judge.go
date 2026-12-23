@@ -66,10 +66,7 @@ type runner struct {
 	nextRetry            int64
 	retire, stopping     bool
 
-	mailTries                int
-	mailWarning, lockTimeout string
-	mailOp                   string
-	mailRetry                time.Time
+	mailOp, lockTimeout string
 }
 
 func judge(parent int, status *proc.Judge) {
@@ -82,7 +79,7 @@ func judge(parent int, status *proc.Judge) {
 	status.Enter("认领信箱")
 	if task.PendingStop() {
 		j.mailOp = "stop"
-	} else {
+	} else if !j.Gate.Done && !j.Stopped {
 		j.bindMailbox()
 	}
 	status.Enter("发布现状")
@@ -112,18 +109,12 @@ func judge(parent int, status *proc.Judge) {
 			status.Enter("收件")
 		}
 		// 任务编号丢失时仍要收停止。系统一时读不出则随信箱一起重看。
-		if !j.Stopped && j.mailWarning == "" && (len(paths) > 0 || (j.Mailbox == "" && task.Now() >= next)) {
-			if err := task.CheckInstance(false); err != nil && j.Mailbox != err.Error() {
-				if proc.MailIO(err) {
-					j.mail("复核", nil)
-				} else {
-					j.record("mailbox", facts{ID: err.Error()})
-					j.cancel()
-				}
-			}
+		due := len(paths) > 0 || (j.Mailbox == "" && task.Now() >= next)
+		if due && !j.Stopped && !j.Gate.Done && j.issues[mailSource].count == 0 && task.CheckInstance(false) != nil {
+			j.mail("复核", nil)
 		}
 		j.input(paths)
-		if j.mailWarning != "" && !j.Stopped && !time.Now().Before(j.mailRetry) {
+		if r := j.issues[mailSource]; r.count != 0 && time.Since(r.since) >= time.Second {
 			// find 和 resume 的原件还在收件夹，只能由那条请求自己重试。
 			if j.mailOp != "find" && j.mailOp != "resume" {
 				j.mail(j.mailOp, nil)
@@ -143,7 +134,7 @@ func judge(parent int, status *proc.Judge) {
 			status.Recover()
 			return
 		}
-		if j.mailRetry.IsZero() && j.Mailbox == "" && j.Problem == "" && task.Now() >= next {
+		if j.issues[mailSource].count == 0 && j.Mailbox == "" && j.Problem == "" && task.Now() >= next {
 			if j.h == nil {
 				status.Enter("认领窗格")
 				j.claim()
@@ -157,7 +148,7 @@ func judge(parent int, status *proc.Judge) {
 		}
 		// 等信箱时已能收件。open 可以报告进度，find 仍要等认领的答复。
 		why := cmp.Or(j.Mailbox, j.Problem)
-		waiting := j.mailWait()
+		waiting := j.issues[mailSource].reason
 		if waiting != "" {
 			why = waiting
 		}
@@ -203,7 +194,9 @@ func (j *runner) publish() {
 	if j.mailOp == "" && !j.Stopped && !j.Gate.Done {
 		j.bindMailbox()
 	}
-	j.flush()
+	if !j.Stopped && !j.Gate.Done && j.Mailbox == "" && j.mailOp != "stop" && len(j.Mail) != 0 && j.issues[mailSource].count == 0 {
+		j.mail("复核", nil)
+	}
 	j.Warning = j.warnings()
 	task.Save(task.Dir+"state.json", published{j.State, j.Warning})
 	j.draw()
@@ -512,10 +505,10 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	if m.Op == "resume" && len(m.Args) == 0 && !j.Stopped && !j.Gate.Done && !j.prepareResume(&d) {
 		return "", false
 	}
-	if m.Op == "reopen" && len(m.Args) == 1 && !j.prepareReopen(m.Args[0], &d) {
+	if !j.Gate.Done && m.Op == "reopen" && len(m.Args) == 1 && !j.prepareReopen(m.Args[0], &d) {
 		return "", false
 	}
-	if slices.Contains([]string{"merge", "ack", "rework"}, m.Op) {
+	if !j.Gate.Done && slices.Contains([]string{"merge", "ack", "rework"}, m.Op) {
 		ready, wait := j.checkPage(&d)
 		if wait != "" {
 			j.requestWait = wait
@@ -563,7 +556,7 @@ func (j *runner) paneWait() string {
 	if j.WaitingLock != "" {
 		return "等待锁 " + j.WaitingLock
 	}
-	if why := j.mailWait(); why != "" {
+	if why := j.issues[mailSource].reason; why != "" {
 		return why
 	}
 	if j.h == nil {
@@ -707,6 +700,10 @@ func (j *runner) result(source string, err error) {
 		if errors.As(err, &receipt) {
 			role, path = receipt.Role, receipt.Path
 		}
+		if trouble, ok := err.(mailTrouble); ok {
+			path = trouble.kind
+			r.since = time.Now()
+		}
 		if r.since.IsZero() || r.path != path || r.receipt != role {
 			r = observation{path: path, since: time.Now(), receipt: role}
 		}
@@ -715,7 +712,15 @@ func (j *runner) result(source string, err error) {
 		r.reason = err.Error()
 		pending := r.lock && j.waitingForLock(&r)
 		j.issues[source] = r
-		if !pending && r.count >= readLimit && j.Problem == "" {
+		if source == mailSource && r.count >= readLimit {
+			delete(j.issues, source)
+			why := fmt.Sprintf("连续 %d 次未能确认信箱：%s。请检查后再试。", r.count, r.reason)
+			if path == "等" && (j.mailOp == "resume" || j.mailOp == "find") {
+				j.lockTimeout = why
+			}
+			j.record("mailbox", facts{ID: why})
+			j.cancel()
+		} else if !pending && r.count >= readLimit && j.Problem == "" {
 			d := facts{ID: fmt.Sprintf("连续 %d 次失败，最近一次：%s", r.count, r.reason), BadReceipt: role, Broken: broken}
 			if source == "钩子" && j.unclear != nil {
 				d.Gen = j.unclear.SeatGen
@@ -735,9 +740,6 @@ func (j *runner) refresh() {
 
 func (j *runner) warnings() string {
 	var reasons []string
-	if why := j.mailWait(); why != "" {
-		reasons = append(reasons, why)
-	}
 	j.failed = len(j.issues)
 	j.WaitingLock = ""
 	for _, r := range j.issues {

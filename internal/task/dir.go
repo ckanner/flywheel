@@ -94,7 +94,7 @@ func PendingStop() bool {
 func mayUseBackup(op, want string) bool {
 	switch Role {
 	case "ctl":
-		return op == "state" || op == "stop"
+		return op == "state" || op == "stop" || op == "release"
 	case "wake", "run":
 		return want != "" && PendingStop()
 	case "judge":

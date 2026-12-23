@@ -292,9 +292,6 @@ func Knock(s *task.State, r proc.Record) (bool, error) {
 		return false, nil
 	}
 	task.Point("knock")
-	if err := task.CheckInstance(false); err != nil {
-		return false, err
-	}
 	task.Put(newest+".wake", []byte(msg), 0600)
 	return true, nil
 }

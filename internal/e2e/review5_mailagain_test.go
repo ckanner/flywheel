@@ -241,7 +241,7 @@ func TestMergedTaskStillTakesMessages(t *testing.T) {
 				l.say(rule{"text": "合并以后随便聊一句"})
 				l.untilLog("合并以后那一轮", turns+1, func(e entry) bool { return e.Ev == "turn" })
 				left := func() []string {
-					files, _ := filepath.Glob(l.taskDir() + "/in/*")
+					files, _ := filepath.Glob(l.taskDir() + "/in/*.json")
 					return files
 				}
 				l.poll("收件夹收干净", func() bool { return len(left()) == 0 })
@@ -372,7 +372,7 @@ func TestCopyIsKnownWithoutTheRegistration(t *testing.T) {
 				if code, out := l.ctl("stop"); code != 0 || !client.gone() {
 					l.fail("停原件，退出 %d，客户端没了=%v：%s", code, client.gone(), out)
 				}
-				l.poll("都退了", l.noRun)
+				l.poll("都退干净，起裁判的那个也退", func() bool { return l.noRun() && len(l.procs()) == 0 })
 			})
 		})
 	}

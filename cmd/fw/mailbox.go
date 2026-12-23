@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,29 +29,34 @@ func elsewhere(m proc.MailEvidence) string {
 		if task.ReadJSON(path+"/mailbox.json", &id) != nil && task.ReadJSON(path+"/host.json", &h) == nil {
 			id = h.Instance
 		}
-		if id != m.ID {
-			continue
+		if id == m.ID {
+			return "另在 " + path + " 找到同号任务。"
 		}
-		var r proc.RunRecord
-		note := "另在 " + path + " 找到同号任务。"
-		if task.ReadJSON(path+"/run.json", &r) == nil {
-			if alive, err := r.CheckAlive(); err != nil {
-				note += "运行情况不明：" + err.Error()
-			} else if alive {
-				note += "飞轮仍在运行。"
-			}
-		}
-		return note
 	}
 	return ""
 }
 
+var plainArg = regexp.MustCompile("^[A-Za-z0-9_./-]+$").MatchString
+
+func shellArg(s string) string {
+	if plainArg(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
 func mailReason(m proc.MailEvidence, v string) string {
-	release := "确认不再使用后执行 fw ctl release " + task.ID + "，再按继续。"
-	find := "请先执行 fw ctl find " + task.ID + "。"
+	release := "确认不再使用后执行 fw ctl release " + shellArg(task.ID) + "。"
+	if m.Op != "stop" && m.Me != "停完" {
+		release += "再按继续。"
+	}
+	find := "请先执行 fw ctl find " + shellArg(task.ID) + "。"
 	detail := m.ClientIssue
 	if m.Issue != "" {
 		detail = strings.TrimSuffix(m.Issue, "。") + "。" + detail
+	}
+	if m.Home == "查不清" {
+		return detail + "请恢复原位置或任务的 host.json。"
 	}
 	if m.Box == "读不出" && !m.Busy && !m.Moved && (v == "疑" || v == "活" || v == "停") {
 		return detail + "请修复权限或磁盘问题后再试。"
@@ -58,49 +64,45 @@ func mailReason(m proc.MailEvidence, v string) string {
 	owner := filepath.Base(m.Path)
 	if m.Box == "本号" || m.Box == "别号" {
 		where := map[string]string{
-			"在": "那一件还在。", "缺一份": "那一件还在。",
+			"在":  "那一件还在。",
 			"合并": "那一件已合并，还没停。", "停完": "那一件已停止，信箱还没放开。",
 			"没了": "登记的目录已经没有了。", "空了": "目录里的两份编号文件都没有了。",
 		}
 		detail = fmt.Sprintf("信箱登记给 %s（编号 %s，目录 %s）。%s%s", owner, m.ID, m.Path, where[m.There], detail)
 	}
+	if m.Box == "本号" && m.Client == "查不清" && (m.Op == "stop" || m.Me == "停完") && v != "副" {
+		return detail
+	}
 	switch v {
 	case "副":
 		return "这是复制品，原件在 " + m.Path + "。" + m.Issue
-	case "先找":
-		return "任务已搬家。" + detail + find
 	case "失":
 		return detail + elsewhere(m) + "请找回并停止原任务，或" + release
 	case "停":
 		switch m.Box {
 		case "本号":
-			return detail + find
+			return detail + release
 		case "坏的", "有信":
 			return task.Mail("mailbox.json") + "：无法确认归属。" + detail + release
 		}
-	case "占", "拒":
+	case "占", "拒", "先找", "停留", "等", "活", "疑":
 		switch {
-		case m.Me == "合并":
-			return "任务已合并，请先停止。"
-		case m.Me == "编号坏了":
+		case m.Moved || m.Busy || m.Me == "编号坏了":
 			return m.Issue
-		case m.Box == "本号" && m.Place == "异处":
-			return detail + find
-		case m.There == "停完":
-			return detail + release
-		}
-		return detail + "请执行 fw ctl stop " + owner + "。停不掉时，把该任务目录整个挪走，关掉客户端。" + release
-	case "停留":
-		return detail + "确认客户端已退后，可再次停止或执行 fw ctl release " + task.ID
-	case "等", "活", "疑":
-		if m.Moved || m.Busy {
-			return m.Issue
-		}
-		if m.Box == "本号" && m.Place == "异处" {
-			return detail + "请先核实原位置，恢复可读后再找回。"
-		}
-		if m.Stray && m.Box == "本号" {
-			return "客户端仍使用原任务目录。" + detail + "请关闭后按继续。"
+		case v == "拒" && (m.Me == "合并" || m.Box == "本号" && m.Place == "本处"):
+			return "请先执行 fw ctl stop " + shellArg(task.ID) + "。"
+		case m.Box == "本号" && m.Place == "本处" && v != "停留":
+			return detail + "请核实客户端登记，关掉旧客户端后再试。"
+		case m.Box == "本号" && (m.There == "查不清" || m.There == "链接"):
+			return detail + "请先恢复原位置。"
+		case m.Box == "本号" && v != "停留" && m.Me != "停完":
+			return "任务已搬家。" + detail + find
+		case m.Box == "别号" && (v == "占" || v == "拒") && m.There != "停完":
+			cmd := "fw ctl stop " + shellArg(owner)
+			if home := filepath.Dir(filepath.Dir(m.Path)); home != task.Home {
+				cmd = "FW_HOME=" + shellArg(home) + " " + cmd
+			}
+			return detail + "请执行 " + cmd + "。停不掉时，把该任务目录整个挪走，关掉客户端。" + release
 		}
 		return task.Mail("mailbox.json") + "：信箱不可用。" + detail + release
 	}
@@ -162,11 +164,11 @@ func mailAction(op string, end time.Time, state *task.State, use func()) (string
 		defer lock.Close()
 	}
 	v := m.Verdict()
-	if err != nil && v != "副" {
+	if err != nil && v != "副" && m.Home != "查不清" {
 		if (v == "等" || v == "停留") && errors.Is(err, os.ErrDeadlineExceeded) {
 			why := "等待信箱锁 " + task.Work("mailbox.lock")
 			if op == "stop" {
-				why += " 超时。请稍后执行 fw ctl release " + task.ID
+				why += " 超时。请稍后执行 fw ctl release " + shellArg(task.ID)
 			}
 			return "等", why
 		}
@@ -195,7 +197,7 @@ func mailAction(op string, end time.Time, state *task.State, use func()) (string
 		}
 	case "放", "停放":
 		if err := renameExclusive(filepath.Clean(task.Mail("")), task.Work("released-"+task.Token())); err != nil {
-			return "疑", err.Error() + "。请修复后执行 fw ctl release " + task.ID
+			return "疑", err.Error() + "。请修复后执行 fw ctl release " + shellArg(task.ID)
 		}
 	}
 	return v, mailReason(m, v)
@@ -227,29 +229,17 @@ func (j *runner) bindMailbox() {
 	j.mail(op, nil)
 }
 
-func (j *runner) mailWait() string {
-	if j.Stopped {
-		return ""
-	}
-	return j.mailWarning
+const mailSource = "信箱归属"
+
+type mailTrouble struct {
+	error
+	kind string
 }
 
 // 一批观察里收件、发布、轮询都可能碰到信箱。失败后至少隔一秒才再试。
 func (j *runner) mail(op string, use func()) string {
-	if j.Stopped || j.Gate.Done {
-		return proc.InspectMail(op, j.State).Verdict()
-	}
-	if time.Now().Before(j.mailRetry) {
+	if time.Since(j.issues[mailSource].since) < time.Second {
 		return "等"
-	}
-	if op == "复核" && j.mailOp == "" {
-		j.bindMailbox()
-		if j.mailWarning != "" {
-			return "等"
-		}
-		if j.Mailbox != "" {
-			return "疑"
-		}
 	}
 	j.mailOp = op
 	v, why := mailAction(op, time.Now().Add(time.Second), j.State, use)
@@ -257,20 +247,13 @@ func (j *runner) mail(op string, use func()) string {
 		return "等"
 	}
 	if v == "等" || v == "重看" {
-		j.mailTries++
-		if j.mailTries < readLimit {
-			j.mailWarning = why
-			j.mailRetry = time.Now().Add(time.Second)
+		j.result(mailSource, mailTrouble{errors.New(why), v})
+		if j.issues[mailSource].count != 0 || j.lockTimeout != "" {
 			return "等"
 		}
-		why = fmt.Sprintf("连续 %d 次未能确认信箱：%s。请检查后再试。", readLimit, why)
-		if v == "等" && (op == "resume" || op == "find") {
-			j.lockTimeout = why
-		} else {
-			v = "疑"
-		}
+		return "疑"
 	}
-	j.mailRetry, j.mailTries, j.mailWarning = time.Time{}, 0, ""
+	delete(j.issues, mailSource)
 	if j.Mailbox != why {
 		j.record("mailbox", facts{ID: why})
 		if why != "" {
@@ -281,20 +264,16 @@ func (j *runner) mail(op string, use func()) string {
 }
 
 func (j *runner) withMail(use func()) {
+	if j.Gate.Done || j.Stopped {
+		return
+	}
+	if j.mailOp == "" {
+		j.bindMailbox()
+	}
 	if j.Mailbox != "" {
 		task.Check(context.Canceled)
 	}
-	switch j.mail("复核", use) {
-	case "用", "同":
-		return
-	default:
+	if v := j.mail("复核", use); v != "用" && v != "同" {
 		task.Check(context.Canceled)
 	}
-}
-
-func (j *runner) flush() {
-	if j.Mailbox != "" || j.Stopped || j.Gate.Done || j.mailOp == "stop" || len(j.Mail) == 0 || !j.mailRetry.IsZero() {
-		return
-	}
-	j.mail("复核", nil)
 }

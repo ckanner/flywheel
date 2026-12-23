@@ -382,6 +382,10 @@ func SweepJobs(end time.Time) error {
 }
 
 func StopJobs(active *JobRun, end time.Time) error {
+	// 原盘可能中途挂回，备份里的 jobs/ 仍指向原件。
+	if err := CheckOriginal(); err != nil {
+		return err
+	}
 	var failed error
 	if active != nil {
 		failed = active.Stop(end)

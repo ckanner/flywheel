@@ -321,7 +321,10 @@ func put(path string, b []byte, mode os.FileMode, current func() bool) bool {
 		d.Remove(tmp)
 		return false
 	}
-	Must(d.Rename(tmp, name))
+	if err := d.Rename(tmp, name); err != nil {
+		d.Remove(tmp)
+		Must(err)
+	}
 	parent, err := d.Open(".")
 	Must(err)
 	defer parent.Close()

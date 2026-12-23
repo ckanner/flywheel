@@ -14,33 +14,27 @@ import (
 )
 
 type MailScene struct {
-	Op, Client          string
-	Left, Stray         bool
-	Box, Place, There   string
-	Else                bool
-	Me                  string
-	Linked, Moved, Busy bool
+	Op, Client, Box, Place, There, Home, Me string
+	Stray, Moved, Busy                      bool
 }
 
 // 先后与 mailbox_table_test.go、docs/files.md“信箱只归一件事”一致，改动时三处同步。
-// 链接 → 复制品 → 停止 → 终态 → 编号坏了 → 树换了 → 锁忙 → 其余。
+// 复制品 → 停止 → 终态 → 编号坏了 → 树换了 → 锁忙 → 其余。
 func (s MailScene) Verdict() string {
 	own := s.Box == "本号"
 	away := own && s.Place == "异处"
-	gone := slices.Contains([]string{"没了", "换号", "只剩别的号", "空了"}, s.There)
+	gone := slices.Contains([]string{"没了", "换号", "空了"}, s.There)
 	unknown := s.There == "查不清" || s.There == "链接"
-	if s.Linked {
-		return "拒"
-	}
-	if away && !gone && !unknown {
+	if s.Home == "还在" || (away && !gone && !unknown) {
 		return "副"
+	}
+	if s.Home == "查不清" {
+		return "疑"
 	}
 	if s.Op == "stop" {
 		switch {
 		case away && unknown:
 			return "疑"
-		case s.Left:
-			return "停疑"
 		case !own || away:
 			return "停"
 		case s.Busy || s.Client != "没了":
@@ -78,7 +72,7 @@ func (s MailScene) Verdict() string {
 			return "活"
 		case s.Box == "读不出" || s.Client != "没了":
 			return "疑"
-		case away:
+		case away && (!gone || s.Me != "停完"):
 			return "拒"
 		default:
 			return "放"
@@ -199,17 +193,9 @@ func (m *MailEvidence) location() {
 	case f != nil:
 		m.Issue = fmt.Sprintf("%s 不可用（%v）。", b, f)
 	}
-	if m.Issue != "" {
-		m.There = "缺一份"
-		if id != m.ID {
-			m.There = "只剩别的号"
-		}
-	} else if id != m.ID {
-		m.There = "换号"
-	} else {
-		m.There = "在"
-	}
+	m.There = "在"
 	if id != m.ID {
+		m.There = "换号"
 		m.Issue += " 原位置已经是另一件任务，编号 " + id + "。"
 		return
 	}
@@ -230,7 +216,10 @@ func (m *MailEvidence) owner() {
 			m.Retry, m.Issue = true, e.Error()
 		case e != nil:
 			m.Box, m.Issue, m.Retry = "读不出", e.Error(), MailIO(e)
-		case len(files) == 0:
+		case !slices.ContainsFunc(files, func(f os.DirEntry) bool {
+			tmp, _ := filepath.Match("mailbox.json.?*.tmp", f.Name())
+			return !tmp || !f.Type().IsRegular()
+		}):
 			m.Box = "空的"
 		default:
 			m.Box, m.Issue = "有信", "有通信文件，却没有信箱登记。"
@@ -301,7 +290,7 @@ func (m *MailEvidence) clients() {
 			m.ClientIssue += fmt.Sprintf(" %s：%v。", file, err)
 			if !lookupFailed && !MailIO(err) {
 				retry = false
-				m.ClientIssue += "请核实客户端已退出，把该文件挪到 " + task.Work("") + " 下另起一个名字，再放开。"
+				m.ClientIssue += "请核实客户端已退出，把该文件挪到 " + task.Work("") + " 下另起一个名字。"
 			}
 		}
 	}
@@ -311,26 +300,55 @@ func (m *MailEvidence) clients() {
 	}
 }
 
-// 停止也会用到拷过来的进程号。锁忙不能成为跳过身份核对的理由。
+// 信箱可能被清空或另有主人。备份里留下的 Home 仍能指出原件。
+func inspectOwner(op string) MailEvidence {
+	m := MailEvidence{MailScene: MailScene{Op: op, Place: "异处", Client: "没了", Me: "在干"}}
+	m.owner()
+	if task.Instance() == "" || (m.Box == "本号" && m.Place == "本处") || m.Verdict() == "副" {
+		return m
+	}
+	var h struct{ Home, Task, Instance string }
+	path := task.Dir + "host.json"
+	if err := task.ReadJSON(path, &h); err != nil {
+		m.Home, m.Issue, m.Retry = "查不清", err.Error(), MailIO(err)
+	} else if !filepath.IsAbs(h.Home) || filepath.Base(h.Task) != h.Task || h.Task == "" || h.Instance != task.Instance() {
+		m.Home, m.Issue = "查不清", path+" 的 Home、Task 或 Instance 无效"
+	} else {
+		other := MailEvidence{MailScene: MailScene{Box: "本号"}, ID: h.Instance, Path: filepath.Join(h.Home, "tasks", h.Task)}
+		other.location()
+		switch {
+		case other.Place == "本处":
+		case other.There == "在":
+			m.Home, m.Path, m.Issue = "还在", other.Path, other.Issue
+		case other.There == "查不清" || other.There == "链接":
+			m.Home, m.Issue, m.Retry = "查不清", other.Path+"："+other.Issue, other.Retry
+		default:
+			m.Home = "没有"
+		}
+	}
+	return m
+}
+
 func CheckOriginal() error {
 	if task.Instance() == "" {
 		return nil
 	}
-	m := MailEvidence{MailScene: MailScene{Op: "stop", Place: "异处"}}
-	m.owner()
+	m := inspectOwner("stop")
 	switch m.Verdict() {
 	case "副":
 		return fmt.Errorf("这是复制品，原件在 %s。%s", m.Path, m.Issue)
 	case "疑":
-		return fmt.Errorf("无法核对原件 %s：%s。请先恢复原位置，再执行 find", m.Path, m.Issue)
+		return fmt.Errorf("无法核对原件 %s：%s。请先恢复原位置或任务的 host.json", m.Path, m.Issue)
 	}
 	return nil
 }
 
 // 裁判用刚重放的状态，命令行只能看最后一次发布的现状。
 func InspectMail(op string, state *task.State) MailEvidence {
-	m := MailEvidence{MailScene: MailScene{Op: op, Place: "异处", Client: "没了", Me: "在干"}}
-	m.owner()
+	m := inspectOwner(op)
+	if m.Home == "查不清" || m.Verdict() == "副" {
+		return m
+	}
 	if state != nil {
 		if state.StopComplete {
 			m.Me = "停完"
@@ -341,7 +359,7 @@ func InspectMail(op string, state *task.State) MailEvidence {
 		m.Me = mailStatus(task.Dir, m.Me)
 	}
 	if op != "stop" && task.Role != "job" {
-		if err := task.CheckInstance(false); err != nil {
+		if err := task.CheckInstance(op == "release"); err != nil {
 			m.Me, m.Issue, m.Retry = "编号坏了", err.Error(), MailIO(err)
 		} else if task.FixedTree != "" {
 			var spec struct{ Tree string }
