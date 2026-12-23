@@ -26,7 +26,7 @@ func TestAbandonedRetireDoesNotStopJudge(t *testing.T) {
 test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
 cd "$FW_HOME" || exit 1
 case "$2 $3" in
-  "ls --json") echo '[{"session_id":"A"},{"session_id":"B"}]' ;;
+  "ls --json") echo '{"sessions":[{"session_id":"A"},{"session_id":"B"}]}' ;;
   "block ls")
     if test "$5" = B; then echo '{"blocks":[]}'
     elif test -e moving; then rm moving; echo '{"blocks":[]}'

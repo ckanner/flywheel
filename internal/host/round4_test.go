@@ -28,7 +28,7 @@ echo "$2 $3 $4 $5" >> calls
 wheel='{"block_id":"wheel"}'
 if grep -q "block close wheel" calls; then wheel='{"block_id":"unrelated"}'; fi
 case "$2 $3" in
-  "ls --json") echo '[{"session_id":"orig"},{"session_id":"other"}]' ;;
+  "ls --json") echo '{"sessions":[{"session_id":"orig"},{"session_id":"other"}]}' ;;
   "block ls")
     if test "$5" = orig; then
       if test ! -e listed; then touch listed; echo '{"blocks":[{"block_id":"editor"}]}'; exit 0; fi
@@ -81,7 +81,7 @@ test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
 cd "$FW_HOME" || exit 1
 echo "$2 $3 $4 $5" >> calls
 case "$2 $3" in
-  "ls --json") echo '[{"session_id":"orig"},{"session_id":"other"}]' ;;
+  "ls --json") echo '{"sessions":[{"session_id":"orig"},{"session_id":"other"}]}' ;;
   "block ls")
     if test "$5" = orig; then echo '{"blocks":[{"block_id":"editor"},{"block_id":"user"}]}'
     else exit 1; fi ;;

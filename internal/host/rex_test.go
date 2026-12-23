@@ -71,7 +71,7 @@ func TestRecoverUnrecordedRun(t *testing.T) {
 	task.Put(os.Getenv("FW_REX"), []byte(`#!/bin/sh
 test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
 case "$2" in
- ls) echo '[{"session_id":"other"},{"session_id":"ours"}]' ;;
+ ls) echo '{"sessions":[{"session_id":"other"},{"session_id":"ours"}]}' ;;
  block) if test "$5" = ours; then
    echo '{"blocks":[{"block_id":"restored"}]}'
  else
@@ -154,7 +154,7 @@ echo "$2 $3 $4 $5" >> calls
 wheel='{"block_id":"wheel"}'
 if grep -q "block close wheel" calls; then wheel='{"block_id":"unrelated"}'; fi
 case "$2 $3" in
-  "ls --json") echo '[{"session_id":"orig"},{"session_id":"other"}]' ;;
+  "ls --json") echo '{"sessions":[{"session_id":"orig"},{"session_id":"other"}]}' ;;
   "block ls")
     if test "$5" = orig; then
       if test "$SCENARIO" = unreadable && test ! -e retried; then touch retried; exit 1; fi

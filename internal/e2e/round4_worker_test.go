@@ -276,7 +276,7 @@ func TestFindDoesNotRetireOnUnclearPanes(t *testing.T) {
 	home, env := w4FindHome(t, `#!/bin/sh
 test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
 case "$2 $3" in
-  "ls --json") echo '[{"session_id":"orig"},{"session_id":"other"}]' ;;
+  "ls --json") echo '{"sessions":[{"session_id":"orig"},{"session_id":"other"}]}' ;;
   "block ls") if test "$5" = orig; then echo '{"blocks":[{"block_id":"editor"}]}'; else exit 1; fi ;;
   *) exit 1 ;;
 esac
@@ -294,7 +294,7 @@ func TestRetireNamesWhichJudge(t *testing.T) {
 	home, env := w4FindHome(t, `#!/bin/sh
 test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
 case "$2 $3" in
-  "ls --json") echo '[{"session_id":"orig"},{"session_id":"other"}]' ;;
+  "ls --json") echo '{"sessions":[{"session_id":"orig"},{"session_id":"other"}]}' ;;
   "block ls") if test "$5" = orig; then echo '{"blocks":[{"block_id":"editor"}]}'; else echo '{"blocks":[]}'; fi ;;
   *) exit 1 ;;
 esac

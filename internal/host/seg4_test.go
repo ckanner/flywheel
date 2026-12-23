@@ -3,10 +3,12 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -24,7 +26,7 @@ func s4Rex(t *testing.T, blocks string) *Host {
 test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
 cd "$FW_HOME" || exit 1
 case "$2 $3" in
-  "ls --json") echo '[{"session_id":"s"}]' ;;
+  "ls --json") echo '{"sessions":[{"session_id":"s"}]}' ;;
   "block ls") `+blocks+` ;;
   *) echo "$2 $3" >> actions; echo '{"block_ids":["new"]}' ;;
 esac
@@ -37,7 +39,8 @@ esac
 
 func s4Actions() string { b, _ := os.ReadFile(task.Home + "/actions"); return string(b) }
 
-// 列格的回话不全，就是查不清：不能据此说格子没了、清掉登记、开关格子。空列表才是确认没有。
+// 列会话、列格的回话不是预期的样子，就是查不清：不能据此说格子没了、清掉登记、开关格子，还要说清问的是哪一条、拿到了什么。
+// 空列表才是确认没有。
 func TestIncompletePaneLists(t *testing.T) {
 	for name, reply := range map[string]string{
 		"null":     `null`,
@@ -46,18 +49,46 @@ func TestIncompletePaneLists(t *testing.T) {
 		"缺编号":      `{"blocks":[{"title":"x"}]}`,
 		"编号重复":     `{"blocks":[{"block_id":"a"},{"block_id":"a"}]}`,
 		"半截":       `{"blocks":[{"block_id":"a"`,
+		"没包着":      `[{"block_id":"wheel"}]`,
+		"空的，没包着":   `[]`,
+		"包错了":      `{"sessions":[{"session_id":"s"}]}`,
+		"什么也没说":    ``,
 		"列表是空的":    `{"blocks":[]}`,
+		"会话没包着":    `[{"session_id":"s"}]`,
+		"会话是空的没包着": `[ ]`,
+		"会话是 null": `{"sessions":null}`,
 	} {
-		h := s4Rex(t, "echo '"+reply+"'")
+		var h *Host
+		asked := "block ls"
+		if strings.HasPrefix(name, "会话") {
+			asked = "ls --json"
+			h = s4Rex(t, `echo '{"blocks":[]}'`)
+			b, _ := os.ReadFile(task.Home + "/simulator")
+			task.Put(task.Home+"/simulator", []byte(strings.Replace(string(b), `{"sessions":[{"session_id":"s"}]}`, reply, 1)), 0o700)
+		} else {
+			h = s4Rex(t, "echo '"+reply+"'")
+		}
 		before, _ := os.ReadFile(task.Dir + "host.json")
 		awake := true
 		err := task.Try(func() { awake = h.Wake(false) })
 		if clear := name == "列表是空的"; clear != (err == nil) || awake && err == nil {
 			t.Errorf("%s：报错 %v，叫醒 %v", name, err, awake)
+		} else if !clear && (!strings.Contains(err.Error(), asked) || !strings.Contains(err.Error(), reply)) {
+			t.Errorf("%s：没说清问的是 rex %s、拿到的是 %s：%v", name, asked, reply, err)
 		}
 		if after, _ := os.ReadFile(task.Dir + "host.json"); string(after) != string(before) || s4Actions() != "" {
 			t.Errorf("%s：动了登记或者格子：%s", name, s4Actions())
 		}
+	}
+}
+
+// 拿到的东西很长，话里只摘开头，不把几百 KB 塞进现状和提醒里。
+func TestOddPaneListIsQuotedShort(t *testing.T) {
+	h := s4Rex(t, `echo '{"格子":"开头在这儿'; awk 'BEGIN { for (i = 0; i < 20000; i++) printf "很长很长" }'`)
+	err := task.Try(func() { h.Wake(false) })
+	if err == nil || !strings.Contains(err.Error(), "开头在这儿") || len(err.Error()) > 2000 || !utf8.ValidString(err.Error()) {
+		text := fmt.Sprint(err)
+		t.Errorf("该说开头、不超过 2000 字节、不切坏字，现在 %d 字节：%.300s", len(text), text)
 	}
 }
 

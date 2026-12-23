@@ -75,7 +75,7 @@ func TestFindUsesRunningPane(t *testing.T) {
 	task.Put(os.Getenv("FW_REX"), []byte(`#!/bin/sh
 test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
 case "$2 $3" in
-  "ls --json") echo '[{"session_id":"session"}]' ;;
+  "ls --json") echo '{"sessions":[{"session_id":"session"}]}' ;;
   "block ls") cat "$FW_HOME/visible" ;;
   "block close") echo "$4" > "$FW_HOME/closed" ;;
   "window new") touch "$FW_HOME/new"; echo '{"block_ids":["found"]}' ;;
@@ -163,7 +163,7 @@ case "$2 $3" in
     test "$SCENARIO" != offline || exit 1
     if test "$SCENARIO" = gone || test -e gone; then
       echo '{"sessions":[{"session_id":"other"}]}'
-    else echo '[{"session_id":"old"}]'; fi ;;
+    else echo '{"sessions":[{"session_id":"old"}]}'; fi ;;
   *)
     echo "$2" >> actions
     case "$2" in
@@ -318,8 +318,8 @@ case "$2 $3" in
    elif test "$SCENARIO" = gone; then exit 1
    else echo '{"blocks":[{"block_id":"plan"}]}'; fi ;;
  "ls --json")
-   if test "$SCENARIO" = gone; then echo '[{"session_id":"new"}]'
-   else echo '[{"session_id":"old"},{"session_id":"new"}]'; fi ;;
+   if test "$SCENARIO" = gone; then echo '{"sessions":[{"session_id":"new"}]}'
+   else echo '{"sessions":[{"session_id":"old"},{"session_id":"new"}]}'; fi ;;
  *) exit 1 ;;
 esac
 `), 0700)

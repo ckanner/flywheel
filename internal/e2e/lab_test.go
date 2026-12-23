@@ -433,8 +433,7 @@ func (l *lab) pane(which string) *block {
 }
 
 // closePane 像你在 Rex 里点关闭那样关一格：可以撤销。返回的函数是按下撤销。
-// 能撤销多久，1.0.1 只认 undoable（固定约一分钟），1.1.0-preview.2 只认 undoable_for_secs；不认得的参数它不报错，
-// 当场就关。两个都给，两个版本才都是“留一分钟”。
+// 能撤销多久写在 undoable_for_secs 里：不认得的参数它不报错、当场就关，名字写错了是看不出来的。
 func (l *lab) closePane(which string) (undo func()) {
 	l.Helper()
 	b := l.pane(which)
@@ -444,7 +443,7 @@ func (l *lab) closePane(which string) (undo func()) {
 	script := l.dir + "/close.lua"
 	l.write(script, `local a = rex.args
 rex.call("session.attach", {session_id=a.s})
-rex.call("block.close", {session_id=a.s, block_id=a.b, undoable=true, undoable_for_secs=60})
+rex.call("block.close", {session_id=a.s, block_id=a.b, undoable_for_secs=60})
 print("closed")
 for i=1,600 do
   local f = io and io.open and io.open(a.undo)

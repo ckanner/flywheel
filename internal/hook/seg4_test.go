@@ -48,7 +48,7 @@ func TestWakeFailureIsNotClosedPane(t *testing.T) {
 		task.Put(os.Getenv("FW_REX"), []byte(`#!/bin/sh
 test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
 case "$2 $3" in
-  "ls --json") echo '[{"session_id":"s"}]' ;;
+  "ls --json") echo '{"sessions":[{"session_id":"s"}]}' ;;
   "block ls") `+reply+` ;;
   *) echo "$2" >> "$FW_HOME/actions"; exit 1 ;;
 esac
