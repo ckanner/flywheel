@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,39 +15,6 @@ import (
 )
 
 // 信箱那一批的评审（AC01–AC10）。
-
-// r5Command 认得出话里叫人敲的命令：前面可以去掉终端里带着的几样，也可以写明数据目录，带空格的要用引号括好。
-var r5Command = regexp.MustCompile(`(?:env (?:-u [A-Z_]+ )+)?(?:FW_HOME=(?:'[^']*'|"[^"]*"|\S+) )?fw ctl [a-z]+ [A-Za-z0-9_-]+`)
-
-// r5Follow 把话里叫人敲的命令，一条一条原样敲一遍，条条都要敲得成。返回敲了哪几条。
-func (l *lab) r5Follow(said string) (typed []string) {
-	l.Helper()
-	bin := l.dir + "/typed"
-	l.ok(os.MkdirAll(bin, 0o700))
-	if err := os.Symlink(l.fw, bin+"/fw"); err != nil && !os.IsExist(err) {
-		l.fail("%v", err)
-	}
-	for _, line := range r5Command.FindAllString(said, -1) {
-		if slices.Contains(typed, line) {
-			continue
-		}
-		typed = append(typed, line)
-		c := exec.Command("/bin/sh", "-c", line)
-		c.Dir = l.dir
-		c.Env = append(slices.DeleteFunc(l.env(), func(kv string) bool { return strings.HasPrefix(kv, "PATH=") }), "PATH="+bin+":"+l.path())
-		if out, err := c.CombinedOutput(); err != nil {
-			l.fail("照话敲 %q，敲不成（%v）：%s\n那句话是：%s", line, err, out, said)
-		}
-	}
-	return typed
-}
-
-func (l *lab) r5Follows(said string, want ...string) {
-	l.Helper()
-	if typed := l.r5Follow(said); !slices.Equal(typed, want) {
-		l.fail("该叫人敲 %q，叫人敲的是 %q：%s", want, typed, said)
-	}
-}
 
 // r5One 摆好一件正在干的：客户端一直干着，不收尾。后来的一轮马上交。
 func (l *lab) r5One() (client r5Who) {
@@ -77,146 +43,6 @@ func (l *lab) r5LockMail() func() {
 	l.poll("占住信箱锁", func() bool { return unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil })
 	l.Cleanup(func() { lock.Close() })
 	return func() { lock.Close() }
-}
-
-// AC02、AC03、AC06、AC08 话里叫人敲的每一条命令，在说这句话的那个局面下都要敲得成。
-func TestEveryCommandWeSuggestWorks(t *testing.T) {
-	t.Parallel()
-	scenes := map[string]func(l *lab){
-		"占着的那件还在": func(l *lab) {
-			l.r5One()
-			l.r5Open("T2")
-			l.r5Follows(l.r5Refused(l.r5Box()), "fw ctl stop T1", "fw ctl release T2")
-			l.must("resume")
-			l.untilWait("deliver")
-			l.settled()
-		},
-		"占着的那件在另一个数据目录，还同名": func(l *lab) {
-			client := l.r5One()
-			first := l.home
-			l.home = l.dir + "/另一个 h"
-			l.ok(os.Mkdir(l.home, 0o700))
-			l.r5Open("T1")
-			said := l.r5Refused(l.r5Box())
-			typed := l.r5Follow(said)
-			if len(typed) == 0 || !strings.Contains(typed[0], "FW_HOME=") || !strings.Contains(typed[0], first) {
-				l.fail("占着的在 %s，没写明是那一个数据目录：%q：%s", first, typed, said)
-			}
-			if !client.gone() {
-				l.fail("照着敲完了，占着的那件的客户端还在")
-			}
-			if strings.Contains(l.r5Says(), `"Stopped":true`) {
-				l.fail("照着敲，把自己这一件停了")
-			}
-			l.must("resume")
-			l.untilWait("deliver")
-			l.settled()
-		},
-		"占着的那件没了，客户端还开着": func(l *lab) {
-			client := l.r5One()
-			l.r5Lost(l.r5Remove)
-			l.r5Open("T2")
-			_, out := l.ctl("release")
-			l.kill(client.Pid, client.Born)
-			l.r5Follows(out, "fw ctl release T2")
-			l.must("resume")
-			l.untilWait("deliver")
-			l.settled()
-		},
-		"搬了家，没找回就按继续": func(l *lab) {
-			first := l.home
-			client := l.r5One()
-			l.r5Lost(func() error { return os.Rename(first, first+"-搬了") })
-			l.home = first + "-搬了"
-			_, out := l.ctl("resume")
-			l.kill(client.Pid, client.Born)
-			l.r5Follows(out, "fw ctl find T1")
-			l.must("resume")
-			l.untilWait("deliver")
-			l.settled()
-		},
-		"搬了家，没找回就停": func(l *lab) {
-			first := l.home
-			client := l.r5One()
-			l.r5Lost(func() error { return os.Rename(first, first+"-搬了") })
-			l.home = first + "-搬了"
-			code, out := l.ctl("stop")
-			if code != 0 || !client.gone() {
-				l.fail("停一件搬了家的，退出 %d，客户端没了=%v：%s", code, client.gone(), out)
-			}
-			_, found := l.ctl("find")
-			_, resumed := l.ctl("resume")
-			l.r5Follows(out, "fw ctl release T1")
-			l.r5Follow(found + "\n" + resumed + "\n" + l.r5Says())
-			l.r5Next()
-		},
-		"登记坏了，这时停": func(l *lab) {
-			l.r5One()
-			l.write(l.mail()+"mailbox.json", `"17979`)
-			_, out := l.ctl("stop")
-			l.r5Follows(out, "fw ctl release T1")
-			l.r5Next()
-		},
-		"信箱锁被占着，这时停": func(l *lab) {
-			l.r5One()
-			open := l.r5LockMail()
-			_, out := l.ctl("stop")
-			l.poll("都退了", l.noRun)
-			if !strings.Contains(l.r5Says(), "没放开") {
-				l.fail("没放开，现状却没说：%s", l.r5Says())
-			}
-			open()
-			l.r5Follows(out, "fw ctl release T1")
-			if all := l.r5Says(); strings.Contains(all, "没放开") || strings.Contains(all, "release") {
-				l.fail("放开了，现状还说没放开：%s", all)
-			}
-			l.r5Next()
-		},
-		"编号文件没了，信箱锁又被占着，这时停": func(l *lab) {
-			l.r5One()
-			l.killBoth()
-			l.ok(os.Remove(l.taskDir() + "/mailbox.json"))
-			open := l.r5LockMail()
-			_, out := l.ctl("stop")
-			l.poll("都退了", l.noRun)
-			open()
-			if typed := l.r5Follow(out); len(typed) == 0 {
-				l.fail("信箱没放开，没说怎么放：%s", out)
-			}
-			l.r5Next()
-		},
-		"host.json 没了，信箱锁又被占着，这时停": func(l *lab) {
-			l.r5One()
-			l.killBoth()
-			l.ok(os.Remove(l.taskDir() + "/host.json"))
-			open := l.r5LockMail()
-			_, out := l.ctl("stop")
-			l.poll("都退了", l.noRun)
-			open()
-			if typed := l.r5Follow(out); len(typed) == 0 {
-				l.fail("信箱没放开，没说怎么放：%s", out)
-			}
-			l.r5Next()
-		},
-		"自己还在干，按放开": func(l *lab) {
-			client := l.r5One()
-			code, out := l.ctl("release")
-			if code == 0 || client.gone() {
-				l.fail("自己还在干，放开退出 %d，客户端没了=%v：%s", code, client.gone(), out)
-			}
-			l.r5Follows(out, "fw ctl stop T1")
-			l.r5Next()
-		},
-	}
-	n := 0
-	for name, scene := range scenes {
-		door := []string{"claude", "codex"}[n%2]
-		n++
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			scene(newLab(t, door, "none"))
-		})
-	}
 }
 
 // AC01 合并完了，不做信箱的事，不等于不收消息：你在那一格里再说话，钩子照样马上放行，收下的删掉；再点什么，照样马上答。

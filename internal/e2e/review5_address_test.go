@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,42 +49,70 @@ func (l *lab) spoilHost(key string, v any) {
 // elsewhere 是别的终端里带着的：另一个 Rex 服务。
 func (l *lab) elsewhere() string { return "REX_SERVER=unix://" + l.dir + "/另一个.sock" }
 
-// AF01 stop 的本分是停，release 只动信箱：登记坏了一部分、终端里写着别的服务，都不许拦。
+// AF01、AG01 stop 的本分是停，release 只动信箱：host.json 坏了、缺了哪一项，终端里写着什么，裁判在不在，都停得掉、放得开。
+// 编号认任务自己那一份；host.json 里缺了编号、任务名，当作没有这份记录，不是对不上。
 func TestStopAndReleaseAreNotStoppedByTheAddress(t *testing.T) {
+	field := func(key string, v any) func(*lab) []string {
+		return func(l *lab) []string { l.spoilHost(key, v); return nil }
+	}
 	for what, spoil := range map[string]func(l *lab) []string{
-		"开窗登记没了": func(l *lab) []string { l.spoilHost("Panes", nil); return nil },
-		"格子位置没了": func(l *lab) []string { l.spoilHost("Blocks", nil); return nil },
-		"服务是空的":  func(l *lab) []string { l.spoilHost("Server", ""); return nil },
-		"终端里是别的服务，还写着不要 Rex": func(l *lab) []string {
+		"开窗登记没了": field("Panes", nil), "开窗登记不成样子": field("Panes", "x"), "格子位置没了": field("Blocks", nil), "服务是空的": field("Server", ""),
+		"数据目录没了": field("Home", nil), "开不开 Rex 没了": field("Mode", ""), "工作树没了": field("Tree", nil), "编号没了": field("Instance", nil), "任务名没了": field("Task", nil),
+		"只剩半截": func(l *lab) []string {
+			b := read(l.taskDir() + "/host.json")
+			l.write(l.taskDir()+"/host.json.new", b[:len(b)/2])
+			l.ok(os.Rename(l.taskDir()+"/host.json.new", l.taskDir()+"/host.json"))
+			return nil
+		},
+		"终端里是别的服务，开不开 Rex 也写反了": func(l *lab) []string {
+			if l.host == "none" {
+				return []string{l.elsewhere(), "FW_HOST=rex"}
+			}
 			return []string{l.elsewhere(), "FW_HOST=none"}
 		},
 	} {
-		t.Run(what, func(t *testing.T) {
-			r4Doors(t, host(), func(t *testing.T, l *lab) {
-				if l.host != "rex" {
-					t.Skip("没有 Rex，没跑")
-				}
-				l.watchRex()
-				client := l.r5One()
-				_, judge := l.runs()
-				open := l.r5LockMail()
-				extra := spoil(l)
-				if code, out := l.at(extra, "ctl", "stop", "T1"); code != 0 || !client.gone() {
-					l.fail("裁判活着按停止，退出 %d，客户端没了=%v：%s", code, client.gone(), out)
-				}
-				if s := l.state(); !strings.Contains(l.r5Says(), "没放开") {
-					l.fail("没摆成：信箱锁占着，停完却没说没放开：%s（裁判 %d）", s.Line, judge)
-				}
-				open()
-				if code, out := l.at(extra, "ctl", "release", "T1"); code != 0 {
-					l.fail("放开信箱用不到 Rex，退出 %d：%s", code, out)
-				}
-				if len(r5Released(l)) != 1 {
-					l.fail("说放开了，信箱没挪走")
-				}
-				l.poll("都退了", l.noRun)
-			})
-		})
+		for _, on := range []string{"裁判在", "裁判不在"} {
+			for door, where := range map[string]string{"claude": "rex", "codex": "none"} {
+				t.Run(what+"/"+on+"/"+where, func(t *testing.T) {
+					if where == "rex" && host() != "rex" {
+						t.Skip("没有 Rex，没跑")
+					}
+					t.Parallel()
+					l := newLab(t, door, where)
+					if where == "rex" {
+						l.watchRex()
+					}
+					client := l.r5One()
+					if on == "裁判不在" {
+						l.killBoth()
+					}
+					open := l.r5LockMail()
+					extra := spoil(l)
+					if code, out := l.at(extra, "ctl", "state", "T1"); code != 0 {
+						l.fail("看现状，退出 %d：%s", code, out)
+					}
+					if on == "裁判在" {
+						if code, out := l.at(extra, "ctl", "pause", "T1"); code != 0 {
+							l.fail("裁判活着按暂停，退出 %d：%s", code, out)
+						}
+					}
+					if code, out := l.at(extra, "ctl", "stop", "T1"); code != 0 || !client.gone() {
+						l.fail("按停止，退出 %d，客户端没了=%v：%s", code, client.gone(), out)
+					}
+					if !strings.Contains(l.r5Says(), "没放开") {
+						l.fail("没摆成：信箱锁占着，停完却没说没放开：%s", l.state().Line)
+					}
+					open()
+					if code, out := l.at(extra, "ctl", "release", "T1"); code != 0 {
+						l.fail("放开信箱用不到 Rex，退出 %d：%s", code, out)
+					}
+					if len(r5Released(l)) != 1 {
+						l.fail("说放开了，信箱没挪走")
+					}
+					l.poll("都退了", l.noRun)
+				})
+			}
+		}
 	}
 }
 
@@ -142,7 +171,9 @@ func TestCopiedCommandLineDoesNotStart(t *testing.T) {
 		args, env := l.sameRun()
 		seat := l.r5Pane("dev")
 		l.killBoth()
-		for where, extra := range map[string][]string{"普通终端里": nil, "带着飞轮那几样环境，不在格子里": env} {
+		// 别的服务的格子里也一样：那一格不在这件事自己的服务上。以前靠比地址挡，现在靠认格子
+		for where, extra := range map[string][]string{"普通终端里": nil, "带着飞轮那几样环境，不在格子里": env,
+			"别的服务的格子里": append(slices.Clone(env), l.elsewhere(), "REX_BLOCK=block:00000000-0000-0000-0000-000000000000")} {
 			l.stale(where, "find", extra, args...)
 			l.stale(where, "find", extra, "seat", "T1", "dev", "1", seat)
 		}
@@ -222,76 +253,63 @@ func TestTaskWithoutRexIgnoresTheServer(t *testing.T) {
 	})
 }
 
-// AF04 同一个套接字换种写法是同一个服务；真不一样的，两边各是什么都写出来，给一条照抄就成的；登记不全是另一回事，不说成服务不对。
-func TestTheSameServerWrittenAnotherWay(t *testing.T) {
+// 只有 open 读环境：连哪个 Rex、用哪个 rex 程序、开不开 Rex，开的时候定下、记进 host.json，地址存成解开以后的路径。
+// 以后环境里写什么都不看，也不比：照样办，每一次叫 rex 指的都是记下的那个。登记不全是另一回事，说是哪个文件。
+func TestOnlyOpenReadsTheEnvironment(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		if l.host != "rex" {
 			t.Skip("没有 Rex，没跑")
 		}
-		l.watchRex()
+		calls := l.watchRex()
 		l.r5One()
-		sock := strings.TrimPrefix(l.socket(), "unix://")
-		link := l.dir + "/换条路"
-		l.ok(os.Symlink(l.dir, link))
-		l.ok(os.Symlink(sock, l.dir+"/有 空格.sock"))
-		l.ok(os.Symlink(sock, l.dir+"/a%20b.sock"))
-		for what, s := range map[string]string{"不带前缀": sock, "经过一个链接": "unix://" + link + "/r.sock",
-			"空格写成 %20，Rex 在自己的格子里就这么写": "unix://" + l.dir + "/有%20空格.sock", "带前缀，空格原样": "unix://" + l.dir + "/有 空格.sock",
-			"没有前缀，名字里真有个 %20": l.dir + "/a%20b.sock", "带前缀，名字里真有个 %20": "unix://" + l.dir + "/a%2520b.sock"} {
-			if code, out := l.at([]string{"REX_SERVER=" + s}, "ctl", "find", "T1"); code != 0 {
-				l.fail("同一个套接字，%s，退出 %d：%s", what, code, out)
-			}
+		if s := read(l.taskDir() + "/host.json"); !strings.Contains(s, `"Server":"`+l.socketFile()+`"`) {
+			l.fail("开的时候写的是 %s，登记里该存解开以后的路径：%s", l.socket(), s)
 		}
-		for _, op := range []string{"find", "resume"} {
-			for _, extra := range [][]string{{l.elsewhere()}, {l.elsewhere(), "FW_HOST=none"}, {"FW_HOST=none"}} {
-				code, out := l.at(extra, "ctl", op, "T1")
-				if code == 0 || strings.Contains(out, "panic") || strings.Contains(out, "登记不全") {
-					l.fail("写明 %q，按 %s，退出 %d：%s", extra, op, code, out)
+		typed := l.dir + "/叫错了"
+		wrong := l.dir + "/不该叫的 rex"
+		l.write(wrong, "#!/bin/sh\necho \"$@\" >> '"+typed+"'\nexit 9\n")
+		l.ok(os.Chmod(wrong, 0o700))
+		page := 0
+		for i, extra := range [][]string{nil, {l.elsewhere()}, {"FW_HOST=none"}, {l.elsewhere(), "FW_HOST=none", "FW_REX=" + wrong}, {"REX_SERVER=乱写的", "FW_HOST=也是乱写的"}, {"REX_SERVER=", "FW_HOST=", "FW_REX="}} {
+			do := func(args ...string) {
+				if code, out := l.at(extra, append([]string{"ctl", args[0], "T1"}, args[1:]...)...); code != 0 {
+					l.fail("终端里写着 %q，按 %v，退出 %d：%s", extra, args, code, out)
 				}
-				if len(extra) == 2 || strings.HasPrefix(extra[0], "REX_SERVER") {
-					for _, want := range []string{l.socket(), strings.TrimPrefix(l.elsewhere(), "REX_SERVER=")} {
-						if !strings.Contains(out, want) {
-							l.fail("两边不一样，没写出 %s：%s", want, out)
-						}
-					}
-				}
-				// 就在那个终端里照抄
-				line := r5Command.FindString(out)
-				if !strings.HasSuffix(line, "fw ctl "+op+" T1") || !strings.HasPrefix(line, "env -u ") {
-					l.fail("没给能照抄的：%q：%s", line, out)
-				}
-				if again, err := l.typedAt(extra, line); err != nil {
-					l.fail("照抄 %q 走不通（%v）：%s", line, err, again)
-				}
+			}
+			l.killBoth() // 要叫 rex 才找得回来
+			do("find")
+			do("state")
+			do("pause")
+			do("resume")
+			switch i {
+			case 0:
+				l.release("一干着")
+				page = l.untilWait("deliver")
+			case 1:
+				do("rework", strconv.Itoa(page), "再改")
+				l.until("返工以后新的一页", func(s status) bool { return s.wait() == "deliver" && s.Gate.Wait.ID != page })
 			}
 		}
 		l.killBoth()
 		kept := read(l.taskDir() + "/host.json")
 		l.spoilHost("Blocks", nil)
-		if code, out := l.at(nil, "ctl", "find", "T1"); code == 0 || !strings.Contains(out, "host.json") || strings.Contains(out, "不匹配") || strings.Contains(out, "env -u") {
-			l.fail("登记不全，退出 %d，说成了服务不对，或者没说是哪个文件：%s", code, out)
+		if code, out := l.at(nil, "ctl", "find", "T1"); code == 0 || !strings.Contains(out, "host.json") {
+			l.fail("登记不全，退出 %d，没说是哪个文件：%s", code, out)
 		}
 		l.write(l.taskDir()+"/host.json", kept)
-		l.must("find")
-		l.release("一干着")
-		l.untilWait("deliver")
-		l.settled()
+		if code, out := l.at([]string{l.elsewhere(), "FW_HOST=none"}, "ctl", "stop", "T1"); code != 0 {
+			l.fail("停止，退出 %d：%s", code, out)
+		}
+		l.poll("都退了", l.noRun)
+		for _, s := range calls() {
+			if s != l.socketFile() {
+				l.fail("有一次 rex 指的是 %q，该是记下的 %s", s, l.socketFile())
+			}
+		}
+		if b := read(typed); b != "" {
+			l.fail("叫了终端里写的那个 rex：%s", b)
+		}
 	})
-}
-
-// typedAt 在某个终端里原样敲一行。
-func (l *lab) typedAt(extra []string, line string) (string, error) {
-	l.Helper()
-	bin := l.dir + "/typed"
-	l.ok(os.MkdirAll(bin, 0o700))
-	if err := os.Symlink(l.fw, bin+"/fw"); err != nil && !os.IsExist(err) {
-		l.fail("%v", err)
-	}
-	c := exec.Command("/bin/sh", "-c", line)
-	c.Dir = l.dir
-	c.Env = append(slices.DeleteFunc(l.plainEnv(), func(kv string) bool { return strings.HasPrefix(kv, "PATH=") }), append(extra, "PATH="+bin+":"+l.path())...)
-	out, err := c.CombinedOutput()
-	return string(out), err
 }
 
 // AF05 信箱里登记的客户端，系统不让读：飞轮不知道人还在不在，不放。话里先说修权限，修好以后照着敲就成；没修好以前不许叫人白敲。

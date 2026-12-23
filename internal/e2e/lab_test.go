@@ -178,6 +178,7 @@ func (s status) wait() string {
 }
 
 type lab struct {
+	place string // 照话敲命令的人站在哪儿，见 r5Places
 	*testing.T
 	dir, home, tree, dev, fw, task, host, door string
 	spec                                       map[string]any
@@ -310,7 +311,11 @@ func (l *lab) say(more rule) {
 
 // ---- Rex ----
 
-func (l *lab) socket() string { return "unix://" + l.dir + "/r.sock" }
+// socketFile 是场地自己那个 Rex 的套接字。名字里故意带一个空格，和使用者那个默认的一样。
+func (l *lab) socketFile() string { return l.dir + "/r s.sock" }
+
+// socket 照 Rex 在自己格子里写 REX_SERVER 的样子写：网址，空格是 %20。
+func (l *lab) socket() string { return "unix://" + strings.ReplaceAll(l.socketFile(), " ", "%20") }
 
 func (l *lab) startRex() {
 	l.Helper()

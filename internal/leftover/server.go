@@ -37,6 +37,9 @@ func dropServer() error {
 	if addr := os.Getenv("REX_SERVER"); addr != "" && samePath(socketPath(addr), live) {
 		return fmt.Errorf("%w。要在这个终端里跑，前面加上 env -u REX_SERVER -u REX_BLOCK", CheckServer(addr))
 	}
+	if os.Getenv(roots) != "" { // 测试自己又起的一份：外面那一层清过了，现在带着的是测试给它的
+		return nil
+	}
 	for _, kv := range os.Environ() {
 		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "REX_") {
 			if err := os.Unsetenv(name); err != nil {

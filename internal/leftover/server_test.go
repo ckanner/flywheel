@@ -2,6 +2,7 @@ package leftover
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -65,5 +66,29 @@ func TestTheLiveServerIsNeverUsed(t *testing.T) {
 func TestLiveServerIgnoresHOME(t *testing.T) {
 	if !strings.HasSuffix(live, "/Library/Application Support/rex/server.sock") || !strings.HasPrefix(live, "/") {
 		t.Errorf("默认的套接字算成了 %q", live)
+	}
+}
+
+// 每一个起进程的测试包，环境里真带着使用者那个默认地址时，都当场拒绝：一条测试都不跑，也不连它。
+// 改测试场地、加测试包的人靠这一条知道保险还在。
+func TestEveryPackageRefusesTheLiveServer(t *testing.T) {
+	out, err := exec.Command("go", "list", "-f", "{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}", "../../...").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, pkg := range strings.Fields(string(out)) {
+		if strings.HasSuffix(pkg, "/leftover") { // 就是这里，不起场地
+			continue
+		}
+		n++
+		c := exec.Command("go", "test", pkg, "-count=1", "-run", "^没有这一条$") // 万一保险没了，也一条都不跑
+		c.Env = append(os.Environ(), "REX_SERVER=unix://"+strings.ReplaceAll(live, " ", "%20"), "REX_BLOCK=block:1")
+		if out, err := c.CombinedOutput(); err == nil || !strings.Contains(string(out), "正在用的 Rex") {
+			t.Errorf("%s 没有拒绝：%v\n%s", pkg, err, out)
+		}
+	}
+	if n < 7 {
+		t.Errorf("只核了 %d 个包", n)
 	}
 }

@@ -25,9 +25,9 @@ func (l *lab) watchRex() (calls func() []string) {
 	l.Helper()
 	l.rexBin = l.dir + "/rex"
 	log := l.dir + "/rex.log"
-	l.write(l.rexBin, fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$REX_SERVER\" >> '%s'\n[ \"$REX_SERVER\" = '%s' ] || { echo '没指明场地自己的服务' >&2; exit 9; }\nexec '%s' \"$@\"\n", log, l.socket(), rexApp))
+	l.write(l.rexBin, fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$REX_SERVER\" >> '%s'\n[ \"$REX_SERVER\" = '%s' ] || [ \"$REX_SERVER\" = '%s' ] || { echo '没指明场地自己的服务' >&2; exit 9; }\nexec '%s' \"$@\"\n", log, l.socket(), l.socketFile(), rexApp))
 	l.ok(os.Chmod(l.rexBin, 0o700))
-	return func() []string { return strings.Fields(read(log)) }
+	return func() []string { return strings.FieldsFunc(read(log), func(r rune) bool { return r == '\n' }) }
 }
 
 // handSays 是手敲 run、seat 该说的：不成，一句话，照着能做，不是崩了。
@@ -275,17 +275,15 @@ func TestStoppedTaskStaysStoppedWhenRexReturns(t *testing.T) {
 				for _, b := range []*block{run, dev} {
 					l.rex("block", "close", "-s", b.Session, b.ID)
 				}
-				l.poll("照它说的关掉，就都没了", func() bool {
-					sessions, err := l.tryRex("ls", "--json")
-					return err == nil && !strings.Contains(string(sessions), "session:")
-				})
+				// 空了的会话 Rex 自己一直留着，平时关掉最后一格也是这样，不算没关干净
+				l.poll("照它说的关掉，就都没了", func() bool { return len(l.blocks()) == 0 })
 				l.settled()
 			})
 		})
 	}
 }
 
-// 一件事只属于开它时写明的那个 Rex 服务。别的命令没写明，就用它自己记下的那个；记下的没有、读不出，拒绝，绝不退到 rex 自己的默认；写明了又对不上，也拒绝。
+// 一件事只属于开它时写明的那个 Rex 服务。别的命令没写明，就用它自己记下的那个；记下的没有、读不出，拒绝，绝不退到 rex 自己的默认，终端里写着的也不用。
 func TestTaskUsesTheServerItWasOpenedOn(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		if l.host != "rex" {
@@ -313,12 +311,13 @@ func TestTaskUsesTheServerItWasOpenedOn(t *testing.T) {
 		l.killBoth()
 		file := l.taskDir() + "/host.json"
 		good := read(file)
-		refused := func(what string, extra ...string) {
+		refused := func(what string) {
 			l.Helper()
 			before := len(calls())
-			said, ok := say("find", extra...)
-			if ok || !strings.Contains(said, "host.json") && len(extra) == 0 || strings.Contains(said, "panic") {
-				l.fail("%s，按找回，成了=%v，没说清是哪一处：%s", what, ok, said)
+			for _, extra := range [][]string{nil, {"REX_SERVER=" + l.socket()}} {
+				if said, ok := say("find", extra...); ok || !strings.Contains(said, "host.json") || strings.Contains(said, "panic") {
+					l.fail("%s，终端里写着 %q，按找回，成了=%v，没说清是哪一处：%s", what, extra, ok, said)
+				}
 			}
 			if n := len(calls()); n != before {
 				l.fail("%s，还是叫了 rex %d 次：%q", what, n-before, calls()[before:])
@@ -326,11 +325,11 @@ func TestTaskUsesTheServerItWasOpenedOn(t *testing.T) {
 			if !l.noRun() {
 				l.fail("%s，飞轮却起来了", what)
 			}
-			if said, ok := say("state", extra...); !ok && len(extra) == 0 {
+			if said, ok := say("state"); !ok {
 				l.fail("%s，看现状用不到 Rex，却看不了：%s", what, said)
 			}
 		}
-		server := `"Server":"` + l.socket() + `"`
+		server := `"Server":"` + l.socketFile() + `"` // 登记里存的是解开以后的路径
 		if !strings.Contains(good, server) {
 			l.fail("没摆成：%s 里找不到 %s", good, server)
 		}
@@ -341,7 +340,6 @@ func TestTaskUsesTheServerItWasOpenedOn(t *testing.T) {
 		l.ok(os.Remove(file))
 		refused("host.json 没有了")
 		l.write(file, good)
-		refused("写明的是另一个服务", "REX_SERVER=unix://"+l.dir+"/另一个.sock")
 		works("find")
 		l.poll("找回来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
 		works("stop")
@@ -351,8 +349,8 @@ func TestTaskUsesTheServerItWasOpenedOn(t *testing.T) {
 			l.fail("没摆成：一次 rex 都没叫过")
 		}
 		for _, s := range all {
-			if s != l.socket() {
-				l.fail("有一次 rex 指的是 %q，该是这件事自己的 %s", s, l.socket())
+			if s != l.socketFile() {
+				l.fail("有一次 rex 指的是 %q，该是这件事自己的 %s", s, l.socketFile())
 			}
 		}
 		l.settled()

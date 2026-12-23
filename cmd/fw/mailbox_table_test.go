@@ -35,7 +35,8 @@ type mailScene struct {
 
 // 每一格的结论。意思见 docs/files.md“信箱只归一件事”。
 // 停止是自己的都收干净以后才来问的：登记是自己的，放了是“停放”，放不了是“停留”；登记不是自己的，不碰，就是“停”。
-const mailVerdicts = "认 用 同 搬 搬停 等 占 失 先找 副 疑 活 放 空 停放 停留 停 合 已停 拒"
+// 来者停完了，信箱已经归了正在用的别人，按放开：不用再放，是“归”，算办成了。
+const mailVerdicts = "认 用 同 搬 搬停 等 占 失 先找 副 疑 活 放 空 归 停放 停留 停 合 已停 拒"
 
 // mailVerdict 由程序那边接上：把 mailScene 换成程序的说法，问那个不碰盘的函数，把结论换回上面的词。
 var mailVerdict func(mailScene) string
@@ -101,7 +102,12 @@ func mailTable() []mailRow {
 		{"来者停完了，搬过家没 find，原位置换了号", with(own("异处", "换号"), func(s *mailScene) { s.Me = "停完" }), "- 已停 已停 停 放/活/疑 已停 -"},
 		{"来者停完了，搬过家没 find，原位置查不清", with(own("异处", "查不清"), func(s *mailScene) { s.Me = "停完" }), "- 已停 已停 疑 拒/活/疑 已停 -"},
 		{"来者停完了，没有信箱", mailScene{Box: "没有信箱", Me: "停完"}, "- 已停 已停 停 空/-/- 已停 -"},
-		{"来者停完了，信箱是还在的别人的", with(other("在"), func(s *mailScene) { s.Me = "停完" }), "- 已停 已停 停 拒 已停 -"},
+		{"来者停完了，信箱是还在的别人的", with(other("在"), func(s *mailScene) { s.Me = "停完" }), "- 已停 已停 停 归 已停 -"},
+		{"来者停完了，信箱是合并了没停的别人的", with(other("合并"), func(s *mailScene) { s.Me = "停完" }), "- 已停 已停 停 归 已停 -"},
+		{"来者停完了，规格又换了工作树", with(own("本处", "停完"), func(s *mailScene) { s.Me, s.Moved = "停完", true }), "- 已停 已停 停放/停留/停留 放/活/疑 已停 -"},
+		{"来者停完了，登记是坏的，规格又换了工作树", mailScene{Box: "坏的", Me: "停完", Moved: true}, "- 已停 已停 停 放/活/疑 已停 -"},
+		{"来者已合并，搬过家，原位置查不清", with(own("异处", "查不清"), func(s *mailScene) { s.Me = "合并" }), "- 合 拒 疑 拒 合 合"},
+		{"来者已合并，搬过家，原位置是链接", with(own("异处", "链接"), func(s *mailScene) { s.Me = "合并" }), "- 合 拒 疑 拒 合 合"},
 		{"来者停完了，信箱登记给没了的别人", with(other("没了"), func(s *mailScene) { s.Me = "停完" }), "- 已停 已停 停 放/活/疑 已停 -"},
 		{"来者的编号文件坏了", with(own("本处", "在"), func(s *mailScene) { s.Me = "编号坏了" }), "- 拒 拒 停放/停留/停留 拒 拒 拒"},
 
@@ -194,6 +200,8 @@ func TestMailboxRulesHoldEverywhere(t *testing.T) {
 			bad = "说不清是不是复制品，就什么都不动"
 		case s.Op == "stop" && s.Box != "本号" && (s.Home == "" || s.Home == "没有") && got != "停":
 			bad = "信箱从来不是它的，里面留着什么都不该挡它停"
+		case got == "归" != (s.Op == "release" && s.Me == "停完" && s.Box == "别号" && slices.Contains([]string{"在", "合并"}, s.There) && !slices.Contains([]string{"还在", "查不清"}, s.Home) && !s.Busy):
+			bad = "“归”只在一种时候：停完了的来放，信箱是还在的别人的"
 		case got == "等" && (s.Me == "合并" || s.Me == "停完") && s.Op != "release":
 			bad = "已经走到头的不用改信箱，锁忙不忙都一样"
 		}
@@ -236,13 +244,13 @@ func TestMailboxRulesHoldEverywhere(t *testing.T) {
 func TestSuggestedCommandsWork(t *testing.T) {
 	task.ID = "T1"
 	wrong, seen := 0, 0
-	works := map[string][]string{"open": {"认"}, "find": {"认", "用", "同", "搬", "搬停"}, "resume": {"认", "用", "同"}, "stop": {"停", "停放", "停留"}, "release": {"放", "空"}}
+	works := map[string][]string{"open": {"认"}, "find": {"认", "用", "同", "搬", "搬停"}, "resume": {"认", "用", "同"}, "stop": {"停", "停放", "停留"}, "release": {"放", "空", "归"}}
 	for _, row := range mailTable() {
 		for _, op := range mailOps {
 			for _, client := range mailClients {
 				s := row.s
 				s.Op, s.Client = op, client
-				if op == "open" && s.Me != "在干" || s.Busy {
+				if op == "open" && s.Me != "在干" || s.Busy && op != "stop" {
 					continue
 				}
 				m := proc.MailEvidence{MailScene: mailWire(s), ID: "2-别的号", Path: "/别处/tasks/T9", Issue: "看到的毛病"}
@@ -250,6 +258,12 @@ func TestSuggestedCommandsWork(t *testing.T) {
 					m.ID, m.Path = "1-自己的号", "/别处/tasks/T1"
 				}
 				said := mailReason(m, askMail(t, s))
+				if s.Box == "别号" && s.There == "在" && strings.Contains(said, "fw ctl stop T9") {
+					t.Errorf("%s，按 %s：T9 正在干活，不许叫人去停它：%s", row.name, op, said)
+				}
+				if v := askMail(t, s); op == "stop" && (v == "停" || v == "停留") && slices.Contains([]string{"本号", "坏的", "有信", "读不出"}, s.Box) && !regexp.MustCompile(`fw ctl release T1。?$`).MatchString(said) {
+					t.Errorf("%s，客户端%s，停了没放开，最后要说修好以后按哪条：%s", row.name, client, said)
+				}
 				for _, at := range mailCommand.FindAllStringSubmatchIndex(said, -1) {
 					c := []string{said[at[0]:at[1]], "", said[at[4]:at[5]], said[at[6]:at[7]]}
 					if at[2] >= 0 || c[3] != "T1" {
