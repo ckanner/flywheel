@@ -40,6 +40,9 @@ var sessionChecks = []struct {
 	{"乱走，两条钩子倒了半拍", []string{"fuzz.py"}, "300", []string{"flip,expired"}},
 	{"乱走，开发问问题", []string{"fuzz.py"}, "300", []string{"resume,ask,rough"}},
 	{"乱走，查不出文件身份", []string{"fuzz.py"}, "300", []string{"blind,resume"}},
+	{"乱走，查不出文件身份、问问题", []string{"fuzz.py"}, "300", []string{"blind,ask"}},
+	{"乱走，查不出文件身份、问问题、暂停", []string{"fuzz.py"}, "300", []string{"blind,resume,ask"}},
+	{"乱走，一轮写得很长", []string{"fuzz.py"}, "300", []string{"long,expired,rough"}},
 }
 
 func sessionCheck(t *testing.T, i int, runs, broken string) (string, error) {
@@ -73,7 +76,7 @@ func TestSessionModel(t *testing.T) {
 				t.Fatalf("不对（%v）：\n%s", err, out)
 			}
 			if lines := strings.Split(strings.TrimSpace(out), "\n"); c.Runs != "" {
-				t.Log(strings.Join(lines[:min(len(lines), 9)], "\n"))
+				t.Log(strings.Join(lines, "\n")) // “不该有的 0 串”和每一查真的查到几串，一起看
 			}
 		})
 	}

@@ -23,7 +23,7 @@ import (
 // 裁判换成管道这一头的。落盘、时钟、检查和评审这些的替身，和 outer_test.go 的对拍用同一套。
 // 每样串数：FW_FUZZ，默认四十。
 
-var fuzzFlags = []string{"", "resume", "expired", "rough", "resume,expired,rough", "flip,expired", "resume,ask,rough", "split", "cases"}
+var fuzzFlags = []string{"", "resume", "expired", "rough", "resume,expired,rough", "flip,expired", "resume,ask,rough", "long,expired,rough", "split", "cases"}
 
 func TestSessionFuzzesTheProgram(t *testing.T) {
 	runs := 40
@@ -34,7 +34,13 @@ func TestSessionFuzzesTheProgram(t *testing.T) {
 		}
 		runs = n
 	}
-	bin := outerBuild(t, nil)
+	var seams [][3]string
+	for _, s := range fuzzSeams { // 程序里还没有的先不换，碰到的那一串自己会说
+		if fuzzHas(s) {
+			seams = append(seams, s)
+		}
+	}
+	bin := outerBuild(t, seams)
 	for _, flags := range fuzzFlags {
 		t.Run("设置 "+flags, func(t *testing.T) {
 			t.Parallel()
@@ -48,6 +54,31 @@ func TestSessionFuzzesTheProgram(t *testing.T) {
 		})
 	}
 }
+
+// fuzzSeams 是随机检验要拨得动的两样：往回找一轮最多翻多少字节，和醒着才走的那个钟（毫秒）。程序里要各有一行一字不差的原文，全程序只用它。
+var fuzzSeams = [][3]string{
+	{"../../internal/task/task.go", "func ChatBack() int64 { return 64 << 20 }", `func ChatBack() int64 {
+	if n, err := strconv.ParseInt(os.Getenv("FW_OUTER_BACK"), 10, 64); err == nil {
+		return n
+	}
+	return 64 << 20
+}`},
+	{"../../internal/task/task.go", "func Awake() int64 {", `func Awake() int64 {
+	n, _ := strconv.ParseInt(os.Getenv("FW_OUTER_AWAKE"), 10, 64)
+	return awake() + n
+}
+
+func awake() int64 {`},
+}
+
+func fuzzHas(s [3]string) bool {
+	b, err := os.ReadFile(s[0])
+	task.Must(err)
+	return strings.Count(string(b), s[1]) == 1
+}
+
+// fuzzLine 是对话记录里一行垫到多长，字节。
+const fuzzLine = 512
 
 // fuzzAsk 是 fuzz.py 问的一句。
 type fuzzAsk struct {
@@ -75,6 +106,8 @@ type fuzzJudge struct {
 	sids    map[string]bool
 	pressed int
 	asks    int
+	holds   []string // 你按过的“先停下”
+	awake   int64
 }
 
 func fuzzNew(t *testing.T, begin string) *fuzzJudge {
@@ -159,6 +192,9 @@ func (f *fuzzJudge) hook(op string, no int, sid, path string, seat []int, lack, 
 	}
 	all := fields(m, map[string]any{})
 	all["Born"], all["Boot"], all["ChatSize"] = born, stampBoot(), length
+	if lack == "size" || lack == "path" {
+		delete(all, "ChatSize")
+	}
 	if op == "session" {
 		all["source"] = src
 	}
@@ -168,18 +204,42 @@ func (f *fuzzJudge) hook(op string, no int, sid, path string, seat []int, lack, 
 	saveIn(task.Dir+"in/"+id+".json", all)
 }
 
+// awakePass 拨醒着的钟。sleep 只拨别的钟，不拨它。
+func (f *fuzzJudge) awakePass(ms int64) {
+	f.awake += ms
+	task.Must(os.Setenv("FW_OUTER_AWAKE", strconv.FormatInt(f.awake, 10)))
+}
+
+func (f *fuzzJudge) pass(ms int64) {
+	f.awakePass(ms)
+	f.outerWorld.pass(ms)
+}
+
+func (f *fuzzJudge) glance() {
+	if !f.away {
+		f.look()
+	}
+}
+
+// said 是这一下的答复：收下没有。还没答的，是 nil。
+func (f *fuzzJudge) said(name string) any {
+	var why string
+	if !task.Read(task.Dir+"out/"+name, &why) {
+		return nil
+	}
+	return why == ""
+}
+
 // press 是你按的一下。裁判不在就先放着。
-func (f *fuzzJudge) press(op string, born int64, a ...string) bool {
+func (f *fuzzJudge) press(op string, born int64, a ...string) any {
 	f.pressed++
 	name := fmt.Sprintf("p%06d.json", f.pressed)
 	all := map[string]any{"Op": op, "Args": a, "Born": born, "Boot": stampBoot()}
 	saveIn(task.Dir+"in/"+name, all)
-	if f.away {
-		return true
+	if !f.away {
+		f.receive()
 	}
-	f.receive()
-	var why string
-	return task.Read(task.Dir+"out/"+name, &why) && why == ""
+	return f.said(name)
 }
 
 func (f *fuzzJudge) when(born int64) int64 {
@@ -219,7 +279,8 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 	case "line":
 		rest := map[string]string{"prompt": "随便聊聊"}
 		var knock []int
-		if a.Kind == "end" {
+		if a.Kind == "more" {
+		} else if a.Kind == "end" {
 			var how string
 			task.Must(json.Unmarshal(a.X, &how))
 			rest = map[string]string{"how": how}
@@ -228,8 +289,12 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 			l.Knock = knock[1]
 			rest["prompt"] = hook.Note(&l)
 		}
-		rest["type"], rest["turn"] = a.Kind, fmt.Sprint(no)
+		if rest["type"], rest["turn"] = a.Kind, fmt.Sprint(no); a.Kind == "more" { // 一轮中间的一行，没写是哪一轮的
+			rest = map[string]string{"type": "more"}
+		}
 		f.sids[a.SID] = true
+		text := strings.ReplaceAll(string(task.JSON(rest)), "\n", "")
+		rest["pad"] = strings.Repeat("_", max(0, fuzzLine-len(text)-9)) // 9：,"pad":"" 是 9 个字，换行另算在里面
 		w, err := os.OpenFile(chatFile(a.SID), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		task.Must(err)
 		_, err = w.WriteString(strings.ReplaceAll(string(task.JSON(rest)), "\n", "") + "\n")
@@ -252,13 +317,22 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		f.receipt()
 	case "check":
 		f.check(a.Fail)
-	case "act":
-		if a.What == "merge" {
-			did = f.press("merge", stampNow(), wait)
-		} else {
-			did = f.press("rework", stampNow(), wait, "再改改")
+		if a.Now && f.j.Stage == "review" { // 检查过了，评审有意见
+			f.ready["review"] = &result{Open: []issue{{"p1", "意见"}}}
+			f.look()
 		}
-		f.look()
+	case "act":
+		switch a.What {
+		case "merge":
+			did = f.press("merge", stampNow(), wait)
+		case "rework":
+			did = f.press("rework", stampNow(), wait, "再改改")
+		case "ack":
+			for rid := range j.Gate.Rework {
+				did = f.press("ack", stampNow(), wait, rid)
+			}
+		}
+		f.glance()
 	case "pause":
 		f.press("pause", stampNow())
 	case "resume":
@@ -269,6 +343,8 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		switch a.What {
 		case "press":
 			f.press("resume", f.when(a.Born))
+		case "pause":
+			f.press("pause", f.when(a.Born))
 		case "freed":
 			f.press("quota", f.when(a.Born), "back")
 		default:
@@ -277,7 +353,7 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		f.away = away
 	case "question":
 		f.asks++
-		q := task.Request{ID: "q" + task.Num(f.asks), Contract: j.Gate.Contract, Question: "题"}
+		q := task.Request{ID: "q" + task.Num(f.asks), Contract: j.Gate.Contract, Question: a.What, Options: []struct{ Key, Kind, Text, Effect string }{{Key: "hold", Kind: "hold", Text: "先停下"}}}
 		if path := f.box() + "question.json"; a.Fail {
 			task.Put(path, []byte(`{"id":"半份`), 0o600)
 		} else {
@@ -285,9 +361,33 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		}
 	case "mend":
 		task.Must(os.RemoveAll(f.box() + "question.json"))
+		f.glance()
+	case "dispute":
+		f.asks++
+		d := task.Request{ID: "d" + task.Num(f.asks), Contract: j.Gate.Contract, Issue: j.Gate.Open[0], Evidence: "证据" + task.Num(f.asks)}
+		f.proofs[d.Evidence], f.slow[d.Evidence] = "成立", false
+		task.Save(f.box()+"dispute.json", d)
+	case "reply":
+		f.ready["appeal"] = &result{Kept: &a.Now}
 		f.look()
 	case "answer":
 		f.press("answer", stampNow(), wait, a.How)
+		name := fmt.Sprintf("p%06d.json", f.pressed)
+		if did = name; a.How == "hold" {
+			f.holds = append(f.holds, name)
+		}
+		f.glance()
+	case "limit": // 往回最多翻 no 行。每一行都垫到一样长，折得成字节
+		if !fuzzHas(fuzzSeams[0]) {
+			panic("程序里还没有往回翻的上限：" + fuzzSeams[0][1])
+		}
+		task.Must(os.Setenv("FW_OUTER_BACK", strconv.Itoa(no*fuzzLine)))
+	case "sleep": // 合着盖子过了一小时，打开看一眼：醒着的钟没走
+		if !fuzzHas(fuzzSeams[1]) {
+			panic("程序里还没有醒着才走的钟：" + fuzzSeams[1][1])
+		}
+		f.outerWorld.pass(3_600_000)
+		stampLast += 3_600_000_000_000
 		f.look()
 	case "reborn": // 裁判没了又起来，照流水重放
 		h := j.h
@@ -335,10 +435,23 @@ func (f *fuzzJudge) see() map[string]any {
 	}
 	v := map[string]any{"launch": g.Launch, "gen": len(f.gens), "done": g.Done, "checking": j.Stage == "check" || j.Stage == "review", "asked": slices.Contains(j.Held, "hook"),
 		"paused": g.Paused, "quota": g.Quota, "seen": append([]string{}, shown.HookAsked...), "session": j.Session, "sid": j.Thread, "mailed": g.Letter != nil}
-	acts, lens := len(g.Rework), map[string]int64{}
+	acts, lens, said := len(g.Rework), map[string]int64{}, map[string]any{}
 	if g.Done {
 		acts++
 	}
+	for _, k := range g.Rework {
+		if k != nil {
+			acts++
+		}
+	}
+	for _, name := range f.holds {
+		said[name] = f.said(name)
+	}
+	v["reworks"], v["contract"], v["opens"], v["said"], v["away"], v["shown"] = len(g.Rework), g.Contract, len(g.Open) > 0, said, f.away, ""
+	if g.Wait != nil && g.Wait.Kind == "question" {
+		v["shown"] = j.Question.Question
+	}
+	v["torn"] = slices.ContainsFunc(j.Held, func(why string) bool { return why != "user" && why != "hook" })
 	for path := range f.sids {
 		lens[path] = f.size(path)
 	}
