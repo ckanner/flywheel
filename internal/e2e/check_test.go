@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -314,5 +315,31 @@ func TestGroupCheckRelistsWhenAMemberLeaves(t *testing.T) {
 	}
 	if !sure || !slices.Equal(left, []int{y}) {
 		t.Errorf("名单上的 X 列完就退了，它的孩子 %d 还在组里，核对说剩 %v（认得清=%v）", y, left, sure)
+	}
+}
+
+// 卡住的 fw 要能吐出停在哪；还没跑到自己的代码就卡住的，直接杀，不在使用者的诊断报告里留崩溃。
+func TestQuitLeavesNoCrashReport(t *testing.T) {
+	t.Parallel()
+	for what, c := range map[string]struct {
+		argv []string
+		want unix.Signal
+	}{"接了 SIGQUIT 的": {[]string{"/bin/sh", "-c", "trap 'exit 3' QUIT; echo 好了; while :; do sleep 0.05; done"}, 0},
+		"没接的": {[]string{"/bin/sh", "-c", "echo 好了; exec /bin/sleep 60"}, unix.SIGKILL}} {
+		cmd := exec.Command(c.argv[0], c.argv[1:]...)
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		out.Read(make([]byte, 16)) // 等它说好了
+		quit(cmd.Process)
+		cmd.Wait()
+		st := cmd.ProcessState.Sys().(syscall.WaitStatus)
+		if c.want == 0 && st.ExitStatus() != 3 || c.want != 0 && st.Signal() != c.want {
+			t.Errorf("%s：%v", what, cmd.ProcessState)
+		}
 	}
 }

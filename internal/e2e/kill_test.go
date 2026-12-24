@@ -446,16 +446,13 @@ func killAll(t *testing.T, long bool, step int, final string) {
 			t.Cleanup(func() {
 				slices.Sort(missed)
 				slices.Sort(spared)
-				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个，另加问在不在的 %d 次，同一处再来的 %d 次不排）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；这一处代码头一次走到就杀（不看裁判最近记的是哪种事）%d 次；没走到 %d 个：%s；没走到、但有专门摆出来的用例在这一处代码杀过、放过的 %d 个（最多 %d 个）：%s",
-					door, len(insts), len(plan)+len(probes)+left, planned, step, len(probes), left, exact, earlier, loosened, first, len(missed), strings.Join(missed, "、"), len(spared), maxSpared, strings.Join(spared, "、"))
+				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个，另加问在不在的 %d 次，同一处再来的 %d 次不排）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；这一处代码头一次走到就杀（不看裁判最近记的是哪种事）%d 次；没走到 %d 个：%s；没走到、在名单上、管着它的用例刚杀过、放过的 %d 个：%s",
+					door, len(insts), len(plan)+len(probes)+left, planned, step, len(probes), left, exact, earlier, loosened, first, len(missed), strings.Join(missed, "、"), len(spared), strings.Join(spared, "、"))
 				if pick := flag.Lookup("test.run").Value.String(); planned != whole && strings.Count(pick, "/") < 2 && !t.Failed() {
 					t.Errorf("该杀 %d 次，真去杀的只有 %d 次", whole, planned)
 				}
 				if planned != exact+earlier+loosened+first+len(missed)+len(spared) && !t.Failed() {
 					t.Errorf("对不上：计划 %d，原位置 %d，靠前 %d，放宽 %d，头一次 %d，没走到 %d，放过 %d", planned, exact, earlier, loosened, first, len(missed), len(spared))
-				}
-				if len(spared) > maxSpared && !t.Failed() {
-					t.Errorf("放过了 %d 个落点，多于 %d 个：摆出来的用例不能替计划兜这么多", len(spared), maxSpared)
 				}
 				if len(missed) > 0 && !t.Failed() {
 					t.Errorf("有 %d 个落点十二遍都没走到，计划和杀到的对不上", len(missed))
@@ -477,7 +474,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 					what, by := fmt.Sprintf("%s 第 %d 步 %s", p.inst, p.n, steps[p.n-1].place), "" // 不从计划里减：按实例列出来，写进汇总
 					if how == "" {
 						t.Logf("十二遍都没走到 %s 的第 %d 个落点（%s）", p.inst, p.n, name)
-						by = arrangedFor(t, door, p.inst, steps[p.n-1].place)
+						by = sparedBy(t, door, p.inst, steps[p.n-1].place)
 					}
 					mu.Lock()
 					defer mu.Unlock()
@@ -491,7 +488,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 					case "exact":
 						exact++
 					default:
-						if by != "" { // 这一处代码有专门摆出来的用例在那里杀过：放过，照样列出来，有上限
+						if by != "" { // 在名单上（arranged_test.go 的 unreached）：放过，照样列出来
 							spared = append(spared, what+"（"+by+"）")
 						} else {
 							missed = append(missed, what)

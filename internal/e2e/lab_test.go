@@ -4,6 +4,7 @@
 // 飞轮自己怎么说，只用来等时机，不用来证明它对。
 //
 //	FW_E2E_HOST=none   不开 Rex，快一些。默认用真的 Rex，开的是每个测试自己的私有服务
+//	FW_HEARTBEAT=文件  看着机器的那个脚本每隔几秒碰一下它；停了一分钟，或者拿走了，就不再搭新场地（heartbeat）
 //	FW_KILL_ALL=1      每一个落点都杀一次（默认隔几个杀一个）
 package e2e
 
@@ -202,6 +203,22 @@ func host() string {
 	return "rex"
 }
 
+// heartbeat：长的那几样有个脚本在旁边看着内存。它说停，或者它自己没了，就不再搭新场地，已经搭好的照常走完、收干净。
+// 合盖睡一觉醒来，它还没来得及碰，等它半分钟。
+func heartbeat(t *testing.T) {
+	t.Helper()
+	path := os.Getenv("FW_HEARTBEAT")
+	for end := time.Now().Add(30 * time.Second); path != ""; time.Sleep(time.Second) {
+		i, err := os.Stat(path)
+		if err == nil && time.Since(i.ModTime()) < time.Minute {
+			return
+		}
+		if os.IsNotExist(err) || time.Now().After(end) {
+			t.Fatal("这一趟被叫停了：看着机器的脚本不让再搭新场地")
+		}
+	}
+}
+
 // newLab 搭一块自己的场地：自己的数据目录、工作树、Rex 服务。
 func newLab(t *testing.T, door, host string) *lab {
 	t.Helper()
@@ -211,6 +228,7 @@ func newLab(t *testing.T, door, host string) *lab {
 	if _, err := os.Stat(rexApp); host == "rex" && err != nil {
 		t.Skip("这台机器没有 Rex，没跑")
 	}
+	heartbeat(t)
 	dir, err := os.MkdirTemp("", "fwlab")
 	if err != nil {
 		t.Fatal(err)
@@ -577,7 +595,7 @@ func (l *lab) tryState() (status, bool) {
 	c.Stdout, c.Stderr = &out, &errs
 	began := time.Now()
 	// 只是看一眼，不该慢。卡到十五秒就让它吐出自己停在哪：吐得出来是 fw 的错；吐不出来是系统还没让它跑起来
-	stuck := time.AfterFunc(15*time.Second, func() { c.Process.Signal(unix.SIGQUIT) })
+	stuck := time.AfterFunc(15*time.Second, func() { quit(c.Process) })
 	ok := c.Start() == nil && c.Wait() == nil && json.Unmarshal(out.Bytes(), &s) == nil && s.Gate.Launch > 0
 	stuck.Stop()
 	if d := time.Since(began); d > 5*time.Second {
@@ -591,6 +609,20 @@ func (l *lab) tryState() (status, bool) {
 		l.mu.Unlock()
 	}
 	return s, ok
+}
+
+// quit 让卡住的 fw 吐出自己停在哪。系统还没让它跑到自己的代码（SIGQUIT 还没人接），什么也吐不出来，
+// 只会在使用者的诊断报告里留下一份崩溃：那时直接杀，不留报告。
+func quit(p *os.Process) {
+	k, err := unix.SysctlKinfoProc("kern.proc.pid", p.Pid)
+	if err != nil {
+		return
+	}
+	if k.Proc.P_sigcatch&(1<<(unix.SIGQUIT-1)) != 0 {
+		p.Signal(unix.SIGQUIT)
+	} else {
+		p.Kill()
+	}
 }
 
 func (l *lab) poll(what string, f func() bool) {
