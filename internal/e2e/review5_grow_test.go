@@ -280,43 +280,49 @@ func TestReleasedMailboxesAreKeptByCount(t *testing.T) {
 }
 
 // 现状或者提示里点了名的文件，不许被 keep 收掉：叫人去看，人去了却没有。
+// 真会点到旧页的是评审、检查自己写的说明：指着它在 FW_OUT 里留的一份。意见开着，后面几页检查先没过，评审一直没再跑，
+// 点名的还是当初那一页。飞轮自己说的话只点最近那一次的输出，收下新结果就换掉了，摆不出这个场面。
 func TestNamedOutputIsNotCollected(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
-		l.book("turn", rule{"when": "start 1", "code": "甲"})
-		l.book("check", rule{"when": "甲|", "times": 1, "garbage": "half"}, rule{"when": "甲|", "times": 1, "garbage": "empty"})
-		l.r4Use(blindFw(t))
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙"}, rule{"when": "fix 红1", "code": "丙"},
+			rule{"when": "fix 红2", "code": "丁"}, rule{"when": "fix 红3", "code": "戊", "hold": "看着"},
+			rule{"when": "rework", "times": 1, "code": "改1"}, rule{"when": "rework", "times": 1, "code": "改2"}, rule{"when": "rework", "times": 1, "code": "改3"})
+		l.book("check", rule{"when": "乙|", "fails": []string{"红1"}}, rule{"when": "丙|", "fails": []string{"红2"}}, rule{"when": "丁|", "fails": []string{"红3"}})
+		l.book("review", rule{"when": "甲|", "open": []string{"意见1"}, "texts": map[string]string{"意见1": "看 @OUT@/why.txt 第 3 行"}})
+		script := `"$@" || exit; f=$FW_OUT/result.json; echo 详情 > "$FW_OUT/why.txt"; sed "s|@OUT@|$FW_OUT|" "$f" > "$f.2" && mv "$f.2" "$f"`
+		l.spec["review"] = append([]string{"/bin/sh", "-c", script, "review"}, l.spec["review"].([]string)...)
 		l.spec["keep"] = 1
 		l.open()
-		l.until("停下来找你", func(s status) bool { return slices.Contains(s.Held, "jobs") })
-		path := regexp.MustCompile(regexp.QuoteMeta(l.taskDir()) + `/rounds/[0-9A-Za-z_./-]+`)
-		named := path.FindAllString(l.r5Says(), -1)
-		if len(named) == 0 {
-			l.fail("停下来找你，没点名去看哪一份输出：%s", l.r5Says())
+		l.untilLog("第四页也没过，正在改", 1, holding("看着"))
+		why := l.r5Glob("rounds/*/review-*/out/why.txt")
+		named := func() string { // 现状里点名的那一份
+			return regexp.MustCompile(regexp.QuoteMeta(l.taskDir()) + `/rounds/[^ "]*/why\.txt`).FindString(l.r5Says())
 		}
-		broken, _ := filepath.Glob(l.taskDir() + "/rounds/*/check-*/out") // 两次没跑成的
-		if len(broken) != 2 {
-			l.fail("没摆成：该有两份没跑成的检查，实际 %v", broken)
+		path := named()
+		if path == "" {
+			l.fail("没摆成：意见1 还开着，现状里该有它的说明，点着 why.txt：%s", l.r5Says())
 		}
-		for i := range 3 { // 比点了名的那一份新，又谁也没提：只按新旧留，收掉的就是点了名的
-			out := l.taskDir() + "/rounds/" + strconv.Itoa(90+i) + "/check-0000000" + strconv.Itoa(i) + "/out"
-			l.ok(os.MkdirAll(out, 0o700))
-			l.write(out+"/command.out", "后来的")
+		failed := l.r5Glob("rounds/*/check-*")
+		if len(why) > 1 || len(failed) < 1 {
+			l.fail("没摆成：评审该只跑过一次，实际 %v %v", why, failed)
 		}
-		l.killBoth()
-		l.must("find")
-		l.until("还停着", func(s status) bool { return slices.Contains(s.Held, "jobs") })
-		l.blind(watch("judge", `/in$`)) // 光等 find 答话，还没轮到裁判收：等它又转了一百圈，要收也收过了
-		l.poll("找回来的裁判又看了一百眼收件夹", func() bool { return len(l.glances("judge", `/in$`)) >= 100 })
-		for _, p := range append(named, path.FindAllString(l.r5Says(), -1)...) {
-			if _, err := os.Stat(p); err != nil {
-				l.Errorf("现状里叫人去看 %s，已经没有了：%v", p, err)
+		var old []string // 谁也没点名的旧页，这时候该收掉了：收的那一步确实走过
+		for _, e := range l.log() {
+			if e.Ev == "result" && e.Kind == "check" && e.Code == "乙" {
+				old = append(old, strings.TrimPrefix(filepath.Dir(filepath.Dir(e.Out)), l.taskDir()+"/"))
 			}
 		}
-		l.do("resume")
-		l.untilWait("deliver")
-		kept := slices.DeleteFunc(broken, func(p string) bool { _, err := os.Stat(p); return err != nil })
-		if len(kept) > 1 { // 没人再提了，照常只留最近的
-			l.Errorf("配的是留一份，早先没跑成的两份检查还都在：%v", kept)
+		if len(old) != 1 {
+			l.fail("没摆成：乙该正好查过一次，实际 %v", old)
+		}
+		l.r5Swept("配的是留一份，又来过两页，也没人点它的名", old...)
+		if _, err := os.Stat(path); err != nil {
+			l.Errorf("现状里叫人去看 %s，已经没有了：%v", path, err)
+		}
+		l.release("看着")
+		l.r5Pages(3)
+		if named() == "" { // 没人再提了，照新旧算
+			l.r5Swept("没人再点它的名了，又来过三页", strings.TrimPrefix(filepath.Dir(filepath.Dir(filepath.Dir(path))), l.taskDir()+"/"))
 		}
 		l.merge(expect{})
 	})

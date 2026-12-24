@@ -117,7 +117,7 @@ func TestStateKeepsRecoveredFailure(t *testing.T) {
 func TestStateUnansweredJudgeIsUncertain(t *testing.T) {
 	j := newJudge(t)
 	j.Line = "在写 · 第 1 次"
-	task.Save(task.Dir+"state.json", published{j.State, "原来的提醒"})
+	task.Save(task.Dir+"state.json", published{State: j.State, Warning: "原来的提醒"})
 	s3Live("j1")
 	got := s3State(t)
 	warning, _ := got["Warning"].(string)
