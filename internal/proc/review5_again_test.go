@@ -120,7 +120,17 @@ func TestStopThatCannotBeAnsweredIsTriedOnce(t *testing.T) {
 		parent.Kill(false, soon())
 		waitFor(t, func() bool { return !parent.Alive() })
 		parent = s3Run(t)
-		settled("父进程被杀了又带回来", 6)
+		// 换了一代算新的一回：那条停止再试一回。旧的找回、继续也还在收件夹里，各算一回也行，一起算也行；要的是有数、停得下来。
+		waitFor(t, func() bool { return s3Starts() >= 6 })
+		r5Beats(t, parent, 25)
+		n := s3Starts()
+		r5Beats(t, parent, 25)
+		if now := s3Starts(); n > 9 || now != n || !parent.Alive() {
+			t.Fatalf("父进程被杀了又带回来，最多再试 4 回就该等着：起了 %d 次，又过一阵 %d 次，父进程在=%v", n-5, now-5, parent.Alive())
+		}
+		if now, _ := os.ReadFile(task.Dir + "failure.json"); string(now) != old {
+			t.Fatalf("父进程被杀了又带回来，动了 failure.json：\n原来 %s\n现在 %s", old, now)
+		}
 	}
 }
 

@@ -69,6 +69,34 @@ func TestStateSaysTheNewerTrouble(t *testing.T) {
 	}
 }
 
+// AR08 父进程停住等人记在自己的登记（run.json）里；读不了的正好是这份登记，记不进去也写不得。现状自己就读它：读不了就说是它、
+// 要你来，不管裁判那份现状写着什么。停妥了的照旧只说已停止。
+func TestStateSaysTheRunRecordIsUnreadable(t *testing.T) {
+	for what, c := range map[string]struct {
+		state, over bool
+		mode        os.FileMode
+	}{"现状在": {true, false, 0}, "现状没有": {false, false, 0}, "只有半份": {true, false, 0o600}, "停妥了": {true, true, 0}} {
+		j := s4Judge(t)
+		j.Line, j.StopComplete = "在写 · 第 1 次", c.over
+		task.Must(os.Remove(task.Dir + "state.json"))
+		if c.state {
+			task.Save(task.Dir+"state.json", j.State)
+		}
+		path := task.Dir + "run.json"
+		task.Must(os.WriteFile(path, []byte(`{"PID":`), 0o600))
+		task.Must(os.Chmod(path, c.mode))
+		line, needs, all := r5StateSays(t)
+		task.Must(os.Chmod(path, 0o600))
+		if c.over {
+			if line != "已停止" || needs {
+				t.Errorf("%s：该只说已停止：%s", what, all)
+			}
+		} else if !needs || !strings.Contains(line, "/run.json") {
+			t.Errorf("%s：该说 run.json 读不了、要你来：%s", what, all)
+		}
+	}
+}
+
 // AM01 有人按过停止，办它的进程全没了：现状照实说没办完、没有进程在办，给出再按停止的命令，要你来。
 // 还有进程在办，不这么说；信刚投进去，办它的还没来得及起来，也先不这么说。
 func TestStateSaysNobodyIsStopping(t *testing.T) {

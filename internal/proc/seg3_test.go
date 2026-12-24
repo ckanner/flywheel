@@ -293,20 +293,21 @@ func TestSupervisorIgnoresPreviousJudgeFailure(t *testing.T) {
 	}
 }
 
-// 父进程自己的登记写不进去（run.json 被目录占着）：子裁判一次都起不来，也要停在三次、留下原因，停止照样有答复。
+// 父进程自己的登记读不了、也写不进去（run.json 被目录占着）：说不清停没停妥，子裁判一次都不起，父进程停住等人，停止照样有答复。
+// 登记在哪儿不看：正好是登记自己坏了，现状自己读它就知道（见 cmd/fw 的 TestStateSaysTheRunRecordIsUnreadable）。
 func TestSupervisorReportsUnwritableRunRecord(t *testing.T) {
 	s3Home(t)
 	task.Mk(task.Dir + "run.json")
 	task.Put(task.Dir+"run.json/x", nil, 0o600) // 目录里有东西，原子改名也盖不掉
-	s3Run(t)
-	f := s3Held(t)
-	if f.Role != "run" || f.Phase != "登记父进程" || s3Starts() != 0 {
-		t.Fatalf("父进程登记失败，记录不对：%+v，起了 %d 次裁判", f, s3Starts())
+	parent := s3Run(t)
+	r5Beats(t, parent, 60)
+	if !parent.Alive() || s3Starts() != 0 {
+		t.Fatalf("登记读不了，该停住等人：父进程在=%v，起了 %d 次裁判", parent.Alive(), s3Starts())
 	}
 	task.Save(task.Dir+"in/s.json", task.Message{Op: "stop"})
 	var why string
 	waitFor(t, func() bool { return task.Read(task.Dir+"out/s.json", &why) })
-	if !strings.Contains(why, "登记父进程") {
+	if !strings.Contains(why, "登记父进程") && !strings.Contains(why, "run.json") {
 		t.Fatalf("停止的答复没说清卡在哪：%q", why)
 	}
 }
