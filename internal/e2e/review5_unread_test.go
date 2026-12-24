@@ -406,37 +406,37 @@ func (l *lab) stoppedAt() int64 {
 }
 
 // TestShortLivedProcessesLookThreeTimes：座位、守护、检查的组长和 worker 没有下一轮，读不了就在原地再看，也是隔一秒、三眼；
-// 都不行才退，退的时候说是哪个文件，是一句话，不是崩掉。
+// 都不行才退，退的时候说是哪个文件。
 // 登记过自己的、检查，换谁来都读不了，连着几次就停下等人，好了以后按一下；座位连自己都没来得及登记就退的，照旧过了 ms.seat 换一代，
 // 好了自己就接上，不用按。
 func TestShortLivedProcessesLookThreeTimes(t *testing.T) {
 	t.Parallel()
-	var itself []string
-	seat, job := []string{"reopen", "dev"}, []string{"resume"}
+	const itself, press = false, true
 	for _, c := range []struct {
 		name, says string
 		rule       blind
-		again      []string
+		press      bool // 停下等人以后要按继续
 	}{
 		{"座位核对原件", "/tasks/T1", blind{"seat", `/tasks/T1$`, `CheckOriginal`, 0, 0, 0}, itself},
 		{"座位读规格", "/spec.json", blind{"seat", `/spec\.json$`, `LoadSpec`, 0, 0, 0}, itself},
 		{"座位看停没停妥", "/state.json", blind{"seat", `/state\.json$`, `ReadStop`, 0, 0, 0}, itself},
-		{"座位等旧组", "/dev-guard.json", blind{"seat", `/dev-guard\.json$`, ``, 0, 0, 0}, seat},
-		{"守护认座位", "/mail/dev.json", blind{"guard", `/mail/dev\.json$`, ``, 0, 0, 0}, seat},
-		{"组长核对登记", "/jobs/", blind{"job", `/jobs/[^/]+\.json$`, `proc\.Job\b.*JobRecord\.current`, 0, 0, 0}, job},
-		{"worker 核对登记", "/jobs/", blind{"job", `/jobs/[^/]+\.json$`, `runCommand\b`, 0, 0, 0}, job},
-		{"检查核对原件", "/tasks/T1", blind{"job", `/tasks/T1$`, `CheckOriginal`, 0, 0, 0}, job},
+		{"座位等旧组", "/dev-guard.json", blind{"seat", `/dev-guard\.json$`, ``, 0, 0, 0}, press},
+		{"守护认座位", "/mail/dev.json", blind{"guard", `/mail/dev\.json$`, ``, 0, 0, 0}, press},
+		{"组长核对登记", "/jobs/", blind{"job", `/jobs/[^/]+\.json$`, `proc\.Job\b.*JobRecord\.current`, 0, 0, 0}, press},
+		{"worker 核对登记", "/jobs/", blind{"job", `/jobs/[^/]+\.json$`, `runCommand\b`, 0, 0, 0}, press},
+		{"检查核对原件", "/tasks/T1", blind{"job", `/tasks/T1$`, `CheckOriginal`, 0, 0, 0}, press},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			l := newLab(t, "claude", "none")
-			l.knockOn = "panic: 等待 dev 守护进程 " // 守护退了，等它就绪的座位跟着报一句
+			// 看满了退，点了文件名就行，前头带不带 panic 不管；守护退了，等它就绪的座位跟着报一句
+			l.planned, l.plannedTimes, l.knockOn = "panic: open ", 50, "panic: 等待 dev 守护进程 "
 			l.spec["ms"].(map[string]int)["seat"] = 10000
 			l.r4Use(blindFw(t))
 			l.blind(c.rule)
 			l.writeSpec(l.dir + "/spec.json")
 			l.ctl("open", l.dir+"/spec.json")
-			if c.again != nil {
+			if c.press {
 				l.until("停下等人", func(s status) bool { return s.NeedsYou })
 			}
 			l.poll("读不了的都退了", func() bool {
@@ -453,8 +453,8 @@ func TestShortLivedProcessesLookThreeTimes(t *testing.T) {
 				l.fail("三眼都读不了才退的，没说是哪个文件（%s）", c.says)
 			}
 			l.blind()
-			if c.again != nil {
-				l.must(c.again...)
+			if c.press {
+				l.must("resume")
 			}
 			l.merge(expect{})
 		})
