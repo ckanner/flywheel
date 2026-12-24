@@ -433,9 +433,17 @@ func TestSweepSparesLeaderlessStrangers(t *testing.T) {
 			} else {
 				task.Save(task.Dir+"dev-guard.json", guardRecord{Record{PID: os.Getpid(), Born: 1}, old})
 			}
-			Sweep(soon())
+			jobs, seat := Sweep(soon())
 			if !child.Alive() {
 				t.Error("组长先退了的别人的组，被当成自己的杀了")
+			}
+			if jobs != nil || seat != nil {
+				t.Errorf("认出是别人的，不归这里管，却说没收完：%v %v", jobs, seat)
+			}
+			for _, name := range []string{"jobs/x.json", "dev-guard.json"} {
+				if _, err := os.Stat(task.Dir + name); !os.IsNotExist(err) {
+					t.Errorf("认出是别人的，登记 %s 该删掉：%v", name, err)
+				}
 			}
 		})
 	}

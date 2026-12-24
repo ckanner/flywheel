@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -168,10 +168,8 @@ func TestAckAndReworkReadContentToo(t *testing.T) {
 // 三处各摆一次平常那一眼看漏的改动，低频的那一眼调到轮不上，走到交付页，看它认的是哪一份、查的评的又是哪一份。
 // 冻结的那一份有私有引用；没人用的 A 那一份，引用要收走。
 func TestPageNeverStandsOnStaleContent(t *testing.T) {
-	fw := filepath.Join(t.TempDir(), "fw")
-	if out, err := exec.Command("go", "build", "-o", fw, ".").CombinedOutput(); err != nil {
-		t.Fatalf("编不出 fw：%v\n%s", err, out)
-	}
+	fw, err := r5Fw()
+	task.Must(err)
 	for _, when := range []string{"冻结以前", "检查跑着", "评审跑着"} {
 		t.Run(when, func(t *testing.T) {
 			j := s4Judge(t)
@@ -220,6 +218,12 @@ func TestPageNeverStandsOnStaleContent(t *testing.T) {
 			for _, kind := range []string{"check", "review"} {
 				if all := saw(kind); len(all) == 0 || all[len(all)-1] != "B" {
 					t.Errorf("现在的代码是 B，%s 先后看到的是 %v", kind, all)
+				}
+			}
+			// 这一处自己就该看出来，不靠后面哪一处补：冻结时已经是 B，检查一次都不该看到 A；检查跑着时变的，评审不该看到 A
+			for _, kind := range map[string][]string{"冻结以前": {"check", "review"}, "检查跑着": {"review"}}[when] {
+				if all := saw(kind); slices.Contains(all, "A") {
+					t.Errorf("%s代码已经是 B，%s 先后看到的是 %v", when, kind, all)
 				}
 			}
 			refs := func() (all []string) {
@@ -343,6 +347,125 @@ func TestEditAfterFinalReadDeliversTheFrozenOne(t *testing.T) {
 	}
 }
 
+// 代码一直没动，合并收下以后现状里不许说“又变了”：一句永远挂着的话，和没说一样。
+func TestQuietDeliveryDoesNotClaimAChange(t *testing.T) {
+	j := r5Page(t)
+	if why := r5Ask(t, j, "m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}}); why != "" || !j.Gate.Done {
+		t.Fatalf("没摆成要验的样子：代码没动，合并该收下：%q", why)
+	}
+	for range 3 {
+		j.tick()
+	}
+	j.publish()
+	b, err := os.ReadFile(task.Dir + "state.json")
+	task.Must(err)
+	var state struct{ Line, Warning, Problem string }
+	task.Must(json.Unmarshal(b, &state))
+	if said := state.Line + "\n" + state.Warning + "\n" + state.Problem; strings.Contains(said, "变") {
+		t.Errorf("工作目录一直是 A，现状却说变了：%q", said)
+	}
+}
+
+// 删没人用的引用，要认准它还指着原来那一份才删：正要删的那一刻，它被改指到别的内容上了，就不能删。
+// 删不掉只是没收拾干净，不能因此走不到新的交付页。
+func TestRefIsDroppedOnlyIfStillTheOldOne(t *testing.T) {
+	j := r5Page(t)
+	t.Cleanup(j.cancel)
+	fw, err := r5Fw()
+	task.Must(err)
+	task.Self = fw
+	job := func(result string) []string {
+		return []string{"/bin/sh", "-c", `echo '` + result + `' > "$FW_OUT/result.json"`}
+	}
+	task.Config.Check, task.Config.Review = job(`{"fails":[]}`), job(`{"open":[]}`)
+	s10Seat(j, proc.Self())
+	run := func(args ...string) string {
+		out, _ := exec.Command("git", append([]string{"-C", task.Config.Tree}, args...)...).Output()
+		return strings.TrimSpace(string(out))
+	}
+	c := exec.Command("git", "-C", task.Config.Tree, "mktree")
+	c.Stdin = strings.NewReader("")
+	b, err := c.Output()
+	task.Must(err)
+	other := strings.TrimSpace(string(b)) // 别的内容：一棵空的树
+	var old []string
+	for _, ref := range strings.Fields(run("for-each-ref", "--format=%(refname)", "refs/fw/")) {
+		if run("show", ref+":code") == "A" {
+			old = append(old, ref)
+		}
+	}
+	if len(old) == 0 {
+		t.Fatal("交付页摆的是 A，refs/fw/ 底下却没有它")
+	}
+	// 头一次要删它的时候，先把它改指过去；真的 git 办完，记下它还指着什么
+	real, err := exec.LookPath("git")
+	task.Must(err)
+	bin, after := t.TempDir(), t.TempDir()+"/after"
+	at := `"` + real + `" -C "` + task.Config.Tree + `" `
+	script := "#!/bin/sh\nmoved=\nin=\ncase \" $* \" in *' update-ref '*)\n" +
+		"case \" $* \" in *' --stdin '*) in=$(mktemp); cat > \"$in\";; esac\n" +
+		"for ref in " + strings.Join(old, " ") + "; do\n" +
+		"if test ! -e \"" + after + "\" && { case \" $* \" in *\" -d \"*\"$ref\"*|*\" --delete \"*\"$ref\"*) true;; *) test -n \"$in\" && tr '\\0' ' ' < \"$in\" | grep -q \"delete $ref\";; esac; }; then moved=$ref; " + at + "update-ref \"$ref\" " + other + "; fi\ndone;; esac\n" +
+		"if test -n \"$in\"; then \"" + real + "\" \"$@\" < \"$in\"; else \"" + real + "\" \"$@\"; fi\ncode=$?\n" +
+		"if test -n \"$moved\"; then " + at + "rev-parse -q --verify \"$moved\" > \"" + after + ".new\"; mv \"" + after + ".new\" \"" + after + "\"; fi\n" +
+		"test -n \"$in\" && rm -f \"$in\"\nexit $code\n"
+	task.Put(bin+"/git", []byte(script), 0o700)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	task.Must(os.WriteFile(task.Config.Tree+"/code", []byte("BB"), 0o600))
+	page := func() bool {
+		w := j.Gate.Wait
+		return w != nil && w.Kind == "deliver" && run("show", w.Key.Code+":code") == "BB"
+	}
+	tried := func() bool { _, err := os.Stat(after); return err == nil }
+	for end := time.Now().Add(60 * time.Second); !page() || !tried(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			if page() && run("show", old[0]+":code") != "A" {
+				t.Skip("换候选用的是同一个名字，用不着删")
+			}
+			t.Fatalf("六十秒了：新的交付页摆出来了=%v，删过旧引用=%v；%+v %q %q", page(), tried(), j.Gate.Wait, j.Warning, j.Problem)
+		}
+		j.tick()
+	}
+	if b, _ := os.ReadFile(after); strings.TrimSpace(string(b)) != other {
+		t.Errorf("引用在删的那一刻已经改指 %s，还是被删了或者改了：现在是 %q", other, b)
+	}
+}
+
+// 程序自己起的 git 不许留下后台的东西：另起会话的后代收不到，只能不让它起。
+// 自动整理、后台维护、文件监视，都在命令行上关掉，使用者配了什么都不算。从头走到合并，每一条都看。
+func TestOwnGitStartsNothingInTheBackground(t *testing.T) {
+	must1(r5Fw()) // 先编好：go build 自己也会叫 git
+	log := t.TempDir() + "/calls"
+	r5Git(t, "", "")
+	real, err := exec.LookPath("git")
+	task.Must(err)
+	task.Must(os.WriteFile(real, []byte(strings.Replace(string(must1(os.ReadFile(real))), "#!/bin/sh\n", "#!/bin/sh\necho \"$*\" >> \""+log+"\"\n", 1)), 0o700))
+	j := r5Page(t)
+	if why := r5Ask(t, j, "m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}}); why != "" {
+		t.Fatalf("没摆成要验的样子：代码没动，合并该收下：%q", why)
+	}
+	missing, calls := map[string]string{}, 0
+	for line := range strings.Lines(string(must1(os.ReadFile(log)))) {
+		if line = strings.TrimSpace(line); strings.HasPrefix(line, "init ") { // 摆场面的那一条
+			continue
+		}
+		calls++
+		for key, off := range map[string]string{"gc.auto": "0", "maintenance.auto": "0|false|no|off", "core.fsmonitor": "0|false|no|off"} {
+			if !regexp.MustCompile(`(?i)-c `+regexp.QuoteMeta(key)+`=(`+off+`)( |$)`).MatchString(line) && missing[key] == "" {
+				missing[key] = line
+			}
+		}
+	}
+	if calls < 5 {
+		t.Fatalf("没摆成（不算程序不对）：从头走到合并只记到 %d 条 git", calls)
+	}
+	for key, line := range missing {
+		t.Errorf("命令行上没有关掉 %s：git %s", key, line)
+	}
+}
+
+func must1[T any](v T, err error) T { task.Must(err); return v }
+
 // 平常那一眼可以晚一点看出来，不能永远看不出来：低频的内容核对到了，缓存看漏的改动要看出来，旧的交付页要撤掉。
 func TestMissedEditIsFoundByContentRefresh(t *testing.T) {
 	for what, c := range map[string]struct {
@@ -411,10 +534,10 @@ func TestFailedContentRefreshOnlyWarns(t *testing.T) {
 // 没配 ms.refresh，就是一分钟核对一遍；刚为别的事从内容算过，重新数一分钟。
 // 钟是拨的（testing/synctest）：外面的命令照常跑，程序一等，钟就直接走到头。
 func TestContentRefreshEveryMinuteByDefault(t *testing.T) {
+	j := r5Page(t) // 真的检查要按真的钟跑，在外面摆好
 	today := time.Now().UnixNano()
 	synctest.Test(t, func(t *testing.T) {
 		time.Sleep(time.Until(time.Unix(0, today))) // 里面的钟从 2000 年起，先拨到今天，和文件的时间对得上
-		j := r5Page(t)
 		s10Seat(j, proc.Self())
 		defer j.cancel()
 		rounds := r5Reads(t, j)

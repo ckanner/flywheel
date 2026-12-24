@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -19,9 +20,8 @@ import (
 
 // 原则二其余：什么时候算收空了（第五轮评审 G-F03、G-F20）。
 
-// 期限已经过了才来收：信号照发一次。发过以后要隔着间隔连看三眼都空，才算收空；
-// 来不及看完，就照实说没确认，登记留着。三眼挤在同一刻不算数：正在生孩子的那个，三眼都可能看不见。
-// 只会冤枉不了人地漏报：机器忙，挤在一起的三眼也可能拖过 20 毫秒，所以收五组。
+// 期限已经过了才来收：信号照发一次。发过以后要隔着间隔连看三眼都空，才算收空、删登记；
+// 来不及看完，就照实说没确认是哪一组，登记留着。三眼挤在同一刻不算数，见 TestLooksAreSpaced。
 func TestEmptyIsNotSeenThreeTimesAtOnce(t *testing.T) {
 	s5Home(t)
 	var all []Record
@@ -38,16 +38,26 @@ func TestEmptyIsNotSeenThreeTimesAtOnce(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	for _, leader := range all {
+		r := s5Record("x", leader)
+		task.Save(r.path(), r)
 		start := time.Now()
-		err := leader.Kill(true, start.Add(-time.Second))
-		if took := time.Since(start); err == nil && took < 20*time.Millisecond {
+		err := SweepJobs(start.Add(-time.Second))
+		took := time.Since(start)
+		_, e := os.Stat(r.path())
+		if err == nil && took < 20*time.Millisecond {
 			t.Errorf("%v 里就说收空了：发过信号，要隔开至少 10 毫秒连看三眼", took)
+		}
+		if kept := e == nil; kept != (err != nil) {
+			t.Errorf("收组说的是 %v，登记还在=%v：没确认的要留着，收空了才删", err, kept)
 		}
 		if waitFor(t, func() bool { return !leader.Alive() }); err != nil && !strings.Contains(err.Error(), fmt.Sprint(leader.PID)) {
 			t.Errorf("没确认，没说是哪一组：%v", err)
 		}
-		if err := leader.Kill(true, soon()); err != nil {
+		if err := SweepJobs(soon()); err != nil {
 			t.Errorf("时间够了再收，还是没确认：%v", err)
+		}
+		if _, e := os.Stat(r.path()); !os.IsNotExist(e) {
+			t.Errorf("收空了，登记还留着（%v）", e)
 		}
 	}
 }
@@ -154,9 +164,11 @@ func TestOneEmptyLookIsNotEmpty(t *testing.T) {
 		}
 	}
 	task.Must(os.WriteFile(tmp+"/overlay.json", task.JSON(map[string]any{"Replace": replace}), 0o600))
-	out, err := exec.Command("go", "test", "-modfile", tmp+"/go.mod", "-overlay", tmp+"/overlay.json", "-count=1", "-v", "-run", "^TestJoinedBetweenLooks$", ".").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "--- PASS: TestJoinedBetweenLooks") {
-		t.Errorf("%v\n%s", err, out)
+	out, err := exec.Command("go", "test", "-modfile", tmp+"/go.mod", "-overlay", tmp+"/overlay.json", "-count=1", "-v", "-run", hiddenTests, ".").CombinedOutput()
+	for _, name := range []string{"TestJoinedBetweenLooks", "TestLooksAreSpaced", "TestQuietExitSeesTheNewborn"} {
+		if !strings.Contains(string(out), "--- PASS: "+name) {
+			t.Errorf("%s 没过：%v\n%s", name, err, out)
+		}
 	}
 }
 
@@ -164,10 +176,94 @@ func TestOneEmptyLookIsNotEmpty(t *testing.T) {
 var hidden = func(group int) bool { return look != nil && look(group) }
 var look func(group int) bool
 
-func TestJoinedBetweenLooks(t *testing.T) {
-	if flag.Lookup("test.run").Value.String() != "^TestJoinedBetweenLooks$" {
+// hiddenTests 是那一份程序里跑的几条；平常点名、跑整包都跳过。
+const hiddenTests = "^(TestJoinedBetweenLooks|TestLooksAreSpaced|TestQuietExitSeesTheNewborn)$"
+
+func onlyHidden(t *testing.T) {
+	t.Helper()
+	if flag.Lookup("test.run").Value.String() != hiddenTests {
 		t.Skip("由 TestOneEmptyLookIsNotEmpty 编出来跑")
 	}
+	t.Cleanup(func() { look = nil })
+}
+
+// 说收空以前的最后三眼，两两隔开至少 10 毫秒。记的是每一次列组的时刻，不量总共用了多久：
+// 发完信号先睡一觉、再把三眼挤在一起看的，总时间一样长。
+func TestLooksAreSpaced(t *testing.T) {
+	onlyHidden(t)
+	s5Home(t)
+	var all []Record
+	for range 6 {
+		c := exec.Command("sleep", "60")
+		c.SysProcAttr = &unix.SysProcAttr{Setsid: true}
+		task.Must(c.Start())
+		go c.Wait()
+		leader := Lookup(c.Process.Pid)
+		t.Cleanup(func() { leader.Kill(true, soon()) })
+		all = append(all, leader)
+	}
+	for time.Since(time.Unix(0, all[5].Born)) < 1100*time.Millisecond { // 头一秒起的组不发信号
+		time.Sleep(20 * time.Millisecond)
+	}
+	for n, leader := range all {
+		late := n > 0 // 头一组时间够；别的期限已经过了，来不及看完、照实说没确认的，也对，所以多收几组
+		var at []time.Time
+		look = func(group int) bool {
+			if group == leader.PID {
+				at = append(at, time.Now())
+			}
+			return false
+		}
+		end := soon()
+		if late {
+			end = time.Now().Add(-time.Second)
+		}
+		err := leader.Kill(true, end)
+		if err != nil && late {
+			continue
+		}
+		if err != nil || len(at) < 3 {
+			t.Fatalf("期限过了=%v：列了 %d 次组，说的是 %v", late, len(at), err)
+		}
+		for i := len(at) - 2; i < len(at); i++ {
+			if gap := at[i].Sub(at[i-1]); gap < 9*time.Millisecond { // 记时刻本身有一点出入
+				t.Errorf("期限过了=%v：说收空了，最后三眼里有两眼只隔了 %v", late, gap)
+			}
+		}
+	}
+}
+
+// 只读命令自己正常退出，看一次就够，但这一眼得看得见刚生出来的：列名单会漏掉它（这里换成头一次列不到），
+// 对整个组问一次“还有没有人”不会漏。靠列名单的，就要隔着间隔多看几眼。
+func TestQuietExitSeesTheNewborn(t *testing.T) {
+	onlyHidden(t)
+	s5Home(t)
+	number := func(name string) int {
+		b, _ := os.ReadFile(task.Dir + name)
+		n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		return n
+	}
+	missed := false
+	look = func(group int) bool {
+		if missed || group != number("group") {
+			return false
+		}
+		missed = true
+		return true
+	}
+	_, err := task.Run(context.Background(), "sh", []string{"-c", fmt.Sprintf(`echo $$ > "%[1]sgroup"; sleep 60 </dev/null >/dev/null 2>&1 & echo $! > "%[1]skid"; exit 0`, task.Dir)}, nil)
+	kid := Lookup(number("kid"))
+	t.Cleanup(func() { kid.Kill(false, soon()) })
+	if err != nil || number("kid") == 0 {
+		t.Fatalf("没摆成（不算程序不对）：命令该正常退出、留下一个后代：%v", err)
+	}
+	if kid.Alive() {
+		t.Errorf("命令正常退出了，它起的 %d 还在：那一眼没看见（列名单漏了一次=%v）", kid.PID, missed)
+	}
+}
+
+func TestJoinedBetweenLooks(t *testing.T) {
+	onlyHidden(t)
 	for _, blind := range []int{1, 2} {
 		t.Run(fmt.Sprintf("头 %d 眼列不到", blind), func(t *testing.T) {
 			s5Home(t)
@@ -217,5 +313,84 @@ func TestJoinedBetweenLooks(t *testing.T) {
 				t.Errorf("头 %d 眼没列到 %d，它还在=%v，收组说的是 %v：该接着看、收掉", missed, late.PID, late.Alive(), err)
 			}
 		})
+	}
+}
+
+// 收一方时先查明的错误，后一步再慢也不许丢（第五轮评审 G-F30）：登记读不了，当场就知道了；接着收组，收得比停止的期限还久。
+// 停止到了期限就得答，答复里要有那个头一样，不能只说“等超时了”。
+func TestFirstErrorSurvivesASlowSecondStep(t *testing.T) {
+	const old, slow = "err = unix.Kill(-r.PID, unix.SIGKILL)", "err = slowKill(-r.PID)"
+	path, err := filepath.Abs("proc.go")
+	task.Must(err)
+	replace := map[string]string{}
+	if os.Getenv("FW_OVERLAY") != "" { // 正在验改坏的那一版：在它的基础上换
+		var more struct{ Replace map[string]string }
+		b, err := os.ReadFile(os.Getenv("FW_OVERLAY"))
+		task.Must(err)
+		task.Must(json.Unmarshal(b, &more))
+		replace = more.Replace
+	}
+	from := path
+	if replace[path] != "" {
+		from = replace[path]
+	}
+	b, err := os.ReadFile(from)
+	task.Must(err)
+	if strings.Count(string(b), old) != 1 {
+		t.Fatalf("没摆成（不算程序不对）：proc.go 里找不到唯一的一处 %q", old)
+	}
+	dir := t.TempDir()
+	replace[path] = dir + "/proc.go"
+	task.Must(os.WriteFile(dir+"/proc.go", []byte(strings.Replace(string(b), old, slow, 1)+`
+func slowKill(group int) error {
+	os.WriteFile(task.Home+"/killing", nil, 0600)
+	for {
+		if _, err := os.Stat(task.Home + "/let"); err == nil {
+			return unix.Kill(group, unix.SIGKILL)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+`), 0o600))
+	task.Must(os.WriteFile(dir+"/overlay.json", task.JSON(map[string]any{"Replace": replace}), 0o600))
+	out, err := exec.Command("go", "test", "-overlay", dir+"/overlay.json", "-count=1", "-v", "-run", "^TestSlowSecondStep$", ".").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestSlowSecondStep") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+func TestSlowSecondStep(t *testing.T) {
+	if flag.Lookup("test.run").Value.String() != "^TestSlowSecondStep$" {
+		t.Skip("由 TestFirstErrorSurvivesASlowSecondStep 编出来跑")
+	}
+	env := s5Home(t)
+	j := Start("check", []string{"sleep", "60"}, task.Dir, task.Dir, env, "K1")
+	var path string
+	var r JobRecord
+	waitFor(t, func() bool {
+		if files := task.Files("jobs"); len(files) == 1 {
+			path, r = s5One(t)
+		}
+		return r.Phase == "running"
+	})
+	for time.Since(time.Unix(0, r.Leader.Born)) < 1100*time.Millisecond { // 头一秒起的组不发信号
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Cleanup(func() {
+		os.WriteFile(task.Home+"/let", nil, 0o600)
+		os.Chmod(path, 0o600)
+		waitFor(t, j.Done)
+		task.Must(SweepJobs(time.Now().Add(10 * time.Second)))
+	})
+	task.Must(os.Chmod(path, 0)) // 登记读不了了
+	err := j.Stop(time.Now().Add(6 * time.Second))
+	if _, e := os.Stat(task.Home + "/killing"); e != nil {
+		t.Fatalf("没摆成（不算程序不对）：没走到收组那一步：%v", err)
+	}
+	if j.Done() {
+		t.Fatalf("没摆成（不算程序不对）：收组该一直没收完：%v", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Errorf("登记读不了是先查明的，停止到期时只说 %v", err)
 	}
 }

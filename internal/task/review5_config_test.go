@@ -133,3 +133,41 @@ func TestFrozenCopyIsWhatWasSeen(t *testing.T) {
 		})
 	}
 }
+
+// 平常那一眼照旧走缓存：没动过的文件，内容一次也不许再读；改了哪个读哪个。数的是仓库自己的过滤器读了几回，不看用了几秒。
+func TestPlainLookReadsOnlyWhatChanged(t *testing.T) {
+	tree, log := t.TempDir(), t.TempDir()+"/reads"
+	Config.Tree, Dir = tree, t.TempDir()+"/"
+	Must(exec.Command("git", "init", "-q", tree).Run())
+	Must(exec.Command("git", "-C", tree, "config", "filter.count.clean", "echo %f >> '"+log+"'; cat").Run())
+	Must(os.MkdirAll(tree+"/.git/info", 0o700))
+	Must(os.WriteFile(tree+"/.git/info/attributes", []byte("* filter=count\n"), 0o600))
+	put := func(name, text string, at time.Time) {
+		Must(os.WriteFile(tree+"/"+name, []byte(text), 0o600))
+		Must(os.Chtimes(tree+"/"+name, at, at))
+	}
+	old := time.Unix(1700000000, 0)
+	for i := range 40 {
+		put(Num(i), "内容 "+Num(i), old)
+	}
+	reads := func() int { b, _ := os.ReadFile(log); return strings.Count(string(b), "\n") }
+	var cache Cache
+	first := cache.Tree()
+	if reads() < 40 {
+		t.Fatalf("没摆成（不算程序不对）：头一眼该把四十个文件都读一遍，过滤器只数到 %d", reads())
+	}
+	was := reads()
+	for range 3 {
+		if cache.Tree() != first {
+			t.Fatal("什么都没动，指纹变了")
+		}
+	}
+	if n := reads() - was; n != 0 {
+		t.Errorf("四十个文件一个没动，平常又看三眼，读了 %d 回内容", n)
+	}
+	was = reads()
+	put("7", "改过了", old.Add(time.Hour))
+	if now := cache.Tree(); now == first || reads()-was < 1 || reads()-was > 2 {
+		t.Errorf("只改了一个文件，读了 %d 回内容，指纹变了=%v", reads()-was, now != first)
+	}
+}

@@ -1,11 +1,16 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
+	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -13,23 +18,49 @@ import (
 // 原则三：外层不替规格做选择，不吞输入。规格（internal/gate/testdata/next_step.py）的先后是：
 // 撤页、问题、申诉、送信、查。这一眼不能办的输入可以先放着，不能当成办过了；先后也不能让别的插到前面去。
 
-// r5Page 走到交付页：代码 A 查过、评审过。
+// r5Fw 编一份 fw：检查、评审的组长由它来当。
+var r5Fw = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "r5fw")
+	if err != nil {
+		return "", err
+	}
+	if out, err := exec.Command("go", "build", "-o", dir+"/fw", ".").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("编不出 fw：%v\n%s", err, out)
+	}
+	return dir + "/fw", nil
+})
+
+// r5Page 走到交付页：代码 A 冻结过、查过、评审过。检查和评审是真的跑的，冻结时该建的东西都在。
 func r5Page(t *testing.T) *runner {
 	t.Helper()
 	j := s4Judge(t)
+	fw, err := r5Fw()
+	task.Must(err)
+	self, check, review := task.Self, task.Config.Check, task.Config.Review
+	task.Self = fw
+	job := func(result string) []string {
+		return []string{"/bin/sh", "-c", `echo '` + result + `' > "$FW_OUT/result.json"`}
+	}
+	task.Config.Check, task.Config.Review = job(`{"fails":[]}`), job(`{"open":[]}`)
+	s10Seat(j, proc.Self())
+	task.Save(task.Dir+"judge.json", proc.Judge{Record: proc.Self(), Gen: "j1"})
 	task.Put(task.Config.Tree+"/code", []byte("A"), 0o600)
 	v := j.snapshot()
-	at := facts{Code: v.Code, Table: v.Table}
-	j.record("step", at)
-	done := at
-	done.Receipt = j.Gate.Letter.ID
-	j.record("step", done)
-	j.record("check.result", facts{Result: &result{Fails: []issue{}}})
-	j.record("review.result", facts{Result: &result{Open: []issue{}}})
-	j.record("step", at)
-	if w := j.Gate.Wait; w == nil || w.Kind != "deliver" || j.Session != "idle" {
-		t.Fatalf("没摆成要验的样子：该是交付页，实际 %+v，会话 %s", w, j.Session)
+	j.record("step", facts{Code: v.Code, Table: v.Table})
+	receipt := task.Mail("done/" + task.Num(j.Gate.Letter.ID) + ".json")
+	task.Save(receipt, map[string]any{"letter": j.Gate.Letter.ID, "how": "changed"})
+	for end := time.Now().Add(60 * time.Second); j.Gate.Wait == nil || j.Gate.Wait.Kind != "deliver" || j.job != nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) || len(j.Held) != 0 {
+			t.Fatalf("没摆成要验的样子：走不到交付页，等的是 %+v，阶段 %q，停着 %v，%q %q", j.Gate.Wait, j.Stage, j.Held, j.Warning, j.Problem)
+		}
+		j.tick()
 	}
+	if j.Session != "idle" {
+		t.Fatalf("没摆成要验的样子：会话 %s", j.Session)
+	}
+	// 摆场面用的东西收走，后面的测试各摆各的
+	task.Self, task.Config.Check, task.Config.Review = self, check, review
+	task.Must(os.Remove(hook.Path("dev", 1)))
 	return j
 }
 

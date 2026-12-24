@@ -115,7 +115,7 @@ func TestTreeOddities(t *testing.T) {
 	}
 }
 
-// 五千个文件的仓库，第二次看不能再把内容读一遍。
+// 五千个文件的仓库也看得完，这里只记下用了多久。第二次不许再把内容读一遍，由 TestPlainLookReadsOnlyWhatChanged 数着，不拿秒数去分。
 func TestTreeLarge(t *testing.T) {
 	tree := t.TempDir()
 	Config.Tree, Dir = tree, t.TempDir()+"/"
@@ -135,7 +135,4 @@ func TestTreeLarge(t *testing.T) {
 	start = time.Now()
 	Must(snap.Freeze(t.TempDir() + "/copy"))
 	t.Logf("5000 个文件：头一次 %v，再看一次 %v，铺副本 %v", first, second, time.Since(start))
-	if second > 2*time.Second {
-		t.Errorf("再看一次要 %v", second)
-	}
 }
