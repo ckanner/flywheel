@@ -255,7 +255,10 @@ class Client:
             w.lag = w.file(), "start", n, j.letter() if r.random() < .7 else None
             if first or r.random() < (.2 if w.far else .6): w.flush()
             flip = j.now() if first and "flip" in F else None                    # 开始那条钩子先起来，会话那条先送到
+            old = w.gen, dict(sid=w.sid, seat=w.seat, path=w.file(), length=j.length(w.file()))
             if first: w.post("session", src=src, lack=r.choice(["", "", "", "path", "size"]))
+            if w.gen != old[0]:                          # 会话那条一到，裁判就换了一代客户端：这一句是旧客户端说的，不算到新的头上
+                w.send("start", n, dict(old[1], born=flip or j.now(), lack=lack, alive=False)); return
             if not lack and not alive and "expired" not in F: w.flush()
             w.late = not alive and not lack              # 等满走了，记录又还没写：你这时按的合并、返工会先留着
             w.busy = True; w.mid = set(); note(w.sid, "#", n, "缺" + lack if lack else "", "" if alive else "已退")
@@ -276,14 +279,14 @@ class Client:
         elif e == "jot": w.jot(note)
         elif e == "compact": w.post("session", src="compact", lack=r.choice(["", "path"]))
         elif e in ("end", "esc"):
-            w.flush(); n = w.turn; how = r.choice(["good"] * 3 + ["bad", "lost"]) if e == "end" else "lost"; wrote = r.random() < .8
+            w.flush(); n, file, gen = w.turn, w.file(), w.gen; how = r.choice(["good"] * 3 + ["bad", "lost"]) if e == "end" else "lost"; wrote = r.random() < .8
             j.code()
             if j.mailed and r.random() < .7: j.receipt()
             w.busy = False; note(w.sid, "#", n, how, "" if wrote else "记录没写结束")
             if how != "lost": w.post("stop", n, lack="turn" if how == "bad" else "", quota=r.random() < .05)
             if "ask" in F and r.random() < .3: w.jot(note)
-            if wrote: w.write("end", n, "done" if e == "end" else "interrupted")
-            if how != "good" and not wrote: w.untold.add((w.sid, n))
+            if wrote: w.write("end", n, "done" if e == "end" else "interrupted", file)       # 停下那条一到就可能换一代：结束还是写在它自己那份里
+            if how != "good" and not wrote and w.gen == gen: w.untold.add((w.sid, n))
         elif e in ("clear", "back"):
             src = w.move(e == "back"); lack = r.choice(["", "", "path"]); note(w.sid, lack); w.post("session", src=src, lack=lack)
         elif e == "over" and here: w.flush(); w.guard(j.look, e); w.guard(j.over, e)
@@ -338,7 +341,7 @@ class Client:
         w.post("start", n, alive=True, knock=knock); w.j.code()
         if knock: w.j.receipt()
         w.close(n)
-    def close(w, n): w.busy = False; w.post("stop", n); w.write("end", n, "done"); w.untold.discard((w.sid, n))
+    def close(w, n): file = w.file(); w.busy = False; w.post("stop", n); w.write("end", n, "done", file); w.untold.discard((w.sid, n))
     def settle(w):
         """收场：把手上的收拾好，往后当个规矩的客户端，一路走到合并。中间只该为写明的那几样停下来问。"""
         j = w.j; w.flags = set()
