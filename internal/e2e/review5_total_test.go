@@ -13,12 +13,14 @@ import (
 // 原则四续：重来有总数（客户端那一侧、往前走的凭据）、裁判不在的时候钟跳了、写不进去的原因和重试。
 
 // r5Client 等一个新开的开发客户端，号要和 old 不一样，飞轮也已经记它起稳了。看记录，不看它活了几秒：机器忙时两边数的不是同一段。
-func (l *lab) r5Client(old entry) (c entry) {
+func (l *lab) r5Client(old entry) entry { l.Helper(); return l.r5Seat("dev", old) }
+
+func (l *lab) r5Seat(role string, old entry) (c entry) {
 	l.Helper()
-	l.poll("客户端开着，也活过了启动期", func() bool {
-		c = l.client("dev")
+	l.poll(role+" 的客户端开着，也活过了启动期", func() bool {
+		c = l.client(role)
 		s, ok := l.tryState()
-		return ok && s.Seats["dev"].Phase == "healthy" && c.Pid != 0 && c.Pid != old.Pid && l.client("dev").Pid == c.Pid
+		return ok && s.Seats[role].Phase == "healthy" && c.Pid != 0 && c.Pid != old.Pid && l.client(role).Pid == c.Pid
 	})
 	return c
 }
@@ -96,6 +98,39 @@ func TestReopenIsYours(t *testing.T) {
 	l.open()
 	l.untilWait("deliver")
 	c := l.r5Reopens(entry{}, 2, "reopen 写 2")
+	l.r5Go("fw ctl resume T1")
+	l.r5Client(c)
+	l.merge(expect{})
+}
+
+// 开发、规划各数各的：两格都自己重开满了两次，合起来四次，谁也不该停。开发再没一次，才停，说的是它自己的两次。
+func TestEachSeatHasItsOwnReopens(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "claude", "none")
+	l.spec["reopen"] = 2
+	l.spec["plan"] = map[string]any{"door": l.door, "command": []string{built.fake, "client", "--lab", l.dir + "/plan", "--door", l.door}}
+	l.oneReturn()
+	l.open()
+	l.untilWait("deliver")
+	for _, role := range []string{"dev", "plan"} {
+		c := l.r5Seat(role, entry{})
+		for n := 1; n <= 2; n++ {
+			l.kill(c.Pid, c.Born)
+			l.poll(role+" 又开了一格", func() bool {
+				if s, ok := l.tryState(); ok && len(s.Held) > 0 {
+					l.fail("%s 才没了 %d 次就停了，和另一格合着数了：%v %s", role, n, s.Held, s.Line)
+				}
+				now := l.client(role)
+				return now.Pid != 0 && now.Pid != c.Pid
+			})
+			c = l.r5Seat(role, c)
+		}
+	}
+	c := l.client("dev")
+	l.kill(c.Pid, c.Born)
+	l.until("开发自己满了两次，停在 startup 上", func(s status) bool {
+		return s.NeedsYou && slices.Contains(s.Held, "startup") && r5Times(s.Line, 2) && strings.Contains(s.Line, "没往前走")
+	})
 	l.r5Go("fw ctl resume T1")
 	l.r5Client(c)
 	l.merge(expect{})

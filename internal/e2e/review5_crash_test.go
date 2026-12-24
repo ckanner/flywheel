@@ -441,6 +441,71 @@ func TestOnlyYouStartTheCountOver(t *testing.T) {
 	}
 }
 
+// muteFw 是办完 find、resume、正要答复就没了的那一版裁判：r5-mute 在，每回都死，死一回往 r5-died 里记一行。
+func muteFw(t *testing.T) string {
+	t.Helper()
+	const line = "	Save(ReplyPath(request), result)\n"
+	return overlayFw(t, "mute", append(r5Glances(), edit{"../task/task.go", line, `	if _, e := os.Stat(Home + "/r5-mute"); e == nil && Role == "judge" {
+		if b, _ := os.ReadFile(request); bytes.Contains(b, []byte("\"find\"")) || bytes.Contains(b, []byte("\"resume\"")) {
+			f, _ := os.OpenFile(Home+"/r5-died", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			fmt.Fprintln(f, os.Getpid())
+			f.Close()
+			p, _ := os.FindProcess(os.Getpid())
+			p.Kill()
+			for { time.Sleep(time.Hour) }
+		}
+	}
+` + line}))
+}
+
+// 裁判每回办你按的这一条，还没答复就死，重起又把同一条认一遍。同一条只重新数一次：连着三次照样停，停下以后也不拿它再放开一回。
+// 停着的时候再按一条新的，是另一次，再给三次。
+func TestOneRequestStartsTheCountOverOnce(t *testing.T) {
+	for how, door := range map[string]string{"find": "claude", "resume": "codex"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			l := newLab(t, door, "none")
+			l.r4Use(muteFw(t))
+			l.book("turn", rule{"when": "start 1", "code": "甲"})
+			l.book("check", rule{"when": "", "hold": "查着"})
+			l.open()
+			l.untilLog("正查着", 1, holding("查着"))
+			l.r5Steady()
+			l.write(l.home+"/r5-mute", "")
+			died := func() int { return strings.Count(read(l.home+"/r5-died"), "\n") }
+			for n, what := range []string{"没停的时候按了一条 " + how, "停下以后又按了一条新的 " + how} {
+				left := make(chan int, 1)
+				go func() { code, _ := l.ctl(how); left <- code; close(left) }()
+				want := 3 * (n + 1)
+				l.poll(what+"，连着死三次停下来叫你", func() bool {
+					select {
+					case code, first := <-left:
+						if first && code == 0 && died() == 3*n {
+							l.unset("%s，退出 0，可裁判没从收件夹里办过它，死不到答复以前", what)
+						}
+					default:
+					}
+					if now := died(); now > want {
+						l.fail("%s，裁判还没答复就死，重来了不止三次（一共死了 %d 次）：同一条又清了一遍", what, now)
+					}
+					s, ok := l.tryState()
+					return ok && died() == want && s.NeedsYou && r5Times(s.Line, 3)
+				})
+				for range left {
+				}
+				l.r5Looked("run", 30)
+				if now := died(); now != want {
+					l.fail("%s，停下以后没人再按，又重起了（一共死了 %d 次）", what, now)
+				}
+			}
+			l.ok(os.Remove(l.home + "/r5-mute"))
+			l.r5Go("fw ctl find T1")
+			l.release("查着")
+			l.merge(expect{})
+		})
+	}
+}
+
 // 停止没收干净（有一组收不动），再按找回还是收不动：说得出是哪一组，不能只说“父进程已正常退出”。
 func TestFindAfterFailedStopSaysWhatIsLeft(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {

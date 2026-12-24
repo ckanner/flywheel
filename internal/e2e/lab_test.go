@@ -11,6 +11,7 @@ package e2e
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -528,7 +529,11 @@ func (l *lab) mail() string { return l.tree + "/.fw/mail/" }
 
 func (l *lab) ctl(args ...string) (int, string) {
 	l.Helper()
-	c := exec.Command(l.fw, append([]string{"ctl", args[0], l.task}, args[1:]...)...)
+	ctx := l.Context() // 放在后台等的，测试没过先走了，它也跟着退，不留在外面
+	if ctx.Err() != nil {
+		ctx = context.Background() // 收场时叫的
+	}
+	c := exec.CommandContext(ctx, l.fw, append([]string{"ctl", args[0], l.task}, args[1:]...)...)
 	c.Env = l.env()
 	c.Dir = l.dir
 	out, err := c.CombinedOutput()
