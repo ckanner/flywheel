@@ -13,7 +13,7 @@ import (
 
 // 第十六轮评审（AM01–AM14）里现状该怎么说的几条。
 
-func stateSays(t *testing.T) (line string, needs bool, all string) {
+func r5StateSays(t *testing.T) (line string, needs bool, all string) {
 	t.Helper()
 	got := s3State(t)
 	line, _ = got["line"].(string)
@@ -61,7 +61,7 @@ func TestStateSaysTheNewerTrouble(t *testing.T) {
 			if c.fault != 0 {
 				task.Save(task.Dir+"failure.json", proc.Failure{Role: "judge", Phase: "重放", Reason: fault, Count: 3, Held: true, At: c.fault, Recovered: c.recovered})
 			}
-			line, needs, all := stateSays(t)
+			line, needs, all := r5StateSays(t)
 			if !strings.Contains(line, c.want) || needs != (c.want == stop || c.want == fault || c.want == held) {
 				t.Errorf("该说 %q：%s", c.want, all)
 			}
@@ -86,7 +86,7 @@ func TestStateSaysNobodyIsStopping(t *testing.T) {
 		if c.alive {
 			task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Self(), Gen: "p1", JudgeGen: "j1", StopOnly: true})
 		}
-		line, needs, all := stateSays(t)
+		line, needs, all := r5StateSays(t)
 		idle := strings.Contains(line, "停止没办完") && strings.Contains(line, "没有进程在办") && strings.Contains(line, task.Ctl("stop", task.ID, task.Home))
 		if quiet := c.alive || c.fresh; idle == quiet || needs == quiet || quiet && strings.Contains(all, "没有进程在办") {
 			t.Errorf("%s，现状说的是：%s", what, all)
@@ -105,7 +105,7 @@ func TestUnreadableStateSaysWhatToDo(t *testing.T) {
 				s6Post(j, "s", task.Message{Op: "stop"})
 			}
 			task.Put(task.Dir+"state.json", []byte(broken), 0o600)
-			line, needs, all := stateSays(t)
+			line, needs, all := r5StateSays(t)
 			if over {
 				if line != "已停止" || needs || !strings.Contains(all, "state.json") {
 					t.Errorf("流水说停妥了，现状文件是 %q：%s", broken, all)
@@ -129,7 +129,7 @@ func TestStateMentionsLeftoverCopies(t *testing.T) {
 	}
 	task.Must(os.MkdirAll(task.Dir+"rounds/2/check-ee/out", 0o700)) // 只剩输出的，副本已经删了
 	for len(copies) > 0 {
-		line, needs, all := stateSays(t)
+		line, needs, all := r5StateSays(t)
 		if line != "已停止" || needs || !strings.Contains(all, "fw ctl stop "+task.ID) || strings.Contains(all, "rounds/2/") {
 			t.Errorf("还剩 %q：%s", copies, all)
 		}
@@ -141,7 +141,7 @@ func TestStateMentionsLeftoverCopies(t *testing.T) {
 		task.Must(os.RemoveAll(task.Dir + copies[0]))
 		copies = copies[1:]
 	}
-	if _, _, all := stateSays(t); strings.Contains(all, "rounds/") || strings.Contains(all, "fw ctl stop") {
+	if _, _, all := r5StateSays(t); strings.Contains(all, "rounds/") || strings.Contains(all, "fw ctl stop") {
 		t.Errorf("副本已经没了，现状还在说：%s", all)
 	}
 }

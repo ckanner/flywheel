@@ -26,21 +26,21 @@ func TestOneAnswerToWhetherATaskHasStopped(t *testing.T) {
 		there      string
 		says       string
 	}{
-		"现状说停妥了":          {stateFile(stopped), "", "", "停完", ""},
+		"现状说停妥了":          {r5StateFile(r5Stopped), "", "", "停完", ""},
 		"没有现状，运行登记说停妥了":   {"", ended, "", "停完", ""},
 		"没有现状，运行登记没说停":    {"", run(""), "", "在", ""},
 		"两份都没有":           {"", "", "", "在", ""},
-		"现状说没停，运行登记是旧的":   {stateFile(working), ended, "", "在", ""},
+		"现状说没停，运行登记是旧的":   {r5StateFile(r5Working), ended, "", "在", ""},
 		"没有现状，运行登记只有半份":   {"", ended[:len(ended)/2], "", "查不清", "run.json"},
 		"没有现状，运行登记不让读":    {"", ended, "run.json", "查不清", "run.json"},
-		"现状只有半份，运行登记说停妥了": {stateFile(stopped)[:40], ended, "", "查不清", "state.json"},
-		"现状不让读，运行登记说停妥了":  {stateFile(stopped), ended, "state.json", "查不清", "state.json"},
-		"合并了没停":           {stateFile(merged), "", "", "合并", ""},
+		"现状只有半份，运行登记说停妥了": {r5StateFile(r5Stopped)[:40], ended, "", "查不清", "state.json"},
+		"现状不让读，运行登记说停妥了":  {r5StateFile(r5Stopped), ended, "state.json", "查不清", "state.json"},
+		"合并了没停":           {r5StateFile(r5Merged), "", "", "合并", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			first := mailScenery(t)
 			dir := first + "/tasks/T9"
-			mailTask(dir, mailOther, "/别处的树")
+			r5MailTask(dir, mailOther, "/别处的树")
 			for file, text := range map[string]string{"state.json": c.state, "run.json": c.run} {
 				if text != "" {
 					mailPut(dir+"/"+file, text)
@@ -72,7 +72,7 @@ func TestEvidenceSaysWhereTheTaskItselfIs(t *testing.T) {
 		"自己记的家看不清": func(_ *testing.T, _ string) { mailPut(mailHere()+"/host.json", `{"Home":"/半`) },
 	}
 	for what, set := range unclear {
-		for state, me := range map[string]string{stateFile(merged): "合并", stateFile(mergedOver): "停完", stateFile(working): "在干"} {
+		for state, me := range map[string]string{r5StateFile(r5Merged): "合并", r5StateFile(r5MergedOver): "停完", r5StateFile(r5Working): "在干"} {
 			t.Run(what+"，"+me, func(t *testing.T) {
 				first := mailScenery(t)
 				set(t, first)
@@ -143,9 +143,9 @@ func TestReleaseWithOwnStateUnreadable(t *testing.T) {
 		state, run string
 		free       bool
 	}{
-		"停妥了，现状只有半份":     {stateFile(stopped)[:40], over, false},
+		"停妥了，现状只有半份":     {r5StateFile(r5Stopped)[:40], over, false},
 		"停妥了，现状是空对象":     {"{}", over, false},
-		"没停，现状只有半份":      {stateFile(working)[:40], "", false},
+		"没停，现状只有半份":      {r5StateFile(r5Working)[:40], "", false},
 		"停妥了，现状没有了，登记还在": {"", over, true},
 	} {
 		t.Run(name, func(t *testing.T) {

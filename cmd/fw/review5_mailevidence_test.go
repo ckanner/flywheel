@@ -26,30 +26,30 @@ const (
 // mailHome 在一个数据目录里摆一件同名同号的任务，自己记的家就是这里。
 func mailHome(home string, tree string) (dir string) {
 	dir = home + "/tasks/T1"
-	mailTask(dir, mailMine, tree)
+	r5MailTask(dir, mailMine, tree)
 	mailPut(dir+"/spec.json", string(task.JSON(map[string]string{"tree": tree})))
 	mailPut(dir+"/events.jsonl", "")
 	return dir
 }
 
-// mailTask 是一件事登记着自己是谁的那两份：编号和 host.json。照程序自己写的样子写全。
-func mailTask(dir, id, tree string) {
+// r5MailTask 是一件事登记着自己是谁的那两份：编号和 host.json。照程序自己写的样子写全。
+func r5MailTask(dir, id, tree string) {
 	mailPut(dir+"/mailbox.json", `"`+id+`"`)
 	home := filepath.Dir(filepath.Dir(dir))
 	mailPut(dir+"/host.json", string(task.JSON(host.Host{Home: home, Task: filepath.Base(dir), Instance: id, Tree: tree, Mode: "none", Blocks: map[string]string{}, Panes: map[string]host.Pane{}})))
 }
 
-// stateFile 是裁判写出来的一份现状，该有的都有。缺了 gate 的不算现状（见 ReadStop），夹具里不许有。
-func stateFile(edit func(s *task.State)) string {
+// r5StateFile 是裁判写出来的一份现状，该有的都有。缺了 gate 的不算现状（见 ReadStop），夹具里不许有。
+func r5StateFile(edit func(s *task.State)) string {
 	s := task.New()
 	edit(s)
 	return string(task.JSON(published{State: s}))
 }
 
-func working(*task.State)      {}
-func merged(s *task.State)     { s.Gate.Done = true }
-func stopped(s *task.State)    { s.Stopped, s.StopComplete = true, true }
-func mergedOver(s *task.State) { merged(s); stopped(s) }
+func r5Working(*task.State)      {}
+func r5Merged(s *task.State)     { s.Gate.Done = true }
+func r5Stopped(s *task.State)    { s.Stopped, s.StopComplete = true, true }
+func r5MergedOver(s *task.State) { r5Merged(s); r5Stopped(s) }
 
 func mailPut(path, text string) {
 	task.Must(os.MkdirAll(filepath.Dir(path), 0o700))
@@ -155,8 +155,8 @@ func TestMailEvidence(t *testing.T) {
 		}, proc.MailScene{Box: "本号", There: "查不清"}, "permission denied"},
 		"别人的号，那一件停完了": {func(_ *testing.T, first string) {
 			dir := first + "/tasks/T9"
-			mailTask(dir, mailOther, "/别处的树")
-			mailPut(dir+"/state.json", stateFile(stopped))
+			r5MailTask(dir, mailOther, "/别处的树")
+			mailPut(dir+"/state.json", r5StateFile(r5Stopped))
 			mailSay(mailOther, dir)
 		}, proc.MailScene{Box: "别号", There: "停完"}, ""},
 		"自己的客户端在": {func(*testing.T, string) {
@@ -250,7 +250,7 @@ var mailCopies = map[string]struct {
 	"搬来的，没有信箱，原位置没了": {func(*testing.T, string) {}, ""},
 	"搬来的，原位置换了一件": {func(_ *testing.T, first string) {
 		dir := mailHome(first, task.Config.Tree)
-		mailTask(dir, mailOther, task.Config.Tree)
+		r5MailTask(dir, mailOther, task.Config.Tree)
 	}, ""},
 }
 
@@ -308,7 +308,7 @@ func TestNoSignalOnceTheOriginalIsBack(t *testing.T) {
 	soon := func() time.Time { return time.Now().Add(5 * time.Second) }
 	for name, clean := range map[string]func(j *runner) error{
 		"收检查":      func(*runner) error { return proc.StopJobs(nil, soon()) },
-		"父进程重启前收组": func(*runner) error { jobs, seat := proc.Sweep(soon()); return firstError(jobs, seat) },
+		"父进程重启前收组": func(*runner) error { jobs, seat := proc.Sweep(soon()); return r5FirstError(jobs, seat) },
 		"收客户端":     func(j *runner) error { return j.sweepRole("dev", true, soon()) },
 	} {
 		for _, back := range []bool{true, false} {
@@ -352,7 +352,7 @@ func TestNoSignalOnceTheOriginalIsBack(t *testing.T) {
 	}
 }
 
-func firstError(all ...error) error {
+func r5FirstError(all ...error) error {
 	if i := slices.IndexFunc(all, func(err error) bool { return err != nil }); i >= 0 {
 		return all[i]
 	}
@@ -434,7 +434,7 @@ func TestEvidenceOnlyStatesFacts(t *testing.T) {
 			dir := mailHome(first, task.Config.Tree)
 			task.Must(os.Rename(dir, first+"/tasks/T9"))
 			dir = first + "/tasks/T9"
-			mailTask(dir, mailOther, task.Config.Tree)
+			r5MailTask(dir, mailOther, task.Config.Tree)
 			mailSay(mailOther, dir)
 			c := proc.Client{Record: proc.Self(), Home: first, Launch: 1} // T9 正在干活的客户端
 			c.SeatGen = "dev1"

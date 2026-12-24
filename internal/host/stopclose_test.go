@@ -40,7 +40,7 @@ func TestCloseStoppedSaysWhichPanesAreLeft(t *testing.T) {
 			}
 			task.Save(h.Panes["run"].Starting(), proc.Record{PID: 999999, Born: 1}) // 起它的那一个早就退了
 			start := time.Now()
-			said := stopNow(start.Add(c.wait))
+			said := r5StopNow(start.Add(c.wait))
 			if took := time.Since(start); took > c.wait+time.Second {
 				t.Errorf("期限 %s，用了 %s 才回话", c.wait, took)
 			}
@@ -156,7 +156,7 @@ func TestWhatIsLeftAfterStop(t *testing.T) {
 			h := closable(t)
 			c.set(h)
 			before, _ := os.ReadFile(task.Dir + "host.json")
-			said := stopNow(time.Now().Add(2 * time.Second))
+			said := r5StopNow(time.Now().Add(2 * time.Second))
 			for _, block := range []string{"wheel", "editor", "mine"} {
 				want := strings.Contains(strings.Join(c.closed, " "), block)
 				if got := closedBlock(block); got != want {
@@ -197,7 +197,7 @@ func TestBothPanesOfOneRoleSayWhy(t *testing.T) {
 	task.Put(sim, []byte(text), 0o700)
 	h.Blocks["run"] = "mine"
 	h.Save()
-	said := stopNow(time.Now().Add(2 * time.Second))
+	said := r5StopNow(time.Now().Add(2 * time.Second))
 	for _, w := range []string{"editor", "wheel", "门闩坏了", "mine 不是飞轮开的", "时间不够", "ctl stop"} {
 		if want := w != "editor"; strings.Contains(said, w) != want {
 			t.Errorf("话里有没有 %q，该是 %v：%q", w, want, said)
@@ -221,7 +221,7 @@ func TestCloseStoppedWaitsForTheOpener(t *testing.T) {
 		lock, err := proc.Lock(task.Dir+"host.lock", time.Now().Add(time.Second))
 		task.Must(err)
 		said := make(chan string)
-		go func() { said <- stopNow(time.Now().Add(1500 * time.Millisecond)) }()
+		go func() { said <- r5StopNow(time.Now().Add(1500 * time.Millisecond)) }()
 		time.Sleep(300 * time.Millisecond)
 		if s4Actions() != "" {
 			t.Errorf("别人拿着锁就去关了：%q", s4Actions())
@@ -293,7 +293,7 @@ func TestBlockedOpenLeavesNoUnknownPane(t *testing.T) {
 		if s4Actions() != map[bool]string{true: "sent\n"}[sent] {
 			t.Errorf("命令发出去=%v，Rex 收到的是 %q", sent, s4Actions())
 		}
-		said := stopNow(time.Now().Add(2 * time.Second))
+		said := r5StopNow(time.Now().Add(2 * time.Second))
 		if strings.Contains(said, "格号未确认") != sent {
 			t.Errorf("命令发出去=%v，停完说的是 %q；登记是 %+v", sent, said, Load().Panes["dev"])
 		}
