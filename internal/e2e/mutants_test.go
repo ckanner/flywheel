@@ -150,6 +150,9 @@ var runtimeMutants = []mutant{
 	{"列不出来当成一格都没有", "internal/host/rex.go", `!= nil || rows == nil {`, `!= nil {`, "TestIncompletePaneLists", [2]string{}, "列表是 null：报错 <nil>"},
 	{"起稳也算早退，办完了信也停", "cmd/fw/events.go", `if e.Kind == "healthy" {`, `if false {`, "TestClientReopensWithProgressKeepGoing", [2]string{}, "每次之间都办完了一封信"},
 	{"等信的钩子写不进去，不说是哪个文件", "internal/hook/hook.go", "\t\ttask.Save(p, w)\n", "\t\tif proc.Protect(func() { task.Save(p, w) }) != nil {\n\t\t\tfmt.Fprintln(os.Stderr, \"等信的登记写不进去\")\n\t\t\tos.Exit(1)\n\t\t}\n", "TestHookSaysWhichFileItCannotWrite", [2]string{}, "没说是哪个文件、为什么"},
+	{"输的那一格早没了，还是每眼都全量列格", "internal/host/pane.go", "\t\tif winner != nil {\n\t\t\ttask.Remove(p.Gen.Lost())\n\t\t}\n\t\treturn\n", "\t\treturn\n", "TestLoserThatIsGoneCostsNoFullListing", [2]string{}, "有 10 眼把别的会话也列了一遍"},
+	{"你关掉的那一格，看不见了也不记、不停", "cmd/fw/judge.go", "\t\t\tj.record(kind, facts{ID: role})\n", "\t\t\tif v[id] {\n\t\t\t\tj.record(kind, facts{ID: role})\n\t\t\t}\n", "TestClosingMeansPauseWhateverTheUndo/dev，能撤销2秒",
+		[2]string{"if id := j.h.Blocks[role]; !reopen && id != \"\" && !j.h.HasBlock(id) {", "if id := j.h.Blocks[role]; false && id != \"\" {"}, "等不到：停在那儿等你"},
 }
 
 // ifThere 是“这一段要是还在，就一起换掉”：等写程序的人删掉的那几行，删了以后不用再来改表。
@@ -170,7 +173,7 @@ func (m mutant) second() (file, old string) {
 
 // whereIs 是这条测试在哪个包里。没写的都在这里。
 func whereIs(test string) string {
-	for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestIncomplete": "../host", "TestCloseStopped": "../host", "TestWhatIsLeft": "../host", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestSuggested": "../../cmd/fw", "TestEvidenceOnly": "../../cmd/fw", "TestMailboxEvents": "../../cmd/fw", "TestCheckBlock": "../host", "TestBlockedOpen": "../host", "TestNoPaneOpens": "../host", "TestStaleRegistration": "../host", "TestRelative": "../host", "TestFailedWrite": "../task", "TestOnlyLastHookWaits": "../hook"} {
+	for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestIncomplete": "../host", "TestCloseStopped": "../host", "TestWhatIsLeft": "../host", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestSuggested": "../../cmd/fw", "TestEvidenceOnly": "../../cmd/fw", "TestMailboxEvents": "../../cmd/fw", "TestCheckBlock": "../host", "TestBlockedOpen": "../host", "TestNoPaneOpens": "../host", "TestStaleRegistration": "../host", "TestRelative": "../host", "TestLoserThatIsGone": "../host", "TestFailedWrite": "../task", "TestOnlyLastHookWaits": "../hook"} {
 		if strings.HasPrefix(test, name) {
 			return dir
 		}
@@ -310,7 +313,7 @@ func TestRuntimeMutants(t *testing.T) {
 	}
 	// 只有 Rex 里才有格子的那几个。外面写明了不开 Rex，就不开，列成没跑
 	onRex := func(test string) bool {
-		return strings.HasPrefix(test, "TestKilledWhileWaking") || strings.HasPrefix(test, "TestTaskUses") || strings.HasPrefix(test, "TestOnlyOpen") || strings.HasPrefix(test, "TestPaneWait") || strings.HasPrefix(test, "TestRexCommand") || strings.HasPrefix(test, "TestCopiedCommandLine") || strings.HasPrefix(test, "TestStopDoesNotQueue") || strings.HasPrefix(test, "TestEveryWayToStop") || strings.HasPrefix(test, "TestStoppedTaskStays") || strings.HasPrefix(test, "TestStoppedWhile")
+		return strings.HasPrefix(test, "TestKilledWhileWaking") || strings.HasPrefix(test, "TestClosingMeansPause") || strings.HasPrefix(test, "TestTaskUses") || strings.HasPrefix(test, "TestOnlyOpen") || strings.HasPrefix(test, "TestPaneWait") || strings.HasPrefix(test, "TestRexCommand") || strings.HasPrefix(test, "TestCopiedCommandLine") || strings.HasPrefix(test, "TestStopDoesNotQueue") || strings.HasPrefix(test, "TestEveryWayToStop") || strings.HasPrefix(test, "TestStoppedTaskStays") || strings.HasPrefix(test, "TestStoppedWhile")
 	}
 	run := func(m mutant, overlay string) (string, error) {
 		test := m.test

@@ -58,7 +58,7 @@ func stampReboot() {
 func saveIn(path string, m any) {
 	all := fields(m, map[string]any{"Born": stampNow(), "Boot": stampBoot()})
 	if hook, _ := all["PID"].(json.Number); hook != "" && hook != "0" {
-		if chat, _ := all["Path"].(string); chat != "" && all["ChatSize"] == nil {
+		if chat, _ := all["transcript_path"].(string); chat != "" && all["ChatSize"] == nil {
 			all["ChatSize"] = 0
 			if i, err := os.Stat(chat); err == nil {
 				all["ChatSize"] = i.Size()

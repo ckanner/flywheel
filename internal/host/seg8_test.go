@@ -35,6 +35,9 @@ func TestWinnerClosesOnlyConfirmedLoser(t *testing.T) {
 		task.Save(task.Dir+"run.json", r)
 		h.Blocks["run"], h.Panes["run"] = "mine", p
 		h.Save()
+		if p.Phase == "ready" {
+			task.Put(p.Receipt(), []byte(`{"block_ids":["loser"]}`), 0o600)
+		}
 		task.Save(p.Gen.Lost(), lost)
 		h.CloseLost(&j)
 		if closed := s4Actions() == "block close\n"; closed != c.closed || !closed && s4Actions() != "" {

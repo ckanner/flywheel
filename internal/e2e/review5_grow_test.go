@@ -40,19 +40,22 @@ func r5Kinds(dir string) map[string]int {
 	return kinds
 }
 
-// r5Sizes 现状里每一项写了多少字节。gate 是裁判规则自己的状态，整份都要写；它记着哪一页返工过，每轮多几十字节，那不归这里管。
-func r5Sizes(l *lab) map[string]int {
+// r5Sizes 现状里每一项写了多少字节。gate 单说：它是裁判规则自己的状态，约定要整份写；里面 Rework 每返工一回多一条
+// （每一条都要在眼前这一页重新点头才合并得了，不是历史）。each 是这样一条最多占多少：编号、段、约定、代码号、用例表。
+func r5Sizes(l *lab) (sizes map[string]int, each int) {
 	l.Helper()
 	var all map[string]json.RawMessage
 	l.ok(json.Unmarshal([]byte(read(l.taskDir()+"/state.json")), &all))
-	sizes := map[string]int{}
-	l.Logf("现状里 gate 有 %d 字节", len(all["gate"]))
-	for key, v := range all {
-		if key != "gate" {
-			sizes[key] = len(v)
-		}
+	var gate struct{ Rework map[string]json.RawMessage }
+	l.ok(json.Unmarshal(all["gate"], &gate))
+	for id, v := range gate.Rework {
+		each = max(each, len(id)+len(`"":,`)+len(v))
 	}
-	return sizes
+	sizes = map[string]int{}
+	for key, v := range all {
+		sizes[key] = len(v)
+	}
+	return sizes, each
 }
 
 func TestNothingGrowsWithEveryRound(t *testing.T) {
@@ -66,6 +69,7 @@ func TestNothingGrowsWithEveryRound(t *testing.T) {
 		l.open()
 		var counts []map[string]int
 		var sizes []map[string]int
+		var each int
 		seen := map[int]bool{} // rounds/ 底下前后有过哪些
 		look := func() {
 			dirs, err := os.ReadDir(l.taskDir() + "/rounds")
@@ -93,12 +97,21 @@ func TestNothingGrowsWithEveryRound(t *testing.T) {
 				last = now
 				return same
 			})
-			counts, sizes = append(counts, last), append(sizes, r5Sizes(l))
+			var size map[string]int
+			size, each = r5Sizes(l)
+			counts, sizes = append(counts, last), append(sizes, size)
 		}
+		// 收是交付页出来以后某一眼的事，正好数在收之前会多一份：等它收，等不到才算在长
 		var grew []string
-		for _, kind := range slices.Sorted(maps.Keys(counts[1])) {
-			if was, now := counts[0][kind], counts[1][kind]; now > was {
-				grew = append(grew, kind+" "+strconv.Itoa(was)+"→"+strconv.Itoa(now))
+		for end := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			grew, counts[1] = nil, r5Kinds(l.taskDir())
+			for _, kind := range slices.Sorted(maps.Keys(counts[1])) {
+				if was, now := counts[0][kind], counts[1][kind]; now > was {
+					grew = append(grew, kind+" "+strconv.Itoa(was)+"→"+strconv.Itoa(now))
+				}
+			}
+			if len(grew) == 0 || time.Now().After(end) {
+				break
 			}
 		}
 		if len(grew) > 0 {
@@ -107,6 +120,9 @@ func TestNothingGrowsWithEveryRound(t *testing.T) {
 		var was, now int
 		var longer []string
 		for _, key := range slices.Sorted(maps.Keys(sizes[1])) {
+			if key == "gate" {
+				continue
+			}
 			was, now = was+sizes[0][key], now+sizes[1][key]
 			if sizes[1][key] > sizes[0][key]+20 { // 编号多一位、话长几个字不算
 				longer = append(longer, fmt.Sprintf("%s %d→%d", key, sizes[0][key], sizes[1][key]))
@@ -115,6 +131,12 @@ func TestNothingGrowsWithEveryRound(t *testing.T) {
 		l.Logf("现状不算 gate：%d→%d 字节", was, now)
 		if now > was+was/20 {
 			l.Errorf("又来了 4 轮，现状（不算 gate）从 %d 字节长到 %d 字节：历史该在流水里，不该在现状里：%s", was, now, strings.Join(longer, "；"))
+		}
+		// gate 每多一轮，最多多一条返工、外加编号各长一位：没有别的该跟着轮数长
+		if was, now := sizes[0]["gate"], sizes[1]["gate"]; now > was+4*(each+20) {
+			l.Errorf("又来了 4 轮，gate 从 %d 字节长到 %d 字节：每轮只该多一条返工，一条 %d 字节", was, now, each)
+		} else {
+			l.Logf("gate：%d→%d 字节，一条返工 %d 字节", was, now, each)
 		}
 		var ever, left []int // 留的该是最近的三份，外加眼前这一页的；正在收的可以再多一份
 		look()
@@ -163,12 +185,24 @@ func TestStopLeavesNoScraps(t *testing.T) {
 		}
 		l.must("stop")
 		l.poll("都退了", l.noRun)
-		scraps := regexp.MustCompile(`(^|/)tree/$|^queue/.|^in/probe/.|^out/probe/.|\.tmp$|\.wake$|^wait/.|^dev-guard-#\.out$`)
+		scraps := regexp.MustCompile(`(^|/)tree/$|^in/probe/.|^out/probe/.|\.tmp$|\.wake$|^wait/.`)
 		var left []string
 		for kind, n := range r5Kinds(l.taskDir()) {
 			if scraps.MatchString(kind) && kind != "笔记.tmp" {
 				left = append(left, kind+" "+strconv.Itoa(n))
 			}
+		}
+		// 守护说过话的留着，一句没说的一份不留
+		guards := l.r5Glob("*-guard-*.out")
+		for _, p := range guards {
+			if i, err := os.Stat(l.taskDir() + "/" + p); err == nil && i.Size() == 0 {
+				left = append(left, "空的 "+p)
+			}
+		}
+		// 敲成了的一份不留；没敲成的留着，流水里记过几回没敲成，最多就几份（多半一回也没有）
+		missed := strings.Count(read(l.taskDir()+"/events.jsonl"), `"kind":"missing"`)
+		if queued := l.r5Glob("queue/*"); len(queued) > missed {
+			left = append(left, fmt.Sprintf("没敲成 %d 回，排队的却剩 %d 份 %v", missed, len(queued), queued))
 		}
 		slices.Sort(left)
 		if len(left) > 0 {
@@ -220,7 +254,12 @@ func TestReleasedMailboxesAreKeptByCount(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 			return work + "released-" + name
 		}
-		old := []string{stopped[0], plant("9-gone", "1000-00000000000000a0 "+homes+"没了甲"), plant("8-gone", "1001-00000000000000a1 "+homes+"没了乙")}
+		put(homes+"清空了/别的.txt", "")
+		l.ok(os.Remove(homes + "清空了/别的.txt"))
+		other := "1009-00000000000000a9" // 原来的地方已经是另一件
+		put(homes+"换号了/mailbox.json", strconv.Quote(other))
+		put(homes+"换号了/host.json", `{"Task":"换号了","Instance":"`+other+`"}`)
+		old := []string{stopped[0], plant("98-empty", "1006-00000000000000a6 "+homes+"清空了"), plant("97-other", "1007-00000000000000a7 "+homes+"换号了"), plant("9-gone", "1000-00000000000000a0 "+homes+"没了甲"), plant("8-gone", "1001-00000000000000a1 "+homes+"没了乙")}
 		unsure := []string{plant("7-half", "ccccc"), plant("6-hidden", "1002-00000000000000a2 "+alive), plant("5-none", "")}
 		var own string
 		l.ok(json.Unmarshal([]byte(read(l.mail()+"mailbox.json")), &own))
@@ -325,6 +364,38 @@ func TestNamedOutputIsNotCollected(t *testing.T) {
 			l.r5Swept("没人再点它的名了，又来过三页", strings.TrimPrefix(filepath.Dir(filepath.Dir(filepath.Dir(path))), l.taskDir()+"/"))
 		}
 		l.merge(expect{})
+	})
+}
+
+// 停的时候没放开、后来你按 release 放开的，也算放开：放开它的那条命令照样把旧的收掉，这时候没有裁判了。
+func TestReleaseCommandSweepsOldMailboxes(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.spec["keep"] = 1
+		l.open()
+		l.untilWait("deliver")
+		l.Cleanup(func() { os.Chmod(l.tree+"/.fw", 0o700) })
+		l.ok(os.Chmod(l.tree+"/.fw", 0o500)) // 改不了名：放不开
+		l.must("stop")
+		l.poll("都退了", l.noRun)
+		l.ok(os.Chmod(l.tree+"/.fw", 0o700))
+		if now := r5Released(l); len(now) != 0 {
+			l.fail("没摆成：停的时候该放不开，实际 %v", now)
+		}
+		var old []string   // 都退了才摆：能收它们的只有放开的那条命令
+		for i := range 3 { // 登记的那件都没了，先后就是摆的先后
+			l.ok(os.MkdirAll(l.tree+"/.fw/摆着", 0o700))
+			l.write(l.tree+"/.fw/摆着/mailbox.json", strconv.Quote(r5Token(i)+" "+l.dir+"/别处/tasks/没了"))
+			path := l.tree + "/.fw/released-" + r5Token(i)
+			l.ok(os.Rename(l.tree+"/.fw/摆着", path))
+			time.Sleep(20 * time.Millisecond) // 改名的时间分得出先后
+			old = append(old, path)
+		}
+		l.must("release")
+		if now := r5Released(l); len(now) != 1 || slices.Contains(old, now[0]) {
+			l.Errorf("配的是留一份，命令退了就该只剩自己刚放开的那一份，实际 %v", now)
+		}
+		l.settled()
 	})
 }
 

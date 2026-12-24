@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -326,4 +328,68 @@ func TestStuckLeftoverDoesNotBlockStop(t *testing.T) {
 	if says := l.r5Says(); !strings.Contains(says, slip) {
 		l.Errorf("现状里没说剩了 %s：%s", slip, says)
 	}
+}
+
+// 给检查铺副本，铺到一半你按了暂停：放下，铺了一半的那一份当场收掉。留到停止才收，暂停、继续几回就多出几份整个仓库。
+func TestPausedCopyLeavesNothing(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "claude", "none")
+	l.oneReturn()
+	git, err := exec.LookPath("git")
+	l.ok(err)
+	l.ok(os.MkdirAll(l.dir+"/bin", 0o700))
+	l.write(l.dir+"/卡住", "")
+	// 文件都铺下去了，命令还没退；测试拿走“卡住”才往下走
+	l.ok(os.WriteFile(l.dir+"/bin/git", []byte(fmt.Sprintf(`#!/bin/sh
+case " $* " in *' checkout-index '*)
+  '%[1]s' "$@" || exit
+  : > '%[2]s/铺下去了'
+  while test -e '%[2]s/卡住'; do sleep 0.05; done; exit;;
+esac
+exec '%[1]s' "$@"
+`, git, l.dir)), 0o700))
+	l.open()
+	l.poll("铺到一半", func() bool { _, err := os.Stat(l.dir + "/铺下去了"); return err == nil })
+	if len(l.r5Glob("rounds/*/*/tree")) != 1 {
+		l.fail("没摆成：正在铺的副本该有一份，实际 %v", l.r5Glob("rounds/*/*/tree"))
+	}
+	l.do("pause")
+	if s := l.state(); !s.Gate.Paused {
+		l.fail("按了暂停，没停下来：%+v", s)
+	}
+	var left []string
+	for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if left = l.r5Glob("rounds/*/*/tree"); len(left) == 0 {
+			break
+		}
+	}
+	if len(left) != 0 {
+		l.Errorf("暂停着，铺了一半的副本还没收：%v", left)
+	}
+	l.ok(os.Remove(l.dir + "/卡住"))
+	l.do("resume")
+	l.merge(expect{})
+}
+
+// 要收的那个目录自己读不了：里面有什么、收没收掉都不知道，不能当成空的不吭声。停止照样算停成，说得出是哪个目录。
+func TestUnreadableLeftoversAreSaid(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "claude", "none")
+	l.oneReturn()
+	l.open()
+	l.untilWait("deliver")
+	dir := l.taskDir() + "/queue"
+	l.ok(os.MkdirAll(dir+"/"+r5Token(1), 0o700))
+	l.write(dir+"/"+r5Token(1)+"/command.out", "没敲成")
+	l.Cleanup(func() { os.Chmod(dir, 0o700) })
+	l.ok(os.Chmod(dir, 0))
+	code, out := l.ctl("stop")
+	l.poll("都退了", l.noRun)
+	if code != 0 || !l.stopDone() {
+		l.Errorf("读不了一个要收的目录，停止也跟着不成：退出 %d，停妥=%v：%s", code, l.stopDone(), out)
+	}
+	if says := l.r5Says(); !strings.Contains(out, "queue") || !strings.Contains(says, "queue") {
+		l.Errorf("没说 queue/ 读不了、不知道收没收掉：停止说 %q，现状说 %s", out, says)
+	}
+	l.ok(os.Chmod(dir, 0o700))
 }

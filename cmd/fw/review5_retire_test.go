@@ -13,7 +13,7 @@ import (
 )
 
 // 找回时飞轮那一格正好在两次列格之间挪了地方，看成没了，投了退场；裁判没空答，找回的人没等到就走了（这里是被杀，来不及撤信）。
-// 裁判缓过来才读到这封退场信：格子明明看得见，也没有人等着接手，不能照旧退出（原则六，第五轮评审 G-F33）。
+// 裁判缓过来才读到这封退场信：格子明明看得见，也没有人等着接手，不能照旧退出（原则六，第五轮评审 G-F33）。格子真没了也一样：人走了，过期的信不许单独叫它退。
 // 反过来，格子真没了、找回的人还等着，照旧得退：不然那一格再也找不回来。
 func TestAbandonedRetireDoesNotStopJudge(t *testing.T) {
 	if os.Getenv("_R5_FIND") != "" { // 找回的那个人，另一个进程
@@ -22,11 +22,12 @@ func TestAbandonedRetireDoesNotStopJudge(t *testing.T) {
 		ctl("find", nil)
 		return
 	}
-	t.Run("人走了，格子看得见", func(t *testing.T) { r5Retire(t, true) })
-	t.Run("人还等着，格子真没了（对照）", func(t *testing.T) { r5Retire(t, false) })
+	t.Run("人走了，格子看得见", func(t *testing.T) { r5Retire(t, true, true) })
+	t.Run("人走了，格子也没了", func(t *testing.T) { r5Retire(t, true, false) }) // 没有人接手：退了，这件事就停在那儿
+	t.Run("人还等着，格子真没了（对照）", func(t *testing.T) { r5Retire(t, false, false) })
 }
 
-func r5Retire(t *testing.T, abandoned bool) {
+func r5Retire(t *testing.T, abandoned, visible bool) {
 	j := newJudge(t)
 	j.Gate.Done = true
 	t.Setenv("FW_HOST", "rex")
@@ -59,7 +60,7 @@ esac
 	task.Save(task.Dir+"run.json", proc.RunRecord{Record: me, Gen: "p0", JudgeGen: "j0"})
 	j.h = mustClaim(t)
 
-	sign := map[bool]string{true: "/moving", false: "/gone"}[abandoned]
+	sign := map[bool]string{true: "/moving", false: "/gone"}[visible]
 	task.Put(task.Home+sign, nil, 0o600)
 	self, err := os.Executable()
 	task.Must(err)
@@ -77,7 +78,7 @@ esac
 		find.Process.Kill()
 		find.Wait()
 	}
-	if len(task.Files("in")) != 1 || j.h.HasBlock("current") != abandoned {
+	if len(task.Files("in")) != 1 || j.h.HasBlock("current") != visible {
 		t.Fatalf("没摆成要验的样子：收件夹 %v", task.Files("in"))
 	}
 	for range 20 { // 裁判缓过来了
@@ -88,7 +89,7 @@ esac
 	}
 	b, _ := os.ReadFile(task.Home + "/actions")
 	if abandoned && j.retire {
-		t.Errorf("找回的人早就走了，飞轮那一格也看得见，裁判还是退了场；动过格子 %q", b)
+		t.Errorf("找回的人早就走了，没有人接手，裁判还是退了场（飞轮那一格看得见=%v）；动过格子 %q", visible, b)
 	}
 	if !abandoned && !j.retire {
 		t.Errorf("飞轮那一格没了，找回的人在等着接手，裁判却不退：答的是 %v", j.Decisions)
