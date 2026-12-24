@@ -119,7 +119,7 @@ esac
 				m.Args = []string{"dev"}
 			}
 			saveIn(task.Dir+"in/r.json", m)
-			for end := time.Now().Add(30 * time.Second); opened() == 1 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			for end := time.Now().Add(90 * time.Second); opened() == 1 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) { // 等座位（ms.seat）就要三十秒
 				v5Looks(j, 1)
 			}
 			v5Looks(j, 2)

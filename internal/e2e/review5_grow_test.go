@@ -297,9 +297,9 @@ func TestReleasedMailboxesAreKeptByCount(t *testing.T) {
 		l.poll("新的裁判起来了", func() bool { _, now := l.runs(); return now != 0 && now != before })
 		l.untilWait("deliver")
 		check("干活的时候", old, slices.Concat(unsure, []string{busy}, young))
-		// 说盘上一共几份，还是说确认不了的有几份，都行
-		if says := l.r5Says(); !strings.Contains(says, work) || !regexp.MustCompile(`[46] ?份`).MatchString(says) {
-			l.Errorf("超过两份、又不敢收，该说有几份（一共 6 份，确认不了的 4 份）、在 %s：%s", work, says)
+		// 说盘上一共几份，还是说确认不了的有几份（正在干活的那一份算不算在里面），都行
+		if says := l.r5Says(); !strings.Contains(says, work) || !regexp.MustCompile(`[346] ?份`).MatchString(says) {
+			l.Errorf("超过两份、又不敢收，该说有几份（一共 6 份；确认不了的 3 份，连正在干活的 4 份）、在 %s：%s", work, says)
 		}
 		if s := l.state(); len(s.Held) != 0 || s.wait() != "deliver" {
 			l.Errorf("收不掉旧信箱不该停下来等人：%v %s", s.Held, s.wait())
