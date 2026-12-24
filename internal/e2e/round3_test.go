@@ -72,6 +72,10 @@ func TestR1ClientDiesBetweenTwoLooks(t *testing.T) {
 		l.flock(l.home + "/tasks/" + l.task + "/dev.group.lock")()
 		release()
 		l.poll("重开了一个", func() bool { n := l.client("dev"); return n.Pid != 0 && n.Pid != c.Pid })
+		// 先后要对：旧的那一轮结了，才许记下起新的。只看最后结没结不够，换了人以后下一眼也会替它补结
+		if settled, relaunched := l.settledBeforeRelaunch(); !relaunched || !settled {
+			l.fail("旧的那一轮还挂着，就起了新的客户端（记下重开=%v）", relaunched)
+		}
 		for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 			if l.count(func(e entry) bool { return e.Ev == "did" }) > 0 {
 				break
@@ -83,6 +87,34 @@ func TestR1ClientDiesBetweenTwoLooks(t *testing.T) {
 		}
 		l.merge(expect{})
 	})
+}
+
+// settledBeforeRelaunch 看流水：开发那一格第二次起客户端以前，前面开始过的那一轮结了没有；第二次起客户端记下了没有。
+func (l *lab) settledBeforeRelaunch() (settled, relaunched bool) {
+	launches, open := 0, false
+	for line := range strings.Lines(read(l.home + "/tasks/" + l.task + "/events.jsonl")) {
+		var e struct {
+			Kind string
+			Data struct{ ID string }
+		}
+		if json.Unmarshal([]byte(line), &e) != nil {
+			continue
+		}
+		switch e.Kind {
+		case "hook.start", "transcript.start":
+			open = true
+		case "hook.stop", "timeout", "end", "interrupted":
+			open = false
+		case "launch":
+			if e.Data.ID != "dev" {
+				continue
+			}
+			if launches++; launches == 2 {
+				return !open, true
+			}
+		}
+	}
+	return false, false
 }
 
 // R2 一开起来就自己接着跑，刚报了“开始”就崩：活不到三秒就是起不来，报没报过开始都一样。连着三次就停。

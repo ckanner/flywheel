@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"cmp"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -25,9 +26,18 @@ type point struct {
 
 // points 读没人捣乱那一遍的落点。记录有一点不对就不算：少了一行、半行，计划就悄悄变小，后面照样对得平。
 // 半行、编号没定下来的、同一个编号是两个进程的，都报错；记录自己出过的错也报。
+// 每个进程走到第几步另有一份（steps.log，每次都记在落点那一行后面，被杀也只会少记、不会多记）：
+// 末尾几行没了、整个进程的都没了，和它对得出来。先读它，再读落点：读的时候还有进程在走，也不冤枉。
 func points(home string) (all []point, err error) {
 	if e := read(home + "/fault-errors"); e != "" {
 		return nil, fmt.Errorf("记落点时出过错：%s", e)
+	}
+	steps := map[string]int{}
+	for line := range strings.Lines(read(home + "/steps.log")) {
+		inst, n, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		if steps[inst], err = strconv.Atoi(n); err != nil {
+			return nil, fmt.Errorf("步数那一份读不懂：%q", line)
+		}
 	}
 	text := read(home + "/writes.log")
 	if text != "" && !strings.HasSuffix(text, "\n") {
@@ -55,7 +65,28 @@ func points(home string) (all []point, err error) {
 		}
 		all = append(all, point{f[0], f[1], pid, f[3], f[4]})
 	}
+	for inst, n := range last {
+		if steps[inst] < n-1 { // 刚记完落点、还没记步数就被杀，差一步是正常的
+			return nil, fmt.Errorf("实例 %s 记了 %d 步，步数那一份只到 %d：不能拿它核对有没有少", inst, n, steps[inst])
+		}
+	}
+	for _, inst := range slices.Sorted(maps.Keys(steps)) {
+		if last[inst] < steps[inst] {
+			return nil, fmt.Errorf("实例 %s 走到过第 %d 步，落点记录里只有 %d 步：末尾少了，或者整个没了", inst, steps[inst], last[inst])
+		}
+	}
 	return all, nil
+}
+
+// lasting 是每种进程走过的落点数。看几眼、有没有人来问每遍都不一样的那些不算。
+func lasting(all []point) map[string]int {
+	count := map[string]int{}
+	for _, p := range all {
+		if kind, _, _ := strings.Cut(p.inst, "#"); !p.polling() {
+			count[kind]++
+		}
+	}
+	return count
 }
 
 // instName 是“角色:做什么#第几个”，编号是数字。
@@ -68,6 +99,50 @@ func byInstance(all []point) map[string][]point {
 		by[p.inst] = append(by[p.inst], p)
 	}
 	return by
+}
+
+// shrunk 拿这一遍和上回记下的数比：少了的都说出来；少掉一成以上，或者有一种进程整个不见了，bad 是真。
+// 上回的数在 testdata/steps.json，一条路、一扇门、开不开 Rex 各一行。程序真的改少了，看过再把那一行换成新的。
+func shrunk(last, now map[string]int) (say []string, bad bool) {
+	for _, kind := range slices.Sorted(maps.Keys(last)) {
+		if was, n := last[kind], now[kind]; n < was {
+			say = append(say, fmt.Sprintf("%s 上回 %d 个、这回 %d 个", kind, was, n))
+			// 挂着等的钩子，每一个醒来先走、还是先被下一个顶掉，差一两步，同一份程序几遍就不一样；它让到四分之一
+			floor := was * 90
+			if kind == "hook:wait" {
+				floor = was * 75
+			}
+			bad = bad || n*100 < floor
+		}
+	}
+	return say, bad
+}
+
+// notShrunk 核没断过的那一遍走到的落点没有比上回少：少了，计划就悄悄变小，后面照样对得平、全绿。
+func notShrunk(t *testing.T, door string, long bool, all []point) {
+	t.Helper()
+	road := "平常路"
+	if long {
+		road = "长路"
+	}
+	key, now := fmt.Sprintf("%s %s %s", host(), road, door), lasting(all)
+	b, _ := json.Marshal(now)
+	line := fmt.Sprintf("  %q: %s", key, b)
+	var last map[string]map[string]int
+	if err := json.Unmarshal([]byte(read("testdata/steps.json")), &last); err != nil {
+		t.Fatal(err)
+	}
+	if last[key] == nil {
+		t.Logf("和上回对不上：%s 上回的数还没记过，抄进 testdata/steps.json：%s", key, line)
+		return
+	}
+	say, bad := shrunk(last[key], now)
+	if len(say) > 0 {
+		t.Logf("和上回对不上，%s 没断过的那一遍落点少了：%s。这一遍是：%s", key, strings.Join(say, "；"), line)
+	}
+	if bad {
+		t.Fatalf("%s 没断过的那一遍，落点比上回少太多，照它排的计划不能算数。是程序改少了，看过再换 testdata/steps.json 里那一行", key)
+	}
 }
 
 var refs sync.Map // 门、host、哪条路 → 没断过的那一遍
@@ -148,6 +223,28 @@ type aim struct {
 	Anchor, Place string
 	Times, N      int
 	Loose, Stack  bool
+	span
+}
+
+// span 是只在哪一段里数：裁判记下过 Since 这种事以后（空的从头数），记下过 Until 以前（空的数到底）。
+type span struct{ Since, Until string }
+
+// cut 把没断过的那一遍也只留下这一段，号跟着减。要杀的那一个不在这一段里，说不成。
+func (s span) cut(steps []point, n int) ([]point, int, bool) {
+	at := func(kind string) int {
+		if i := slices.IndexFunc(steps, func(p point) bool { return strings.HasSuffix(p.place, "<"+kind) }); i >= 0 {
+			return i
+		}
+		return len(steps)
+	}
+	if s.Until != "" && n > at(s.Until) {
+		return nil, 0, false
+	}
+	if s.Since != "" {
+		from := at(s.Since)
+		return steps[from:], n - from, n > from
+	}
+	return steps, n, true
 }
 
 // codeOf 是位置里动作和代码行的那一段，和 fault.go 的 Code 一致：裁判的位置最后挂着最近记下的是哪种事，去掉它。
@@ -268,7 +365,7 @@ func (l *lab) persist(long bool) {
 		}
 	}
 	told, acked, refused := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	var merges []int                           // 每一次按合并的退出码
+	var merges []pressed                       // 每一次按合并
 	once := func(key string, args ...string) { // 按几次都行，账上只记一件
 		l.ctl(args...)
 		if !told[key] {
@@ -348,14 +445,22 @@ func (l *lab) persist(long bool) {
 					}
 				}
 				if !slices.ContainsFunc(reworked, func(rid string) bool { return !acked[id+" "+rid] }) {
-					code, _ := l.ctl("merge", id)
-					merges = append(merges, code)
+					p := pressed{page: id, before: l.mergesTaken("")}
+					p.code, _ = l.ctl("merge", id)
+					merges = append(merges, p)
 				}
 			}
 		}
 	}
-	if !mergeAnswered(merges) { // 记进你的账的，只能是真的按出去、没被明确拒掉的那一下
-		l.fail("裁判说做完了，可按合并的那几下（退出码 %v）没有一下成了，也没有半路断掉的", merges)
+	for i := range merges { // 断在半路的那几下，看它按出去以后流水里有没有新收下一条合并这一页的
+		for name := range l.mergesTaken(merges[i].page) {
+			if !merges[i].before[name] {
+				merges[i].taken = append(merges[i].taken, name)
+			}
+		}
+	}
+	if !mergeAnswered(merges) { // 记进你的账的，只能是真的按出去、收下了的那一下
+		l.fail("裁判说做完了，可按合并的那几下没有一下答复成了，流水里也没有一下收下了：%+v", merges)
 	}
 	l.user("merge")
 	for range 2 { // 停了以后又按一次停止：会再叫起一个裁判来回话，那一段也要数进落点、也要杀
@@ -378,10 +483,40 @@ func mergeRefused(code int, out string) bool {
 	return code == 4 && strings.Contains(out, "未收下")
 }
 
-// mergeAnswered 是按合并的那几下里有没有一下可能真的成了：答复成功的，或者半路断掉、没收到答复的
-// （按的那一下被杀了、裁判没来得及回话）。全是明确被拒的、一下都没按的，就不能凭裁判说做完了替你记一笔合并。
-func mergeAnswered(codes []int) bool {
-	return slices.ContainsFunc(codes, func(c int) bool { return c != 4 })
+// pressed 是按了一次合并：按的哪一页、退出码；按之前流水里已经有哪几条收下的合并，按了以后新有的是哪几条。
+type pressed struct {
+	page   string
+	code   int
+	before map[string]bool
+	taken  []string
+}
+
+// mergeAnswered 是按合并的那几下里有没有一下真的成了：答复成功的；或者没等到答复（按的那一下被杀了、裁判没来得及回话），
+// 可流水里有这一下按出去以后才收下的那一条。还没投进收件夹就被杀的，流水里没有它：裁判再怎么说做完了，也不替你记这一笔。
+func mergeAnswered(all []pressed) bool {
+	return slices.ContainsFunc(all, func(p pressed) bool { return p.code == 0 || p.code != 4 && len(p.taken) > 0 })
+}
+
+// mergesTaken 是流水里收下了的合并，按那条请求自己的文件名认；page 非空，只要合并这一页的。
+func (l *lab) mergesTaken(page string) map[string]bool {
+	return mergesTaken(read(l.home+"/tasks/"+l.task+"/events.jsonl"), page)
+}
+
+func mergesTaken(events, page string) map[string]bool {
+	taken := map[string]bool{}
+	for line := range strings.Lines(events) {
+		var e struct {
+			Kind string
+			Data struct {
+				ID, Refusal string
+				Message     struct{ Args []string }
+			}
+		}
+		if json.Unmarshal([]byte(line), &e) == nil && e.Kind == "ctl.merge" && e.Data.ID != "" && e.Data.Refusal == "" && (page == "" || slices.Equal(e.Data.Message.Args, []string{page})) {
+			taken[e.Data.ID] = true
+		}
+	}
+	return taken
 }
 
 // longWay 把会往盘上写东西的事都走一遍。
@@ -391,6 +526,18 @@ func (l *lab) longWay() {
 	l.book("check", rule{"when": "丙|", "times": 1, "child": true})
 	l.book("review", rule{"when": "甲|", "open": []string{"意见1"}})
 	l.book("appeal", rule{"kept": true})
+}
+
+// 逐点强杀要几个钟头，计划有没有悄悄变小，不用等它：没断过的那几遍先走一回。
+func TestReferenceIsNotSmaller(t *testing.T) {
+	for _, long := range []bool{false, true} {
+		for _, door := range []string{"claude", "codex"} {
+			t.Run(fmt.Sprintf("%s/长路=%v", door, long), func(t *testing.T) {
+				t.Parallel()
+				notShrunk(t, door, long, reference(t, door, host(), long).all)
+			})
+		}
+	}
 }
 
 // 每两次写文件之间杀一次。
@@ -407,9 +554,16 @@ func killAll(t *testing.T, long bool, step int, final string) {
 	if n, err := strconv.Atoi(os.Getenv("FW_KILL_STEP")); err == nil && n > 0 { // 每 n 个落点杀一个
 		step = n
 	}
+	if bad := listProblems(unreached); len(bad) > 0 { // 名单不对，后面放过的都不算数：不用等跑几个钟头才知道
+		t.Fatalf("放过的名单不对：%s", strings.Join(bad, "；"))
+	}
 	for _, door := range []string{"claude", "codex"} {
 		ref := reference(t, door, host(), long)
+		notShrunk(t, door, long, ref.all)
 		insts := byInstance(ref.all)
+		if wide := listWidth(insts); len(wide) > 0 {
+			t.Fatalf("放过的名单不对：%s", strings.Join(wide, "；"))
+		}
 		var plan, probes []target
 		seen, left := map[string]int{}, 0
 		short := map[string]bool{} // 短的那条路上问过、答过的每一处代码
@@ -442,12 +596,18 @@ func killAll(t *testing.T, long bool, step int, final string) {
 		t.Run(door, func(t *testing.T) {
 			var mu sync.Mutex
 			planned, exact, earlier, loosened, first := 0, 0, 0, 0, 0
-			var missed, spared []string
+			var missed []string
+			var spared []sparedPoint
 			t.Cleanup(func() {
 				slices.Sort(missed)
-				slices.Sort(spared)
-				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个，另加问在不在的 %d 次，同一处再来的 %d 次不排）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；这一处代码头一次走到就杀（不看裁判最近记的是哪种事）%d 次；没走到 %d 个：%s；没走到、在名单上、管着它的用例刚杀过、放过的 %d 个：%s",
-					door, len(insts), len(plan)+len(probes)+left, planned, step, len(probes), left, exact, earlier, loosened, first, len(missed), strings.Join(missed, "、"), len(spared), strings.Join(spared, "、"))
+				for _, line := range spareReport(door, spared) { // 单独几行，一行一个：交卷时要看的就是这几行
+					t.Log(line)
+				}
+				if n := len(spareCodes(spared)); n > maxUnreached {
+					t.Errorf("放过的落点有 %d 处代码，最多 %d 处", n, maxUnreached)
+				}
+				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个，另加问在不在的 %d 次，同一处再来的 %d 次不排）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；这一处代码头一次走到就杀（不看裁判最近记的是哪种事）%d 次；没走到、在名单上、放过的 %d 个（上面一行一个）；没走到、也不能放过的 %d 个：%s",
+					door, len(insts), len(plan)+len(probes)+left, planned, step, len(probes), left, exact, earlier, loosened, first, len(spared), len(missed), strings.Join(missed, "、"))
 				if pick := flag.Lookup("test.run").Value.String(); planned != whole && strings.Count(pick, "/") < 2 && !t.Failed() {
 					t.Errorf("该杀 %d 次，真去杀的只有 %d 次", whole, planned)
 				}
@@ -470,7 +630,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 					planned++ // 真跑到这一项才算进计划：用 -run 只挑几项时，汇总照样对得上
 					mu.Unlock()
 					t.Parallel()
-					how := killOne(t, door, steps, p.inst, p.n, func(l *lab) { l.way(long) }, long, final, ref.happened)
+					how := killOne(t, door, steps, p.inst, p.n, func(l *lab) { l.way(long) }, long, final, ref.happened, false, span{})
 					what, by := fmt.Sprintf("%s 第 %d 步 %s", p.inst, p.n, steps[p.n-1].place), "" // 不从计划里减：按实例列出来，写进汇总
 					if how == "" {
 						t.Logf("十二遍都没走到 %s 的第 %d 个落点（%s）", p.inst, p.n, name)
@@ -489,7 +649,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 						exact++
 					default:
 						if by != "" { // 在名单上（arranged_test.go 的 unreached）：放过，照样列出来
-							spared = append(spared, what+"（"+by+"）")
+							spared = append(spared, sparedPoint{p.inst, p.n, roundAt(steps, p.n), steps[p.n-1].place, by})
 						} else {
 							missed = append(missed, what)
 						}
@@ -502,12 +662,18 @@ func killAll(t *testing.T, long bool, step int, final string) {
 
 // killOne 在一块块新场地上，杀这个进程实例走到的第 n 个落点：时机差一点，走的就是另一段，没走到就换一块场地再来，最多十二遍。
 // 杀到了核对结果，返回是按哪种瞄法杀到的；十二遍都没走到返回空。setup 摆好这块场地的剧本。
-func killOne(t *testing.T, door string, steps []point, inst string, n int, setup func(l *lab), long bool, final, want string) string {
+// strict 是裁判最近记下的是哪种事也不许差：摆出来的用例要证明的就是那一种局面，杀在同一行代码、别的局面上不算。
+func killOne(t *testing.T, door string, steps []point, inst string, n int, setup func(l *lab), long bool, final, want string, strict bool, in span) string {
 	t.Helper()
+	steps, n, ok := in.cut(steps, n)
+	if !ok {
+		t.Logf("要杀的那一个不在说好的那一段里（%+v）", in)
+		return ""
+	}
 	for try := range 12 { // 时机差一点，走的就是另一段：没走到就换一块场地再来
 		how := aimAt(steps, n)
 		switch {
-		case try >= 8: // 还够不着：这一处代码头一次走到就杀，不看裁判最近记下的是哪种事（那个每遍先后会差一点）
+		case try >= 8 && !strict: // 还够不着：这一处代码头一次走到就杀，不看裁判最近记下的是哪种事（那个每遍先后会差一点）
 			how = aim{Place: steps[n-1].place, N: 1, Loose: true, Stack: true}
 		case try >= 6:
 			if how = loose(steps, n); steps[n-1].polling() {
@@ -516,6 +682,7 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 		case try >= 3 && steps[n-1].polling(): // 这一段等待里看了几眼每遍不一样，够不着就取头一眼
 			how.N = 1
 		}
+		how.span = in
 		l := newLab(t, door, host())
 		setup(l)
 		l.armInstance(inst, how)
@@ -552,16 +719,59 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 			l.fail("该发生的事对不上：\n断过的：%s\n没断过：%s", got, want)
 		}
 		switch {
-		case try >= 8:
+		case how.Stack:
 			return "first"
 		case how.Loose:
 			return "loosened"
-		case how != aimAt(steps, n):
+		case how.N != aimAt(steps, n).N:
 			return "earlier"
 		}
 		return "exact"
 	}
 	return ""
+}
+
+// sparedPoint 是没走到、放过了的一个落点：哪个进程的第几步、第几轮、哪一处、凭什么放过。
+type sparedPoint struct {
+	inst            string
+	n, round        int
+	place, coverage string
+}
+
+// spareCodes 是放过的落点一共落在几处代码上，不管最近记的是哪种事、是第几轮。
+func spareCodes(spared []sparedPoint) map[string]bool {
+	codes := map[string]bool{}
+	for _, s := range spared {
+		codes[codeOf(s.inst, s.place)] = true
+	}
+	return codes
+}
+
+// spareReport 是小结里“放过了哪几个落点”那几行：头一行说一共几个，一个也没有也说；后面一行一个，按先后排。
+func spareReport(door string, spared []sparedPoint) []string {
+	spared = slices.Clone(spared)
+	slices.SortFunc(spared, func(a, b sparedPoint) int { return cmp.Or(strings.Compare(a.inst, b.inst), a.n-b.n) })
+	lines := []string{fmt.Sprintf("放过了的落点（%s）：一共 %d 个，在 %d 处代码上", door, len(spared), len(spareCodes(spared)))}
+	for i, s := range spared {
+		lines = append(lines, fmt.Sprintf("放过了的落点（%s）%d/%d：第 %d 轮，%s 第 %d 步 %s（%s）", door, i+1, len(spared), s.round, s.inst, s.n, s.place, s.coverage))
+	}
+	return lines
+}
+
+// roundAt 是第 n 个落点在第几轮：这个裁判前面收过几次评审的结果，再加一。
+func roundAt(steps []point, n int) int {
+	round, was := 1, false
+	for _, p := range steps[:n] {
+		if strings.HasSuffix(p.place, "<healthy") { // 夹在中间的一笔，不算换了事
+			continue
+		}
+		is := strings.HasSuffix(p.place, "<review.result")
+		if was && !is {
+			round++
+		}
+		was = is
+	}
+	return round
 }
 
 func (l *lab) way(long bool) {

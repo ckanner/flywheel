@@ -295,10 +295,11 @@ func TestOrphanJudgeLetsGoWhileWaiting(t *testing.T) {
 				l.fail("没摆成要验的样子：裁判 %d 已经不在", judge)
 			}
 			l.kill(parent, born(parent))
-			for end := time.Now().Add(5 * time.Second); born(judge) == jb; time.Sleep(50 * time.Millisecond) {
+			// 不看父的，要等满一分钟才到期。半分钟分得清，机器再忙也不冤枉它
+			for end := time.Now().Add(30 * time.Second); born(judge) == jb; time.Sleep(50 * time.Millisecond) {
 				if time.Now().After(end) {
 					release()
-					l.fail("父的没了五秒，裁判 %d 还卡在等座位锁上，一直拿着 run.lock：这期间谁叫醒的新 fw run 都拿不到锁", judge)
+					l.fail("父的没了半分钟，裁判 %d 还卡在等座位锁上，一直拿着 run.lock：这期间谁叫醒的新 fw run 都拿不到锁", judge)
 				}
 			}
 			l.ok(os.Remove(l.home + "/r4-lock-long"))

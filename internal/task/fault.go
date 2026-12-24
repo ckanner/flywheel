@@ -177,8 +177,9 @@ func Polling(name, at string) bool {
 type aim struct {
 	Anchor, Place string
 	Times, N      int64
-	Loose         bool // 不管前面是哪个路标，数这个位置自己的第几次
-	Stack         bool // 和 Loose 一起用：只比动作和代码里的那几行，不比裁判最近记下的是哪种事（它每遍先后会差一点）
+	Loose         bool   // 不管前面是哪个路标，数这个位置自己的第几次
+	Since, Until  string // 裁判最近记下过这种事以后才开始数；记下过以后就不再数。空的不管。同一处代码每一轮都可能碰巧走到，不分开数，杀在哪一轮全凭运气
+	Stack         bool   // 和 Loose 一起用：只比动作和代码里的那几行，不比裁判最近记下的是哪种事（它每遍先后会差一点）
 }
 
 // Code 是位置里动作和代码行的那一段：裁判的位置最后还挂着最近记下的是哪种事，去掉它。
@@ -191,8 +192,14 @@ func Code(at string) string {
 
 var passed, steps int64 // 走过路标几次；在路标后面这一段里到过 Place 几次
 var inside, over bool   // 正在路标后面这一段里；这一段已经过去了
+var begun, ended bool   // 记下过 Since 说的那种事了；记下过 Until 说的那种事了
 
 func (a aim) hit(name, at string) bool {
+	begun = begun || a.Since == "" || strings.HasSuffix(at, "<"+a.Since)
+	ended = ended || a.Until != "" && strings.HasSuffix(at, "<"+a.Until)
+	if !begun || ended {
+		return false
+	}
 	if a.Loose {
 		same := at == a.Place
 		if a.Stack && Role == "judge" {
@@ -256,6 +263,17 @@ func Point(name string) {
 			}
 			if e := f.Close(); e != nil {
 				faultError("关落点记录", e)
+			}
+		}
+		// 走到第几步另记一笔，记在那一行后面：光看那一份，末尾几行没了、整个进程的都没了，看不出来
+		if f, e := os.OpenFile(Home+"/steps.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); e != nil {
+			faultError("打开步数", e)
+		} else {
+			if _, e := fmt.Fprintf(f, "%s %d\n", me, logged); e != nil {
+				faultError("写步数", e)
+			}
+			if e := f.Close(); e != nil {
+				faultError("关步数", e)
 			}
 		}
 	}

@@ -234,7 +234,7 @@ func TestStopNeedsNoPane(t *testing.T) {
 }
 
 // Rex 不答话，前一个人按的暂停正卡在叫醒上，拿着叫醒和开格的锁；这时按停止，不排在它后面，照样停好。
-// 格子要等 Rex 答话才关得掉，所以答复会等满那 8 秒，说清剩下哪几格；Rex 好了再按一次，关干净。
+// 格子要等 Rex 答话才关得掉，所以答复会等满问 Rex 的期限，说清剩下哪几格；Rex 好了再按一次，关干净。
 func TestStopDoesNotQueueBehindAStuckWake(t *testing.T) {
 	r4Doors(t, host(), func(t *testing.T, l *lab) {
 		if l.host != "rex" {
@@ -242,23 +242,32 @@ func TestStopDoesNotQueueBehindAStuckWake(t *testing.T) {
 		}
 		l.rexBin = l.dir + "/rex"
 		deaf := l.dir + "/deaf"
-		l.write(l.rexBin, "#!/bin/sh\nif [ -e '"+deaf+"' ]; then echo x >> '"+deaf+"'; exec sleep 60; fi\nexec '"+rexApp+"' \"$@\"\n")
+		l.write(l.rexBin, "#!/bin/sh\nif [ -e '"+deaf+"' ]; then echo $$ >> '"+deaf+"'; exec sleep 60; fi\nexec '"+rexApp+"' \"$@\"\n")
 		l.ok(os.Chmod(l.rexBin, 0o700))
+		l.spec["ms"].(map[string]int)["rex"] = 20000 // 那一趟叫醒卡这么久才自己放手：看的是先后，不是几秒，忙的时候也分得清
 		l.open()
 		l.untilWait("deliver")
 		l.killBoth()
 		l.write(deaf, "")
 		l.later("pause", l.task)
-		l.poll("叫醒卡在 Rex 上", func() bool { return read(deaf) != "" })
+		stuck, sb := 0, int64(0)
+		l.poll("叫醒卡在 Rex 上", func() bool {
+			fmt.Sscan(read(deaf), &stuck)
+			sb = born(stuck)
+			return stuck > 0 && sb != 0
+		})
 		client := l.clientPid()
-		was, start := born(client), time.Now()
+		was := born(client)
 		stopped := l.later("stop", l.task)
-		for born(client) == was { // 平常 0.2 秒就收掉了；排在叫醒后面要等满 Rex 那 8 秒
-			if time.Since(start) > 5*time.Second {
-				l.fail("停止排在前一趟叫醒后面，5 秒了客户端还在")
+		// 客户端收掉的时候，卡住的那一次还卡着，才说明停止没排在它后面。先看它、再看客户端：它先走了，这里一定看得见
+		l.poll("停止收掉客户端", func() bool {
+			waiting := born(stuck) == sb
+			if gone := born(client) != was; gone || waiting {
+				return gone
 			}
-			time.Sleep(20 * time.Millisecond)
-		}
+			l.fail("停止排在前一趟叫醒后面：它卡住的那一次 Rex 都放手了，客户端还在")
+			return false
+		})
 		if code, out := stopped(); code != 0 || !strings.Contains(out, "任务已停止") {
 			l.fail("前一趟叫醒卡着，停不掉，退出 %d：%s", code, out)
 		}

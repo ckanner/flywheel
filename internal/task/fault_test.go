@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -93,4 +94,43 @@ func TestKillRecordIsWhole(t *testing.T) {
 		}
 	}
 	t.Logf("杀了 200 次，%d 次留下了记录，都完整", seen)
+}
+
+// 停下的钩子碰巧落没落在两眼之间，头一轮就走没走到“收件”那一处。要杀后面那一轮的，头一轮走到过没有都得杀在后面；
+// 只要头一轮的，头一轮没走到，就一次也不杀。
+func TestAimCountsOnlyInItsRound(t *testing.T) {
+	const spot = "rename<judge.go:1<hook.stop"
+	between, plain := []string{"write<a.go:1<hook.stop", spot}, []string{"write<a.go:1<hook.stop"}
+	review := []string{"write<b.go:1<review.result", "write<c.go:1<hook.start"}
+	for _, c := range []struct {
+		name         string
+		first        []string // 头一轮走的
+		since, until string
+		want         int // 杀在第几个上，从 1 数；0 是不杀
+	}{
+		{"要后面那一轮，头一轮也走到过", between, "review.result", "", 6},
+		{"要后面那一轮，头一轮没走到", plain, "review.result", "", 5},
+		{"要头一轮，走到了", between, "", "review.result", 2},
+		{"要头一轮，没走到", plain, "", "review.result", 0},
+		{"没说要哪一轮，头一个就算", between, "", "", 2},
+	} {
+		for _, loose := range []bool{true, false} {
+			passed, steps, inside, over, begun, ended = 0, 0, false, false, false, false
+			a := aim{Place: spot, N: 1, Loose: loose, Since: c.since, Until: c.until}
+			if !loose {
+				a.Anchor, a.Times = "write<a.go:1<hook.stop", 1
+			}
+			got := 0
+			for i, at := range slices.Concat(c.first, review, between) {
+				if a.hit("rename", at) {
+					got = i + 1
+					break
+				}
+			}
+			if got != c.want {
+				t.Errorf("%s（不看路标 %v）：该杀在第 %d 个，杀在了第 %d 个", c.name, loose, c.want, got)
+			}
+		}
+	}
+	passed, steps, inside, over, begun, ended = 0, 0, false, false, false, false
 }

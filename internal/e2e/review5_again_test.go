@@ -304,6 +304,9 @@ func TestStoppedThenRenamedSaysStopped(t *testing.T) {
 // 不再提的只是话，登记里这一代还是“发过开格的命令、没确认”。
 // 比的是命令起来的时刻：后一个起来以后先拦在进门的地方，等前一个答完了才放它往下走，照样得说。
 func TestTwoStopsAtOnceBothAskYouToLook(t *testing.T) {
+	if host() != "rex" {
+		t.Skip("没有 Rex，没跑")
+	}
 	t.Parallel()
 	l := newLab(t, "claude", "rex")
 	l.r4Use(blindFw(t))

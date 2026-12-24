@@ -73,35 +73,91 @@ func TestDoorKilledIsTheLostDoor(t *testing.T) {
 	}
 }
 
-// 落点记录有一点不对就不能拿来排计划：半行、编号没定下来、同一个编号两个进程、记的时候出过错。
+// 落点记录有一点不对就不能拿来排计划：半行、编号没定下来、同一个编号两个进程、记的时候出过错；末尾少了、整个进程的都没了。
 func TestPointsRejectBadRecord(t *testing.T) {
-	good := "judge judge#1 10/1 write write<task.go:80<idle\nctl ctl:merge#1 11/1 rename rename<task.go:82\n"
-	for _, c := range []struct{ what, log, errs string }{
-		{"半行", good + "judge judge#1 10/2 wri", ""},
-		{"缺一段", good + "judge judge#1 10/2 write\n", ""},
-		{"编号没定下来", good + "ctl ctl:stop#? 12/1 write write<task.go:80\n", ""},
-		{"同一个编号两个进程", good + "ctl ctl:merge#1 13/2 write write<task.go:80\n", ""},
-		{"中间少了一整行", good + "judge judge#1 10/3 write write<task.go:80<idle\n", ""},
-		{"头一行没了", good + "ctl ctl:stop#1 12/2 write write<task.go:80\n", ""},
-		{"记的时候出过错", good, "12 ctl 写落点记录 short write\n"},
+	const judge, merge = "judge judge#1 10/1 write write<task.go:80<idle\njudge judge#1 10/2 rename rename<task.go:82<idle\n", "ctl ctl:merge#1 11/1 rename rename<task.go:82\n"
+	const good, steps = judge + merge, "judge#1 1\njudge#1 2\nctl:merge#1 1\n"
+	for _, c := range []struct{ what, log, steps, errs, say string }{
+		{"半行", good + "judge judge#1 10/3 wri", steps, "", "没写完"},
+		{"缺一段", good + "judge judge#1 10/3 write\n", steps, "", "不完整"},
+		{"编号没定下来", good + "ctl ctl:stop#? 12/1 write write<task.go:80\n", steps, "", "没定下来"},
+		{"同一个编号两个进程", good + "ctl ctl:merge#1 13/2 write write<task.go:80\n", steps, "", "两个进程"},
+		{"中间少了一整行", good + "judge judge#1 10/4 write write<task.go:80<idle\n", steps, "", "少了几行"},
+		{"头一行没了", good + "ctl ctl:stop#1 12/2 write write<task.go:80\n", steps, "", "少了几行"},
+		{"记的时候出过错", good, steps, "12 ctl 写落点记录 short write\n", "出过错"},
+		{"一个进程的末一行没了", strings.SplitAfter(judge, "\n")[0] + merge, steps, "", "judge#1 走到过第 2 步，落点记录里只有 1 步"},
+		{"整个进程的都没了", judge, steps, "", "ctl:merge#1 走到过第 1 步，落点记录里只有 0 步"},
+		{"步数那一份没有", good, "", "", "不能拿它核对"},
+		{"步数那一份读不懂", good, steps + "judge#1 x\n", "", "读不懂"},
 	} {
 		home := t.TempDir()
 		os.WriteFile(home+"/writes.log", []byte(c.log), 0o600)
+		os.WriteFile(home+"/steps.log", []byte(c.steps), 0o600)
 		if c.errs != "" {
 			os.WriteFile(home+"/fault-errors", []byte(c.errs), 0o600)
 		}
-		if all, err := points(home); err == nil {
-			t.Errorf("%s：没报错，读出 %d 个落点", c.what, len(all))
+		if all, err := points(home); err == nil || !strings.Contains(err.Error(), c.say) {
+			t.Errorf("%s：该说到“%s”，说的是 %v，读出 %d 个落点", c.what, c.say, err, len(all))
 		}
 	}
-	home := t.TempDir()
-	os.WriteFile(home+"/writes.log", []byte(good), 0o600)
-	if all, err := points(home); err != nil || len(all) != 2 {
-		t.Errorf("好好的记录读成了 %d 个、%v", len(all), err)
+	// 刚记完落点就被杀，步数那一份差一步，是正常的
+	for what, steps := range map[string]string{"好好的": steps, "刚记完落点就被杀": "judge#1 1\nctl:merge#1 1\n"} {
+		home := t.TempDir()
+		os.WriteFile(home+"/writes.log", []byte(good), 0o600)
+		os.WriteFile(home+"/steps.log", []byte(steps), 0o600)
+		if all, err := points(home); err != nil || len(all) != 3 {
+			t.Errorf("%s的记录读成了 %d 个、%v", what, len(all), err)
+		}
 	}
 }
 
-// 按合并的账：被挡住要是因为没点头才算挡住；记一笔你合并过，要有一下真的按出去了。
+// 基准比上回少了要说；少一成以上、整种进程不见了，不能算数。
+func TestShrunkReferenceIsSaid(t *testing.T) {
+	last := map[string]int{"judge": 300, "ctl:merge": 4, "job:check": 14, "hook:wait": 14}
+	for _, c := range []struct {
+		what string
+		now  map[string]int
+		say  int
+		bad  bool
+	}{
+		{"一样", last, 0, false},
+		{"多了、多一种", map[string]int{"judge": 310, "ctl:merge": 4, "job:check": 14, "hook:wait": 14, "hook:stop": 9}, 0, false},
+		{"裁判少看了几眼", map[string]int{"judge": 295, "ctl:merge": 4, "job:check": 14, "hook:wait": 14}, 1, false},
+		{"裁判少了一半", map[string]int{"judge": 150, "ctl:merge": 4, "job:check": 14, "hook:wait": 14}, 1, true},
+		{"按合并的整个没了", map[string]int{"judge": 300, "job:check": 14, "hook:wait": 14}, 1, true},
+		{"挂着等的少两步", map[string]int{"judge": 300, "ctl:merge": 4, "job:check": 14, "hook:wait": 12}, 1, false},
+		{"挂着等的少一半", map[string]int{"judge": 300, "ctl:merge": 4, "job:check": 14, "hook:wait": 7}, 1, true},
+		{"按合并的少一步", map[string]int{"judge": 300, "ctl:merge": 3, "job:check": 14, "hook:wait": 14}, 1, true},
+	} {
+		if say, bad := shrunk(last, c.now); len(say) != c.say || bad != c.bad {
+			t.Errorf("%s：该说 %d 条、算不得数=%v，说的是 %q、%v", c.what, c.say, c.bad, say, bad)
+		}
+	}
+}
+
+// 小结里要看得出放过了哪几个：一共几个、在几处代码上，每一个是第几轮、哪一处、凭什么；一个也没有也要说。
+func TestSpareReportNamesEachOne(t *testing.T) {
+	steps := []point{{place: "write<a.go:1<hook.stop"}, {place: "write<a.go:1<review.result"}, {place: "rename<a.go:2<healthy"}, {place: "rename<a.go:2<review.result"},
+		{place: "write<a.go:1<hook.stop"}, {place: "write<a.go:1<review.result"}, {place: "write<a.go:1<hook.stop"}}
+	for n, want := range map[int]int{1: 1, 2: 1, 5: 2, 7: 3} {
+		if got := roundAt(steps, n); got != want {
+			t.Errorf("第 %d 步该是第 %d 轮，算成了 %d", n, want, got)
+		}
+	}
+	got := spareReport("codex", []sparedPoint{{"judge#1", 706, 3, "write<a.go:1<hook.stop", "某条用例"}, {"judge#1", 95, 1, "write<a.go:1<hook.stop", "某条用例"}, {"judge#1", 96, 1, "rename<a.go:1<hook.stop", "某条用例"}})
+	want := []string{"放过了的落点（codex）：一共 3 个，在 2 处代码上",
+		"放过了的落点（codex）1/3：第 1 轮，judge#1 第 95 步 write<a.go:1<hook.stop（某条用例）",
+		"放过了的落点（codex）2/3：第 1 轮，judge#1 第 96 步 rename<a.go:1<hook.stop（某条用例）",
+		"放过了的落点（codex）3/3：第 3 轮，judge#1 第 706 步 write<a.go:1<hook.stop（某条用例）"}
+	if !slices.Equal(got, want) {
+		t.Errorf("小结是：\n%s\n该是：\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if got := spareReport("claude", nil); !slices.Equal(got, []string{"放过了的落点（claude）：一共 0 个，在 0 处代码上"}) {
+		t.Errorf("一个也没放过，小结是 %q", got)
+	}
+}
+
+// 按合并的账：被挡住要是因为没点头才算挡住；记一笔你合并过，要有一下真的按出去、收下了。
 func TestMergeBookkeeping(t *testing.T) {
 	if mergeRefused(4, "交付页暂不可用，请等会话空闲并确认窗格已打开") {
 		t.Error("交付页暂不可用的那一下，被当成了“没点头被挡住”")
@@ -109,14 +165,53 @@ func TestMergeBookkeeping(t *testing.T) {
 	if !mergeRefused(4, "未收下，请核对当前状态、编号和版本") {
 		t.Error("明确没收下的那一下，没当成挡住")
 	}
-	for _, c := range []struct {
-		codes []int
-		want  bool
-	}{{nil, false}, {[]int{4, 4}, false}, {[]int{4, 0}, true}, {[]int{-1}, true}, {[]int{5}, true}} {
-		if got := mergeAnswered(c.codes); got != c.want {
-			t.Errorf("按合并的退出码 %v：该是 %v，算成了 %v", c.codes, c.want, got)
+	line := func(kind, id, refusal, page string) string {
+		return fmt.Sprintf(`{"seq":1,"at":1,"kind":%q,"data":{"ID":%q,"Refusal":%q,"Message":{"Op":"merge","Args":[%q]}}}`+"\n", kind, id, refusal, page)
+	}
+	for what, events := range map[string]string{"没收下的": line("ctl.merge", "甲.json", "未收下", "9"), "别的动作": line("ctl.ack", "甲.json", "", "9"), "没说是哪条请求的": line("ctl.merge", "", "", "9"), "别的一页": line("ctl.merge", "甲.json", "", "8"), "写了一半的": `{"kind":"ctl.merge","data":{"ID":"甲`} {
+		if got := mergesTaken(events, "9"); len(got) != 0 {
+			t.Errorf("流水里只有%s，算成收下了第 9 页的合并：%v", what, got)
 		}
 	}
+	if got := mergesTaken(line("ctl.merge", "甲.json", "", "9"), "9"); !got["甲.json"] {
+		t.Errorf("流水里收下了合并，没认出来：%v", got)
+	}
+	for _, c := range []struct {
+		what string
+		all  []pressed
+		want bool
+	}{
+		{"一下没按", nil, false},
+		{"都被拒了", []pressed{{code: 4}, {code: 4}}, false},
+		{"答复成功", []pressed{{code: 4}, {code: 0}}, true},
+		{"没投进去就被杀了", []pressed{{code: -1}}, false},
+		{"报错退出，流水里也没有", []pressed{{code: 5}, {code: 1}}, false},
+		{"投进去以后被杀，裁判收下了", []pressed{{code: -1, taken: []string{"甲.json"}}}, true},
+		{"没等到答复，裁判收下了", []pressed{{code: 5, taken: []string{"甲.json"}}}, true},
+	} {
+		if got := mergeAnswered(c.all); got != c.want {
+			t.Errorf("%s：该是 %v，算成了 %v", c.what, c.want, got)
+		}
+	}
+}
+
+// 按合并的那个 fw ctl 还没把请求投进收件夹就被杀：没有合并这回事，要再按一次才成。
+// 裁判这时要是自己说做完了，假客户端的账和没断过的一样，只有流水对得出来：不能替你补记一笔。
+func TestMergeKilledBeforeItIsPosted(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.write(l.home+"/kill.json", `{"inst": "ctl:merge#1", "name": "write", "n": 1}`)
+		l.persist(false)
+		l.wasKilled()
+		if files, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/in/*.json"); len(files) != 0 {
+			l.fail("没摆成：该杀在投进去以前，收件夹里却有 %v", files)
+		}
+		l.settled()
+		l.verify(expect{})
+		if got := l.count(func(e entry) bool { return e.Ev == "user" && e.What == "merge" }); got != 1 {
+			l.fail("你只合并成一次，账上是 %d 次", got)
+		}
+	})
 }
 
 // 规划那一格改了候选，开发后来又盖掉：最后的代码看不出来，也要响。
@@ -319,13 +414,15 @@ func TestGroupCheckRelistsWhenAMemberLeaves(t *testing.T) {
 }
 
 // 卡住的 fw 要能吐出停在哪；还没跑到自己的代码就卡住的，直接杀，不在使用者的诊断报告里留崩溃。
+// 现在就是绿的，防退步：改坏表里有“一律发 SIGQUIT”那一处。没接的那个特意摆成不理 SIGQUIT 的：发错了它不退，
+// 在这里等不到，不会真的留下一份崩溃报告。
 func TestQuitLeavesNoCrashReport(t *testing.T) {
 	t.Parallel()
 	for what, c := range map[string]struct {
 		argv []string
 		want unix.Signal
 	}{"接了 SIGQUIT 的": {[]string{"/bin/sh", "-c", "trap 'exit 3' QUIT; echo 好了; while :; do sleep 0.05; done"}, 0},
-		"没接的": {[]string{"/bin/sh", "-c", "echo 好了; exec /bin/sleep 60"}, unix.SIGKILL}} {
+		"没接的": {[]string{"/bin/sh", "-c", "trap '' QUIT; echo 好了; exec /bin/sleep 60"}, unix.SIGKILL}} {
 		cmd := exec.Command(c.argv[0], c.argv[1:]...)
 		out, err := cmd.StdoutPipe()
 		if err != nil {
@@ -336,7 +433,14 @@ func TestQuitLeavesNoCrashReport(t *testing.T) {
 		}
 		out.Read(make([]byte, 16)) // 等它说好了
 		quit(cmd.Process)
+		late := time.AfterFunc(20*time.Second, func() {
+			t.Errorf("%s：叫它停，二十秒还没退，发的信号它不理", what)
+			cmd.Process.Kill()
+		})
 		cmd.Wait()
+		if !late.Stop() {
+			continue
+		}
 		st := cmd.ProcessState.Sys().(syscall.WaitStatus)
 		if c.want == 0 && st.ExitStatus() != 3 || c.want != 0 && st.Signal() != c.want {
 			t.Errorf("%s：%v", what, cmd.ProcessState)

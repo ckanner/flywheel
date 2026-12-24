@@ -154,6 +154,10 @@ func TestRestoredPaneWaitsPastRunDeadline(t *testing.T) {
 }
 
 func r4Doors2(t *testing.T, f func(t *testing.T, l *lab)) {
+	t.Helper()
+	if host() != "rex" { // 外面写明了不开 Rex，就不起私有的那个服务
+		t.Skip("没有 Rex，没跑")
+	}
 	for _, door := range []string{"claude", "codex"} {
 		t.Run(door, func(t *testing.T) { t.Parallel(); f(t, newLab(t, door, "rex")) })
 	}

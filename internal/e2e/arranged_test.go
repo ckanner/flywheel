@@ -22,41 +22,98 @@ import (
 
 // unreached 是名单：哪一个动作、经过哪几句、裁判最近记下的是哪种事，和管着它的是哪几条用例。最多两处。
 // 同一行代码，头一轮和后面的轮次现场不一样，所以两条都要：放过之前当场把这几条都杀一回，真杀到、都走完，才算有人管。
-var unreached = []struct {
-	name, fn, text, last string
-	by                   []string
-}{
+//
+// 名单认的是一句源码，这一句在产品源码里必须正好出现一次（listProblems），每一条也只许管到一处代码（listWidth）：
+// 别处又写了同样的一句、或者写成了什么都要经过的总入口，名单就不声不响地变宽了。
+var unreached = []unreachedPlace{
 	{"write", "func judge(", `status.Enter("收件")`, "hook.stop", []string{"TestKillWhileStopHookReadsEnd", "TestKillWhileLaterStopHookReadsEnd"}},
 	{"rename", "func judge(", `status.Enter("收件")`, "hook.stop", []string{"TestKillWhileStopHookReadsEnd", "TestKillWhileLaterStopHookReadsEnd"}},
 }
 
+type unreachedPlace struct {
+	name, fn, text, last string
+	by                   []string
+}
+
 const maxUnreached = 2 // 名单最多几处。要加，先问定规矩的人
 
-// onList 是这个落点在名单上的哪一处；不在是 -1。
+const listFile = "cmd/fw/judge.go" // 名单上的几句都在这个文件里
+
+// onList 是这个落点在名单上的哪一处；不在是 -1。那一句在源码里不是正好一处，谁都不算在名单上。
 func onList(inst, place string) int {
 	for i, u := range unreached {
-		at := lineOf("cmd/fw/judge.go", u.fn, u.text)
+		at := lineOf(listFile, u.fn, u.text)
 		if strings.HasPrefix(inst, "judge#") && strings.HasPrefix(place, u.name+"<") && strings.HasSuffix(place, "<"+u.last) &&
-			slices.ContainsFunc(at, func(f string) bool { return strings.Contains(place, f) }) {
+			len(at) == 1 && strings.Contains(place, at[0]) {
 			return i
 		}
 	}
 	return -1
 }
 
+// listProblems 是名单自己哪里不对：多于两处、没写谁管着、那一句在产品源码里不是正好出现一次。
+func listProblems(list []unreachedPlace) (bad []string) {
+	if len(list) > maxUnreached {
+		bad = append(bad, fmt.Sprintf("名单上有 %d 处，最多 %d 处", len(list), maxUnreached))
+	}
+	for i, u := range list {
+		where := []string{}
+		for _, top := range []string{"cmd", "internal"} {
+			filepath.WalkDir("../../"+top, func(path string, d os.DirEntry, err error) error {
+				if err == nil && !d.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") && !strings.Contains(path, "/internal/e2e/") {
+					for range strings.Count(read(path), u.text) {
+						where = append(where, strings.TrimPrefix(path, "../../"))
+					}
+				}
+				return nil
+			})
+		}
+		if len(where) != 1 || where[0] != listFile || len(lineOf(listFile, u.fn, u.text)) != 1 {
+			bad = append(bad, fmt.Sprintf("名单第 %d 处认的那一句 %s，该在 %s 的 %s 里正好出现一次，现在产品源码里有 %d 处 %v", i+1, u.text, listFile, strings.TrimSuffix(u.fn, "("), len(where), where))
+		}
+		if len(u.by) == 0 || slices.ContainsFunc(u.by, func(name string) bool {
+			return !slices.ContainsFunc(arranged, func(a arrangement) bool { return a.name == name })
+		}) {
+			bad = append(bad, fmt.Sprintf("名单第 %d 处没写清是哪几条摆出来的用例管着：%q", i+1, u.by))
+		}
+	}
+	return bad
+}
+
+// listWidth 是名单上的哪一条管到了不止一处代码。拿没断过的那一遍真走过的落点去数。
+func listWidth(insts map[string][]point) (bad []string) {
+	codes := map[int]map[string]bool{}
+	for inst, steps := range insts {
+		for _, p := range steps {
+			if i := onList(inst, p.place); i >= 0 {
+				if codes[i] == nil {
+					codes[i] = map[string]bool{}
+				}
+				codes[i][codeOf(inst, p.place)] = true
+			}
+		}
+	}
+	for i := range unreached {
+		if n := len(codes[i]); n > 1 {
+			bad = append(bad, fmt.Sprintf("名单第 %d 处管到了 %d 处代码，只许一处：%v", i+1, n, slices.Sorted(maps.Keys(codes[i]))))
+		}
+	}
+	return bad
+}
+
 // arranged 是摆出来的那几条路：名字、怎么摆、摆好以后要在哪几个落点上杀。
 var arranged = []arrangement{
-	{"TestKillWhileRecordingHealthy", healthyFirst, healthyTargets, nil},
-	{"TestKillWhileStopHookReadsEnd", endInHook, endInHookTargets, func(later bool) bool { return !later }},
-	{"TestKillWhileTurnStartsDuringScan", startInScan, startInScanTargets, nil},
-	{"TestKillWhileLaterStopHookReadsEnd", endInLaterHook, endInLaterHookTargets, func(later bool) bool { return later }},
+	{"TestKillWhileRecordingHealthy", healthyFirst, healthyTargets, span{}},
+	{"TestKillWhileStopHookReadsEnd", endInHook, endInHookTargets, span{Until: "review.result"}},
+	{"TestKillWhileTurnStartsDuringScan", startInScan, startInScanTargets, span{}},
+	{"TestKillWhileLaterStopHookReadsEnd", endInLaterHook, endInLaterHookTargets, span{Since: "review.result"}},
 }
 
 type arrangement struct {
 	name    string
 	setup   func(l *lab)
 	targets func(all []point) []target
-	when    func(later bool) bool // 要杀在头一轮还是评审退回以后；空的都行
+	in      span // 要杀在头一轮，还是评审退回以后；空的都行
 }
 
 // target 是计划杀的一个落点：哪个进程实例的第几个（从 1 数）。
@@ -144,21 +201,40 @@ func killedAt(t *testing.T, door, name string, pick func(inst, place string) boo
 	return n > 0
 }
 
-// killArrangedOnce 杀摆出来的一个落点。摆的是头一轮还是后面的轮次，就要杀在那里：偶尔别的轮次碰巧也走了这条路，换一块场地再来。
+// killArrangedOnce 杀摆出来的一个落点。要杀在同一处代码、同一种局面（裁判最近记下的是哪种事）上，摆的是头一轮还是后面的轮次，
+// 就要杀在那里。没杀到、杀偏了，都换一块场地再来。
 func killArrangedOnce(t *testing.T, door string, a arrangement, ref *ref, p target) bool {
 	t.Helper()
 	var in *lab
 	setup := func(l *lab) { in = l; a.setup(l) }
+	steps := byInstance(ref.all)[p.inst]
 	for range 3 {
-		if killOne(t, door, byInstance(ref.all)[p.inst], p.inst, p.n, setup, false, "乙", ref.happened) == "" {
+		how := killOne(t, door, steps, p.inst, p.n, setup, false, "乙", ref.happened, true, a.in)
+		if how == "" {
 			return false
 		}
-		if a.when == nil || a.when(killedAfterReview(in)) {
-			return true
+		if why := missedTheSpot(how, p.inst, steps[p.n-1].place, in.victim()); why != "" {
+			t.Logf("%s，再来", why)
+			continue
 		}
-		t.Logf("杀到了，可不是要的那一轮，再来")
+		if later := killedAfterReview(in); a.in.Since != "" && !later || a.in.Until != "" && later {
+			in.fail("只在 %+v 这一段里数的，却杀在了别的那一轮", a.in)
+		}
+		return true
 	}
 	return false
+}
+
+// missedTheSpot 是这一杀为什么不算杀在要的那一处；算就是空。凭强杀自己留下的那张记录看，不凭瞄的是哪儿：
+// 同一行代码，裁判刚记完“开始”和刚记完“停下”是两种局面，杀在前一种上，后一种照样没人验过。
+func missedTheSpot(how, inst, place string, k victim) string {
+	switch {
+	case how == "first":
+		return fmt.Sprintf("只是这一处代码头一次走到就杀（%s），不算", k.Place)
+	case k.Inst != inst || k.Place != place:
+		return fmt.Sprintf("要杀的是 %s 的 %s，杀在了 %s 的 %s，不算", inst, place, k.Inst, k.Place)
+	}
+	return ""
 }
 
 // killedAfterReview：裁判被杀的时候，头一轮评审的结果记下了没有。比的是那一笔的时刻和强杀记录写下的时刻。
@@ -232,6 +308,7 @@ func TestKillWhileStopHookReadsEnd(t *testing.T) { killArranged(t, 1) }
 func TestKillWhileTurnStartsDuringScan(t *testing.T) { killArranged(t, 2) }
 
 // 长路强杀 claude 那一遍没够着的四个落点都在后面的轮次里：评审退回以后那一轮，停下的钩子也落在两眼之间。
+// 现在就是绿的，防退步：改坏表里挑落点不分轮次，要它红。
 func TestKillWhileLaterStopHookReadsEnd(t *testing.T) { killArranged(t, 3) }
 
 func killArranged(t *testing.T, which int) {
@@ -265,6 +342,8 @@ func killArranged(t *testing.T, which int) {
 func endInHook(l *lab)      { stopBetweenLooks(l, 1) }
 func endInLaterHook(l *lab) { stopBetweenLooks(l, 2) }
 
+const betweenLooks = 4000 // 毫秒。停住裁判的那一会儿要短过它：机器忙的时候一两秒是常事
+
 // stopBetweenLooks 摆出来：这一轮干完活，回执和“结束”先不写；把裁判停住，再放它写完、去投停下的信；
 // 信到了收件夹，再让裁判接着走：它醒来先收信，收信时才读到“结束”。
 func stopBetweenLooks(l *lab, turn int) {
@@ -273,7 +352,7 @@ func stopBetweenLooks(l *lab, turn int) {
 	l.book("turn", rules...)
 	l.book("review", rule{"when": "甲|", "open": []string{"意见1"}})
 	// 裁判多半睡着，停住的就是两眼之间。醒来还没到下一眼，才走得到名单上那两处：隔得长一些，停住的那一会儿用不完
-	l.spec["ms"] = map[string]int{"poll": 2000, "grace": 500, "lost": 700, "hook": 5000}
+	l.spec["ms"] = map[string]int{"poll": betweenLooks, "grace": 500, "lost": 700, "hook": 5000}
 	dir, gate := l.home+"/tasks/"+l.task, l.dev+"/go/裁判停住以后"
 	stop := make(chan struct{})
 	l.Cleanup(func() { close(stop) })
@@ -430,20 +509,31 @@ func through(all []point, frames ...[]string) (out []target) {
 }
 
 // 放过的规矩只认名单：最多两处，每一处管着它的用例都真摆得到那里；别的落点，哪怕摆出来的用例也杀过，一处都不能沾光。
+// 问的都是没断过的那几遍真走过的落点，一个编出来的位置也没有。
+// 现在就是绿的，防退步：改坏表里名单多一处、名单外也放过、名单写成总入口，三样都要它红。
 func TestOnlyTheListIsSpared(t *testing.T) {
 	t.Parallel()
-	if len(unreached) > maxUnreached {
-		t.Fatalf("名单上有 %d 处，最多 %d 处", len(unreached), maxUnreached)
+	if bad := listProblems(unreached); len(bad) > 0 {
+		t.Fatal(strings.Join(bad, "；"))
 	}
-	yes, no, killed, listed := 0, 0, 0, ""
+	yes, no, killed, near, listed := 0, 0, 0, 0, map[int]target{}
+	place := map[int]string{}
 	for _, a := range arranged {
 		ref := arrangedReference(t, "claude", host(), a.name, a.setup, a.targets)
 		insts, on := byInstance(ref.all), map[int]bool{}
+		if wide := listWidth(insts); len(wide) > 0 {
+			t.Fatal(strings.Join(wide, "；"))
+		}
+		codes := map[string]bool{} // 名单上那几处的代码
 		for _, p := range a.targets(ref.all) {
-			if i := onList(p.inst, insts[p.inst][p.n-1].place); i >= 0 {
-				on[i], listed = true, insts[p.inst][p.n-1].place
-			} else {
-				killed++ // 摆出来的用例在这里杀过，可它不在名单上
+			at := insts[p.inst][p.n-1].place
+			if i := onList(p.inst, at); i >= 0 {
+				on[i], listed[i], place[i], codes[codeOf(p.inst, at)] = true, p, at, true
+				continue
+			}
+			killed++ // 摆出来的用例在这里杀过，可它不在名单上
+			if by := sparedBy(t, "claude", p.inst, at); by != "" {
+				t.Errorf("%s 不在名单上，只是摆出来的用例（%s）也在这里杀过，就放过了：%s", at, a.name, by)
 			}
 		}
 		for i, u := range unreached {
@@ -455,22 +545,74 @@ func TestOnlyTheListIsSpared(t *testing.T) {
 			for _, q := range steps {
 				if onList(inst, q.place) >= 0 {
 					yes++
-				} else {
-					no++
+					continue
+				}
+				no++
+				if codes[codeOf(inst, q.place)] {
+					near++ // 同一处代码，裁判最近记下的是别的事
+				}
+				if sparedBy(t, "claude", inst, q.place) != "" {
+					t.Errorf("%s 的 %s 不在名单上，也放过了", inst, q.place)
 				}
 			}
 		}
 	}
-	if yes == 0 || killed == 0 || no < 100*yes {
-		t.Fatalf("没摆成：名单上的 %d 个，不在名单上的 %d 个，其中摆出来杀过的 %d 个", yes, no, killed)
+	if yes == 0 || killed == 0 || near == 0 || no < 100*yes {
+		t.Fatalf("没摆成：名单上的 %d 个，不在名单上的 %d 个，其中摆出来杀过的 %d 个、同一处代码别的局面 %d 个", yes, no, killed, near)
 	}
-	if by := sparedBy(t, "claude", "judge#1", listed); !strings.Contains(by, "TestKillWhileStopHookReadsEnd") || !strings.Contains(by, "TestKillWhileLaterStopHookReadsEnd") {
-		t.Errorf("%s 在名单上，两条用例也走得到，却没放过：%q", listed, by)
-	}
-	for _, p := range []string{"write<judge.go:1<hook.stop", "write<x.go:1<hook.start", "git<judge.go:116<hook.stop"} {
-		if sparedBy(t, "claude", "judge#1", p) != "" {
-			t.Errorf("%s 不在名单上，也放过了", p)
+	for i, u := range unreached {
+		by := sparedBy(t, "claude", listed[i].inst, place[i])
+		if slices.ContainsFunc(u.by, func(name string) bool { return !strings.Contains(by, name) }) {
+			t.Errorf("%s 在名单上，管着它的用例也走得到，却没放过：%q", place[i], by)
 		}
 	}
-	t.Logf("%d 个落点在名单上，其余 %d 个都不放过，其中 %d 个摆出来的用例也杀过", yes, no, killed)
+	t.Logf("%d 个落点在名单上，其余 %d 个都不放过：其中 %d 个摆出来的用例也杀过，%d 个是同一处代码、别的局面", yes, no, killed, near)
+}
+
+// 当场杀的那一回，算不算数只看杀到了哪儿：同一行代码、别的局面，别的进程，“头一次走到就杀”，都不算。
+func TestKillMustHitTheListedSpot(t *testing.T) {
+	at := lineOf(listFile, unreached[0].fn, unreached[0].text)
+	if len(at) != 1 {
+		t.Fatalf("名单上那一句在 %s 里有 %d 处", listFile, len(at))
+	}
+	spot := func(last string) string { return unreached[0].name + "<task.go:1" + at[0] + last }
+	want := spot(unreached[0].last)
+	for _, c := range []struct {
+		what, how string
+		k         victim
+		ok        bool
+	}{
+		{"正杀在那里", "loosened", victim{Inst: "judge#1", Place: want}, true},
+		{"同一行代码，刚收完的是开始的钩子", "first", victim{Inst: "judge#1", Place: spot("hook.start")}, false},
+		{"同上，没说是头一次", "exact", victim{Inst: "judge#1", Place: spot("hook.start")}, false},
+		{"头一次走到就杀，碰巧也是那种局面", "first", victim{Inst: "judge#1", Place: want}, false},
+		{"第二个裁判", "exact", victim{Inst: "judge#2", Place: want}, false},
+		{"没留下杀的是谁", "exact", victim{}, false},
+	} {
+		if why := missedTheSpot(c.how, "judge#1", want, c.k); (why == "") != c.ok {
+			t.Errorf("%s：算不算该是 %v，说的是 %q", c.what, c.ok, why)
+		}
+	}
+}
+
+// 名单自己不对，一开头就要说：多一处、没写谁管着、那一句源码里没有、有好几处。
+func TestListProblemsAreSaid(t *testing.T) {
+	good := unreached[0]
+	with := func(f func(u *unreachedPlace)) []unreachedPlace { u := good; f(&u); return []unreachedPlace{u} }
+	for _, c := range []struct {
+		what, say string
+		list      []unreachedPlace
+	}{
+		{"好的", "", []unreachedPlace{good}},
+		{"多一处", "最多 2 处", []unreachedPlace{good, good, good}},
+		{"没写谁管着", "没写清", with(func(u *unreachedPlace) { u.by = nil })},
+		{"管着它的用例没有这个名字", "没写清", with(func(u *unreachedPlace) { u.by = []string{"TestNoSuch"} })},
+		{"源码里没有这一句", "有 0 处", with(func(u *unreachedPlace) { u.text = `status.Enter("没有这一句")` })},
+		{"源码里不止一句", "正好出现一次", with(func(u *unreachedPlace) { u.text = `status.Enter("轮询")` })},
+		{"在别的函数里", "正好出现一次", with(func(u *unreachedPlace) { u.fn = "func (j *runner) poll(" })},
+	} {
+		if got := strings.Join(listProblems(c.list), "；"); (got == "") != (c.say == "") || !strings.Contains(got, c.say) {
+			t.Errorf("%s：该说到 %q，说的是 %q", c.what, c.say, got)
+		}
+	}
 }

@@ -9,8 +9,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // 每一种捣乱一个测试。名字前的编号对着 docs/steps/1a-1.md 里的表。
@@ -98,18 +101,80 @@ func Test02FirstKnockArrivesAfterSecond(t *testing.T) {
 	})
 }
 
-// fullLook 拿到裁判整轮看过一遍的凭据：拿住座位锁，等裁判走到锁跟前（它每一轮最后收座位时都要这把锁），放开；
-// 再来一次。第二次走到锁跟前的那一轮，从头到尾都在这之后。每次放开以后看一眼 check。
+// looksFw 是会给每一轮记号的那一版：裁判每看一轮，进去、出来各记一笔（FW_HOME/looks.log，“进 进程号”“出 进程号”），第几笔就是第几轮。
+// 认的是主循环里叫一轮轮询的那一句。
+func looksFw(t *testing.T) string {
+	t.Helper()
+	const look = "\t\t\t\tj.tick()\n"
+	mark := func(how string) string {
+		return `if f, e := os.OpenFile(task.Home+"/looks.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); e == nil { fmt.Fprintln(f, "` + how + `", os.Getpid()); f.Close() }; `
+	}
+	return overlayFw(t, "looks", []edit{{"../../cmd/fw/judge.go", look, "\t\t\t\t" + mark("进") + "j.tick(); " + mark("出") + "\n"}})
+}
+
+// looks 是裁判到现在走进去过几轮、走出来过几轮。要用 looksFw 那一版。
+func (l *lab) looks() (in, out int) {
+	text := read(l.home + "/looks.log")
+	return strings.Count(text, "进 "), strings.Count(text, "出 ")
+}
+
+// fullLook 拿到裁判整轮看过一遍的凭据：手上那一轮先等它走完，再拿住座位锁（它每一轮最后收座位时都要这把锁），
+// 等一轮在这以后才走进来的走到锁跟前，放开，等它走出来。光看见它开着锁文件不算：两次看见的可以是同一次等待。
+// 走到锁跟前、走完以后，各看一眼 check。
 func (l *lab) fullLook(check func()) {
 	l.Helper()
 	lock := l.tree + "/.fw/dev.lock"
 	_, judge := l.runs()
-	for i := range 2 {
-		release := l.flock(lock)
-		l.poll(fmt.Sprintf("裁判第 %d 次走到座位锁跟前", i+1), func() bool { return judge != 0 && waitsAt(judge, lock) })
-		release()
-		check()
-	}
+	before, _ := l.looks()
+	l.poll("裁判把手上这一轮走完", func() bool { _, out := l.looks(); return out >= before })
+	release := l.flock(lock)
+	at := 0
+	l.poll("裁判新的一轮走到座位锁跟前", func() bool {
+		in, out := l.looks()
+		at = in
+		return in > before && in > out && judge != 0 && waitsAt(judge, lock)
+	})
+	check()
+	release()
+	l.poll("这一轮走完", func() bool { _, out := l.looks(); return out >= at })
+	check()
+}
+
+// 整轮看过的凭据，不能是两次看见同一次等待：裁判走到锁跟前就停住了没醒，锁放开了它也拿不到，
+// 一轮没走完，这时不许算看过。现在就是绿的，防退步：改坏表里有“看见锁开着就算整轮看过”那一处。
+func TestFullLookWaitsForTheLookToEnd(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r4Use(looksFw(t))
+		l.r4Idle()
+		_, judge := l.runs()
+		was := born(judge)
+		var woke atomic.Bool
+		looked, atLock := 0, 0
+		l.fullLook(func() {
+			if looked++; looked > 1 {
+				return
+			}
+			_, atLock = l.looks() // 它这会儿正等在锁上，锁还没放开
+			if was == 0 || born(judge) != was {
+				l.fail("没摆成：裁判换了一个")
+			}
+			unix.Kill(judge, unix.SIGSTOP)
+			time.AfterFunc(2*time.Second, func() {
+				woke.Store(true)
+				if born(judge) == was {
+					unix.Kill(judge, unix.SIGCONT)
+				}
+			})
+		})
+		_, out := l.looks()
+		if !woke.Load() || out <= atLock {
+			l.fail("裁判停在锁跟前没醒，一轮也没走完，就算整轮看过了：出来过 %d 轮，走到锁跟前时已经 %d 轮", out, atLock)
+		}
+		if looked != 2 {
+			l.fail("该看两眼，看了 %d 眼", looked)
+		}
+		l.settled()
+	})
 }
 
 // 前一次先到、后一次还在路上：它照前一次办，改到一半的时候裁判不能把手上的信作废；回执写好了、这一轮还没停，
@@ -117,6 +182,7 @@ func (l *lab) fullLook(check func()) {
 // 两个时候都把它挡住，让裁判看上好几眼，只从会话那一头看：信箱里那封信写的还是不是“有效”。
 func Test02FirstKnockArrivesWhileSecondOnTheWay(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
+		l.r4Use(looksFw(t))
 		l.oneReturn()
 		l.spec["ms"].(map[string]int)["grace"] = 5000 // 钩子晚到，裁判等这么久才自己算它停了：够在中间看清楚
 		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙", "linger": "写到一半", "filed": "回执写好了"})
@@ -134,7 +200,7 @@ func Test02FirstKnockArrivesWhileSecondOnTheWay(t *testing.T) {
 		for _, stop := range []string{"写到一半", "回执写好了"} {
 			l.untilLog("停在"+stop, 1, holding(stop))
 			inbox := fmt.Sprintf("%sinbox/%d.md", l.mail(), first.ID)
-			// 要有凭据说明裁判在挡住的这会儿确实整轮看过：两次等它走到座位锁跟前，第二次走到的那一轮整轮都在挡住以后
+			// 要有凭据说明裁判在挡住的这会儿确实整轮看过：有一轮在挡住以后才走进来、走到了座位锁跟前、又走完了
 			l.fullLook(func() {
 				if text := read(inbox); !strings.Contains(text, "\n状态：有效\n") {
 					l.fail("会话还忙着（%s），信就变成了：\n%s", stop, text)
@@ -490,12 +556,35 @@ func Test13BothKilled(t *testing.T) {
 		l.book("review", rule{"when": "甲|", "times": 1, "hold": "评审", "child": true, "open": []string{"意见1"}}, rule{"when": "甲|", "open": []string{"意见1"}})
 		l.open()
 		l.untilLog("评审在跑", 1, holding("评审"))
+		lock := l.home + "/tasks/" + l.task + "/run.lock"
+		had := map[int]string{} // 父子都在的时候，它们以外的都是谁
+		parent, judge := l.runs()
+		for _, p := range l.procs() {
+			if p.Pid != parent && p.Pid != judge {
+				had[p.Pid] = p.Args
+			}
+		}
 		l.killBoth()
+		leaked := heldBy(lock, had)
 		if code, out := l.ctl("find"); code != 0 {
-			l.fail("找不回来：%d %s", code, out)
+			if len(leaked) > 0 {
+				l.fail("找不回来：%d %s；run.lock 漏给了子进程，父子都没了，拿着它的是 %q", code, out, leaked)
+			}
+			l.fail("找不回来：%d %s；没有哪个子进程拿着 run.lock", code, out)
 		}
 		l.merge(expect{})
 	})
+}
+
+// heldBy 是这几个进程里谁开着这个文件。
+func heldBy(path string, among map[int]string) (all []string) {
+	out, _ := exec.Command("lsof", "-t", path).Output()
+	for _, f := range strings.Fields(string(out)) {
+		if pid, _ := strconv.Atoi(f); among[pid] != "" {
+			all = append(all, fmt.Sprintf("%d %s", pid, among[pid]))
+		}
+	}
+	return all
 }
 
 // 父子都杀，没人去找：会话里一有动静就拉起来。

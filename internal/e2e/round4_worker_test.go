@@ -95,12 +95,13 @@ func (l *lab) w4Workers() (pids []int) {
 // 不在登记里，也不在“退干净了”的确认里。它这时正好卡住（调度慢、盘慢），停止已经答复“好了”，它还活着；
 // 醒来以后还会按旧的组号去收一遍。这里让 worker 在收组之前慢 1.5 秒，把它卡住。
 // 规则四：答复说的就是结果，“停了”就是进程都收了。规则一：旧一代醒来不许再按旧号动手。
+// 慢的那一步进、出各记一笔：只有进，是半路被收掉的；有出，是自己走完的，那停止就得等到它走完才答。
 func TestStopWaitsForTheWorker(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, "codex", "none")
 	l.w4Use(w4Fw(t, "worker-slow", "internal/proc/job.go",
 		"\t// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。\n",
-		"\tif _, e := os.Stat(task.Home + \"/w4-worker-slow\"); e == nil {\n\t\tos.WriteFile(task.Home+\"/w4-worker-in\", nil, 0600)\n\t\ttime.Sleep(1500 * time.Millisecond)\n\t}\n\t// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。\n"))
+		"\tif _, e := os.Stat(task.Home + \"/w4-worker-slow\"); e == nil {\n\t\tos.WriteFile(task.Home+\"/w4-worker-in\", nil, 0600)\n\t\ttime.Sleep(1500 * time.Millisecond)\n\t\tos.WriteFile(task.Home+\"/w4-worker-out\", nil, 0600)\n\t}\n\t// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。\n"))
 	l.book("check", rule{"when": "", "hold": "查着"})
 	l.open()
 	l.untilLog("正查着", 1, holding("查着"))
@@ -115,6 +116,11 @@ func TestStopWaitsForTheWorker(t *testing.T) {
 	l.poll("卡住的 worker 自己走了", func() bool { return len(l.w4Workers()) == 0 })
 	if _, err := os.Stat(l.home + "/w4-worker-in"); err != nil { // 收掉它还是等它走完都行，可得真卡住过
 		l.fail("没摆成要验的样子：worker 没走到慢的那一步：%v", err)
+	}
+	how := "半路被收掉"
+	out2, err := os.Stat(l.home + "/w4-worker-out")
+	if err == nil {
+		how = fmt.Sprintf("自己走完（%s）", out2.ModTime().Format("15:04:05.000"))
 	}
 	var late []string
 	for _, line := range strings.Split(read(l.home + "/writes.log")[before:], "\n") {
@@ -131,6 +137,9 @@ func TestStopWaitsForTheWorker(t *testing.T) {
 		l.fail("停止退出 %d：%s", code, out)
 	}
 	var wrong []string
+	if err == nil && out2.ModTime().After(answered) {
+		wrong = append(wrong, fmt.Sprintf("停止 %s 就答复了，worker 那时还在慢的那一步里", answered.Format("15:04:05.000")))
+	}
 	if len(left) > 0 {
 		wrong = append(wrong, fmt.Sprintf("停止答复了“好了”（%s），检查的 worker %v 还活着：停止只等组长和输出，不等组外的 worker", answered.Format("15:04:05.000"), left))
 	}
@@ -138,7 +147,7 @@ func TestStopWaitsForTheWorker(t *testing.T) {
 		wrong = append(wrong, fmt.Sprintf("停止答复以后，卡住的 worker 醒来又按旧组号收了一遍：%v", late))
 	}
 	if len(wrong) > 0 {
-		l.fail("%s", strings.Join(wrong, "；"))
+		l.fail("%s（worker 是%s的）", strings.Join(wrong, "；"), how)
 	}
 	l.settled()
 }
@@ -154,18 +163,24 @@ func TestSeatMustLeadItsSession(t *testing.T) {
 		"\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n\t\tp := issue()\n",
 		"\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n\t\tif _, e := os.Stat(task.Home + \"/w4-no-setsid\"); e == nil && role != \"run\" {\n\t\t\tc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}\n\t\t}\n\t\tp := issue()\n"))
 	l.write(l.home+"/w4-no-setsid", "")
-	const why = "客户端需要由会话的头一个进程启动"
-	l.planned, l.plannedTimes = "panic: "+why, 10 // 只放过这一句
 	l.open()
 	var c entry
-	refused := false
-	l.poll("客户端起来了，或者座位报错不起", func() bool {
+	refused := ""
+	l.poll("客户端起来了，或者座位报错不起，话里说到会话", func() bool {
 		if c = l.client("dev"); c.Pid != 0 {
 			return true
 		}
-		refused = strings.Contains(read(l.home+"/tasks/"+l.task+"/seat-dev.out"), why)
-		return refused
+		for line := range strings.Lines(read(l.home + "/tasks/" + l.task + "/seat-dev.out")) { // 怎么措辞由写的人定，说到是会话的事就行
+			if refused == "" && !strings.HasPrefix(line, "\t") && strings.Contains(line, "会话") {
+				refused = strings.TrimSpace(line)
+			}
+		}
+		return refused != ""
 	})
+	if strings.HasPrefix(refused, "panic: ") { // 用崩溃来报也行，只放过这一句
+		refused, _, _ = strings.Cut(refused, " [recovered]")
+		l.planned, l.plannedTimes = refused, 10
+	}
 	if c.Pid != 0 {
 		sid, _ := unix.Getsid(c.Pid)
 		// 它这一组号就是它自己；会话不是它的，守着的那个收不了它，自己收掉
@@ -175,8 +190,8 @@ func TestSeatMustLeadItsSession(t *testing.T) {
 		l.poll("起了的客户端收掉了", func() bool { return len(members(c.Pid)) == 0 })
 		l.fail("座位不是会话的头一个进程（客户端 %d 所在的会话是 %d），照样起了客户端：以后它留下的后台进程会被当成别人的", c.Pid, sid)
 	}
-	if !refused {
-		l.fail("座位没起客户端，也没说为什么")
+	if n := l.count(ev("open")); n != 0 { // 说了不起，就真的一次也没起
+		l.fail("座位说了不起（%s），还是起过 %d 次客户端", refused, n)
 	}
 	l.must("stop")
 }
