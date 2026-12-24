@@ -150,7 +150,7 @@ var runtimeMutants = []mutant{
 	{"列不出来当成一格都没有", "internal/host/rex.go", `!= nil || rows == nil {`, `!= nil {`, "TestIncompletePaneLists", [2]string{}, "列表是 null：报错 <nil>"},
 	{"起稳也算早退，办完了信也停", "cmd/fw/events.go", `if e.Kind == "healthy" {`, `if false {`, "TestClientReopensWithProgressKeepGoing", [2]string{}, "每次之间都办完了一封信"},
 	{"等信的钩子写不进去，不说是哪个文件", "internal/hook/hook.go", "\t\ttask.Save(p, w)\n", "\t\tif proc.Protect(func() { task.Save(p, w) }) != nil {\n\t\t\tfmt.Fprintln(os.Stderr, \"等信的登记写不进去\")\n\t\t\tos.Exit(1)\n\t\t}\n", "TestHookSaysWhichFileItCannotWrite", [2]string{}, "没说是哪个文件、为什么"},
-	{"输的那一格早没了，还是每眼都全量列格", "internal/host/pane.go", "\t\tif winner != nil {\n\t\t\ttask.Remove(p.Gen.Lost())\n\t\t}\n\t\treturn\n", "\t\treturn\n", "TestLoserThatIsGoneCostsNoFullListing", [2]string{}, "有 10 眼把别的会话也列了一遍"},
+	{"输的那一格早没了，还是每眼都全量列格", "internal/host/pane.go", "\t\tif winner != nil {\n\t\t\ttask.Remove(p.Gen.Lost())\n\t\t}\n\t\treturn\n", "\t\treturn\n", "TestLoserThatIsGoneCostsNoFullListing", [2]string{}, "不相干的会话列不出，却报成这件事的错"},
 	{"你关掉的那一格，看不见了也不记、不停", "cmd/fw/judge.go", "\t\t\tj.record(kind, facts{ID: role})\n", "\t\t\tif v[id] {\n\t\t\t\tj.record(kind, facts{ID: role})\n\t\t\t}\n", "TestClosingMeansPauseWhateverTheUndo/dev，能撤销2秒",
 		[2]string{"if id := j.h.Blocks[role]; !reopen && id != \"\" && !j.h.HasBlock(id) {", "if id := j.h.Blocks[role]; false && id != \"\" {"}, "等不到：停在那儿等你"},
 }
