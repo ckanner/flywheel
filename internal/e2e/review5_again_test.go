@@ -237,7 +237,17 @@ func TestBrokenStateWaitsForYou(t *testing.T) {
 		l.kill(judge, born(judge))
 		l.write(state, "")
 		l.ok(exec.Command("kill", "-CONT", fmt.Sprint(parent)).Run())
-		l.idles(15)
+		held := func() bool {
+			line, needs := l.r5Line()
+			return needs && strings.Contains(line, "state.json") && strings.Contains(line, "删掉")
+		}
+		l.poll("停住等人，说得出是哪个文件、怎么办", func() bool { // 记下裁判死了以前、重启前的等待里，也可能碰巧有这一句
+			if !held() {
+				return false
+			}
+			l.idles(15)
+			return held()
+		})
 		if p, j := l.runs(); p != parent || j != 0 {
 			l.fail("现状读不明：该是父进程 %d 停住等人，现在飞轮 %d、裁判 %d", parent, p, j)
 		}
