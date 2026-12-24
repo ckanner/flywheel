@@ -3,6 +3,7 @@ package host
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -16,11 +17,21 @@ func r5Kept(path string) bool { _, err := os.Lstat(path); return err == nil }
 // 别人起到一半的那一代，登记的进程还活着，不许当成没主的收掉。
 func TestPaneIssuedButNeverSavedIsCollected(t *testing.T) {
 	h := s4Rex(t, `echo '{"blocks":[{"block_id":"editor"}]}'`)
-	left, busy := Pane{Gen: "1000-dead"}, Pane{Gen: "1001-busy"}
-	task.Put(left.Receipt(), nil, 0o600)
-	task.Put(busy.Receipt(), nil, 0o600)
+	left, busy, odd, now := Pane{Gen: "1000-dead"}, Pane{Gen: "1001-busy"}, Pane{Gen: "1002-odd"}, Pane{Gen: "1003-now", Phase: "opening"}
+	for _, p := range []Pane{left, busy, odd, now} {
+		task.Put(p.Receipt(), nil, 0o600)
+	}
 	task.Save(busy.Starting(), proc.Self())
+	task.Put(odd.Starting(), []byte(`{"pid":`), 0o600) // 认不出是谁的
+	h.Panes["dev"] = now                               // 登记着的、正在开的
+	delete(h.Blocks, "dev")
 	h.Save()
+	lock := proc.MustLock(task.Dir+"host.lock", time.Now().Add(time.Second))
+	task.Try(func() { Load().Collect(false) })
+	if !r5Kept(left.Receipt()) {
+		t.Error("有人拿着登记锁，这个目录可能正是他刚建的、还没来得及记，却被收了")
+	}
+	lock.Close()
 	for range 3 {
 		Load().Collect(false)
 	}
@@ -29,6 +40,12 @@ func TestPaneIssuedButNeverSavedIsCollected(t *testing.T) {
 	}
 	if !r5Kept(busy.Starting()) {
 		t.Error("登记的进程还活着，它那一代却被收了")
+	}
+	if !r5Kept(odd.Starting()) {
+		t.Error("登记读不懂，说不清是谁的，却被收了")
+	}
+	if !r5Kept(now.Receipt()) {
+		t.Error("host.json 里登记着的这一代，却被收了")
 	}
 	if s4Actions() != "" {
 		t.Errorf("收目录不该动格子：%q", s4Actions())
@@ -39,12 +56,14 @@ func TestPaneIssuedButNeverSavedIsCollected(t *testing.T) {
 func TestBadReceiptLeftBehindIsCollected(t *testing.T) {
 	h := s4Rex(t, `echo '{"blocks":[{"block_id":"mine"}]}'`)
 	old, now := Pane{Gen: "1000-old", Phase: "unknown"}, Pane{Gen: "1001-now", Phase: "ready", Block: "mine"}
+	bare := Pane{Gen: "0999-bare", Phase: "unknown"} // 坏了，还没备份就死了：内容不许丢
+	task.Put(bare.Receipt(), []byte(`{"block_ids":["ed`), 0o600)
 	for _, path := range []string{old.Receipt(), old.Receipt() + ".bad"} {
 		task.Put(path, []byte(`{"block_ids":`), 0o600)
 	}
 	task.Put(now.Receipt(), []byte(`{"block_ids":["mine"]}`), 0o600)
 	h.Blocks["dev"], h.Panes["dev"] = "mine", now
-	h.Retired = map[task.Generation]string{old.Gen: ""}
+	h.Retired = map[task.Generation]string{old.Gen: "", bare.Gen: ""}
 	h.Save()
 	for range 3 {
 		Load().Collect(false)
@@ -54,6 +73,9 @@ func TestBadReceiptLeftBehindIsCollected(t *testing.T) {
 	}
 	if !r5Kept(old.Receipt() + ".bad") {
 		t.Error("备份是给人看的，不该删")
+	}
+	if !r5Kept(bare.Receipt()) && !r5Kept(bare.Receipt()+".bad") {
+		t.Error("坏回执还没备份就删了，没有东西给人看")
 	}
 }
 

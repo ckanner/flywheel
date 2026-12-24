@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/proc"
@@ -95,7 +96,9 @@ func TestReplacedTranscriptDoesNotMerge(t *testing.T) {
 		merge bool
 	}{
 		"一样长": {same, false}, "更长、旧位置落在行尾": {same + `{"type":"say","text":"x"}` + "\n", false}, "没了": {"", false},
-		"没换文件，截短了又长过头":   {"原地" + same + say, false},
+		"没换文件，截短了又长过头":       {"原地" + same + say, false},
+		"没换文件，一样长，修改时间也改回去了": {"原地" + same, false}, "短了": {`{"type":"say"}` + "\n", false},
+		"从来没有过（对照）":      {"没有过", true}, // 会话报了路径，客户端还没写：不算事
 		"接着往后写了新的开头（对照）": {say + start, false}, "没动过（对照）": {say, true},
 		// Codex 把放久了的记录压起来、续接时再解开：是另一份文件，读过的部分一字不差，不许因此停下来
 		"换了一份、一字不差（对照）": {"换" + say, true}, "换了一份、前面不差、后面写了新的开头（对照）": {"换" + say + start, false},
@@ -110,24 +113,42 @@ func TestReplacedTranscriptDoesNotMerge(t *testing.T) {
 			j.record("step", facts{Code: code})
 			s10Seat(j, proc.Self())
 			j.Transcript = task.Dir + "chat"
-			task.Put(j.Transcript, []byte(say), 0o600)
+			read := len(say)
+			if c.next == "没有过" {
+				read = 0
+			} else {
+				task.Put(j.Transcript, []byte(say), 0o600)
+			}
 			j.transcript(j.view)
-			if j.Gate.Wait == nil || j.Gate.Wait.Kind != "deliver" || j.Chats[j.Transcript].Offset != int64(len(say)) || j.Session != "idle" || len(same) != len(say) {
+			if j.Gate.Wait == nil || j.Gate.Wait.Kind != "deliver" || j.Chats[j.Transcript].Offset != int64(read) || j.Session != "idle" || len(same) != len(say) {
 				t.Fatalf("没摆成要验的样子：%+v %+v %s", j.Gate.Wait, j.Chats, j.Session)
 			}
 			switch c.next {
-			case say:
+			case say, "没有过":
 			case "":
 				task.Must(os.Remove(j.Transcript))
 			default:
 				if next, in := strings.CutPrefix(c.next, "原地"); in {
+					was, err := os.Stat(j.Transcript)
+					task.Must(err)
 					task.Must(os.WriteFile(j.Transcript, []byte(next), 0o600)) // 同一个文件，截短再写
+					task.Must(os.Chtimes(j.Transcript, was.ModTime(), was.ModTime()))
 				} else {
 					task.Put(j.Transcript, []byte(strings.TrimPrefix(c.next, "换")), 0o600) // 先写临时文件再改名：换了一份文件
 				}
 			}
 			saveIn(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
-			j.input(task.Files("in"))
+			for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // 核完再办，也许不在头一眼
+				j.nextRetry = 0
+				j.input(task.Files("in"))
+				if j.Gate.Done || !c.merge || time.Now().After(end) {
+					break
+				}
+				j.tick()
+			}
+			if !c.merge { // 头几眼不收，后面几眼也不许收
+				v5Looks(j, 4)
+			}
 			if strings.HasPrefix(c.next, "换") && (len(j.Held) != 0 || j.Problem != "") {
 				t.Errorf("读过的部分一字不差，却停下来了：%v %q", j.Held, j.Problem)
 			}

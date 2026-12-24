@@ -2,19 +2,31 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-// 找回时飞轮那一格正好在两次列格之间挪了地方，看成没了，投了退场；裁判十秒没空答，找回失败走了。
+// 找回时飞轮那一格正好在两次列格之间挪了地方，看成没了，投了退场；裁判没空答，找回的人没等到就走了（这里是被杀，来不及撤信）。
 // 裁判缓过来才读到这封退场信：格子明明看得见，也没有人等着接手，不能照旧退出（原则六，第五轮评审 G-F33）。
-// 要真等满投信的十秒。
+// 反过来，格子真没了、找回的人还等着，照旧得退：不然那一格再也找不回来。
 func TestAbandonedRetireDoesNotStopJudge(t *testing.T) {
+	if os.Getenv("_R5_FIND") != "" { // 找回的那个人，另一个进程
+		task.Init("ctl", "T1")
+		task.Attach()
+		ctl("find", nil)
+		return
+	}
+	t.Run("人走了，格子看得见", func(t *testing.T) { r5Retire(t, true) })
+	t.Run("人还等着，格子真没了（对照）", func(t *testing.T) { r5Retire(t, false) })
+}
+
+func r5Retire(t *testing.T, abandoned bool) {
 	j := newJudge(t)
 	j.Gate.Done = true
 	t.Setenv("FW_HOST", "rex")
@@ -29,6 +41,7 @@ case "$2 $3" in
   "ls --json") echo '{"sessions":[{"session_id":"A"},{"session_id":"B"}]}' ;;
   "block ls")
     if test "$5" = B; then echo '{"blocks":[]}'
+    elif test -e gone; then echo '{"blocks":[]}'
     elif test -e moving; then rm moving; echo '{"blocks":[]}'
     else echo '{"blocks":[{"block_id":"current"}]}'; fi ;;
   *) echo "$2 $3" >> actions; exit 1 ;;
@@ -46,21 +59,38 @@ esac
 	task.Save(task.Dir+"run.json", proc.RunRecord{Record: me, Gen: "p0", JudgeGen: "j0"})
 	j.h = mustClaim(t)
 
-	task.Put(task.Home+"/moving", nil, 0o600)
-	var failed any
-	func() { // 裁判正在删副本，十秒里不收件
-		defer func() { failed = recover() }()
-		ctl("find", nil)
-	}()
-	exit, ok := failed.(hook.Exit)
-	if !ok || exit.Code != 5 || len(task.Files("in")) != 1 {
-		t.Fatalf("没摆成要验的样子：找回该等不到答复就走，得到 %v，收件夹 %v", failed, task.Files("in"))
+	sign := map[bool]string{true: "/moving", false: "/gone"}[abandoned]
+	task.Put(task.Home+sign, nil, 0o600)
+	self, err := os.Executable()
+	task.Must(err)
+	find := exec.Command(self, "-test.run=^TestAbandonedRetireDoesNotStopJudge$")
+	var said strings.Builder
+	find.Env, find.Stdout, find.Stderr = append(os.Environ(), "_R5_FIND=1"), &said, &said
+	task.Must(find.Start())
+	defer func() { find.Process.Kill(); find.Wait() }()
+	for end := time.Now().Add(9 * time.Second); len(task.Files("in")) == 0; time.Sleep(10 * time.Millisecond) { // 裁判正在删副本，不收件
+		if time.Now().After(end) {
+			t.Fatalf("没摆成要验的样子：找回没投退场信：%s", said.String())
+		}
 	}
-	if !j.h.HasBlock("current") {
-		t.Fatal("没摆成要验的样子：格子该看得见")
+	if abandoned {
+		find.Process.Kill()
+		find.Wait()
 	}
-	j.input(task.Files("in")) // 裁判缓过来了
-	if b, _ := os.ReadFile(task.Home + "/actions"); j.retire {
-		t.Errorf("找回早就失败走了（%s），飞轮那一格也看得见，裁判还是退了场；动过格子 %q", strings.TrimSpace(exit.Reason), b)
+	if len(task.Files("in")) != 1 || j.h.HasBlock("current") != abandoned {
+		t.Fatalf("没摆成要验的样子：收件夹 %v", task.Files("in"))
+	}
+	for range 20 { // 裁判缓过来了
+		if j.input(task.Files("in")); j.retire {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	b, _ := os.ReadFile(task.Home + "/actions")
+	if abandoned && j.retire {
+		t.Errorf("找回的人早就走了，飞轮那一格也看得见，裁判还是退了场；动过格子 %q", b)
+	}
+	if !abandoned && !j.retire {
+		t.Errorf("飞轮那一格没了，找回的人在等着接手，裁判却不退：答的是 %v", j.Decisions)
 	}
 }

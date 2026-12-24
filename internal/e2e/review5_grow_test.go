@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"encoding/json"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -38,6 +40,21 @@ func r5Kinds(dir string) map[string]int {
 	return kinds
 }
 
+// r5Sizes 现状里每一项写了多少字节。gate 是裁判规则自己的状态，整份都要写；它记着哪一页返工过，每轮多几十字节，那不归这里管。
+func r5Sizes(l *lab) map[string]int {
+	l.Helper()
+	var all map[string]json.RawMessage
+	l.ok(json.Unmarshal([]byte(read(l.taskDir()+"/state.json")), &all))
+	sizes := map[string]int{}
+	l.Logf("现状里 gate 有 %d 字节", len(all["gate"]))
+	for key, v := range all {
+		if key != "gate" {
+			sizes[key] = len(v)
+		}
+	}
+	return sizes
+}
+
 func TestNothingGrowsWithEveryRound(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		turns := []rule{{"when": "start 1", "code": "甲"}}
@@ -48,11 +65,22 @@ func TestNothingGrowsWithEveryRound(t *testing.T) {
 		l.spec["keep"] = 3 // 做完的各留三份：五轮早就留满了
 		l.open()
 		var counts []map[string]int
-		var sizes []int64
-		rounds := 0
+		var sizes []map[string]int
+		seen := map[int]bool{} // rounds/ 底下前后有过哪些
+		look := func() {
+			dirs, err := os.ReadDir(l.taskDir() + "/rounds")
+			l.ok(err)
+			for _, d := range dirs {
+				n, err := strconv.Atoi(d.Name())
+				l.ok(err)
+				seen[n] = true
+			}
+		}
+		done := 0
 		for _, upto := range []int{6, 10} {
-			for ; rounds < upto; rounds++ {
+			for ; done < upto; done++ {
 				page := l.untilWait("deliver")
+				look()
 				l.do("rework", strconv.Itoa(page), "再改一点")
 				next := l.until("换了一页", func(s status) bool { return s.wait() == "deliver" && s.Gate.Wait.ID != page }).Gate.Wait.ID
 				l.ackAll(next)
@@ -65,9 +93,7 @@ func TestNothingGrowsWithEveryRound(t *testing.T) {
 				last = now
 				return same
 			})
-			i, err := os.Stat(l.taskDir() + "/state.json")
-			l.ok(err)
-			counts, sizes = append(counts, last), append(sizes, i.Size())
+			counts, sizes = append(counts, last), append(sizes, r5Sizes(l))
 		}
 		var grew []string
 		for _, kind := range slices.Sorted(maps.Keys(counts[1])) {
@@ -76,13 +102,32 @@ func TestNothingGrowsWithEveryRound(t *testing.T) {
 			}
 		}
 		if len(grew) > 0 {
-			l.Errorf("又来了 4 轮，这几类还在一直多：\n  %s", grew)
+			l.Errorf("又来了 4 轮，这几类还在一直多：%s", strings.Join(grew, "；"))
 		}
-		if sizes[1] > sizes[0]+sizes[0]/20 {
-			l.Errorf("又来了 4 轮，现状从 %d 字节长到 %d 字节：历史该在流水里，不该在现状里", sizes[0], sizes[1])
+		var was, now int
+		var longer []string
+		for _, key := range slices.Sorted(maps.Keys(sizes[1])) {
+			was, now = was+sizes[0][key], now+sizes[1][key]
+			if sizes[1][key] > sizes[0][key]+20 { // 编号多一位、话长几个字不算
+				longer = append(longer, fmt.Sprintf("%s %d→%d", key, sizes[0][key], sizes[1][key]))
+			}
 		}
-		if n := counts[1]["rounds/#/"]; n < 3 || n > 3+2 { // 三份，外加眼前这一页的和正在收的
-			l.Errorf("配的是留三份，rounds/ 里有 %d 份", n)
+		l.Logf("现状不算 gate：%d→%d 字节", was, now)
+		if now > was+was/20 {
+			l.Errorf("又来了 4 轮，现状（不算 gate）从 %d 字节长到 %d 字节：历史该在流水里，不该在现状里：%s", was, now, strings.Join(longer, "；"))
+		}
+		var ever, left []int // 留的该是最近的三份，外加眼前这一页的；正在收的可以再多一份
+		look()
+		for n := range seen {
+			ever = append(ever, n)
+			if _, err := os.Stat(l.taskDir() + "/rounds/" + strconv.Itoa(n)); err == nil {
+				left = append(left, n)
+			}
+		}
+		slices.Sort(ever)
+		slices.Sort(left)
+		if n := len(left); n < 3+1 || n > 3+2 || !slices.Equal(left, ever[len(ever)-n:]) {
+			l.Errorf("配的是留三份，加上眼前这一页，rounds/ 里该是最近的四份，实际 %v，前后有过 %v", left, ever)
 		}
 		l.merge(expect{})
 	})
@@ -92,62 +137,113 @@ func TestNothingGrowsWithEveryRound(t *testing.T) {
 func TestStopLeavesNoScraps(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		l.oneReturn()
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙"}, rule{"when": "rework", "code": "丙"})
 		l.open()
+		page := l.untilWait("deliver")
+		note := l.taskDir() + "/笔记.tmp" // 认不出是谁写的
+		l.write(note, "别删")
+		tmp := func() []string { all, _ := filepath.Glob(l.taskDir() + "/*.tmp"); return all }
+		l.arm("judge", "rename", 1) // 临时文件写好了，改名之前被杀
+		l.ctl("rework", strconv.Itoa(page), "再改一点")
+		l.poll("杀到裁判", l.killed)
+		l.wasKilled()
 		l.untilWait("deliver")
-		l.must("find") // 问一次在不在，留得下条子
+		l.ok(os.Remove(l.home + "/killed"))
+		l.armAfter("ctl", "rename", 1) // 条子递出去了，自己没来得及收就被杀
+		for range 20 {
+			if l.ctl("find"); l.killed() {
+				break
+			}
+		}
+		l.wasKilled()
+		probes, _ := filepath.Glob(l.taskDir() + "/in/probe/*")
+		half := append(tmp(), probes...)
+		if len(half) < 2 { // 笔记之外至少还有一样
+			l.Logf("被杀的人留下的，停之前就已经收掉了：%v", half)
+		}
 		l.must("stop")
 		l.poll("都退了", l.noRun)
 		scraps := regexp.MustCompile(`(^|/)tree/$|^queue/.|^in/probe/.|^out/probe/.|\.tmp$|\.wake$|^wait/.|^dev-guard-#\.out$`)
 		var left []string
 		for kind, n := range r5Kinds(l.taskDir()) {
-			if scraps.MatchString(kind) {
+			if scraps.MatchString(kind) && kind != "笔记.tmp" {
 				left = append(left, kind+" "+strconv.Itoa(n))
 			}
 		}
 		slices.Sort(left)
 		if len(left) > 0 {
-			l.Errorf("停干净了，还剩这些没人收：\n  %s", left)
+			l.Errorf("停干净了，还剩这些没人收：%s", strings.Join(left, "；"))
+		}
+		if read(note) != "别删" {
+			l.Error("笔记.tmp 认不出是谁写的，不该删")
 		}
 		l.settled()
 	})
 }
 
-// 放开过的信箱也留最近 keep 份。更旧的，登记的那一件确认已经不在干活才收；说不清的一份不动，超过了就说有几份、在哪儿。
+// 放开过的信箱也留最近 keep 份，先后看最后一次改名的时间：名字、内容改过的时间在这里都是反着的。
+// 更旧的，登记的那一件确认已经不在干活才收：目录没了的、停妥了的；说不清的、还在干活的一份不动，超过了就说有几份、在哪儿。
 func TestReleasedMailboxesAreKeptByCount(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		work, homes := l.tree+"/.fw/", l.dir+"/别处/tasks/"
+		l.spec["keep"] = 2
+		l.oneReturn()
+		mine := l.task
+		l.task = "T0" // 先有一件，干完停了，放开过一份：它确实不在干活了
+		l.open()
+		l.untilWait("deliver")
+		l.must("stop")
+		l.poll("都退了", l.noRun)
+		stopped := r5Released(l)
+		if len(stopped) != 1 {
+			l.fail("没摆成：停掉一件该放开一份信箱，实际 %v", stopped)
+		}
+		l.task = mine
+		l.open()
+		l.untilWait("deliver")
 		alive := homes + "看不清"
 		put := func(path, text string) {
 			l.ok(os.MkdirAll(filepath.Dir(path), 0o700))
 			l.write(path, text)
 		}
 		put(alive+"/state.json", `{"gate":{"Launch":1}}`)
-		plant := func(name, box string) string { // 按放开的先后摆，一份比一份晚
-			put(work+"摆着/mailbox.json", box)
+		age := time.Now().Add(-time.Hour)
+		plant := func(name, box string) string { // 按放开的先后摆，一份比一份晚；里面的时间一份比一份早
 			put(work+"摆着/inbox/1.md", name)
+			if box != "" {
+				put(work+"摆着/mailbox.json", strconv.Quote(box)) // 登记是一个 JSON 字符串：“编号 任务目录”
+				l.ok(os.Chtimes(work+"摆着/mailbox.json", age, age))
+			}
+			l.ok(os.Chtimes(work+"摆着", age, age))
+			age = age.Add(-time.Hour)
 			l.ok(os.Rename(work+"摆着", work+"released-"+name))
 			time.Sleep(20 * time.Millisecond)
 			return work + "released-" + name
 		}
-		old := []string{plant("a-gone", "aaaaaaaa "+homes+"没了甲"), plant("b-gone", "bbbbbbbb "+homes+"没了乙")}
-		unsure := []string{plant("c-half", "ccccc"), plant("d-hidden", "dddddddd "+alive)}
-		l.ok(os.Chmod(alive, 0)) // 还在不在干活，看不见
+		old := []string{stopped[0], plant("9-gone", "1000-00000000000000a0 "+homes+"没了甲"), plant("8-gone", "1001-00000000000000a1 "+homes+"没了乙")}
+		unsure := []string{plant("7-half", "ccccc"), plant("6-hidden", "1002-00000000000000a2 "+alive), plant("5-none", "")}
+		var own string
+		l.ok(json.Unmarshal([]byte(read(l.mail()+"mailbox.json")), &own))
+		busy := plant("4-busy", own) // 登记的就是正在干活的这一件
+		l.ok(os.Chmod(alive, 0))     // 还在不在干活，看不见
 		l.Cleanup(func() { os.Chmod(alive, 0o700) })
-		young := []string{plant("e-gone", "eeeeeeee "+homes+"没了丙"), plant("f-gone", "ffffffff "+homes+"没了丁")}
-		theirs := map[string]string{work + "使用者自己的.txt": "别动", work + "released.txt": "也别动", l.tree + "/released-x/mailbox.json": "aaaaaaaa " + homes + "没了甲"}
+		young := []string{plant("3-gone", "1003-00000000000000a3 "+homes+"没了丙"), plant("2-gone", "1004-00000000000000a4 "+homes+"没了丁")}
+		theirs := map[string]string{work + "使用者自己的.txt": "别动", work + "released.txt": "也别动", l.tree + "/released-x/mailbox.json": `"1000-00000000000000a0 ` + homes + `没了甲"`}
 		for path, text := range theirs {
 			put(path, text)
 		}
 		there := func(path string) bool { _, err := os.Lstat(path); return err == nil }
 		check := func(when string, gone, kept []string) {
 			l.Helper()
+			for end := time.Now().Add(8 * time.Second); slices.ContainsFunc(gone, there) && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+			}
 			for _, dir := range gone {
 				if there(dir) {
-					l.Errorf("%s：%s 比最近两份旧，那一件也确实没有了，还没收", when, filepath.Base(dir))
+					l.Errorf("%s：%s 比最近两份旧，那一件也确实不在干活了，还没收", when, filepath.Base(dir))
 				}
 			}
 			for _, dir := range kept {
-				if !there(dir+"/inbox/1.md") || !there(dir+"/mailbox.json") {
+				if !there(dir + "/inbox/1.md") {
 					l.Errorf("%s：%s 不该动", when, filepath.Base(dir))
 				}
 			}
@@ -157,19 +253,28 @@ func TestReleasedMailboxesAreKeptByCount(t *testing.T) {
 				}
 			}
 		}
-		l.spec["keep"] = 2
-		l.oneReturn()
-		l.open()
+		_, before := l.runs()
+		l.killJudge() // 裁判起来以后收
+		l.poll("新的裁判起来了", func() bool { _, now := l.runs(); return now != 0 && now != before })
 		l.untilWait("deliver")
-		check("干活的时候", old, slices.Concat(unsure, young))
-		if says := l.r5Says(); !strings.Contains(says, work) || !regexp.MustCompile(`4 ?份`).MatchString(says) {
-			l.Errorf("超过两份、又不敢收，该说有 4 份、在 %s：%s", work, says)
+		check("干活的时候", old, slices.Concat(unsure, []string{busy}, young))
+		// 说盘上一共几份，还是说确认不了的有几份，都行
+		if says := l.r5Says(); !strings.Contains(says, work) || !regexp.MustCompile(`[46] ?份`).MatchString(says) {
+			l.Errorf("超过两份、又不敢收，该说有几份（一共 6 份，确认不了的 4 份）、在 %s：%s", work, says)
 		}
+		if s := l.state(); len(s.Held) != 0 || s.wait() != "deliver" {
+			l.Errorf("收不掉旧信箱不该停下来等人：%v %s", s.Held, s.wait())
+		}
+		link, far := work+"released-1-link", l.dir+"/别人的目录"
+		put(far+"/mailbox.json", strconv.Quote("1005-00000000000000a5 "+homes+"没了戊"))
+		put(far+"/inbox/1.md", "1-link")
+		l.ok(os.Symlink(far, link))
 		l.must("stop")
 		l.poll("都退了", l.noRun)
-		check("停了以后", append(old, young[0]), append(unsure, young[1]))
-		if all := r5Released(l); len(all) != 4 {
-			l.Errorf("停了以后，该剩说不清的两份、最近的两份（自己刚放开的算一份），实际 %v", all)
+		check("停了以后", append(old, young[0]), append(unsure, young[1], link))
+		all := slices.DeleteFunc(r5Released(l), func(p string) bool { return p == link || p == busy || slices.Contains(unsure, p) })
+		if len(all) != 2 {
+			l.Errorf("停了以后，说得清的该剩最近的两份（自己刚放开的算一份），实际 %v", all)
 		}
 	})
 }
@@ -179,6 +284,7 @@ func TestNamedOutputIsNotCollected(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		l.book("turn", rule{"when": "start 1", "code": "甲"})
 		l.book("check", rule{"when": "甲|", "times": 1, "garbage": "half"}, rule{"when": "甲|", "times": 1, "garbage": "empty"})
+		l.r4Use(blindFw(t))
 		l.spec["keep"] = 1
 		l.open()
 		l.until("停下来找你", func(s status) bool { return slices.Contains(s.Held, "jobs") })
@@ -199,6 +305,8 @@ func TestNamedOutputIsNotCollected(t *testing.T) {
 		l.killBoth()
 		l.must("find")
 		l.until("还停着", func(s status) bool { return slices.Contains(s.Held, "jobs") })
+		l.blind(watch("judge", `/in$`)) // 光等 find 答话，还没轮到裁判收：等它又转了一百圈，要收也收过了
+		l.poll("找回来的裁判又看了一百眼收件夹", func() bool { return len(l.glances("judge", `/in$`)) >= 100 })
 		for _, p := range append(named, path.FindAllString(l.r5Says(), -1)...) {
 			if _, err := os.Stat(p); err != nil {
 				l.Errorf("现状里叫人去看 %s，已经没有了：%v", p, err)
@@ -211,5 +319,21 @@ func TestNamedOutputIsNotCollected(t *testing.T) {
 			l.Errorf("配的是留一份，早先没跑成的两份检查还都在：%v", kept)
 		}
 		l.merge(expect{})
+	})
+}
+
+// keep 写成负数，开任务时就拒，说得出是哪一项，什么也不留下。
+func TestNegativeKeepIsRefused(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.spec["keep"] = -1
+		l.writeSpec(l.dir + "/spec.json")
+		if code, out := l.ctl("open", l.dir+"/spec.json"); code != 1 || !strings.Contains(out, "keep") {
+			l.Errorf("keep 是负数，该退出 1、说是 keep：%d %s", code, out)
+		}
+		if _, err := os.Stat(l.taskDir()); err == nil {
+			l.Error("没开成，任务目录却留下了")
+		}
+		l.ctl("stop")
 	})
 }

@@ -21,6 +21,7 @@ func TestWinnerClosesOnlyConfirmedLoser(t *testing.T) {
 		"凭据里是另一格":      {func(l *proc.LostRun, _ *Pane, _ *proc.RunRecord) { l.Block = "yours" }, false},
 		"输的那个还活着":      {func(l *proc.LostRun, _ *Pane, _ *proc.RunRecord) { l.Record = proc.Self(); l.Block = "loser" }, false},
 		"没有开窗回执":       {func(_ *proc.LostRun, p *Pane, _ *proc.RunRecord) { p.Phase, p.Block = "attached", "" }, false},
+		"自己就在这一格":      {func(_ *proc.LostRun, _ *Pane, r *proc.RunRecord) { r.Record.Block = "loser" }, false},
 		"自己已经不是在场的那一代": {func(_ *proc.LostRun, _ *Pane, r *proc.RunRecord) { r.JudgeGen = "j2" }, false},
 	} {
 		h := s4Rex(t, `echo '{"blocks":[{"block_id":"mine"},{"block_id":"loser"},{"block_id":"editor"}]}'`)
@@ -30,6 +31,7 @@ func TestWinnerClosesOnlyConfirmedLoser(t *testing.T) {
 		lost, p := proc.LostRun{Record: dead, Winner: "p1"}, Pane{Gen: "r1", Phase: "ready", Block: "loser"}
 		r := proc.RunRecord{Record: me, Gen: "p1", JudgeGen: "j1"}
 		c.change(&lost, &p, &r)
+		j.Parent = r.Record
 		task.Save(task.Dir+"run.json", r)
 		h.Blocks["run"], h.Panes["run"] = "mine", p
 		h.Save()

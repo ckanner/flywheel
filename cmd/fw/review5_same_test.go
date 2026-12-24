@@ -7,24 +7,44 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 
-	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
 // 原则七：读到哪、读的是不是同一份，要认得出（第五轮评审 G-F08、G-F11）。
 
-// 读过的对话记录换了内容，或者没了：停下来，说得出是哪个文件。怎么都走得出去：
+// r7Until 一眼一眼看，看到要等的为止。每两眼隔多久由程序定，这里只管最后等不等得到。
+func r7Until(j *runner, done func() bool) bool {
+	for end := time.Now().Add(20 * time.Second); !done(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			return false
+		}
+		j.nextRetry = 0
+		j.tick()
+	}
+	return true
+}
+
+// 读过的对话记录换了内容、短了，或者没了：停下来，说得出是哪个文件、原来读到哪儿。怎么都走得出去：
 // 没到停下来原来那份就回来了，自己接着走；停了再回来，按了继续也不重读；换成的就是新的，按了继续从头读，新开头照样认出来在忙。
+// 原来那份里有一行坏的、你按过跳过：接着读的不再为它停，从头读的，跳过的决定作废，要再停一次。
 func TestReplacedTranscriptHasWayOut(t *testing.T) {
-	old := `{"type":"start","turn":"t1","prompt":"你帮我看看"}` + "\n" + `{"type":"end","turn":"t1","how":"done"}` + "\n"
-	next := `{"type":"start","turn":"t2","prompt":"` + strings.Repeat("新", len(old)) + `"}` + "\n" // 比读到的长
-	for _, what := range []string{"换了内容", "没了"} {
+	bad := "坏的一行\n"
+	old := `{"type":"start","turn":"t1","prompt":"你帮我看看"}` + "\n" + `{"type":"end","turn":"t1","how":"done"}` + "\n" + bad
+	next := `{"type":"say","text":"x"}` + "\n" + `{"type":"start","turn":"t2","prompt":"` + strings.Repeat("新", len(old)) + `"}` + "\n" + bad // 比读到的长
+	read := func(j *runner) bool { return slices.Contains(j.Held, "read") }
+	resume := func(j *runner) {
+		saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: "resume"})
+		j.nextRetry = 0
+		j.input(task.Files("in"))
+	}
+	for _, what := range []string{"换了内容", "短了", "没了"} {
 		for _, out := range []string{"原来那份马上回来了", "停了以后原来那份回来了，按继续", "按继续"} {
 			t.Run(what+"，"+out, func(t *testing.T) {
 				j := s4Judge(t)
@@ -32,50 +52,69 @@ func TestReplacedTranscriptHasWayOut(t *testing.T) {
 				s10Seat(j, proc.Self())
 				j.Transcript = task.Dir + "chat"
 				task.Put(j.Transcript, []byte(old), 0o600)
-				j.tick()
-				if j.Chats[j.Transcript].Offset != int64(len(old)) {
-					t.Fatalf("没摆成要验的样子：%+v", j.Chats)
+				if !r7Until(j, func() bool { return read(j) }) {
+					t.Fatal("没摆成要验的样子：坏的一行没停下来")
 				}
-				if what == "没了" {
+				resume(j) // 看过了，跳过它
+				if !r7Until(j, func() bool { return j.Chats[j.Transcript].Offset == int64(len(old)) }) || len(j.Held) != 0 {
+					t.Fatalf("没摆成要验的样子：%v %+v", j.Held, j.Chats)
+				}
+				says := func() string { return j.Problem + "\n" + j.Warning }
+				if r7Until(j, func() bool { return !strings.Contains(says(), j.Transcript) }); strings.Contains(says(), j.Transcript) {
+					t.Fatalf("没摆成要验的样子：跳过了还在说它：%q", says())
+				}
+				switch what {
+				case "没了":
 					task.Must(os.Remove(j.Transcript))
-				} else {
+				case "短了":
+					task.Must(os.WriteFile(j.Transcript, []byte(next[:strings.Index(next, "\n")+1]), 0o600))
+				default:
 					task.Put(j.Transcript, []byte(next), 0o600)
 				}
 				if out == "原来那份马上回来了" {
-					j.tick()
-					if j.Problem == "" || j.Chats[j.Transcript].Offset != int64(len(old)) {
-						t.Fatalf("没认出来：%q %+v", j.Problem, j.Chats)
-					}
+					j.nextRetry = 0
+					j.tick() // 头一眼可以只提醒，不必就停
+				} else if !r7Until(j, func() bool { return read(j) && j.Gate.Paused }) {
+					t.Fatalf("没停下来：停着 %v，%q", j.Held, says())
 				}
-				for range readLimit {
-					if out != "原来那份马上回来了" {
-						j.tick()
-					}
-				}
-				if out != "原来那份马上回来了" && !j.Gate.Paused || !strings.Contains(j.Problem, j.Transcript) {
-					t.Fatalf("没停下来说清楚是哪个文件：停着 %v，%q", j.Held, j.Problem)
+				s := says()
+				if place := strings.ReplaceAll(s, j.Transcript, ""); place == s || !strings.Contains(place, task.Num(len(old))) && !strings.Contains(place, "3 行") || j.Chats[j.Transcript].Offset != int64(len(old)) {
+					t.Fatalf("没说清楚是哪个文件、原来读到哪儿（%d，第 3 行）：%q %+v", len(old), s, j.Chats)
 				}
 				if out != "按继续" {
 					task.Put(j.Transcript, []byte(old), 0o600)
 				}
+				before := len(task.Events(false))
 				if out != "原来那份马上回来了" {
-					saveIn(task.Dir+"in/r.json", task.Message{Op: "resume"})
-					j.input(task.Files("in"))
+					resume(j)
 				}
-				for range 2 * readLimit {
-					j.tick()
+				if log := string(task.Events(false)[before:]); out == "按继续" && !strings.Contains(log, "chat") {
+					t.Errorf("放弃了原来那份，流水里没记一笔：%s", log)
 				}
-				if j.Gate.Paused || slices.Contains(j.Held, "read") {
-					t.Fatalf("还停着：%v %q", j.Held, j.Problem)
-				}
-				if out == "按继续" { // 没了的，这时候客户端又写出一份来
-					task.Put(j.Transcript, []byte(next), 0o600)
-					j.tick()
-					if j.Turn != "t2" || j.Session != "busy" {
-						t.Errorf("从头读，该认出第 t2 轮在忙：%s %q", j.Session, j.Turn)
+				if !r7Until(j, func() bool { return !strings.Contains(says(), j.Transcript) }) || j.Gate.Paused || read(j) {
+					// 换成的那份第三行也是坏的，从头读到它会再停一次，下面单说
+					if out != "按继续" || what != "换了内容" {
+						t.Fatalf("还停着：%v %q", j.Held, says())
 					}
-				} else if j.Session == "busy" || j.Chats[j.Transcript].Offset != int64(len(old)) {
-					t.Errorf("还是原来那份，不该重读：%s %+v", j.Session, j.Chats)
+				}
+				if out == "按继续" {
+					if what != "换了内容" { // 客户端这时候又写出一份来（短了的，接着往后写）
+						task.Must(os.WriteFile(j.Transcript, []byte(next), 0o600))
+					}
+					if !r7Until(j, func() bool { return j.Turn == "t2" && j.Session == "busy" }) {
+						t.Errorf("从头读，该认出第 t2 轮在忙：%s %q，%q", j.Session, j.Turn, says())
+					}
+					if !r7Until(j, func() bool { return read(j) }) {
+						t.Error("当新文件从头读，先前跳过那一行的决定该作废，却没再停")
+					}
+				} else {
+					for range 2 * readLimit {
+						j.nextRetry = 0
+						j.tick()
+					}
+					if j.Session == "busy" || j.Chats[j.Transcript].Offset != int64(len(old)) || len(j.Held) != 0 || strings.Contains(says(), j.Transcript) {
+						t.Errorf("还是原来那份，不该重读，也不该再为跳过的那一行停：%s %v %q %+v", j.Session, j.Held, says(), j.Chats)
+					}
 				}
 				s4Same(t, j)
 			})
@@ -83,91 +122,172 @@ func TestReplacedTranscriptHasWayOut(t *testing.T) {
 	}
 }
 
-// 客户端写得到的每个文件，换成了命名管道：读它不许卡住，要说得出是哪个文件。
+// 客户端写得到的每个文件，换成了命名管道、目录、设备：读它不许卡住，也不许当成空的、没有的，要说得出是哪个路径。
+// 走裁判平常那条路：收件、看一眼、按继续；说在哪一句提醒里不管。
 func TestPipeInPlaceOfAFileIsNotWaitedFor(t *testing.T) {
-	chat := func(j *runner) string { return task.Dir + "chat" }
-	mail := func(name string) func(*runner) string { return func(*runner) string { return task.Mail(name) } }
+	mail := func(name string) func() string { return func() string { return task.Mail(name) } }
+	work := func(name string) func() string { return func() string { return task.Work(name) } }
+	chat := func() string { return task.Home + "/chat" } // 真的对话记录不在任务目录里
 	for what, c := range map[string]struct {
-		path func(j *runner) string
-		read func(j *runner)
+		path func() string
+		read func(j *runner) string // 不走裁判那条路的，单说
 	}{
-		"对话记录":       {chat, func(j *runner) { j.Transcript = chat(j); j.transcript(j.view) }},
-		"对话记录有多长":    {chat, func(j *runner) { task.ChatSize(chat(j)); j.Transcript = chat(j); j.transcript(j.view) }},
-		"问题":         {mail("question.json"), func(j *runner) { j.readRequest("question", map[string]bool{}) }},
-		"申诉":         {mail("dispute.json"), func(j *runner) { j.readRequest("dispute", map[string]bool{}) }},
-		"回执":         {mail("done/1.json"), func(*runner) { task.Receipt(1) }},
-		"用例表":        {func(*runner) string { return task.Work("cases.json") }, func(j *runner) { j.snapshot() }},
-		"信箱登记":       {mail("mailbox.json"), func(*runner) { proc.InspectMail("resume", nil) }},
-		"座位登记":       {func(*runner) string { return hook.Path("dev", 1) }, func(*runner) { proc.ClientAt("dev", 1) }},
-		"信":          {mail("inbox/1.md"), func(j *runner) { j.Mail = map[int]string{1: "信"}; task.Check(hook.Flush(j.State)) }},
-		".gitignore": {func(*runner) string { return task.Work(".gitignore") }, func(j *runner) { j.bindMailbox() }},
+		"对话记录": {chat, nil},
+		"对话记录有多长": {chat, func(j *runner) string { // 钩子、起座位的记长度，读不了不许当成 0
+			n := int64(-1)
+			err := task.Try(func() { n = task.ChatSize(j.Transcript) })
+			return fmt.Sprint(n, err)
+		}},
+		"问题":         {mail("question.json"), nil},
+		"申诉":         {mail("dispute.json"), nil},
+		"回执":         {mail("done/1.json"), nil},
+		"用例表":        {work("cases.json"), nil},
+		"信":          {mail("inbox/1.md"), nil},
+		"信箱登记":       {mail("mailbox.json"), nil},
+		"开发登记":       {mail("dev.json"), nil},
+		"商量登记":       {mail("plan.json"), nil},
+		"座位登记":       {func() string { return proc.SeatPath("dev", 1) }, nil},
+		".gitignore": {work(".gitignore"), nil},
 	} {
-		t.Run(what, func(t *testing.T) {
-			j := s4Judge(t)
-			s10Seat(j, proc.Self())
-			path := c.path(j)
-			task.Must(os.MkdirAll(path[:strings.LastIndex(path, "/")], 0o700))
-			os.Remove(path)
-			task.Must(unix.Mkfifo(path, 0o600))
-			done := make(chan error, 1)
-			go func() { done <- task.Try(func() { c.read(j) }) }()
-			select {
-			case err := <-done:
-				if what == "信箱登记" { // 它不报错，结论里写着
-					err = fmt.Errorf("%+v", proc.InspectMail("resume", nil))
+		for _, thing := range []string{"管道", "目录", "设备"} {
+			t.Run(what+"，"+thing, func(t *testing.T) {
+				j := s4Judge(t)
+				s10Seat(j, proc.Self())
+				j.Transcript = chat()
+				task.Put(j.Transcript, []byte(`{"type":"say"}`+"\n"), 0o600)
+				j.tick()
+				if j.Gate.Letter == nil || j.Gate.Letter.ID != 1 || j.Problem != "" || len(j.Held) != 0 {
+					t.Fatalf("没摆成要验的样子：%s", v5Show(j))
 				}
-				if err == nil || !strings.Contains(err.Error(), path) {
-					t.Errorf("没说是哪个文件：%v", err)
+				path := c.path()
+				task.Must(os.MkdirAll(path[:strings.LastIndex(path, "/")], 0o700))
+				os.Remove(path)
+				switch thing {
+				case "管道":
+					task.Must(unix.Mkfifo(path, 0o600))
+				case "目录":
+					task.Must(os.Mkdir(path, 0o700))
+				case "设备":
+					task.Must(os.Symlink("/dev/null", path))
 				}
-			case <-time.After(5 * time.Second):
-				t.Error("读管道，卡住了")
-				for { // 放开它，别留着
-					if f, err := os.OpenFile(path, os.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
-						f.Close()
+				look := func() string {
+					if c.read != nil {
+						return c.read(j)
 					}
+					j.nextRetry = 0
+					err := task.Try(func() { j.bindMailbox(); j.input(task.Files("in")); j.tick() })
+					return fmt.Sprint(err, "\n", j.Problem, "\n", j.Warning, "\n", j.Mailbox)
+				}
+				if c.read == nil {
+					saveIn(task.Dir+"in/r.json", task.Message{Op: "resume"})
+				}
+				done := make(chan bool, 1)
+				var said string
+				go func() {
+					for range 4 {
+						if said = look(); strings.Contains(said, path) {
+							break
+						}
+						time.Sleep(300 * time.Millisecond)
+					}
+					done <- true
+				}()
+				stuck := false
+				for start := time.Now(); ; {
 					select {
 					case <-done:
+						if !stuck && !strings.Contains(said, path) {
+							t.Errorf("没说是哪个路径：%s", said)
+						}
 						return
 					case <-time.After(20 * time.Millisecond):
 					}
+					// 机器再忙也不冤枉：打得开写的一头，才是真有人等在读的一头。打开过一次，它也就放开了。
+					if thing == "管道" && (stuck || time.Since(start) > 3*time.Second) {
+						if f, err := os.OpenFile(path, os.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
+							f.Close()
+							if !stuck {
+								t.Error("读管道，卡住了")
+							}
+							stuck = true
+						}
+					}
+					if time.Since(start) > 2*time.Minute {
+						t.Fatal("两分钟还没看完这几眼")
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 }
 
-// 列名字、铺副本的命令快做完的那一刻，你按了暂停。more 是之后又起了几条 git。
-func pauseAfterGit(t *testing.T, when, first string) (more func() int) {
+// 列名字、铺副本的命令做完的那一刻，你按了暂停。more 是之后又起了几条 git。
+func pauseAfterGit(t *testing.T, when string) (more func() int) {
 	bin := t.TempDir()
 	real, err := exec.LookPath("git")
 	task.Must(err)
 	saveIn(task.Dir+"p.json", task.Message{Op: "pause"})
 	task.Must(os.MkdirAll(task.Dir+"in", 0o700))
-	task.Put(bin+"/git", []byte(fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *' %s '*) %s; mv '%sp.json' '%[3]sin/p.json'; exit 0;; esac\ntest -e '%[3]sin/p.json' && echo x >> '%s/more'\nexec '%s' \"$@\"\n", when, first, task.Dir, bin, real)), 0o700)
+	task.Put(bin+"/git", []byte(fmt.Sprintf(`#!/bin/sh
+test -e '%[1]sin/p.json' && echo x >> '%[2]s/more'
+case " $* " in *' %[4]s '*) '%[3]s' "$@"; got=$?; mv '%[1]sp.json' '%[1]sin/p.json'; exit $got;; esac
+exec '%[3]s' "$@"
+`, task.Dir, bin, real, when)), 0o700)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	return func() int { b, _ := os.ReadFile(bin + "/more"); return strings.Count(string(b), "x") }
 }
 
 // 仓库很大，光是一个个看文件就要好多秒（量过 32 万个，机器忙时 15 秒）。看到一半你按了暂停：放下这一眼去答你，不看完。
+// 排在最后的那一个看不了：说得出它，就是看完了。
 func TestHugeRepositoryStopsForYou(t *testing.T) {
 	j := s4Judge(t)
-	more := pauseAfterGit(t, "ls-files", `awk 'BEGIN{for(i=0;i<300000;i++)printf "H gone/%d%c",i,0}'`) // 都是登记过、现在不在了的
-	if err := task.Try(func() { j.snapshot() }); err == nil || more() != 0 {
-		t.Errorf("按了暂停，还是把三十万个都看完了，才停在后面的命令上：又起了 %d 条 git，%v", more(), err)
+	var index strings.Builder
+	for i := range 300000 { // 都是登记过、现在不在了的
+		fmt.Fprintf(&index, "100644 %040x\tgone/%d\n", 1, i)
+	}
+	fmt.Fprintf(&index, "100644 %040x\tzzz/last\n", 1)
+	add := exec.Command("git", "-C", task.Config.Tree, "update-index", "--index-info")
+	add.Stdin = strings.NewReader(index.String())
+	task.Must(add.Run())
+	task.Must(os.Mkdir(task.Config.Tree+"/zzz", 0))
+	t.Cleanup(func() { os.Chmod(task.Config.Tree+"/zzz", 0o700) })
+	more := pauseAfterGit(t, "ls-files")
+	var code string
+	err := task.Try(func() { code = j.snapshot().Code })
+	if len(task.Files("in")) != 1 {
+		t.Fatalf("没摆成要验的样子：没轮到按暂停（%v，%s）", err, j.warnings())
+	}
+	if says := fmt.Sprint(err, j.warnings()); code != "" || more() != 0 || strings.Contains(says, "zzz") {
+		t.Errorf("按了暂停，还是把三十万个都看完了：版本 %q，又起了 %d 条 git，%s", code, more(), says)
 	}
 }
 
-// 给检查铺的副本很大，走一遍查链接的时候你按了暂停，同样要放下。
+// 给检查铺的副本很大，走一遍查链接的时候你按了暂停，同样要放下。排在最后的那个链接指到外面：说得出它，就是走完了。
 func TestHugeCopyStopsForYou(t *testing.T) {
 	j := s4Judge(t)
 	look, tree := j.snapshot(), t.TempDir()
-	for i := range 8000 {
-		task.Must(os.Symlink("x", fmt.Sprintf("%s/l%d", tree, i)))
+	var making sync.WaitGroup
+	for d := range 20 { // 两万个，分开摆得快些
+		making.Go(func() {
+			dir := fmt.Sprintf("%s/d%d", tree, d)
+			task.Must(os.Mkdir(dir, 0o700))
+			for i := range 1000 {
+				task.Must(os.Symlink("x", fmt.Sprintf("%s/l%d", dir, i)))
+			}
+		})
 	}
-	pauseAfterGit(t, "checkout-index", "true")
+	making.Wait()
+	task.Must(os.Symlink("/outside", tree+"/zzz"))
+	pauseAfterGit(t, "checkout-index")
 	var err error
-	if e := task.Try(func() { err = look.Freeze(tree) }); e == nil && err == nil {
-		t.Error("按了暂停，还把八千个链接都查完了")
+	if e := task.Try(func() { err = look.Freeze(tree) }); e != nil {
+		err = e
+	}
+	if len(task.Files("in")) != 1 {
+		t.Fatalf("没摆成要验的样子：没轮到按暂停（%v）", err)
+	}
+	if err == nil || strings.Contains(err.Error(), "zzz") {
+		t.Errorf("按了暂停，还把两万个链接都查完了：%v", err)
 	}
 }
 
@@ -196,6 +316,15 @@ func TestLongTranscriptIsCheckedInPieces(t *testing.T) {
 			if j.Chats[j.Transcript].Offset != i.Size() || j.Session != "idle" {
 				t.Fatalf("没摆成：读到 %d，一共 %d：%s", j.Chats[j.Transcript].Offset, i.Size(), v5Show(j))
 			}
+			more, err := os.OpenFile(j.Transcript, os.O_APPEND|os.O_WRONLY, 0) // 平常只是变长的，用不着重核：一眼就读到末尾
+			task.Must(err)
+			_, err = more.WriteString(`{"type":"say"}` + "\n")
+			task.Must(errors.Join(err, more.Close()))
+			i, err = os.Stat(j.Transcript)
+			task.Must(err)
+			if task.Try(func() { j.transcript(j.view) }); j.Chats[j.Transcript].Offset != i.Size() {
+				t.Errorf("只是往后多了一行，一眼没读到末尾：读到 %d，一共 %d", j.Chats[j.Transcript].Offset, i.Size())
+			}
 			next := task.Dir + "chat-next" // 换成另一份文件，像解开压过的记录那样
 			task.Must(exec.Command("cp", j.Transcript, next).Run())
 			if changed {
@@ -208,13 +337,40 @@ func TestLongTranscriptIsCheckedInPieces(t *testing.T) {
 			if t3Merge(j) || len(j.Held) != 0 || j.Problem != "" {
 				t.Fatalf("一眼读不完 200 MiB，这就有了结论：%s", v5Show(j))
 			}
-			for range 40 { // 变了的连着几眼都是才停，每一回都要核完
+			for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(20 * time.Millisecond) { // 变了的连着几眼都是才停，每一回都要核完
 				if v5Looks(j, 1); j.Gate.Done || len(j.Held) != 0 {
 					break
 				}
 			}
 			if j.Gate.Done == changed || (len(j.Held) != 0) != changed {
 				t.Errorf("核完了，合并收下了=%v：%s", j.Gate.Done, v5Show(j))
+			}
+		})
+	}
+}
+
+// 旧流水里的位置没带摘要：照现在的内容补上，不停，照样能合并；补上以后再换了内容，就认得出（前一半今天就过，防退步）。
+func TestOldPositionWithoutDigestIsAccepted(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("后来换了=%v", changed), func(t *testing.T) {
+			j := t3Page(t)
+			c := j.Chats[j.Transcript]
+			j.Chats[j.Transcript] = task.Cursor{Path: c.Path, Gen: c.Gen, Offset: c.Offset, Line: c.Line}
+			v5Looks(j, 4)
+			if len(j.Held) != 0 || strings.Contains(j.Problem+j.Warning, j.Transcript) || j.Chats[j.Transcript].Offset != c.Offset {
+				t.Fatalf("只是没有摘要，却停下来了：%s", v5Show(j))
+			}
+			if changed {
+				task.Put(j.Transcript, []byte(`{"type":"bye"}`+"\n"), 0o600) // 一样长：短了、长了不用摘要也看得出
+				if c.Offset != int64(len(`{"type":"bye"}`+"\n")) {
+					t.Fatalf("没摆成：换上的不是一样长：%d", c.Offset)
+				}
+			}
+			for end := time.Now().Add(10 * time.Second); !t3Merge(j) && !changed && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+				v5Looks(j, 1)
+			}
+			if j.Gate.Done == changed {
+				t.Errorf("合并收下了=%v：%s", j.Gate.Done, v5Show(j))
 			}
 		})
 	}
