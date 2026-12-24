@@ -26,6 +26,7 @@ func TestFailedCheckSaysHowItFailed(t *testing.T) {
 		"结果不是 JSON": {`echo 不是 > "$FW_OUT/result.json"`, `(?i)invalid|JSON|无效|解不开|读取`, "result.json"},
 		"少写一样":      {`echo '{}' > "$FW_OUT/result.json"`, `\bfails\b`, "result.json"},
 		"有一条没写编号":   {`echo '{"fails":[{"text":"缺依赖"}]}' > "$FW_OUT/result.json"`, `\bid\b`, "result.json"},
+		"有一条没写说明":   {`echo '{"fails":[{"id":"x1"}]}' > "$FW_OUT/result.json"`, `\btext\b`, "result.json"},
 		"两条编号一样":    {`echo '{"fails":[{"id":"x1","text":"甲"},{"id":"x1","text":"乙"}]}' > "$FW_OUT/result.json"`, `\bx1\b`, "result.json"},
 	} {
 		t.Run(what, func(t *testing.T) {
@@ -61,6 +62,9 @@ func TestFailedCheckSaysHowItFailed(t *testing.T) {
 				t.Fatal("没摆成要验的样子：两次没跑成，该停下来叫人")
 			}
 			said := j.warnings() + "\n" + j.Problem
+			if strings.Contains(said, "结果缺失、字段无效或编号重复") {
+				t.Errorf("三种毛病还是一句话说：%q", said)
+			}
 			if !regexp.MustCompile(c.says).MatchString(strings.ReplaceAll(said, task.Dir, "")) || !strings.Contains(said, c.file) {
 				t.Errorf("停下来叫人，现状里说的是 %q：该说得出怎么没成的（%s）、去哪看（%s）", said, c.says, c.file)
 			}

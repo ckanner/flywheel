@@ -1,21 +1,96 @@
 package e2e
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ckanner/flywheel/internal/gate"
 )
 
 // 原则四：重来有总数，计时不看墙上的钟，知道的原因带到人眼前（第五轮评审 G-F28、G-F29、C-F06、C-F17）。
 
+// r5Glances 是“列目录、打开文件都记一笔”的两处改法，和 blindFw 里的一样：看得出一个进程又看了几眼，也能让某一眼读不了。
+func r5Glances() (all []edit) {
+	for _, head := range []string{"func ReadDir(path string) ([]os.DirEntry, error) {", "func OpenFile(path string, flags int, mode os.FileMode) (*os.File, error) {"} {
+		all = append(all, edit{"../task/dir.go", head, head + " if err := Reading(path); err != nil { return nil, err };"})
+	}
+	return
+}
+
+// r5Looked 等这种进程又列了 n 遍收件夹。要看“它没有再动手”，等的是它有过机会，不是墙上过了几秒。
+// 裁判一遍不到二十毫秒，每五十毫秒往下看一眼：六十遍够它看上十几眼。场地要用带 r5Glances 的那几版程序。
+func (l *lab) r5Looked(role string, n int) {
+	l.Helper()
+	was := len(l.glances(role, `/in$`))
+	l.blind(watch(role, `/in$`))
+	l.poll(fmt.Sprintf("%s 又看了 %d 遍收件夹", role, n), func() bool { return len(l.glances(role, `/in$`)) >= was+n })
+	l.blind()
+}
+
+// r5Times 是话里说了是 n 次。“第 3 次”“3 次”“三次”都算；路径、编号里恰好有个 3 不算（临时目录的路径里几乎总有）。
+func r5Times(said string, n int) bool {
+	return regexp.MustCompile(fmt.Sprintf(`(^|[^0-9.])%d ?(次|回|遍)|%s(次|回|遍)`, n, []string{"零", "一", "[两二]", "三", "四", "五", "六"}[n])).MatchString(said)
+}
+
+// r5Go 照现状里写的命令原样敲，里面要有 want 这一条。
+func (l *lab) r5Go(want string) {
+	l.Helper()
+	_, said := l.ctl("state")
+	if typed := l.r5Follow(said); !slices.Contains(typed, want) {
+		l.fail("停下来叫人，现状里该写着敲 %q，叫人敲的是 %q：%s", want, typed, said)
+	}
+}
+
+// r5Parked 等父进程不再重起、停下来叫你：现状说得出连着崩了三次、最后一次是被杀的。judge 是刚杀掉的那一个，又起来一个就不对。
+func (l *lab) r5Parked(judge int, what string) (s status) {
+	l.Helper()
+	for end := time.Now().Add(40 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+		if _, j := l.runs(); j != 0 && j != judge {
+			l.fail("%s，该停下来叫你，又重起了一个：%+v", what, l.s3Failure())
+		}
+		if now, ok := l.tryState(); ok {
+			if s = now; s.NeedsYou && r5Times(s.Line, 3) && strings.Contains(s.Line, "kill") {
+				return s
+			}
+		}
+		if time.Now().After(end) {
+			l.fail("%s，该停下来叫你、说清连着崩了 3 次、最后一次是怎么没的，现状却是 needs_you=%v，%q", what, s.NeedsYou, s.Line)
+		}
+	}
+}
+
+// r5Back 等父进程又起了一个裁判，中间不许停下来。
+func (l *lab) r5Back(judge int, what string) {
+	l.Helper()
+	l.poll("又起了一个裁判", func() bool {
+		if f := l.s3Failure(); f.Held {
+			l.fail("%s，不该停：%s", what, read(l.taskDir()+"/failure.json"))
+		}
+		_, j := l.runs()
+		return j != 0 && j != judge
+	})
+}
+
+// r5Crash 等裁判站稳了强杀，返回杀的是谁。
+func (l *lab) r5Crash() (judge int) {
+	l.Helper()
+	judge = l.r5Steady()
+	l.kill(judge, born(judge))
+	return judge
+}
+
 // r5Clock 换上墙上的钟能拨的那一版：往 r5-clock 里写多少毫秒，它看到的就差多少。真正过去的时间不变，和合盖、改系统时间一样。
 func (l *lab) r5Clock() (jump func(by time.Duration)) {
 	l.Helper()
-	l.w4Use(w4Fw(l.T, "clock", "internal/task/task.go", "{ return time.Now().UnixMilli() }",
-		"{\n\tvar by int64\n\tb, _ := os.ReadFile(os.Getenv(\"FW_HOME\") + \"/r5-clock\")\n\tfmt.Sscan(string(b), &by)\n\treturn time.Now().UnixMilli() + by\n}"))
+	l.r4Use(overlayFw(l.T, "clock", append(r5Glances(), edit{"../task/task.go", "{ return time.Now().UnixMilli() }",
+		"{\n\tvar by int64\n\tb, _ := os.ReadFile(os.Getenv(\"FW_HOME\") + \"/r5-clock\")\n\tfmt.Sscan(string(b), &by)\n\treturn time.Now().UnixMilli() + by\n}"})))
 	var total time.Duration
 	return func(by time.Duration) {
 		l.Helper()
@@ -26,7 +101,31 @@ func (l *lab) r5Clock() (jump func(by time.Duration)) {
 	}
 }
 
-// 敲门在路上、刚按了 Esc、要看下一眼，都在等一段时间。合盖睡一小时、把钟往回拨一小时，等的都还是那一段。
+// r5Stays 看着在路上的那一次敲门：裁判又看了好多眼，还是那一封、那一次，没当成丢了。
+func (l *lab) r5Stays(first *gate.Letter, what string) {
+	l.Helper()
+	l.r5Looked("judge", 100)
+	if now := l.state().Gate.Letter; now.ID != first.ID || now.Knock != first.Knock || now.Lost != 0 {
+		l.fail("%s，就当成没送到了：原来 %+v，现在 %+v", what, first, now)
+	}
+}
+
+// r5Waited 是从 since（真的时间，纳秒）到头一件 after 之后的事，至少隔了 least。只有下限：机器再慢也不会冤枉它。
+func (l *lab) r5Waited(since int64, least time.Duration, what string) {
+	l.Helper()
+	for _, e := range l.log() {
+		if e.T > since && (e.Ev == "knocked" || e.Ev == "job") {
+			if gap := time.Duration(e.T - since); gap < least {
+				l.fail("%s，真正才过了 %v 就接着办了（%s），没留够 %v", what, gap, e.Ev, least)
+			}
+			return
+		}
+	}
+	l.unset("%s以后，没再敲过门、也没再起过检查", what)
+}
+
+// 敲门在路上、开格带的那封信在路上、刚按了 Esc、停下的钩子没来、要看下一眼，都在等一段时间。
+// 合盖睡一小时、把钟往回拨一小时，等的都还是那一段。
 func TestWallClockJumpIsNotElapsedTime(t *testing.T) {
 	t.Run("敲门在路上，睡了一小时", func(t *testing.T) {
 		r4Doors(t, "none", func(t *testing.T, l *lab) {
@@ -36,40 +135,59 @@ func TestWallClockJumpIsNotElapsedTime(t *testing.T) {
 			l.book("turn-hooks", rule{"when": "-", "times": 1}, rule{"when": "-", "times": 1, "before": "路上"}) // 敲到了，这一轮还没开始
 			l.open()
 			l.untilLog("敲门在路上", 1, holding("路上"))
+			l.r5Looked("judge", 30) // codex 的敲门是另起的一个进程，客户端收到时它可能还没收完：等裁判记下“送出去了”，不然钟是在记下以前跳的
 			first := l.state().Gate.Letter
 			jump(time.Hour)
-			time.Sleep(1500 * time.Millisecond) // 够看二十几眼
-			if now := l.state().Gate.Letter; now.ID != first.ID || now.Knock != first.Knock || now.Lost != 0 {
-				l.fail("才过去一秒半，就当成没送到了：原来 %+v，现在 %+v", first, now)
-			}
+			l.r5Stays(first, "只是钟跳了")
 			l.release("路上")
 			l.merge(expect{})
+		})
+	})
+	t.Run("客户端起得慢，睡了一小时", func(t *testing.T) { // 开格以后等它的第一个钩子，用的是另一段期限（ms.hook）；等到了才改数 ms.lost
+		r4Doors(t, "none", func(t *testing.T, l *lab) {
+			jump := l.r5Clock()
+			l.spec["ms"] = map[string]int{"poll": 50, "grace": 500, "lost": 700, "hook": 60000}
+			slow, dev := l.dir+"/r5-slow", l.spec["dev"].(map[string]any)
+			dev["command"] = append([]string{"/bin/sh", "-c", `: > "$0"; while test -e "$0"; do sleep 0.05; done; exec "$@"`, slow}, dev["command"].([]string)...)
+			l.open()
+			l.poll("客户端还没起完", func() bool { _, e := os.Stat(slow); return e == nil })
+			first := l.state().Gate.Letter
+			jump(time.Hour)
+			l.r5Stays(first, "客户端还没起完，只是钟跳了")
+			l.ok(os.Remove(slow))
+			l.merge(expect{})
+		})
+	})
+	t.Run("停下的钩子没来，睡了一小时", func(t *testing.T) {
+		r4Doors(t, "none", func(t *testing.T, l *lab) {
+			jump := l.r5Clock()
+			l.spec["ms"] = map[string]int{"poll": 50, "grace": 4000, "lost": 60000, "hook": 5000}
+			l.book("turn", rule{"when": "start 1", "code": "甲"})
+			l.book("turn-hooks", rule{"when": "-", "times": 1, "hooks": []string{"drop-stop"}})
+			l.open()
+			l.until("记录里写了结束，在等停下的钩子", func(s status) bool { return s.Session == "grace" && l.count(ev("turn-end")) == 1 })
+			jump(time.Hour)
+			l.merge(expect{})
+			l.r5Waited(l.find1(ev("did")).T, 4*time.Second, "这一轮结束、停下的钩子没来")
 		})
 	})
 	t.Run("刚按了 Esc，睡了一小时", func(t *testing.T) {
 		r4Doors(t, "none", func(t *testing.T, l *lab) {
 			jump := l.r5Clock()
-			l.spec["ms"] = map[string]int{"poll": 50, "grace": 4000, "lost": 60000, "hook": 5000}
+			l.spec["ms"] = map[string]int{"poll": 50, "grace": 8000, "lost": 60000, "hook": 5000}
 			l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "esc", "code": "半截"}, rule{"when": "fix 意见1", "code": "乙"})
 			l.book("review", rule{"when": "甲|", "open": []string{"意见1"}}, rule{"when": "半截|", "open": []string{"意见1"}})
 			l.open()
 			l.until("Esc 以后在等你说话", func(s status) bool {
 				return s.Session == "grace" && l.count(func(e entry) bool { return e.Ev == "turn-end" && e.Do == "esc" }) == 1
 			})
+			ends := l.count(ev("turn-end"))
+			l.say(rule{"text": "等一下，我想想"}) // 接着聊的这一轮好好停下了，剩下的只有 Esc 那一段
+			l.until("聊完了，还在等你说话", func(s status) bool { return s.Session == "grace" && l.count(ev("turn-end")) > ends })
 			jump(time.Hour)
 			l.merge(expect{})
-			var esc int64
-			for _, e := range l.log() {
-				switch {
-				case e.Ev == "turn-end" && e.Do == "esc":
-					esc = e.T
-				case esc != 0 && (e.Ev == "knocked" || e.Ev == "job") && time.Duration(e.T-esc) < 3500*time.Millisecond:
-					l.fail("Esc 以后真正才过了 %v 就接着办了（%s），没留够 4 秒", time.Duration(e.T-esc), e.Ev)
-				}
-			}
-			if esc == 0 {
-				l.fail("没摆成：没按过 Esc")
-			}
+			// 从按 Esc 以前、写下半截代码那一刻算：一定不晚于飞轮开始等，所以八秒整，不留余地
+			l.r5Waited(l.find1(func(e entry) bool { return e.Ev == "edit" && e.Code == "半截" }).T, 8*time.Second, "按了 Esc")
 		})
 	})
 	t.Run("钟往回拨了一小时", func(t *testing.T) {
@@ -86,13 +204,47 @@ func TestWallClockJumpIsNotElapsedTime(t *testing.T) {
 	})
 }
 
-// r5Steady 等现在这个裁判接过收件、记成已恢复，返回它是谁。
+// 裁判有一眼读不了你按的命令，说好隔一秒再看。这一秒里钟往回拨了一小时：还是隔一秒，不能等上一小时。
+func TestClockJumpWhileRetrying(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		jump := l.r5Clock()
+		l.book("check", rule{"when": "", "hold": "查着"})
+		l.open()
+		l.untilLog("正查着", 1, holding("查着"))
+		l.r5Steady()
+		l.blind(blind{"judge", `/in/[^/]+\.json$`, ``, 0, 0, 0})
+		type answer struct {
+			code int
+			out  string
+		}
+		done := make(chan answer, 1)
+		go func() { code, out := l.ctl("pause"); done <- answer{code, out} }()
+		l.poll("裁判说有一眼读不了这条暂停", func() bool {
+			_, said := l.ctl("state")
+			return strings.Contains(said, "/in/") && strings.Contains(said, "input/output error")
+		})
+		jump(-time.Hour)
+		l.blind()
+		if a := <-done; a.code != 0 {
+			l.fail("只是一眼读不了、钟又往回拨了，暂停退出 %d：%s", a.code, a.out)
+		}
+		l.must("resume")
+		l.release("查着")
+		l.merge(expect{})
+	})
+}
+
+// r5Steady 等现在这个裁判接过收件、站稳了，返回它是谁。
 func (l *lab) r5Steady() (judge int) {
 	l.Helper()
 	l.poll("裁判接过了收件", func() bool {
+		var now struct {
+			Pid       int
+			Recovered int64
+		}
+		json.Unmarshal([]byte(read(l.taskDir()+"/judge.json")), &now)
 		_, judge = l.runs()
-		f := l.s3Failure()
-		return judge != 0 && (f.At == 0 || f.Recovered != 0)
+		return judge != 0 && now.Pid == judge && now.Recovered != 0
 	})
 	return judge
 }
@@ -106,33 +258,22 @@ func TestCrashesWithoutProgressStop(t *testing.T) {
 		l.untilLog("正干着", 1, holding("干着"))
 		crash := func(steady time.Duration) {
 			for n := 1; n <= 3; n++ {
-				judge := l.r5Steady()
-				time.Sleep(steady)
-				l.kill(judge, born(judge))
-				if n < 3 {
-					l.poll("重起了一个", func() bool { _, j := l.runs(); return j != 0 && j != judge })
-					continue
-				}
-				for end := time.Now().Add(5 * time.Second); !l.s3Failure().Held; time.Sleep(20 * time.Millisecond) {
-					if _, j := l.runs(); j != 0 && j != judge || time.Now().After(end) {
-						l.fail("一步没往前走，崩了 %d 次还在自己重来：%+v", n, l.s3Failure())
-					}
+				l.r5Steady()
+				time.Sleep(steady) // 睡的是“站稳得够久”这个场面本身，久一点也一样
+				if judge := l.r5Crash(); n < 3 {
+					l.r5Back(judge, fmt.Sprintf("才连着崩了 %d 次", n))
+				} else {
+					l.r5Parked(judge, "一步没往前走，连着崩了三次")
 				}
 			}
 		}
-		crash(11 * time.Second) // 只等得过，等得久了也还是那句话：站稳过不算往前走
-		s := l.state()
-		if !s.NeedsYou || !strings.Contains(s.Line, "3") {
-			l.fail("停下来了，现状里没说清要你管、崩了几次：%q", s.Line)
-		}
-		if code, out, _ := l.r4Timed("find"); code != 0 {
-			l.fail("按找回，退出 %d：%s", code, out)
-		}
-		l.r5Steady()
+		crash(11 * time.Second)
+		l.r5Go("fw ctl find T1")
 		crash(0) // 找回给的是三次，不是不限，也不是一次
-		if code, out, _ := l.r4Timed("find"); code != 0 {
-			l.fail("再按找回，退出 %d：%s", code, out)
+		if n := l.state().Failure.Total; n != 6 {
+			l.fail("从头到尾崩了 6 次，中间按过一次找回，现状里的 Total 是 %d", n)
 		}
+		l.r5Go("fw ctl find T1")
 		l.release("干着")
 		l.merge(expect{})
 	})
@@ -153,19 +294,151 @@ func TestCrashesWithProgressKeepGoing(t *testing.T) {
 		l.open()
 		for n := range codes {
 			l.untilLog("第几封信在办："+codes[n], 1, holding("干"+strconv.Itoa(n)))
-			judge := l.r5Steady()
-			l.kill(judge, born(judge))
-			l.poll("重起了一个，没停下来叫人", func() bool {
-				if f := l.s3Failure(); f.Held {
-					l.fail("每次崩之间都办完了一封信，还是停了：%+v", f)
-				}
-				_, j := l.runs()
-				return j != 0 && j != judge
-			})
+			l.r5Back(l.r5Crash(), "每次崩之间都办完了一封信")
 			l.release("干" + strconv.Itoa(n))
 		}
 		l.merge(expect{})
 	})
+}
+
+// 连着崩的三次停在不同的地方：被强杀的、自己在轮询时报错的。换了一步不算往前走，照样第三次停。
+func TestCrashesAtDifferentStepsStop(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.planned = "panic: 故意崩一次 "
+		l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "干着"})
+		l.open()
+		l.untilLog("正干着", 1, holding("干着"))
+		first := l.r5Crash()
+		l.r5Back(first, "才崩了一次")
+		judge := l.r5Steady()
+		l.write(l.home+"/kill.json", `{"role": "judge", "do": "panic", "n": 1}`) // 下一个落点，在哪一步都行
+		l.say(rule{"text": "催一下"})                                               // 它手上没事也要写点什么
+		l.ctl("pause")                                                           // 答复这一下一定要写盘
+		l.poll("它自己崩了", func() bool { return born(judge) == 0 })
+		l.ok(os.Remove(l.home + "/kill.json"))
+		if f := l.s3Failure(); f.Reason != "" && !strings.Contains(f.Reason, "故意崩一次") && f.Recovered == 0 {
+			l.unset("第二次不是它自己报错退的：%+v", f)
+		}
+		l.r5Back(judge, "才崩了两次")
+		l.r5Parked(l.r5Crash(), "一步没往前走，连着崩了三次")
+		l.r5Go("fw ctl find T1")
+		l.ctl("resume") // 上面按过暂停
+		l.release("干着")
+		l.merge(expect{})
+	})
+}
+
+// 每一种往前走都单独算数：连着崩了两次，这一样往前走了，再崩一次不停。收下检查的结果那一样见 TestProgressSurvivesTheCrashRightAfterIt。
+// 进到下一段、摆出交付页，都是紧跟着收下评审来的，分不开：让裁判刚记下评审就死，那是第一次；接着的两次在它们之后，只有它们自己也算，才不到三次。
+func TestEachKindOfProgressCounts(t *testing.T) {
+	t.Parallel()
+	dispute := func(l *lab) {
+		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "dispute", "issue": "意见1"}, rule{"when": "意见1", "code": "乙"})
+		l.book("review", rule{"when": "甲|", "times": 1, "open": []string{"意见1"}}, rule{"when": "", "open": nil})
+	}
+	hold := func(name string) func(l *lab) {
+		return func(l *lab) { l.untilLog("停在 "+name, 1, holding(name)) }
+	}
+	free := func(name string) func(l *lab) { return func(l *lab) { l.release(name) } }
+	for i, c := range []struct {
+		name          string
+		book          func(l *lab)
+		at, move, to  func(l *lab)
+		die           bool // 刚记下评审就死
+		more, dropped []string
+		sessions      int
+	}{
+		{"一封信办完了", func(l *lab) {
+			l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "干着"})
+			l.book("check", rule{"when": "", "hold": "查着"})
+		}, hold("干着"), free("干着"), hold("查着"), false, []string{"查着"}, nil, 1},
+		{"收下评审", func(l *lab) {
+			l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "code": "乙", "hold": "改着"})
+			l.book("review", rule{"when": "甲|", "hold": "审着", "open": []string{"意见1"}})
+		}, hold("审着"), free("审着"), hold("改着"), false, []string{"改着"}, nil, 1},
+		{"收下核对", func(l *lab) {
+			dispute(l)
+			l.book("verify", rule{"when": "", "hold": "核着", "proof": "成立"})
+			l.book("appeal", rule{"when": "", "hold": "问着", "kept": false})
+		}, hold("核着"), free("核着"), hold("问着"), false, []string{"问着"}, []string{"意见1"}, 1},
+		{"裁定了申诉", func(l *lab) {
+			dispute(l)
+			l.book("appeal", rule{"when": "", "hold": "问着", "kept": false})
+			l.book("check", rule{"when": "", "times": 1}, rule{"when": "", "hold": "再查"}) // 撤回以后同一份代码再查一遍：重查不算
+		}, hold("问着"), free("问着"), hold("再查"), false, []string{"再查"}, []string{"意见1"}, 1},
+		{"进到下一段", func(l *lab) {
+			l.spec["segments"] = 2
+			l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "start 2", "code": "乙", "hold": "干二"})
+			l.book("review", rule{"when": "甲|", "hold": "审着"})
+		}, hold("审着"), free("审着"), hold("干二"), true, []string{"干二"}, nil, 2},
+		{"交付页头一回摆出来", func(l *lab) {
+			l.book("turn", rule{"when": "start 1", "code": "甲"})
+			l.book("review", rule{"when": "", "hold": "审着"})
+		}, hold("审着"), free("审着"), func(l *lab) { l.untilWait("deliver") }, true, nil, nil, 1},
+		{"收下你的一个决定", func(l *lab) {
+			l.book("turn", rule{"when": "start 1", "times": 1, "do": "question"}, rule{"when": "answer", "code": "甲", "hold": "干着"})
+		}, func(l *lab) { l.untilWait("question") }, func(l *lab) { l.do("answer", strconv.Itoa(l.untilWait("question")), "1") }, hold("干着"), false, []string{"干着"}, nil, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			l := newLab(t, []string{"claude", "codex"}[i%2], "none")
+			l.r4Use(dieFw(t))
+			c.book(l)
+			l.open()
+			c.at(l)
+			if c.die {
+				judge := l.r5Steady()
+				l.write(l.home+"/r5-die", `"kind":"review.result"`)
+				c.move(l)
+				l.poll("记下评审就死", func() bool { return born(judge) == 0 })
+				l.r5Back(judge, "才崩了一次")
+				c.to(l)
+				l.r5Back(l.r5Crash(), c.name+"以后才崩了一次")
+			} else {
+				l.r5Back(l.r5Crash(), "才崩了一次")
+				l.r5Back(l.r5Crash(), "才崩了两次")
+				l.r5Steady()
+				c.move(l)
+				c.to(l)
+			}
+			l.r5Back(l.r5Crash(), "没算“"+c.name+"”往前走：从它以后数，还不到三次")
+			for _, name := range c.more {
+				l.release(name)
+			}
+			l.merge(expect{dropped: c.dropped, sessions: c.sessions})
+		})
+	}
+}
+
+// 崩了两次，还没到停的时候：你自己按 find、resume，从头数，再给三次；会话里的钩子把飞轮叫醒，不是你按的，接着数。
+func TestOnlyYouStartTheCountOver(t *testing.T) {
+	for _, how := range []string{"find", "resume", "钩子叫醒"} {
+		t.Run(how, func(t *testing.T) {
+			r4Doors(t, "none", func(t *testing.T, l *lab) {
+				l.book("turn", rule{"when": "start 1", "code": "甲"})
+				l.book("check", rule{"when": "", "hold": "查着"})
+				l.open()
+				l.untilLog("正查着", 1, holding("查着"))
+				l.r5Back(l.r5Crash(), "才崩了一次")
+				l.r5Back(l.r5Crash(), "才崩了两次")
+				l.r5Steady()
+				if how == "钩子叫醒" {
+					l.killBoth()
+					l.poll("父子都没了", l.noRun)
+					l.say(rule{"text": "在吗"})
+					l.poll("钩子把它叫起来了", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
+				} else {
+					l.must(how)
+					l.r5Back(l.r5Crash(), "你按过 "+how+"，才崩了一次")
+					l.r5Back(l.r5Crash(), "你按过 "+how+"，才崩了两次")
+				}
+				l.r5Parked(l.r5Crash(), "你按过以后连着崩了三次，或者根本没按过、钩子叫醒前后一共三次")
+				l.r5Go("fw ctl find T1")
+				l.release("查着")
+				l.merge(expect{})
+			})
+		})
+	}
 }
 
 // 停止没收干净（有一组收不动），再按找回还是收不动：说得出是哪一组，不能只说“父进程已正常退出”。
@@ -188,8 +461,8 @@ func TestFindAfterFailedStopSaysWhatIsLeft(t *testing.T) {
 		}
 		l.poll("父子都退了", l.noRun)
 		code, out, _ = l.r4Timed("find")
-		if code == 0 || !strings.Contains(out, strconv.Itoa(g.Pgid)) {
-			l.fail("找回还是收不动第 %d 组，退出 %d，说的是 %q", g.Pgid, code, out)
+		if code == 0 || !regexp.MustCompile(fmt.Sprintf(`\b%d\b`, g.Pgid)).MatchString(out) || !strings.Contains(out, "operation not permitted") {
+			l.fail("找回还是收不动第 %d 组，该说得出是哪一组、为什么（operation not permitted），退出 %d，说的是 %q", g.Pgid, code, out)
 		}
 		l.ok(os.Remove(l.home + "/unkillable"))
 		l.poll("都退了", l.noRun)
@@ -205,7 +478,8 @@ func TestFindSaysWhatTheOldJudgeIsDoing(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		l.r4Use(r4OverlayFw(t, "s3-hang", "../../cmd/fw/judge.go", `	status.Enter("认领信箱")`,
 			`	status.Enter("认领信箱"); for { if _, e := os.Stat(task.Home + "/s3-hang"); e != nil { break }; time.Sleep(20 * time.Millisecond) }`))
-		l.spec["ms"] = map[string]int{"poll": 50, "grace": 500, "lost": 700, "hook": 5000, "run": 1500}
+		// 等满的是找回自己的期限。卡住的孤儿到了 ms.orphan 会被收掉、接过来，那是 TestStuckOrphanIsReplaced 管的，这里放得远远的
+		l.spec["ms"] = map[string]int{"poll": 50, "grace": 500, "lost": 700, "hook": 5000, "run": 1500, "wake": 8000, "orphan": 600000}
 		l.r4Idle()
 		l.write(l.home+"/s3-hang", "")
 		parent, old := l.runs()

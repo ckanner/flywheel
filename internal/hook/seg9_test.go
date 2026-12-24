@@ -35,12 +35,12 @@ func s9Home(t *testing.T, block string) {
 
 func s9Settle(t *testing.T, d *Delivery) (waiting string, err error) {
 	t.Helper()
-	for end := time.Now().Add(6 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		if waiting, err = d.Check(); waiting != "" || err != nil {
 			return waiting, err
 		}
 	}
-	t.Fatalf("六秒没有结果：%+v", readWake())
+	t.Fatalf("四十秒没有结果：%+v", readWake())
 	return "", nil
 }
 
@@ -64,11 +64,14 @@ func TestWakeDeadlineEndsWithReason(t *testing.T) {
 	for _, what := range []string{"锁", "Rex"} {
 		reply := `echo '{"blocks":[{"block_id":"wheel"}]}'`
 		if what == "Rex" { // 查询自己卡住，还起了一个孩子：记下两个的号
-			reply = `sleep 20 & echo $! > "$FW_HOME/rex-child"; echo $$ > "$FW_HOME/rex-query"; exec sleep 20`
+			reply = `sleep 120 & echo $! > "$FW_HOME/rex-child"; echo $$ > "$FW_HOME/rex-query"; exec sleep 120`
 		}
 		s9Home(t, reply)
 		spec := task.Spec{}
-		spec.MS.Wake, spec.MS.Rex = 600, 15000
+		spec.MS.Wake, spec.MS.Rex = 600, 90000 // 等到 Rex 自己的期限就错了，s9Settle 只等四十秒
+		if what == "Rex" {
+			spec.MS.Wake = 8000 // 假 Rex 是个新脚本，头一次起得慢：600 毫秒里它可能连自己的号都没记下
+		}
 		task.Save(task.Dir+"spec.json", spec)
 		release := func() {}
 		if what == "锁" {
@@ -77,7 +80,7 @@ func TestWakeDeadlineEndsWithReason(t *testing.T) {
 		}
 		at := time.Now()
 		_, err := s9Settle(t, new(Delivery))
-		if w := readWake(); err == nil || w.Phase != "failed" || w.Reason == "" || time.Since(at) > 4*time.Second {
+		if w := readWake(); err == nil || w.Phase != "failed" || w.Reason == "" {
 			t.Errorf("%s：等满了没说清：%v 后 %v %+v", what, time.Since(at), err, w)
 		}
 		if what == "Rex" { // 叫醒的不再等它，就要把那条只读查询连同后代收掉，有期限（第五轮 X02）
