@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -167,5 +168,54 @@ func TestHugeCopyStopsForYou(t *testing.T) {
 	var err error
 	if e := task.Try(func() { err = look.Freeze(tree) }); e == nil && err == nil {
 		t.Error("按了暂停，还把八千个链接都查完了")
+	}
+}
+
+// 读过的那一段很长，核它是不是还是同一份要分几眼：核完以前不放行，也不停下来；核完了一样就收下，不一样就停。
+func TestLongTranscriptIsCheckedInPieces(t *testing.T) {
+	const line, lines = 1 << 20, 200 // 200 MiB：一眼最多读 64 MiB，要四眼
+	say := `{"type":"say","text":"` + strings.Repeat("a", line-25) + `"}` + "\n"
+	for what, changed := range map[string]bool{"一字不差": false, "靠后的地方变了": true} {
+		t.Run(what, func(t *testing.T) {
+			j := t3Page(t)
+			old, err := os.OpenFile(j.Transcript, os.O_APPEND|os.O_WRONLY, 0)
+			task.Must(err)
+			for range lines {
+				_, err := old.WriteString(say)
+				task.Must(err)
+			}
+			task.Must(old.Close())
+			i, err := os.Stat(j.Transcript)
+			task.Must(err)
+			for range 50 {
+				task.Try(func() { j.transcript(j.view) }) // 一眼读不完，它自己断开，下一眼接着
+				if j.Chats[j.Transcript].Offset == i.Size() {
+					break
+				}
+			}
+			if j.Chats[j.Transcript].Offset != i.Size() || j.Session != "idle" {
+				t.Fatalf("没摆成：读到 %d，一共 %d：%s", j.Chats[j.Transcript].Offset, i.Size(), v5Show(j))
+			}
+			next := task.Dir + "chat-next" // 换成另一份文件，像解开压过的记录那样
+			task.Must(exec.Command("cp", j.Transcript, next).Run())
+			if changed {
+				f, err := os.OpenFile(next, os.O_WRONLY, 0)
+				task.Must(err)
+				_, err = f.WriteAt([]byte("b"), i.Size()-line/2)
+				task.Must(errors.Join(err, f.Close()))
+			}
+			task.Must(os.Rename(next, j.Transcript))
+			if t3Merge(j) || len(j.Held) != 0 || j.Problem != "" {
+				t.Fatalf("一眼读不完 200 MiB，这就有了结论：%s", v5Show(j))
+			}
+			for range 40 { // 变了的连着几眼都是才停，每一回都要核完
+				if v5Looks(j, 1); j.Gate.Done || len(j.Held) != 0 {
+					break
+				}
+			}
+			if j.Gate.Done == changed || (len(j.Held) != 0) != changed {
+				t.Errorf("核完了，合并收下了=%v：%s", j.Gate.Done, v5Show(j))
+			}
+		})
 	}
 }
