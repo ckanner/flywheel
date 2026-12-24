@@ -326,7 +326,7 @@ func Point(name string) {
 }
 
 // blind 是一条“系统这一眼读不了”：谁（Role，空的不管是谁）、读哪个文件（File，正则）、从哪段程序里走到这里（In，正则，对着函数名，
-// 从外往里用空格连着），放过前几眼（Skip），读不了几眼（Times，0 是一直读不了）。
+// 从外往里用空格连着），放过前几眼（Skip），读不了几眼（Times，0 是一直读不了；负的不是读不了，是停在这一眼上，直到规则换了）。
 type blind struct {
 	Role, File, In string
 	Skip, Times    int
@@ -347,30 +347,41 @@ func Reading(path string) error {
 		if r.Role != "" && r.Role != Role || !regexp.MustCompile(r.File).MatchString(path) || r.In != "" && !regexp.MustCompile(r.In).MatchString(callers()) {
 			continue
 		}
-		f, err := os.OpenFile(Home+"/unreadable.log", os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
-		if err != nil {
-			faultError("打开读不了的记录", err)
-			return nil
-		}
-		defer f.Close()
-		if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
-			faultError("锁读不了的记录", err)
-			return nil
-		}
-		old, _ := os.ReadFile(Home + "/unreadable.log")
-		n := 0
-		for _, line := range strings.Split(string(old), "\n") {
-			if strings.HasPrefix(line, fmt.Sprintf("%d ", i)) {
-				n++
+		if bad := r.look(i, path); bad && r.Times < 0 {
+			for end := time.Now().Add(2 * time.Minute); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+				if now, _ := os.ReadFile(Home + "/unreadable.json"); !bytes.Equal(now, b) {
+					break
+				}
 			}
-		}
-		bad := n >= r.Skip && (r.Times == 0 || n < r.Skip+r.Times)
-		fmt.Fprintf(f, "%d %t %d %s %d %s\n", i, bad, os.Getpid(), Role, time.Now().UnixMilli(), path)
-		if bad {
+		} else if bad {
 			return &os.PathError{Op: "open", Path: path, Err: syscall.EIO}
 		}
 	}
 	return nil
+}
+
+// look 把这一眼记下，答它读不读得了。记的时候锁着，停着等的时候不能还锁着。
+func (r blind) look(i int, path string) (bad bool) {
+	f, err := os.OpenFile(Home+"/unreadable.log", os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
+	if err != nil {
+		faultError("打开读不了的记录", err)
+		return false
+	}
+	defer f.Close()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		faultError("锁读不了的记录", err)
+		return false
+	}
+	old, _ := os.ReadFile(Home + "/unreadable.log")
+	n := 0
+	for _, line := range strings.Split(string(old), "\n") {
+		if strings.HasPrefix(line, fmt.Sprintf("%d ", i)) {
+			n++
+		}
+	}
+	bad = n >= r.Skip && (r.Times <= 0 || n < r.Skip+r.Times)
+	fmt.Fprintf(f, "%d %t %d %s %d %s\n", i, bad && r.Times >= 0, os.Getpid(), Role, time.Now().UnixMilli(), path)
+	return bad
 }
 
 // callers 是走到这里的函数名，从外往里。

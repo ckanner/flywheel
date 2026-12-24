@@ -194,6 +194,7 @@ type lab struct {
 	knockOn                                    string  // 安排的那一下顺带引出的报错（第一句话），出不出都行，不算次数
 	rexBin                                     string  // 让 fw 用这一份 rex，空的就用场地那一份
 	scanned                                    bool    // 收掉之前扫过崩溃和竞态报告
+	blinds                                     int     // 用过几条“这一眼读不了”的规则，见 review5_unread_test.go
 }
 
 func host() string {
