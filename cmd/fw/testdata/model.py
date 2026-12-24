@@ -50,7 +50,7 @@ class Outer:
         o.doubt, o.asked, o.seen = [], False, []                       # 坏了的开始，记收件的文件名；停着是因为闸；人眼前写着的是哪几条
         o.keyat, o.told = 0, []                                        # 你最近一次按的暂停或者继续是几时；上一次继续消掉了哪几条
         o.odd, o.stuck, o.oddat = set(), False, 0                      # 哪几份记录读过的那一段变了；正读着的就是这样一份，停着，等你按继续；几时停的
-        o.quotaat = 0                                                  # 额度用完、恢复，最近一次是几时说的
+        o.quotaat = o.pageat = 0                                       # 额度用完、恢复，最近一次是几时说的；合并、返工，最近一次是几时按的，收没收下都算
         o.awake, o.since = 0, {}                                       # 醒着走了几毫秒；没着落的那几轮，各是几时开始等的
         o.exiting = False                                              # 客户端没了，可是这一眼查不出文件身份：还没收尾
         o.far = None                                                   # 往回找一轮，最多翻多少行（None 不限）。不是记着的东西，是个常数
@@ -148,15 +148,29 @@ class Outer:
         k, t = (o.gen, o.sid, no), o.turn
         if k in o.closed: return
         if kind == "start":
+            if t and t["key"] != k and t["born"] is not None and BREAK != "lateline":      # 上一轮的开始拖到这时才写。它几时开的，钩子报过，或者早于它那条停下：比正干着的早，就是过去的事
+                was = max(o.unheard.get(k, {}).values(), default=None); was = o.halts.get(k) if was is None else was
+                if was is not None and was < t["born"]: o.closed.add(k); o.unheard.pop(k, None); return
             if not t or t["key"] != k: o.open(no, "T", x); o.turn["at"] = at
             elif x and BREAK != "again": t["knocks"].append(x)      # 同一轮里又敲了一次，钩子没来：结轮时认
         elif t and t["key"] == k and not t["end"]: o.finish(x)
-    def switch(o, sid, path, length, born, src):
+    def switch(o, sid, path, length, born, src, id):
         """C：结旧的一轮，换会话。分界以前写着的都是历史：不收进“已结”，只把游标放到分界。"""
         o.leave_behind(); o.prior = o.last if BREAK != "invert" else None; o.sid, o.base, o.last = sid, born, born
         path = path or o.paths.get(sid, sid); seen = o.cur.get(path, 0); o.paths[sid], o.pathat = path, born; o.cur[path] = max(length, o.cur.get(path, 0)) if BREAK != "goback" else o.cur.get(path, length); o.first = True
         if src in ("startup", "clear") or o.changed() or BREAK == "rescan": return
-        for i in range(max(length, seen - int(o.far or seen)), seen): o.line1(*o.log[path][i], (path, i))      # 消息晚到，它后面的那几行先读过了：再看一遍，没结过的轮照开
+        if src == "compact": return o.squeezed(id, born)
+        low = max(length, seen - int(o.far or seen)); again = o.log[path][low:seen] if low < seen else []
+        if low > length and all(l[0] == "more" for l in again) and BREAK != "cutshort": o.bad("start", id)      # 翻够了还没碰到是哪一轮：看不清，照坏开始问人
+        for i in range(low, seen): o.line1(*o.log[path][i], (path, i))      # 消息晚到，它后面的那几行先读过了：再看一遍，没结过的轮照开
+    def squeezed(o, id, born):
+        """压缩过。自动压缩只在干到一半响：记录末尾那一轮没写结束，就是正干着，它自己的开始还在路上。翻够了还没碰到是哪一轮，照坏开始问人。
+        记录换过内容以前压缩的，说的是旧的那一份；最近一次切换以前压缩的，说的是离开以前的事：都不看。"""
+        if BREAK == "squeeze" or born < o.oddat and BREAK != "squeezeold" or born < o.base and BREAK != "squeezeaway": return
+        p = o.here(); lines, n = o.log.get(p, []), o.cur[p]; stop = max(0, n - int(o.far or n))
+        while n > stop and lines[n - 1][0] == "more": n -= 1
+        if n > stop: lines[n - 1][0] == "start" and o.line1(*lines[n - 1], (p, n - 1))
+        elif n: o.bad("start", id)
     def leave_behind(o):
         """换会话时结掉手上那一轮。它只从记录里看见、没写结束的：说不准是不是正开着，和没着落的开始一样，等一眼再说。"""
         t = o.turn; o.close(away=True)
@@ -165,15 +179,17 @@ class Outer:
         """场面：一份记录整份换了内容。读过的那一段变了，看过三眼，停下来。"""
         o.log[path] = lines
         if not o.cur.get(path): return
-        o.odd.add(path); o.records()
+        o.odd.add(path)
+        if o.stuck and path == o.here() and BREAK != "oddonce": o.oddat = o.now()        # 停着的时候又变了一回：几时停的从这一回算，早先看过的不是这一份
+        o.records()
         if path == o.here() and o.turn and BREAK != "oldat": o.turn["at"] = None         # 记着的位置说的是旧内容，一起作废
     def adopt(o):
-        """记录变了，你看过、按了继续：照换会话那样读。写着的都是历史，从末尾接着读；正干着的只认钩子报过的：开着的那一轮，和还没着落的那几轮。"""
+        """记录变了，你看过、按了继续：照换会话那样读。写着的都是历史，从末尾接着读；开着的那一轮照旧算在忙，有没有开始的钩子都一样；还有没着落的那几轮。"""
         o.stuck, p = False, o.here()
         if not o.changed(): return
         o.odd.discard(p); o.cur[p] = end = len(o.log.get(p, []))
         if BREAK == "whole": o.cur[p] = 0; return
-        if o.turn and o.turn["born"] is None: o.leave_behind()
+        if o.turn and o.turn["born"] is None and BREAK == "ownstart": o.leave_behind()
         if o.turn: BREAK != "silent" and o.mind.append(("lost", None)); return      # 它停没停，从这份记录里看不出来了：提醒一句，这一轮结掉就撤
         o.first = True
         for k, ids in list(o.unheard.items()):
@@ -247,9 +263,8 @@ class Outer:
         o.records(o.upto())
         if lack: return o.bad(op, id)
         k, t = (o.gen, sid, no), o.turn
-        after = t and t["at"] and t["at"][0] == path and t["at"][1] >= length and BREAK != "history"      # 手上这一轮，开始那一行落在这条消息所见的长度以后：不是历史
-        if sid == o.sid and path and born > o.pathat and op == "session" and src == "resume" and not after and BREAK != "reopen" and (path != o.here() and BREAK != "samepath" or not (t and t["born"] is not None) and BREAK != "awol"):
-            o.switch(sid, path, length, born, src)                  # 接回来的，记录里早先写着的是历史：离开的那条坏了、没见它离开过，也一样。钩子报过开始的那一轮正干着，不动它
+        if sid == o.sid and path and born > o.pathat and op == "session" and src == "resume" and BREAK != "reopen" and (path != o.here() and BREAK != "samepath" or not (t and t["born"] is not None) and BREAK != "awol"):
+            o.switch(sid, path, length, born, src, id)                  # 接回来的，记录里早先写着的是历史：离开的那条坏了、没见它离开过，也一样。钩子报过开始的那一轮正干着，不动它
         elif sid == o.sid and path == o.here(): o.pathat = max(o.pathat, born)
         elif sid == o.sid and path and born > o.pathat:             # 干着干着换了一份记录：旧的上面读完了，新的没读过就从头读
             o.paths[sid], o.pathat, new = path, born, path not in o.cur
@@ -270,9 +285,10 @@ class Outer:
             return
         if sid != o.sid:
             if born < o.last or born == o.last and not alive: o.notes.append("older"); return
-            o.switch(sid, path, 0 if src in ("startup", "clear") and BREAK != "absorb" else length, born, src)
+            o.switch(sid, path, 0 if src in ("startup", "clear") and BREAK != "absorb" else length, born, src, id)
             if op == "start": dim = o.own(no, length)
             o.records(length); t = o.turn; edge = o.base
+        if op == "session" and src == "compact" and not o.turn and not o.changed(): o.squeezed(id, born)
         if op == "session" or k in o.closed and BREAK == "reclosed": return
         if born < o.base and not born > edge and not (t and t["key"] == k and BREAK != "samehook") and BREAK != "older": o.notes.append("older"); return     # 上次切换以前的：那一轮早随着切走结了
         if t and t["key"] != k and t["born"] is not None and born < t["born"] and BREAK != "older": o.notes.append("older"); return     # 正干着的那一轮比它晚开
@@ -374,6 +390,19 @@ class Outer:
         if BREAK == "forgetwait": o.unheard = {}                    # 随流水恢复的几样，丢了哪一样都不行
         o.since = {k: o.awake for k in o.unheard}                   # 从头等
         if BREAK == "forgethalts": o.halts = {}
+        if BREAK == "forgetmore" and o.turn: o.turn["more"] = {}
+        if BREAK == "forgetheard" and o.turn: o.turn["heard"] = set()
+        if BREAK == "forgetline" and o.turn: o.turn["at"] = None
+        if BREAK == "forgetclosed": o.closed = set()
+        if BREAK == "forgethandled": o.handled = set()
+        if BREAK == "forgetkey": o.keyat = 0
+        if BREAK == "forgetquota": o.quotaat = 0
+        if BREAK == "forgetodd": o.oddat = 0
+        if BREAK == "forgetpagekey": o.pageat = 0
+        if BREAK == "forgetlast": o.last = o.base
+        if BREAK == "forgetprior": o.prior = None
+        if BREAK == "forgetfirst": o.first = False
+        if BREAK == "forgetpathat": o.pathat = 0
         if BREAK == "forgetdoubt": o.doubt, o.asked = [], False
         if BREAK == "forgetpage": o.inbox = [x for x in o.inbox if "page" not in x[1]]
     def reboot(o):
@@ -392,14 +421,17 @@ class Outer:
                 ids = o.unheard.pop(k)
                 if BREAK != "released": o.handled |= set(ids)         # 放掉也算办过
         return o.settle()
-    def page(o, act, adds=False):
-        """你按的合并、点头、返工：也放进收件夹，等这一批办完再看。答 None 就是还留着，等过了自己办，不用再按。"""
-        x = act, dict(page=o.j.wait, adds=adds), o.now(); o.inbox.append(x); o.receive(); o.serve(); return x[1].get("did")
+    def page(o, act, adds=False, at=None, page=None):
+        """你按的合并、点头、返工：也放进收件夹，等这一批办完再看。答 None 就是还留着，等过了自己办，不用再按。
+        at：几时按的，不是几时到的。page：按的时候眼前是哪一页。"""
+        x = act, dict(page=page or o.j.wait, adds=adds), at if at and BREAK != "bylate" else o.now(); o.inbox.append(x); o.receive(); o.serve(); return x[1].get("did")
     def serve(o):
         """办留在收件夹里的合并、点头、返工。在忙、刚停下不收；收不回来，先过闸；只是有一轮还没写进记录、或者这一眼看不清，接着留。
-        合并和返工只办最后按的那一个，前面的说一声“被后按的顶掉了”；点头（adds）是一条一条攒的，都办。页已经换了的不办。"""
+        合并和返工只办最后按的那一个（看几时按的，不看几时到的），前面的说一声“被后按的顶掉了”；点头（adds）是一条一条攒的，都办。页已经换了的不办。"""
         if o.blind or o.away: return
-        asks = [x for x in o.inbox if "page" in x[1]]; last = [x for x in asks if not x[1]["adds"]][-1:]
+        asks = sorted((x for x in o.inbox if "page" in x[1]), key=lambda x: x[2]); last = [x for x in asks if not x[1]["adds"]][-1:]
+        if last and last[0][2] < o.pageat and BREAK != "pagekey": last = []      # 后按的那一个早答过了：先按的这一个晚到，也不作数
+        elif last: o.pageat = last[0][2]
         def answer(x, did): o.inbox[:] = [y for y in o.inbox if y is not x]; x[1]["did"] = did; return did
         for x in list(asks):
             if x[1]["page"] != o.j.wait or not x[1]["adds"] and x not in last and BREAK != "firstkey": asks.remove(x); answer(x, False); x[1]["page"] == o.j.wait and o.notes.append("replaced")

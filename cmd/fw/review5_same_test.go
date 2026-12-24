@@ -32,8 +32,9 @@ func r7Until(j *runner, done func() bool) bool {
 }
 
 // 读过的对话记录换了内容、短了，或者没了：停下来，说得出是哪个文件、原来读到哪儿。怎么都走得出去：
-// 没到停下来原来那份就回来了，自己接着走；停了再回来，按了继续也不重读；换成的就是新的，按了继续从头读，新开头照样认出来在忙。
-// 原来那份里有一行坏的、你按过跳过：接着读的不再为它停，从头读的，跳过的决定作废，要再停一次。
+// 没到停下来原来那份就回来了，自己接着走；停了再回来，按了继续也不重读；换成的就是新的，按了继续照换会话办：里面早写着的都是历史，
+// 从那一刻的末尾接着读，没写结束的一轮不算在忙，早写着的坏行也不为它停。没了的不要了，以后再出现从头读。
+// 原来那份里有一行坏的、你按过跳过：还是原来那份，不再为它停；换了的，跳过的决定作废，后来又写出一模一样的一行，照样要停。
 func TestReplacedTranscriptHasWayOut(t *testing.T) {
 	bad := "坏的一行\n"
 	old := `{"type":"start","turn":"t1","prompt":"你帮我看看"}` + "\n" + `{"type":"end","turn":"t1","how":"done"}` + "\n" + bad
@@ -67,15 +68,30 @@ func TestReplacedTranscriptHasWayOut(t *testing.T) {
 				case "没了":
 					task.Must(os.Remove(j.Transcript))
 				case "短了":
-					task.Must(os.WriteFile(j.Transcript, []byte(next[:strings.Index(next, "\n")+1]), 0o600))
+					task.Must(os.WriteFile(j.Transcript, []byte(`{"type":"start","turn":"t9","prompt":"早先的"}`+"\n"), 0o600)) // 里面有一轮没写结束
 				default:
 					task.Put(j.Transcript, []byte(next), 0o600)
 				}
 				if out == "原来那份马上回来了" {
 					j.nextRetry = 0
-					j.tick() // 头一眼可以只提醒，不必就停
-				} else if !r7Until(j, func() bool { return read(j) && j.Gate.Paused }) {
-					t.Fatalf("没停下来：停着 %v，%q", j.Held, says())
+					j.tick() // 头一眼只提醒：写成了要你处理的事（Problem），主循环就再也不看下一眼，原来那份回来也没人知道
+					if j.Problem != "" || len(j.Held) != 0 || j.Gate.Paused {
+						t.Fatalf("才看了一眼就停下来了：%s", v5Show(j))
+					}
+				} else {
+					looks, early := -1, ""
+					if !r7Until(j, func() bool {
+						stopped := read(j) && j.Gate.Paused
+						if looks++; !stopped && j.Problem != "" {
+							early = j.Problem
+						}
+						return stopped
+					}) {
+						t.Fatalf("没停下来：停着 %v，%q", j.Held, says())
+					}
+					if looks < readLimit || early != "" {
+						t.Errorf("要连着看三眼才下结论，这里看了 %d 眼就停了，没停之前已经写成要你处理的事：%q", looks, early)
+					}
 				}
 				s := says()
 				if place := strings.ReplaceAll(s, j.Transcript, ""); place == s || !strings.Contains(place, task.Num(len(old))) && !strings.Contains(place, "3 行") || j.Chats[j.Transcript].Offset != int64(len(old)) {
@@ -92,20 +108,29 @@ func TestReplacedTranscriptHasWayOut(t *testing.T) {
 					t.Errorf("放弃了原来那份，流水里没记一笔：%s", log)
 				}
 				if !r7Until(j, func() bool { return !strings.Contains(says(), j.Transcript) }) || j.Gate.Paused || read(j) {
-					// 换成的那份第三行也是坏的，从头读到它会再停一次，下面单说
-					if out != "按继续" || what != "换了内容" {
-						t.Fatalf("还停着：%v %q", j.Held, says())
-					}
+					t.Fatalf("还停着：%v %q", j.Held, says())
 				}
 				if out == "按继续" {
-					if what != "换了内容" { // 客户端这时候又写出一份来（短了的，接着往后写）
-						task.Must(os.WriteFile(j.Transcript, []byte(next), 0o600))
+					had := r7Size(j.Transcript) // 按继续那一刻的末尾；没了的是 0
+					for range 2 * readLimit {
+						j.nextRetry = 0
+						j.tick()
 					}
-					if !r7Until(j, func() bool { return j.Turn == "t2" && j.Session == "busy" }) {
-						t.Errorf("从头读，该认出第 t2 轮在忙：%s %q，%q", j.Session, j.Turn, says())
+					if j.Session != "idle" || len(j.Held) != 0 || strings.Contains(says(), j.Transcript) || j.Chats[j.Transcript].Offset != had {
+						t.Fatalf("早写着的都是历史，该从末尾 %d 接着读，不忙、不停：%s %q %v %q %+v", had, j.Session, j.Turn, j.Held, says(), j.Chats)
 					}
+					// 客户端接着写：开了一轮，再一行坏的。短了、没了的，坏的正好又是第三行，和当初跳过的那一行一字不差
+					more := `{"type":"start","turn":"t3","prompt":"接着问"}`
+					if what == "没了" {
+						more = `{"type":"say","text":"x"}` + "\n" + more
+					}
+					v6Line(t, j.Transcript, more)
+					if !r7Until(j, func() bool { return j.Turn == "t3" && j.Session == "busy" }) || len(j.Held) != 0 {
+						t.Errorf("后来写的要读得到，该认出那一轮在忙：%s %q %v，%q", j.Session, j.Turn, j.Held, says())
+					}
+					v6Line(t, j.Transcript, strings.TrimSuffix(bad, "\n"))
 					if !r7Until(j, func() bool { return read(j) }) {
-						t.Error("当新文件从头读，先前跳过那一行的决定该作废，却没再停")
+						t.Error("先前跳过那一行的决定该作废，后来又写出坏行，却没停")
 					}
 				} else {
 					for range 2 * readLimit {
@@ -120,6 +145,15 @@ func TestReplacedTranscriptHasWayOut(t *testing.T) {
 			})
 		}
 	}
+}
+
+func r7Size(path string) int64 {
+	i, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return 0
+	}
+	task.Must(err)
+	return i.Size()
 }
 
 // 客户端写得到的每个文件，换成了命名管道、目录、设备：读它不许卡住，也不许当成空的、没有的，要说得出是哪个路径。

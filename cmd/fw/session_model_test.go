@@ -86,7 +86,8 @@ func TestSessionModel(t *testing.T) {
 	}
 }
 
-// 模型里每一处规矩都留了一个改坏的开关。一处改坏了五样检验都看不出来，就是没有东西守着它。
+// 模型里每一处规矩都留了一个改坏的开关。一处改坏了哪样检验都看不出来，就是没有东西守着它。
+// 改坏了再跑的时候，“有一查一串都没查到”不算抓到（见 fuzz.py）：第十版的 history 就是这样被当成有人守着的。
 func TestSessionChecksCatchMistakes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("要一两分钟")
@@ -103,6 +104,11 @@ func TestSessionChecksCatchMistakes(t *testing.T) {
 	names = slices.Compact(names)
 	if len(names) < 30 {
 		t.Fatalf("没找全改坏的开关：%v", names)
+	}
+	for i, c := range sessionChecks { // 没改坏的，同样的串数先得是干净的
+		if out, err := sessionCheck(t, i, "1500", ""); err != nil {
+			t.Fatalf("没改坏，%s自己就不对：%s", c.Name, out)
+		}
 	}
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {

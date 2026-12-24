@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -162,6 +164,51 @@ func TestOnlyStampReadsTheClock(t *testing.T) {
 		}
 		if len(found) != 1 || found[home] != 1 {
 			t.Errorf("%s 该只在 Stamp 里出现一次，实际 %v", word, found)
+		}
+	}
+}
+
+// 按键放开的，只是按下那一刻已经停着的。人还没看见的停，早按的键送得再晚也不算看过：照旧停着；看见了再按，才放开。
+func TestAKeyOnlyLiftsWhatYouHadSeen(t *testing.T) {
+	deny := os.ErrPermission
+	for _, c := range []struct {
+		What, Held string
+		Op         task.Message
+		Stop       func(j *runner)
+	}{
+		{"记录里有一行读不懂", "read", task.Message{Op: "resume"}, func(j *runner) {
+			v6Line(t, j.Transcript, "坏的一行")
+			r7Until(j, func() bool { return slices.Contains(j.Held, "read") })
+		}},
+		{"检查收不掉", "jobs", task.Message{Op: "resume"}, func(j *runner) { j.report("jobs", deny) }},
+		{"旧会话收不掉", "seat", task.Message{Op: "resume"}, func(j *runner) { j.report("seat", deny) }},
+		{"开发那一格被你关了", "dev", task.Message{Op: "reopen", Args: []string{"dev"}}, func(j *runner) { j.record("hold", facts{ID: "dev"}) }},
+	} {
+		for _, late := range []bool{true, false} {
+			t.Run(c.What+map[bool]string{true: "，停以前按的才送到", false: "，停了以后按的"}[late], func(t *testing.T) {
+				j := s4Judge(t)
+				j.record("step", facts{Code: j.snapshot().Code})
+				s10Seat(j, proc.Self())
+				j.Transcript = task.Dir + "chat"
+				task.Put(j.Transcript, nil, 0o600)
+				at := stampNow()
+				if c.Stop(j); !slices.Contains(j.Held, c.Held) || !j.Gate.Paused {
+					t.Fatalf("没摆成要验的样子：%v，%q", j.Held, j.Problem)
+				}
+				why := j.Problem
+				if !late {
+					at = stampNow()
+				}
+				task.Save(task.Dir+"in/k.json", bornAt(c.Op, at)) // 不看答复里怎么说，只看放没放
+				j.nextRetry = 0
+				j.input(task.Files("in"))
+				if held := slices.Contains(j.Held, c.Held); held != late || late && j.Problem != why {
+					t.Errorf("还停着=%v，该是 %v；原因 %q，原来 %q", held, late, j.Problem, why)
+				}
+				if again := replay(false); slices.Contains(again.Held, c.Held) != late {
+					t.Errorf("重放出来停着 %v，该%s", again.Held, map[bool]string{true: "还停着", false: "放开了"}[late])
+				}
+			})
 		}
 	}
 }

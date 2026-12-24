@@ -282,6 +282,9 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 	if j.Gate.Wait != nil {
 		wait = task.Num(j.Gate.Wait.ID)
 	}
+	if a.Do == "act" { // 按下的时候眼前是哪一页，不是送到的时候
+		wait = task.Num(no)
+	}
 	switch a.Do {
 	case "post":
 		prompt := "随便聊聊"
@@ -351,12 +354,12 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 	case "act":
 		switch a.What {
 		case "merge":
-			did = f.press("merge", f.now(), wait)
+			did = f.press("merge", f.when(a.Born), wait)
 		case "rework":
-			did = f.press("rework", f.now(), wait, "再改改")
+			did = f.press("rework", f.when(a.Born), wait, "再改改")
 		case "ack":
 			for rid := range j.Gate.Rework {
-				did = f.press("ack", f.now(), wait, rid)
+				did = f.press("ack", f.when(a.Born), wait, rid)
 			}
 		}
 		f.glance()
