@@ -869,6 +869,11 @@ def _kept(model):
     j = _begin(model); j.line("s2", "start", 8, None); start, late = j.now(), j.now(); seen = j.length("s2"); _say(j, "session", sid="s2", src="resume", born=late, now=True); j.reborn(True); _say(j, "start", 8, sid="s2", born=start, length=seen, now=True); yield "切换以前那一条是几时的：倒了半拍的开始照认", _busy(j), ("busy", ("s2", 8))
     j = _begin(model); j.line("s2", "start", 8, None); _say(j, "session", sid="s2", src="resume", now=True); j.reborn(True); _say(j, "start", 8, sid="s2", alive=False, now=True); yield "换过来以后还没开过轮：往回翻得到它，在忙", _busy(j), ("busy", ("s2", 8))
     j = _begin(model); early = j.now(); _say(j, "start", 6, path="s1'", now=True); j.reborn(True); _say(j, "stop", 5, path="s1", born=early, now=True); j.line("s1'", "start", 6, None); j.line("s1'", "end", 6, "done"); j.look(); yield "这份记录是几时报的：早先那条不把它换回去", (j.reading, j.session), ("s1'", "grace")
+    j = _begin(model); early, seen = j.now(), j.length("s1"); _say(j, "start", 6, now=True); j.line("s1", "start", 6, None); j.look(); _say(j, "stop", 6, now=True); j.line("s1", "end", 6, "done"); j.look(); j.reborn(True); _say(j, "start", 5, born=early, length=seen, alive=False, now=True); j.act("merge"); j.tick(); j.calm(); j.look()
+    yield "关的账，最晚一条停下是几时的：比它早起来的开始这才到，安静满了就办，不问人", (j.done, j.asked), (True, False)
+    j = _begin(model); born = j.now(); _say(j, "start", 5, born=born, alive=False, now=True); j.act("merge"); j.tick(); yield "关的账，摆成了：问过一次", _owed(j), (True, False)
+    j.reborn(True); _say(j, "start", 5, born=born, alive=False, now=True); j.act("merge"); j.tick(); j.calm(); j.look(); yield "关的账，哪几轮几时以前算过去：看过的那条又来一份，不再问", (j.done, j.asked), (True, False)
+    j = _begin(model); early = j.now(); _say(j, "session", sid="s2", src="clear", now=True); j.reborn(True); _say(j, "start", 5, born=early, alive=False, now=True); j.act("merge"); j.tick(); j.calm(); j.look(); yield "关的账，最近一次换会话是几时、换到哪个：旧会话里早起来的开始不问人", (j.done, j.asked), (True, False)
 def _rewrite(model):
     j = _begin(model); j.rewrite("s1", [["start", 21, None]]); j.look(); yield "读过的一段换了内容：停下来", (j.paused, j.odd), (True, True)
     yield "停着：合并不收", j.act("merge"), False; j.rewrite("s1", [["start", 21, None], ["start", 22, None]]); j.resume([]); j.look(); yield "按继续：里面早写着的没结束的一轮是历史", (_busy(j), j.paused, j.act("merge")), (("idle", None), False, True)
@@ -1006,6 +1011,12 @@ def _gate(model):
     yield "比这一轮的开始还早起来的切换，这才到：这一轮不算过去，不办，问人", _owed(j) + (j.done,), (True, False, False)
     j = _begin(model); _say(j, "start", 5, now=True); j.line("s1", "start", 5, None); j.look(); _say(j, "stop", 5, now=True); _say(j, "start", 5, alive=False, now=True); j.line("s1", "end", 5, "done"); j.look(); j.act("merge"); j.tick()
     yield "停了以后又来一句，拖后的结尾行这才写：它结束的是前一句，不办，问人", _owed(j) + (j.done,), (True, False, False)
+    j = _begin(model); _say(j, "start", 5, now=True); j.line("s1", "start", 5, None); j.look(); _say(j, "start", 5, now=True); j.line("s1", "end", 5, "interrupted"); j.look(); j.over(); j.act("merge"); j.tick(); j.calm(); j.look()
+    yield "忙时又来过一句，结尾行写的是被打断：算结束，安静满了自己办，不问", (j.done, j.asked), (True, False)
+    j = _begin(model); _say(j, "start", 5, alive=False, now=True); j.act("merge"); j.tick(); j.calm(); j.look(); yield "没有结束的凭据，停着问人", (j.asked, j.paused), (True, True)
+    _say(j, "stop", 5, now=True); j.look(); yield "停着的时候凭据来了：自己解开，不等你按", (j.asked, j.paused), (False, False); j.act("merge"); j.calm(); j.look(); yield "安静满了照办", (j.done, j.asked), (True, False)
+    j = _begin(model); j.act("rework"); j.look(); _round(j, 2); _say(j, "start", 3, now=True); j.line("s1", "start", 3, None); j.look(); _say(j, "start", 3, now=True); _say(j, "stop", 3, now=True); was = j.reworks, j.acts; j.act("ack"); [j.tick() for _ in range(3)]
+    yield "欠一条点头，忙时又打了一句，停下就按点头：先留着", (was[0], j.acts - was[1], j.session), (1, 0, "idle"); j.line("s1", "start", 4, None); j.look(); yield "写出了下一轮：在忙，点头没收", (j.acts - was[1], _busy(j)), (0, ("busy", ("s1", 4)))
     j = _begin(model); born = j.now(); _say(j, "start", 5, born=born, alive=False, now=True); j.act("merge"); j.tick(); yield "没有结束的凭据：问人", _owed(j), (True, False)
     _say(j, "start", 5, born=born, alive=False, now=True); j.act("merge"); j.tick(); j.calm(); j.look(); yield "你看过的那条开始，又来一份一模一样的：不再问", (j.done, j.asked), (True, False)
 CASES = {"最后一道关自己的账": _gate, "开始早半拍起来": _halfbeat, "裁判重起要留下的": _kept, "压缩是在忙的凭据": _squeeze, "停了以后同一个号又来": _reclosed, "忙时又打一句": _queued, "闲着时代码变了": _codeidle, "额度迟到": _moneylate, "没看过就按的继续": _unseen, "换过内容以后停没停看不出来": _hint, "写在消息看见的长度以后": _after, "上一轮停了，那一行才写": _bybirth, "各等各的一秒": _each, "旧客户端还在写": _oldwrite, "题和申诉都写了": _both, "没写几时出生": _nostamp,

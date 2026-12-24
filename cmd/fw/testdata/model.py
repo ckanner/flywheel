@@ -77,7 +77,7 @@ class Last:
             g.open.setdefault(k, dict(when=now, heard=False, at=None, again=False))["at"] = at
         elif kind == "end" and (k not in g.done or BREAK == "g-tail"):      # 早有凭据的，结尾行只是拖后了：停了以后又来的那一句不跟着它勾销
             x = g.open.get(k)
-            if x and x["again"] and how != "interrupted" and BREAK != "g-endline": return      # 又来过一句，只见到结尾行：那一句在它结束以前还是以后说的，分不清
+            if x and x["again"] and (how != "interrupted" or BREAK == "g-esc") and BREAK != "g-endline": return      # 又来过一句，只见到结尾行：那一句在它结束以前还是以后说的，分不清
             if x and x["heard"]: g.over[k] = max(x["when"], g.over.get(k, 0))
             g.open = {q: x for q, x in g.open.items() if q != k and not (x["at"] and x["at"][0] == at[0] and x["at"][1] < at[1])}
             g.done[k] = x and x["at"]
@@ -416,7 +416,7 @@ class Outer:
                 if BREAK != "boundary": o.used |= {f[0] for f in o.file.values()}
                 o.gen += 1; o.isolated = False; o.sid = o.phys = o.next; o.cur[o.sid] = 0; o.base = o.last = o.now(); o.prior = None; o.first = True; o.mind = []; o.unheard = {}; o.last_ = Last(o.ticks()); o.clear()
                 o.paths[o.sid], o.pathat, o.client = o.sid, o.base, (o.gen, j.launch)
-        if o.asked and not o.doubt and not (o.last_.open and BREAK != "nolast"):      # 客户端换了，要护的没了；或者结束的凭据后来到了：只解开闸引起的停
+        if o.asked and not o.doubt and not (o.last_.open and BREAK != "nolast") and BREAK != "g-lift":      # 客户端换了，要护的没了；或者结束的凭据后来到了：只解开闸引起的停
             o.asked = False
             if not (o.user or o.held or o.stuck): j.resume(); return "clear"
         if not o.turn or BREAK == "fresh": o.show(o.disk())
@@ -473,6 +473,9 @@ class Outer:
         o.since = {k: o.awake for k in o.unheard}                   # 从头等
         if BREAK != "g-reborn": o.last_.stir = o.ticks()            # 关的账随流水恢复，安静从头等
         if BREAK == "g-forget": o.last_ = Last(o.ticks())
+        if BREAK == "g-forgetend": o.last_.end = 0
+        if BREAK == "g-forgetover": o.last_.over = {}
+        if BREAK == "g-forgetmoved": o.last_.moved, o.last_.sid = 0, None
         if BREAK == "forgethalts": o.halts = {}
         if BREAK == "forgetmore" and o.turn: o.turn["more"] = {}
         if BREAK == "forgetheard" and o.turn: o.turn["heard"] = set()
@@ -521,6 +524,7 @@ class Outer:
             if x[1]["page"] != o.j.wait or not x[1]["adds"] and x not in last and BREAK != "firstkey": asks.remove(x); answer(x, False); x[1]["page"] == o.j.wait and o.notes.append("replaced")
         if not asks: return
         no = o.session() != "idle" or o.held_back()
+        if BREAK == "g-ack" and no and o.session() == "idle" and not (o.asked or o.unheard): asks, no = [x for x in asks if x[1]["adds"]], False
         if no and o.session() == "idle" and not o.asked and BREAK != "keepreq": return
         if not no and BREAK != "oldcode": o.show(o.disk())          # 收不收看此刻的代码，不看上一眼的：你自己、脱离出去的命令，闲着的时候也会改
         for x in asks:
