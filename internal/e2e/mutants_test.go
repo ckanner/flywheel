@@ -127,6 +127,10 @@ var runtimeMutants = []mutant{
 	{"拿到运行锁不看停妥没有", "internal/proc/proc.go", "\tif done {\n", "\tif done && false {\n", "TestQueuedRunDoesNotReviveAStoppedTask", [2]string{}, "一声没说"},
 	{"停不成也记进故障次数", "internal/proc/supervisor.go", `s.reg.StopFailed = stopFailure{phase, err.Error(), task.Now()}`, "s.reg.StopFailed = stopFailure{phase, err.Error(), task.Now()}\n\ts.f.Count++\n\ts.save(\"failure.json\", s.f)", "TestStopLeavesTheFailureRecordAlone", [2]string{}, "failure.json 变了"},
 	{"Rex 的报错接在叫它的人身上", "internal/task/command.go", `c.Stderr = diag`, `c.Stderr = &boundedOutput{left: 64 << 10, cancel: func() {}}`, "TestRexCommandOutlivesItsCaller", [2]string{}, "等不到：那一格还是"},
+	// 这三处现在就是对的，看着别让它坏回去
+	{"排在停止后面的，拿到锁不看停妥没有", "internal/proc/proc.go", "\tif done {\n", "\tif done && false {\n", "TestRunQueuedBehindAStopStartsNothing", [2]string{}, "已经停妥了，它"},
+	{"信箱的流水里记的是话", "cmd/fw/mailbox.go", "\treturn facts{Mail: &t}\n", "\tt.Issue = mailReason(t.MailEvidence, t.Kind)\n\treturn facts{Mail: &t}\n", "TestMailboxEventsHoldOnlyFacts", [2]string{}, "流水里记了叫人做什么"},
+	{"铺副本的 git 有一眼读不了就崩掉", "internal/task/tree.go", `Check(fmt.Errorf("git %s %s：%w", args[0], Config.Tree, err))`, `panic(fmt.Errorf("git %s %s：%w", args[0], Config.Tree, err))`, "TestFrozenCopyLooksAgain", [2]string{}, "只是一眼读不了，却 或者 程序自己崩过"},
 	{"列不出来当成一格都没有", "internal/host/rex.go", `!= nil || rows == nil {`, `!= nil {`, "TestIncompletePaneLists", [2]string{}, "列表是 null：报错 <nil>"},
 }
 
@@ -167,7 +171,7 @@ func TestRuntimeMutants(t *testing.T) {
 			host = "rex"
 		}
 		args := []string{"test", "-count=1"}
-		for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestIncomplete": "../host", "TestCloseStopped": "../host", "TestWhatIsLeft": "../host", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestSuggested": "../../cmd/fw", "TestEvidenceOnly": "../../cmd/fw", "TestCheckBlock": "../host", "TestBlockedOpen": "../host", "TestNoPaneOpens": "../host", "TestStaleRegistration": "../host", "TestRelative": "../host", "TestFailedWrite": "../task", "TestOnlyLastHookWaits": "../hook"} {
+		for name, dir := range map[string]string{"TestSweep": "../proc", "TestRun": "../proc", "TestIncomplete": "../host", "TestCloseStopped": "../host", "TestWhatIsLeft": "../host", "TestUnreleased": "../proc", "TestWake": "../host", "TestLateKnock": "../../cmd/fw", "TestSuggested": "../../cmd/fw", "TestEvidenceOnly": "../../cmd/fw", "TestMailboxEvents": "../../cmd/fw", "TestCheckBlock": "../host", "TestBlockedOpen": "../host", "TestNoPaneOpens": "../host", "TestStaleRegistration": "../host", "TestRelative": "../host", "TestFailedWrite": "../task", "TestOnlyLastHookWaits": "../hook"} {
 			if strings.HasPrefix(test, name) { // 不经过整个场地的，改坏的直接编进测试
 				where = dir
 				if overlay != "" {
