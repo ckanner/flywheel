@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // 第十四轮评审（AK01–AK12）：停妥了就是停妥了，谁也带不活它；停止那一回自己的事自己记，不动以前的故障；发出去的 rex 命令，叫它的人走了也做得完。
@@ -32,16 +34,34 @@ func (l *lab) stopRuns() bool {
 	return r.StopOnly && p != 0 && j != 0
 }
 
-// crash 把飞轮的进程全杀了：命令行、父进程、裁判。
+// crash 把飞轮的进程全杀了：命令行、父进程、裁判。先全冻住再杀，和断电一样是一起没的：
+// 一个一个杀，裁判先死，还活着的那条停止命令会抢到锁，把裁判没办完的接着办完。
 func (l *lab) crash() {
 	l.Helper()
-	for _, p := range l.procs() {
-		if strings.HasPrefix(p.Args, l.fw+" ctl ") || strings.HasPrefix(p.Args, l.fw+" run ") || strings.HasPrefix(p.Args, l.fw+" judge ") {
-			if at := born(p.Pid); at != 0 {
-				l.kill(p.Pid, at)
+	all := map[int]int64{}
+	for range 2 { // 冻的时候可能又起了一个
+		for _, p := range l.procs() {
+			if strings.HasPrefix(p.Args, l.fw+" ctl ") || strings.HasPrefix(p.Args, l.fw+" run ") || strings.HasPrefix(p.Args, l.fw+" judge ") {
+				if at := born(p.Pid); at != 0 && all[p.Pid] == 0 {
+					all[p.Pid] = at
+					unix.Kill(p.Pid, unix.SIGSTOP)
+				}
 			}
 		}
 	}
+	for pid, at := range all { // 冻着的父进程不收尸，全发完再一起等
+		if born(pid) == at {
+			unix.Kill(pid, unix.SIGKILL)
+		}
+	}
+	l.poll("都真的死了", func() bool {
+		for pid, at := range all {
+			if born(pid) == at {
+				return false
+			}
+		}
+		return true
+	})
 	l.poll("都死了", l.noRun)
 }
 
@@ -313,7 +333,7 @@ func TestUnknownStopDoesNotReviveTheTask(t *testing.T) {
 				c := exec.Command(l.fw, a...)
 				c.Env, c.Dir = append(l.env(), env...), l.dir
 				out, _ := c.CombinedOutput()
-				if !strings.Contains(string(out), want) || want != "已停止" && (c.ProcessState.ExitCode() == 0 || strings.Contains(string(out), "没停妥")) {
+				if !strings.Contains(string(out), want) || want != "已停止" && (c.ProcessState.ExitCode() == 0 || strings.Contains(strings.ReplaceAll(string(out), "停没停妥", ""), "没停妥")) {
 					l.fail("%v 退出 %d，该说到 %s：%s", a, c.ProcessState.ExitCode(), want, out)
 				}
 				if p, j := l.runs(); p != 0 || j != 0 {
