@@ -517,8 +517,10 @@ func TestUnreadableStateIsLookedAtAgain(t *testing.T) {
 				} else {
 					l.needsYou("/state.json")
 					l.idles(15)
-					if n := looks(l.blinked()); n != 3 {
-						l.fail("该看三眼、每眼隔一秒，实际 %d 眼：%v", n, l.blinked())
+					n := looks(l.blinked())
+					l.idles(25)
+					if now := looks(l.blinked()); n < 3 || n > 6 || now != n { // 两处要看，一处三眼
+						l.fail("该看三眼、每眼隔一秒，然后等着，实际 %d 眼，又过一阵 %d 眼：%v", n, now, l.blinked())
 					}
 					if p, j := l.runs(); p != parent || j != 0 || len(l.glances("judge", "")) != 0 {
 						l.fail("不知道停没停妥，该是父进程 %d 停住等人，现在飞轮 %d、裁判 %d，起过 %d 眼", parent, p, j, len(l.glances("judge", "")))
@@ -569,8 +571,10 @@ func TestUnreadableFailureRecordParksTheParent(t *testing.T) {
 					l.poll(what+"，看满了三眼", func() bool { return looks(l.glances("run", `/failure\.json$`)) >= seen })
 					l.needsYou("/failure.json")
 					l.idles(15)
-					if n := looks(l.glances("run", `/failure\.json$`)); n != seen {
-						l.fail("%s，一共该看 %d 眼、每眼隔一秒，实际 %d 眼", what, seen, n)
+					n := looks(l.glances("run", `/failure\.json$`))
+					l.idles(25)
+					if now := looks(l.glances("run", `/failure\.json$`)); n < seen || n > seen+3 || now != n {
+						l.fail("%s，一共该看 %d 眼、每眼隔一秒，然后等着，实际 %d 眼，又过一阵 %d 眼", what, seen, n, now)
 					}
 					if p, _ := l.runs(); p != c.Process.Pid || len(l.glances("judge", "")) != 0 {
 						l.fail("%s，该停住等人，现在飞轮 %d（原来 %d），起过裁判=%v", what, p, c.Process.Pid, len(l.glances("judge", "")) != 0)
@@ -578,10 +582,11 @@ func TestUnreadableFailureRecordParksTheParent(t *testing.T) {
 				}
 				parked("起来以后读不了故障记录", 3)
 				if !shut { // 找回那条命令自己也要读它，谁都读不了的时候它当场就说了
+					before := looks(l.glances("run", `/failure\.json$`))
 					if code, out := l.ctl("find"); code == 0 || !strings.Contains(out, "/failure.json") {
 						l.fail("还读不了就按找回，退出 %d，该说是哪个文件：%s", code, out)
 					}
-					parked("按了找回还是读不了", 6)
+					parked("按了找回还是读不了", before+3)
 				}
 				open()
 				if now := read(path); now != old {
