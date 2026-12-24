@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // start 起一个睡着的进程，环境里带着 mark；测试收场时按进程号收掉，不靠被测的那一段。
@@ -46,6 +48,48 @@ func TestFindsWhatCarriesTheMark(t *testing.T) {
 	}
 	if Born(other.Pid) != other.Born {
 		t.Errorf("没认出来的那个也被收了")
+	}
+}
+
+// 系统自带的程序，环境里带着名字也看不见。写死这几份，不靠 PATH 里碰巧排在前面的那一份：
+// 自己的后代、同一组里父亲已经没了的、另立会话的，都要认得；别人起的不认。
+func TestFindsSystemPrograms(t *testing.T) {
+	root := filepath.Join(t.TempDir(), prefix+"7777")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w := watch(root)
+	begin := func(script string) {
+		c := exec.Command("/bin/sh", "-c", script)
+		c.Env, c.SysProcAttr = append(os.Environ(), "FW_HOME="+root), &unix.SysProcAttr{Setsid: true}
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		go c.Wait()
+	}
+	begin("exec /bin/sleep 71")
+	begin("/bin/sleep 72 & /bin/sleep .3; exit") // 父亲没了，留在组里
+	begin("while :; do /bin/sleep 73; done")
+	count := func(ps []Proc) (n int) {
+		for _, p := range ps {
+			if strings.HasPrefix(p.Args, "/bin/sleep 7") || strings.Contains(p.Args, "do /bin/sleep 73") {
+				n++
+			}
+		}
+		return n
+	}
+	time.Sleep(time.Second)
+	left := w.left()
+	if count(left) != 4 {
+		t.Errorf("留下四个（三个 sleep、一个 sh），认出 %d 个：%v", count(left), left)
+	}
+	if n := count(booked(root)); n != 4 { // 崩了以后下一次靠它认
+		t.Errorf("记在盘上、还在的该有四个，有 %d 个", n)
+	}
+	Kill(left)
+	w.stop()
+	if n := count(w.left()); n != 0 {
+		t.Errorf("收过了还剩 %d 个", n)
 	}
 }
 

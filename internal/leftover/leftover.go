@@ -8,7 +8,11 @@
 // 崩了、超时了走不到收场。根目录里的 owner 记着是谁开的（进程号、出生时间）；下一次起来先看一遍，
 // 开的人已经不在了，它留下的进程照样报出来、收掉，目录删掉，这一次也算失败。开的人还在（另一半正在跑）的不碰。
 //
-// 认不出的：明确清空了环境、命令行和环境里又都不带这个根目录的进程。
+// macOS 不让看系统自带程序（/bin、/usr/bin 下面的）的环境，光靠名字认不出它们。所以边跑边记：每 50 毫秒看一眼，自己的后代、
+// 自己人当组长的那一组里的，连同出生时间记进根目录的 procs；收场时还在的，不管环境看不看得见，都是留下的。
+//
+// 还认不出的一种：系统自带的程序，在两眼之间生出来、父亲就没了，又自己另立了一组。父进程是 1、生在这一次里、环境读不出的，
+// 收场时单独列一行“认不准”，不动、也不算失败：机器上别人也会起这样的。
 package leftover
 
 import (
@@ -20,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -83,13 +88,17 @@ func Run(body func() int) int {
 			return 1
 		}
 	}
+	w := watch(root)
 	if c := body(); c != 0 {
 		code = c
 	}
 	// 刚收到信号的还在退：等一会儿，还在的才算
-	left := Find(filepath.Base(root))
-	for end := time.Now().Add(5 * time.Second); len(left) > 0 && time.Now().Before(end); left = Find(filepath.Base(root)) {
+	left := w.left()
+	for end := time.Now().Add(5 * time.Second); len(left) > 0 && time.Now().Before(end); left = w.left() {
 		time.Sleep(50 * time.Millisecond)
+	}
+	for _, p := range w.stop() {
+		fmt.Fprintln(os.Stderr, "收场核对：认不准是不是这一次起的，没动它：", p)
 	}
 	if len(left) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL 收场核对：这一次跑完还留着 %d 个进程：\n", len(left))
@@ -128,7 +137,7 @@ func Sweep(base string, out *os.File) int {
 		} else if _, err := fmt.Sscan(string(b), &pid, &born); err == nil && Born(pid) == born {
 			continue // 开的人还在：另一边正在跑
 		}
-		left := Find(name)
+		left := merge(Find(name), booked(filepath.Join(base, name)))
 		if len(left) > 0 {
 			fmt.Fprintf(out, "FAIL 收场核对：以前有一次（进程 %d）没走到收场，留下 %d 个进程：\n", pid, len(left))
 			for _, p := range left {
@@ -140,6 +149,141 @@ func Sweep(base string, out *os.File) int {
 		os.RemoveAll(filepath.Join(base, name))
 	}
 	return n
+}
+
+type id struct {
+	pid  int
+	born int64
+}
+
+// watcher 边跑边记这一次起过的进程。
+type watcher struct {
+	root  string
+	since int64
+	mu    sync.Mutex
+	seen  map[id]bool
+	led   map[int]int64 // 自己人当过组长、还没空过的组
+	book  *os.File
+	done  chan struct{}
+}
+
+func watch(root string) *watcher {
+	w := &watcher{root: root, since: time.Now().UnixNano(), seen: map[id]bool{}, led: map[int]int64{}, done: make(chan struct{})}
+	w.book, _ = os.OpenFile(filepath.Join(root, "procs"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	go func() {
+		for {
+			select {
+			case <-w.done:
+				return
+			case <-time.After(50 * time.Millisecond):
+				w.look()
+			}
+		}
+	}()
+	return w
+}
+
+// look 认一遍，返回还在的。组里要有一个早就认得的还在，组号才没空过、没给别人；组长没了、认得的也都没了，就不认了。
+func (w *watcher) look() (alive []unix.KinfoProc) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	all, err := unix.SysctlKinfoProcSlice("kern.proc.uid", os.Getuid())
+	if err != nil {
+		return nil // 列不出：Find 那一边会说
+	}
+	at := func(k unix.KinfoProc) id { return id{int(k.Proc.P_pid), k.Proc.P_starttime.Nano()} }
+	mine, live := map[int]bool{os.Getpid(): true}, map[int]bool{}
+	for _, k := range all {
+		if p := at(k); w.seen[p] {
+			mine[p.pid], live[int(k.Eproc.Pgid)] = true, true
+		} else if w.led[p.pid] != 0 {
+			delete(w.led, p.pid) // 号给了别人
+		}
+	}
+	for more := true; more; {
+		more = false
+		for _, k := range all {
+			p, group := at(k), int(k.Eproc.Pgid)
+			if mine[p.pid] && (p.pid == os.Getpid() || w.seen[p]) || !mine[int(k.Eproc.Ppid)] && !(w.led[group] != 0 && live[group]) {
+				continue
+			}
+			more, mine[p.pid], w.seen[p] = true, true, true
+			if group == p.pid {
+				w.led[group], live[group] = p.born, true
+			}
+			fmt.Fprintln(w.book, p.pid, p.born)
+		}
+	}
+	return slices.DeleteFunc(all, func(k unix.KinfoProc) bool { return !w.seen[at(k)] || k.Proc.P_stat == 5 })
+}
+
+func (w *watcher) left() (out []Proc) {
+	for _, k := range w.look() {
+		out = append(out, named(int(k.Proc.P_pid), k.Proc.P_starttime.Nano()))
+	}
+	return merge(Find(filepath.Base(w.root)), out)
+}
+
+// stop 不再记，返回认不准的那几个。
+func (w *watcher) stop() (doubt []Proc) {
+	close(w.done)
+	w.look()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.book.Close()
+	all, _ := unix.SysctlKinfoProcSlice("kern.proc.uid", os.Getuid())
+	for _, k := range all {
+		p := id{int(k.Proc.P_pid), k.Proc.P_starttime.Nano()}
+		if k.Eproc.Ppid != 1 || p.born < w.since || w.seen[p] || k.Proc.P_stat == 5 {
+			continue
+		}
+		raw, err := unix.SysctlRaw("kern.procargs2", p.pid)
+		if exe, _, env := split(raw); err != nil && Born(p.pid) == p.born || err == nil && strings.Trim(env, "\x00") == "" && (strings.HasPrefix(exe, "/bin/") || strings.HasPrefix(exe, "/usr/bin/")) {
+			doubt = append(doubt, named(p.pid, p.born))
+		}
+	}
+	return doubt
+}
+
+// booked 是那一次记在 procs 里、现在还在的。
+func booked(root string) (out []Proc) {
+	b, _ := os.ReadFile(filepath.Join(root, "procs"))
+	for l := range strings.Lines(string(b)) {
+		var p id
+		if n, _ := fmt.Sscan(l, &p.pid, &p.born); n == 2 && p.pid != os.Getpid() && Born(p.pid) == p.born {
+			out = append(out, named(p.pid, p.born))
+		}
+	}
+	return out
+}
+
+func named(pid int, born int64) Proc {
+	raw, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil {
+		return Proc{Pid: pid, Born: born, Args: "读不出命令行：" + err.Error()}
+	}
+	_, argv, _ := split(raw)
+	return Proc{Pid: pid, Born: born, Args: short(argv)}
+}
+
+func short(argv []string) string {
+	show := strings.Join(argv, " ")
+	if len(show) > 300 {
+		show = show[:300] + "…"
+	}
+	return show
+}
+
+// merge 是两份并起来。只是提到的，另一份认得，就算认得。
+func merge(a, b []Proc) []Proc {
+	for _, p := range b {
+		if i := slices.IndexFunc(a, func(q Proc) bool { return q.Pid == p.Pid && q.Born == p.Born }); i < 0 {
+			a = append(a, p)
+		} else {
+			a[i].Mention = false
+		}
+	}
+	return a
 }
 
 // Find 是同一个用户的进程里，命令行或环境带着 mark 的（不含自己、不含已经退了等着收的）。
@@ -163,13 +307,9 @@ func Find(mark string) (out []Proc) {
 		}
 		exe, argv, env := split(raw)
 		if line := strings.Join(argv, "\x00"); has(exe) || has(env) || has(line) {
-			show := strings.Join(argv, " ")
-			if len(show) > 300 {
-				show = show[:300] + "…"
-			}
 			// 系统自带的 sh 不让看环境。它跑的脚本就在这个目录下面的，也是这一次起的
 			script := strings.HasPrefix(exe, "/bin/") && strings.HasSuffix(exe, "sh") && len(argv) > 1 && strings.HasPrefix(argv[1], "/") && has(argv[1])
-			out = append(out, Proc{pid, k.Proc.P_starttime.Nano(), show, !has(exe) && !has(env) && !script})
+			out = append(out, Proc{pid, k.Proc.P_starttime.Nano(), short(argv), !has(exe) && !has(env) && !script})
 		}
 	}
 	return out
