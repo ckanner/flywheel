@@ -1,6 +1,7 @@
 package task
 
 import (
+	"cmp"
 	"os"
 	"os/exec"
 	"strings"
@@ -95,6 +96,7 @@ func TestUserGitSettingsDoNotHideEdits(t *testing.T) {
 
 // 仓库自己配了内容过滤器，脚本写的是仓库里的相对路径。铺副本时换了目录，脚本叫不起来，git 照样退 0：
 // 检查就会在内容不对的副本里跑。要么铺得和工作目录一样，要么说铺不出来，不许不吭声。
+// 存进去的那一步认得已经封好的内容，再封一遍还是它（git-lfs 的指针也是这样）：拿副本再过一遍过滤器去比，比不出铺坏了。
 func TestFrozenCopyIsWhatWasSeen(t *testing.T) {
 	for _, c := range []struct {
 		what, smudge string
@@ -106,7 +108,7 @@ func TestFrozenCopyIsWhatWasSeen(t *testing.T) {
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			run := configRepo(t)
-			for name, script := range map[string]string{"seal": "sed s/^/SEAL:/", "unseal": "sed s/^SEAL://"} {
+			for name, script := range map[string]string{"seal": `sed 's/^\(SEAL:\)*/SEAL:/'`, "unseal": "sed s/^SEAL://"} {
 				Must(os.WriteFile(Config.Tree+"/"+name, []byte("#!/bin/sh\nexec "+script+"\n"), 0o700))
 			}
 			Must(os.WriteFile(Config.Tree+"/.gitattributes", []byte("*.dat filter=seal\n"), 0o600))
@@ -115,7 +117,9 @@ func TestFrozenCopyIsWhatWasSeen(t *testing.T) {
 			Must(os.WriteFile(Config.Tree+"/a.dat", []byte("明文\n"), 0o600))
 			var cache Cache
 			snap, copied := cache.Tree(), t.TempDir()+"/copy"
-			err := Try(func() { Must(snap.Freeze(copied)) })
+			var said error
+			err := Try(func() { said = snap.Freeze(copied) })
+			err = cmp.Or(err, said) // 办不成是返回来还是往外抛，都算说了
 			b, _ := os.ReadFile(copied + "/a.dat")
 			if c.copies && err != nil {
 				t.Fatalf("没摆成：对照的那一格该铺得出来：%v", err)

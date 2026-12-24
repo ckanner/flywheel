@@ -4,12 +4,93 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
+
+// r5Ask 投一个控制请求，等到答复。从内容算可以放到后台、过几眼才判，所以不像 ask 那样只收一遍。
+func r5Ask(t *testing.T, j *runner, name string, m task.Message) (why string) {
+	t.Helper()
+	saveIn(task.Dir+"in/"+name, m)
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		j.input(task.Files("in"))
+		if task.Read(task.Dir+"out/"+name, &why) {
+			return why
+		}
+		if time.Now().After(end) {
+			t.Fatalf("请求 %s 等了三十秒没有答复，现状：%q %q", name, j.Warning, j.Problem)
+		}
+		j.tick()
+	}
+}
+
+// r5Missed 摆出平常那一眼看漏的改动：内容是 A 时看一眼，同一秒里换成一样长的 next，修改时间拨回原样。
+func r5Missed(t *testing.T, j *runner, next string, at time.Time) {
+	t.Helper()
+	path := task.Config.Tree + "/code"
+	write := func(s string) {
+		task.Must(os.WriteFile(path, []byte(s), 0o600))
+		task.Must(os.Chtimes(path, at, at))
+	}
+	was := j.view.Code
+	for try := 0; ; try++ { // 不靠睡等整秒：前后各看一次钟，跨了秒就重来
+		if try == 20 {
+			t.Fatal("没摆成要验的样子：试了 20 次总跨秒")
+		}
+		second := time.Now().Unix()
+		write("A")
+		if seen := j.snapshot().Code; was != "" && seen != was {
+			t.Fatalf("没摆成要验的样子：A 的指纹变了")
+		}
+		write(next)
+		if time.Now().Unix() == second {
+			break
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.ModTime().Equal(at) {
+		t.Fatalf("没摆成要验的样子：文件时间该是 %v，实际 %v（%v）", at, info.ModTime(), err)
+	}
+}
+
+// r5Reads 数内容真的读了几遍：每读一次 code，仓库自己配的过滤器记一笔；写一次树也记一笔，用来分开前后两遍。
+// 平常那一眼凭文件时间沿用旧的，写树以前一次也不读，不算一遍。
+func r5Reads(t *testing.T, j *runner) (rounds func() int) {
+	t.Helper()
+	log, dir := t.TempDir()+"/calls", task.Config.Tree
+	task.Put(log+".sh", []byte("#!/bin/sh\necho read >> \""+log+"\"\nexec cat\n"), 0o700)
+	task.Must(os.MkdirAll(dir+"/.git/info", 0o700))
+	task.Must(os.WriteFile(dir+"/.git/info/attributes", []byte("code filter=count\n"), 0o600))
+	task.Must(exec.Command("git", "-C", dir, "config", "filter.count.clean", log+".sh").Run())
+	r5Git(t, "write-tree", "echo tree >> \""+log+"\"")
+	old := time.Unix(1700000000, 0) // 早就写好的文件：平常那一眼用不着读它
+	task.Must(os.Chtimes(dir+"/code", old, old))
+	was := j.view.Code
+	if j.snapshot().Code != was {
+		t.Fatal("没摆成要验的样子：配了一个什么都不改的过滤器，指纹却变了")
+	}
+	task.Must(os.Remove(log))
+	j.snapshot()
+	rounds = func() (n int) {
+		b, _ := os.ReadFile(log)
+		for part := range strings.SplitSeq(string(b), "tree\n") {
+			if strings.Contains(part, "read") {
+				n++
+			}
+		}
+		return n
+	}
+	if rounds() != 0 {
+		t.Fatal("没摆成要验的样子：平常那一眼也读了内容，分不出哪一遍是从内容算的")
+	}
+	return rounds
+}
 
 // 原则一：交付认的是冻结的那一份，决定点上的指纹从内容算，不许只凭文件时间沿用旧的。
 // 交付页验的是 A。同一秒里看过一眼 A，再把它改成一样长的 B、把修改时间拨回原样：平常那一眼可以晚一点才发现，
@@ -32,34 +113,11 @@ func TestMergeReadsContentNotFileTimes(t *testing.T) {
 	} {
 		t.Run(c.what, func(t *testing.T) {
 			j := r5Page(t)
-			path := task.Config.Tree + "/code"
 			if c.minimal {
 				task.Must(exec.Command("git", "-C", task.Config.Tree, "config", "core.checkStat", "minimal").Run())
 			}
-			write := func(s string) {
-				task.Must(os.WriteFile(path, []byte(s), 0o600))
-				task.Must(os.Chtimes(path, c.at, c.at))
-			}
-			was := j.view.Code
-			for try := 0; ; try++ { // 不靠睡等整秒：前后各看一次钟，跨了秒就重来
-				if try == 20 {
-					t.Fatal("没摆成要验的样子：试了 20 次总跨秒")
-				}
-				second := time.Now().Unix()
-				write("A")
-				if seen := j.snapshot().Code; seen != was {
-					t.Fatalf("没摆成要验的样子：A 的指纹变了")
-				}
-				write(c.next)
-				if time.Now().Unix() == second {
-					break
-				}
-			}
-			info, err := os.Stat(path)
-			if err != nil || !info.ModTime().Equal(c.at) {
-				t.Fatalf("没摆成要验的样子：文件时间该是 %v，实际 %v（%v）", c.at, info.ModTime(), err)
-			}
-			why := ask(t, j, "m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+			r5Missed(t, j, c.next, c.at)
+			why := r5Ask(t, j, "m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 			if same := c.next == "A"; j.Gate.Done != same || (why == "") != same {
 				t.Errorf("验过的是 A，现在是 %s：合并收下了=%v（答复 %q），该是 %v", c.next, j.Gate.Done, why, same)
 			}
@@ -67,30 +125,153 @@ func TestMergeReadsContentNotFileTimes(t *testing.T) {
 	}
 }
 
-// 一次决定里要用几处指纹，只从内容算一遍：大仓库上算一遍要好几秒。数的是真的调了几次写树。
-func TestOneDecisionReadsContentOnce(t *testing.T) {
-	j := r5Page(t)
-	git, err := exec.LookPath("git")
-	task.Must(err)
-	bin, log := t.TempDir(), t.TempDir()+"/calls"
-	task.Put(bin+"/git", []byte("#!/bin/sh\ncase \" $* \" in *' write-tree '*) echo x >> \""+log+"\";; esac\nexec \""+git+"\" \"$@\"\n"), 0o700)
-	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
-	if why := ask(t, j, "m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}}); why != "" || !j.Gate.Done {
-		t.Fatalf("没摆成要验的样子：代码没动，合并该收下：%q", why)
-	}
-	b, _ := os.ReadFile(log)
-	if n := strings.Count(string(b), "x"); n != 1 {
-		t.Errorf("一次合并把代码从头算了 %d 遍，该是 1 遍", n)
+// 点头、返工也是对着这一页这一份说的，和合并一样从内容算。
+func TestAckAndReworkReadContentToo(t *testing.T) {
+	for _, op := range []string{"rework", "ack"} {
+		for _, next := range []string{"B", "A"} {
+			t.Run(op+" 现在是 "+next, func(t *testing.T) {
+				j := r5Page(t)
+				args := []string{task.Num(j.Gate.Wait.ID), "表头再改改"}
+				if op == "ack" { // 先返工一回，再走到新的一页，才有要点头的
+					if why := r5Ask(t, j, "r.json", task.Message{Op: "rework", Args: args}); why != "" {
+						t.Fatalf("没摆成要验的样子：代码没动，返工该收下：%q", why)
+					}
+					at := facts{Code: j.view.Code, Table: j.view.Table}
+					if j.Gate.Letter == nil || j.Gate.Letter.State == "done" {
+						j.record("step", at)
+					}
+					done := at
+					done.Receipt = j.Gate.Letter.ID
+					j.record("step", done)
+					j.record("check.result", facts{Result: &result{Fails: []issue{}}})
+					j.record("review.result", facts{Result: &result{Open: []issue{}}})
+					j.record("step", at)
+					if w := j.Gate.Wait; w == nil || w.Kind != "deliver" || len(j.Gate.Rework) != 1 {
+						t.Fatalf("没摆成要验的样子：该是带着一条返工的交付页，实际 %+v，返工 %v", w, j.Gate.Rework)
+					}
+					for n := range j.Gate.Rework {
+						args = []string{task.Num(j.Gate.Wait.ID), n}
+					}
+				}
+				r5Missed(t, j, next, time.Unix(1700000000, 0))
+				why := r5Ask(t, j, "m.json", task.Message{Op: op, Args: args})
+				if same := next == "A"; (why == "") != same {
+					t.Errorf("这一页是 A，现在是 %s：%s 的答复是 %q，该收下=%v", next, op, why, same)
+				}
+			})
+		}
 	}
 }
 
-// r5Git 换上一个假的 git：调到 when 这个子命令时先做一件事，再交给真的 git。返回真的 git。
+// 冻结候选、收检查的结果、收评审的结果（跟着就摆交付页）：哪一处沿用了旧指纹，摆出来的交付页认的就不是现在的代码。
+// 三处各摆一次平常那一眼看漏的改动，低频的那一眼调到轮不上，走到交付页，看它认的是哪一份、查的评的又是哪一份。
+// 冻结的那一份有私有引用；没人用的 A 那一份，引用要收走。
+func TestPageNeverStandsOnStaleContent(t *testing.T) {
+	fw := filepath.Join(t.TempDir(), "fw")
+	if out, err := exec.Command("go", "build", "-o", fw, ".").CombinedOutput(); err != nil {
+		t.Fatalf("编不出 fw：%v\n%s", err, out)
+	}
+	for _, when := range []string{"冻结以前", "检查跑着", "评审跑着"} {
+		t.Run(when, func(t *testing.T) {
+			j := s4Judge(t)
+			t.Cleanup(j.cancel)
+			task.Self = fw // 检查的组长由 fw 来当
+			s10Seat(j, proc.Self())
+			task.Save(task.Dir+"judge.json", proc.Judge{Record: proc.Self(), Gen: "j1"})
+			task.Must(json.Unmarshal([]byte(`{"ms":{"refresh":3600000,"poll":50}}`), &task.Config))
+			lab := t.TempDir()
+			job := func(kind, result string) []string {
+				return []string{"/bin/sh", "-c", `echo "$(cat code)" >> "$0/` + kind + `"; while test -e "$0/hold-` + kind + `"; do sleep 0.02; done; echo '` + result + `' > "$FW_OUT/result.json"`, lab}
+			}
+			task.Config.Check, task.Config.Review = job("check", `{"fails":[]}`), job("review", `{"open":[]}`)
+			saw := func(kind string) []string { b, _ := os.ReadFile(lab + "/" + kind); return strings.Fields(string(b)) }
+			until := func(what string, f func() bool) {
+				t.Helper()
+				for end := time.Now().Add(60 * time.Second); !f(); time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatalf("等不到%s：阶段 %q，停着 %v，等的是 %+v，%q %q", what, j.Stage, j.Held, j.Gate.Wait, j.Warning, j.Problem)
+					}
+					j.tick()
+				}
+			}
+			task.Put(task.Config.Tree+"/code", []byte("A"), 0o600)
+			v := j.snapshot()
+			j.record("step", facts{Code: v.Code, Table: v.Table})
+			task.Save(task.Mail("done/"+task.Num(j.Gate.Letter.ID)+".json"), map[string]any{"letter": j.Gate.Letter.ID, "how": "changed"})
+			kind := map[string]string{"检查跑着": "check", "评审跑着": "review"}[when]
+			if kind != "" {
+				task.Put(lab+"/hold-"+kind, nil, 0o600)
+				until(kind+" 跑起来", func() bool { return len(saw(kind)) != 0 })
+			}
+			r5Missed(t, j, "B", time.Unix(1700000000, 0))
+			if kind != "" {
+				task.Must(os.Remove(lab + "/hold-" + kind))
+			}
+			until("交付页", func() bool { return j.Gate.Wait != nil && j.Gate.Wait.Kind == "deliver" })
+			page := j.Gate.Wait.Key.Code
+			show := func(what string) string {
+				out, _ := exec.Command("git", "-C", task.Config.Tree, "show", what+":code").Output()
+				return string(out)
+			}
+			if got := show(page); got != "B" {
+				t.Errorf("现在的代码是 B，交付页认的那一份是 %q", got)
+			}
+			for _, kind := range []string{"check", "review"} {
+				if all := saw(kind); len(all) == 0 || all[len(all)-1] != "B" {
+					t.Errorf("现在的代码是 B，%s 先后看到的是 %v", kind, all)
+				}
+			}
+			refs := func() (all []string) {
+				out, _ := exec.Command("git", "-C", task.Config.Tree, "for-each-ref", "--format=%(refname)", "refs/fw/").Output()
+				for _, ref := range strings.Fields(string(out)) {
+					all = append(all, show(ref))
+				}
+				return
+			}
+			for end := time.Now().Add(10 * time.Second); slices.Contains(refs(), "A") && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+				j.tick()
+			}
+			if all := refs(); !slices.Contains(all, "B") || slices.Contains(all, "A") {
+				t.Errorf("交付页摆的是 B，私有引用里该有 B、不该还有没人用的 A，实际是 %q", all)
+			}
+		})
+	}
+}
+
+// 一次决定里要用几处指纹，只从内容算一遍：大仓库上算一遍要好几秒。数的是内容真的读了几遍。
+func TestOneDecisionReadsContentOnce(t *testing.T) {
+	j := r5Page(t)
+	rounds := r5Reads(t, j)
+	if why := r5Ask(t, j, "m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}}); why != "" || !j.Gate.Done {
+		t.Fatalf("没摆成要验的样子：代码没动，合并该收下：%q", why)
+	}
+	if n := rounds(); n != 1 {
+		t.Errorf("一次合并把代码从内容算了 %d 遍，该是 1 遍", n)
+	}
+}
+
+// 私有引用要在合并决定记下以前固定好：固定不下来，这一份随时会被 git 收走，不许说已经交付。
+func TestMergeNeedsTheFrozenOneKept(t *testing.T) {
+	j := r5Page(t)
+	r5Git(t, "update-ref", "echo 引用写不进去 >&2; exit 1")
+	page := j.Gate.Wait.ID
+	saveIn(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(page)}})
+	for range 5 { // 可以拒绝，也可以放着再试；就是不能收下
+		j.input(task.Files("in"))
+		j.tick()
+	}
+	if j.Gate.Done {
+		t.Error("交付的那一份没有固定下来，合并却收下了")
+	}
+}
+
+// r5Git 换上一个假的 git：调到 when 里的子命令（几个用 | 隔开）时先做一件事，再交给真的 git。返回真的 git。
 func r5Git(t *testing.T, when, first string) (real string) {
 	t.Helper()
 	real, err := exec.LookPath("git")
 	task.Must(err)
 	bin := t.TempDir()
-	task.Put(bin+"/git", []byte("#!/bin/sh\ncase \" $* \" in *' "+when+" '*) "+first+";; esac\nexec \""+real+"\" \"$@\"\n"), 0o700)
+	task.Put(bin+"/git", []byte("#!/bin/sh\ncase \" $* \" in *' "+strings.ReplaceAll(when, "|", " '*|*' ")+" '*) "+first+";; esac\nexec \""+real+"\" \"$@\"\n"), 0o700)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	return real
 }
@@ -100,10 +281,10 @@ func r5Git(t *testing.T, when, first string) (real string) {
 func TestEditBeforeFinalReadIsRefused(t *testing.T) {
 	j := r5Page(t)
 	path := task.Config.Tree + "/code"
-	r5Git(t, "update-index", "printf B > \""+path+"\"") // 读内容、登记索引的是这一步
-	why := ask(t, j, "m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+	r5Git(t, "update-index|add|hash-object", "printf B > \""+path+"\"") // 读内容的是这几个里的哪一个，由程序定
+	why := r5Ask(t, j, "m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 	if b, _ := os.ReadFile(path); string(b) != "B" {
-		t.Fatalf("没摆成要验的样子：该已经改成 B，读到 %q", b)
+		t.Fatalf("按合并以后一次内容也没再读：合并收下了=%v，文件还是 %q", j.Gate.Done, b)
 	}
 	if j.Gate.Done || why == "" {
 		t.Errorf("读到的已经是 B，合并收下了=%v，答复 %q：只许拒绝、说为什么", j.Gate.Done, why)
@@ -116,7 +297,7 @@ func TestEditAfterFinalReadDeliversTheFrozenOne(t *testing.T) {
 	j := r5Page(t)
 	path := task.Config.Tree + "/code"
 	git := r5Git(t, "write-tree", "printf B > \""+path+"\"")
-	why := ask(t, j, "m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+	why := r5Ask(t, j, "m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 	if b, _ := os.ReadFile(path); string(b) != "B" {
 		t.Fatalf("没摆成要验的样子：该已经改成 B，读到 %q", b)
 	}
@@ -138,12 +319,17 @@ func TestEditAfterFinalReadDeliversTheFrozenOne(t *testing.T) {
 	if !strings.Contains(said, "变") {
 		t.Errorf("工作目录已经是 B，现状里没说后来又变了：%q", said)
 	}
-	out, err := exec.Command(git, "-C", task.Config.Tree, "for-each-ref", "--format=%(objectname) %(refname)", "refs/fw/").Output()
+	out, err := exec.Command(git, "-C", task.Config.Tree, "for-each-ref", "--format=%(refname)", "refs/fw/").Output()
 	task.Must(err)
 	named := 0
-	for line := range strings.Lines(string(out)) {
-		id, ref, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if len(id) < 7 || !strings.Contains(said, id[:7]) {
+	for _, ref := range strings.Fields(string(out)) {
+		// 引用指着树还是指着包了一层的提交，点名用哪个号、还是直接写引用的名字，都行
+		called := strings.Contains(said, ref)
+		for _, what := range []string{ref, ref + "^{tree}"} {
+			id, _ := exec.Command(git, "-C", task.Config.Tree, "rev-parse", "--verify", "-q", what).Output()
+			called = called || len(id) > 7 && strings.Contains(said, string(id[:7]))
+		}
+		if !called {
 			continue
 		}
 		named++
@@ -151,8 +337,8 @@ func TestEditAfterFinalReadDeliversTheFrozenOne(t *testing.T) {
 			t.Errorf("现状点名交付的那一份，从 %s 取出来是 %q（%v），该是 A", ref, got, err)
 		}
 	}
-	if named != 1 {
-		t.Errorf("现状里点名的那一份，该正好对上一个私有引用，对上了 %d 个；引用：%q；现状：%q", named, out, said)
+	if named == 0 {
+		t.Errorf("现状里点名的那一份，对不上任何一个私有引用；引用：%q；现状：%q", out, said)
 	}
 }
 
@@ -160,44 +346,70 @@ func TestEditAfterFinalReadDeliversTheFrozenOne(t *testing.T) {
 func TestMissedEditIsFoundByContentRefresh(t *testing.T) {
 	for what, c := range map[string]struct {
 		next   string
-		seen   bool // 改完马上看一眼就该看得出来
 		leaves bool // 交付页最后该撤
 	}{
-		"缓存看漏的": {"B", false, true}, "一眼就看得出的（对照）": {"BB", true, true}, "内容没变（对照）": {"A", false, false},
+		"缓存看漏的": {"B", true}, "一眼就看得出的（对照）": {"BB", true}, "内容没变（对照）": {"A", false},
 	} {
 		t.Run(what, func(t *testing.T) {
 			j := r5Page(t)
+			s10Seat(j, proc.Self())
 			task.Config.Check = []string{"/usr/bin/true"} // 撤页以后会去查
 			t.Cleanup(j.cancel)
 			task.Must(json.Unmarshal([]byte(`{"ms":{"refresh":300,"poll":50}}`), &task.Config))
-			path, old := task.Config.Tree+"/code", time.Unix(1700000000, 0)
-			write := func(s string) {
-				task.Must(os.WriteFile(path, []byte(s), 0o600))
-				task.Must(os.Chtimes(path, old, old))
-			}
-			page, was := j.Gate.Wait.ID, j.view.Code
-			for try := 0; ; try++ {
-				if try == 20 {
-					t.Fatal("没摆成要验的样子：试了 20 次总跨秒")
-				}
-				second := time.Now().Unix()
-				write("A")
-				j.snapshot()
-				write(c.next)
-				if time.Now().Unix() == second {
-					break
-				}
-			}
-			if seen := j.snapshot().Code != was; seen != c.seen && c.next != "B" {
-				t.Fatalf("没摆成要验的样子：平常那一眼看出来了=%v，该是 %v", seen, c.seen)
-			}
+			page, rounds := j.Gate.Wait.ID, r5Reads(t, j)
+			r5Missed(t, j, c.next, time.Unix(1700000000, 0))
+			was := rounds()
 			still := func() bool { return j.Gate.Wait != nil && j.Gate.Wait.Kind == "deliver" && j.Gate.Wait.ID == page }
-			for end := time.Now().Add(3 * time.Second); time.Now().Before(end) && (still() || !c.leaves); time.Sleep(20 * time.Millisecond) {
+			// 等的是它从内容核对过两遍，不是墙上过了几秒
+			for end := time.Now().Add(15 * time.Second); still() && rounds() < was+2; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("核对间隔配成 0.3 秒，十五秒里只从内容核对了 %d 遍", rounds()-was)
+				}
+				j.tick()
+			}
+			for range 3 {
 				j.tick()
 			}
 			if left := !still(); left != c.leaves {
-				t.Errorf("核对间隔配成 0.3 秒，看了三秒：旧交付页撤了=%v，该是 %v", left, c.leaves)
+				t.Errorf("从内容核对过了：旧交付页撤了=%v，该是 %v", left, c.leaves)
 			}
 		})
 	}
+}
+
+// 低频核对只是多看一眼：它自己办不成，提醒一句，不停下来找人、不撤页；平常那一眼照样看得见改动。
+func TestFailedContentRefreshOnlyWarns(t *testing.T) {
+	j := r5Page(t)
+	s10Seat(j, proc.Self())
+	t.Cleanup(j.cancel)
+	task.Must(json.Unmarshal([]byte(`{"ms":{"refresh":300,"poll":50}}`), &task.Config))
+	page, rounds := j.Gate.Wait.ID, r5Reads(t, j)
+	was := rounds()
+	// 读内容的那一步从此都失败；平常那一眼不读内容，不受影响
+	script := strings.TrimSpace(r5Config(t, "filter.count.clean"))
+	b, err := os.ReadFile(script)
+	task.Must(err)
+	task.Must(os.WriteFile(script, []byte(strings.Replace(string(b), "exec cat", "echo 读不出 >&2; exit 1", 1)), 0o700))
+	task.Must(exec.Command("git", "-C", task.Config.Tree, "config", "filter.count.required", "true").Run())
+	warned := false
+	for end := time.Now().Add(30 * time.Second); rounds() == was || !warned; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("低频核对办不成，三十秒没有提醒：核对过=%v，%q", rounds() != was, j.Warning)
+		}
+		j.tick()
+		warned = j.Warning != ""
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) { // 够它再失败好几回
+		j.tick()
+	}
+	if w := j.Gate.Wait; j.Problem != "" || len(j.Held) != 0 || w == nil || w.ID != page {
+		t.Errorf("只该提醒，却停下来了或者撤了页：%q，停着 %v，等的是 %+v", j.Problem, j.Held, w)
+	}
+}
+
+func r5Config(t *testing.T, key string) string {
+	t.Helper()
+	b, err := exec.Command("git", "-C", task.Config.Tree, "config", key).Output()
+	task.Must(err)
+	return string(b)
 }

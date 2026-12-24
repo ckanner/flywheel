@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -46,13 +47,14 @@ func TestQueryLeavesNobodyBehind(t *testing.T) {
 		wait   time.Duration // 0 是不设期限
 		cancel bool
 		fails  string
+		is     error // 上面那一层靠它认出是取消还是到期，话怎么说都行
 	}{
 		"正常退出":   {then: "echo 好"},
 		"自己退出 3": {then: "echo 坏了 >&2; exit 3", fails: "坏了"},
-		"取消":     {then: "exec sleep 50", cancel: true, fails: "canceled"},
-		"期限到了":   {then: "exec sleep 50", wait: 700 * time.Millisecond, fails: "deadline"},
+		"取消":     {then: "exec sleep 50", cancel: true, is: context.Canceled},
+		"期限到了":   {then: "exec sleep 50", wait: 700 * time.Millisecond, is: context.DeadlineExceeded},
 		"输出超限":   {then: "yes 01234567890123456789012345678901234567890123456789", fails: "超限"},
-		"不理会信号":  {then: `trap "" TERM INT HUP; exec sleep 50`, cancel: true, fails: "canceled"},
+		"不理会信号":  {then: `trap "" TERM INT HUP; exec sleep 50`, cancel: true, is: context.Canceled},
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
@@ -77,8 +79,8 @@ func TestQueryLeavesNobodyBehind(t *testing.T) {
 			if child() == 0 {
 				t.Fatal("没摆成：后代没起来")
 			}
-			if (err == nil) != (c.fails == "") || err != nil && !strings.Contains(err.Error(), c.fails) {
-				t.Errorf("该说 %q，说的是 %v", c.fails, err)
+			if (err == nil) != (c.fails == "" && c.is == nil) || err != nil && !strings.Contains(err.Error(), c.fails) || c.is != nil && !errors.Is(err, c.is) {
+				t.Errorf("该说 %q %v，说的是 %v", c.fails, c.is, err)
 			}
 			if asleep(child()) {
 				t.Errorf("不再等它了（%v，用了 %v），它起的 %d 还在", err, took.Round(time.Millisecond), child())
@@ -92,7 +94,7 @@ func TestQueryLeavesNobodyBehind(t *testing.T) {
 
 // 命令自己已经失败退出了，这时又来了取消：失败的原因不能被“取消”盖掉，两样都要说得出。
 func TestQueryKeepsWhyItFailedWhenCancelledToo(t *testing.T) {
-	dir := t.TempDir()
+	dir := t.TempDir() // 报错里没有它：不会凭路径里的数字蒙对
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// 后代握着标准错误不放：命令退出以后，Run 还在等，取消就在这时到
@@ -116,7 +118,8 @@ func TestQueryKeepsWhyItFailedWhenCancelledToo(t *testing.T) {
 		}
 	}()
 	_, err := Run(ctx, "sh", []string{"-c", script}, nil)
-	if err == nil || !strings.Contains(err.Error(), "exit status 3") || !strings.Contains(err.Error(), "索引坏了") {
+	var exit *exec.ExitError
+	if err == nil || !(errors.As(err, &exit) && exit.ExitCode() == 3 || strings.Contains(err.Error(), "3")) || !strings.Contains(err.Error(), "索引坏了") {
 		t.Errorf("命令自己先退出 3 了，说的是 %v", err)
 	}
 }

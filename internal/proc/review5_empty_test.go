@@ -17,27 +17,34 @@ import (
 
 // 期限已经过了才来收：信号照发一次。发过以后要隔着间隔连看三眼都空，才算收空；
 // 来不及看完，就照实说没确认，登记留着。三眼挤在同一刻不算数：正在生孩子的那个，三眼都可能看不见。
+// 只会冤枉不了人地漏报：机器忙，挤在一起的三眼也可能拖过 20 毫秒，所以收五组。
 func TestEmptyIsNotSeenThreeTimesAtOnce(t *testing.T) {
 	s5Home(t)
-	c := exec.Command("sleep", "60")
-	c.SysProcAttr = &unix.SysProcAttr{Setsid: true}
-	task.Must(c.Start())
-	go c.Wait()
-	leader := Lookup(c.Process.Pid)
-	t.Cleanup(func() { leader.Kill(true, soon()) })
-	for time.Since(time.Unix(0, leader.Born)) < 1100*time.Millisecond {
+	var all []Record
+	for range 5 {
+		c := exec.Command("sleep", "60")
+		c.SysProcAttr = &unix.SysProcAttr{Setsid: true}
+		task.Must(c.Start())
+		go c.Wait()
+		leader := Lookup(c.Process.Pid)
+		t.Cleanup(func() { leader.Kill(true, soon()) })
+		all = append(all, leader)
+	}
+	for time.Since(time.Unix(0, all[4].Born)) < 1100*time.Millisecond {
 		time.Sleep(20 * time.Millisecond)
 	}
-	start := time.Now()
-	err := leader.Kill(true, start.Add(-time.Second))
-	if took := time.Since(start); err == nil && took < 20*time.Millisecond {
-		t.Errorf("%v 里就说收空了：发过信号，要隔开至少 10 毫秒连看三眼", took)
-	}
-	if waitFor(t, func() bool { return !leader.Alive() }); err != nil && !strings.Contains(err.Error(), fmt.Sprint(leader.PID)) {
-		t.Errorf("没确认，没说是哪一组：%v", err)
-	}
-	if err := leader.Kill(true, soon()); err != nil {
-		t.Errorf("时间够了再收，还是没确认：%v", err)
+	for _, leader := range all {
+		start := time.Now()
+		err := leader.Kill(true, start.Add(-time.Second))
+		if took := time.Since(start); err == nil && took < 20*time.Millisecond {
+			t.Errorf("%v 里就说收空了：发过信号，要隔开至少 10 毫秒连看三眼", took)
+		}
+		if waitFor(t, func() bool { return !leader.Alive() }); err != nil && !strings.Contains(err.Error(), fmt.Sprint(leader.PID)) {
+			t.Errorf("没确认，没说是哪一组：%v", err)
+		}
+		if err := leader.Kill(true, soon()); err != nil {
+			t.Errorf("时间够了再收，还是没确认：%v", err)
+		}
 	}
 }
 
@@ -90,7 +97,7 @@ func TestReusedMemberNumberDoesNotEndTheGroup(t *testing.T) {
 	if leader.Alive() || y.PID == 0 || x.Alive() {
 		t.Fatalf("没摆成：组长在=%v，X 在=%v，孩子 %d", leader.Alive(), x.Alive(), y.PID)
 	}
-	if err == nil && y.Alive() {
-		t.Errorf("X 的号给了别人，它的孩子 %d 还在这一组里，收组却说收完了", y.PID)
+	if err != nil || y.Alive() { // 只说一句“没确认”也不行：重列一次就看得见孩子，时间也够
+		t.Errorf("X 的号给了别人，它的孩子 %d 还在=%v，收组说的是 %v：该重列、收掉", y.PID, y.Alive(), err)
 	}
 }
