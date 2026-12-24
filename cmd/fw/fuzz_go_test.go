@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
@@ -21,12 +22,12 @@ import (
 
 // testdata/fuzz.py 的随机客户端拿真的程序再查一遍：查的还是那几件（误放、说不清来由的拦着、攒着办和当场办不一样、最后按的暂停没停住），外加定好的几串，
 // 裁判换成管道这一头的。落盘、时钟、检查和评审这些的替身，和 outer_test.go 的对拍用同一套。
-// 每样串数：FW_FUZZ，默认四十。
+// 每样串数：FW_FUZZ，默认三百；验收时每样至少几千，1,500 串以上还有哪一查一串都没查到，就算没过。
 
-var fuzzFlags = []string{"", "resume", "expired", "rough", "resume,expired,rough", "flip,expired", "resume,ask,rough", "long,expired,rough", "split", "cases"}
+var fuzzFlags = []string{"", "resume", "expired", "rough", "resume,expired,rough", "flip,expired", "resume,ask,rough", "long,expired,rough", "resume,rough,flip,swap", "resume,expired,rough,flip,ask,long,swap", "split", "cases"}
 
 func TestSessionFuzzesTheProgram(t *testing.T) {
-	runs := 40
+	runs := 300
 	if v := os.Getenv("FW_FUZZ"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {
@@ -34,13 +35,7 @@ func TestSessionFuzzesTheProgram(t *testing.T) {
 		}
 		runs = n
 	}
-	var seams [][3]string
-	for _, s := range fuzzSeams { // 程序里还没有的先不换，碰到的那一串自己会说
-		if fuzzHas(s) {
-			seams = append(seams, s)
-		}
-	}
-	bin := outerBuild(t, seams)
+	bin := outerBuild(t, fuzzReady())
 	for _, flags := range fuzzFlags {
 		t.Run("设置 "+flags, func(t *testing.T) {
 			t.Parallel()
@@ -55,7 +50,7 @@ func TestSessionFuzzesTheProgram(t *testing.T) {
 	}
 }
 
-// fuzzSeams 是随机检验要拨得动的两样：往回找一轮最多翻多少字节，和醒着才走的那个钟（毫秒）。程序里要各有一行一字不差的原文，全程序只用它。
+// fuzzSeams 是随机检验要拨得动的三样：往回找一轮最多翻多少字节，醒着才走的那个钟（毫秒），和出生时刻连同开机编号。程序里要各有一行一字不差的原文，全程序只用它。
 var fuzzSeams = [][3]string{
 	{"../../internal/task/task.go", "func ChatBack() int64 { return 64 << 20 }", `func ChatBack() int64 {
 	if n, err := strconv.ParseInt(os.Getenv("FW_OUTER_BACK"), 10, 64); err == nil {
@@ -69,6 +64,26 @@ var fuzzSeams = [][3]string{
 }
 
 func awake() int64 {`},
+	{"../../internal/task/task.go", "func Stamp() (int64, string) {", `func Stamp() (int64, string) {
+	n, _ := strconv.ParseInt(os.Getenv("FW_OUTER_ZERO"), 10, 64)
+	born, boot := stamp()
+	return born - n, boot + os.Getenv("FW_OUTER_BOOTS")
+}
+
+func stamp() (int64, string) {`},
+}
+
+// fuzzBoot 是给 fuzz.py 看的一次开机有多长：它要一个只往大走的数，先比第几次开机，再比那次开机以后走了多久。
+const fuzzBoot = 100_000_000_000_000_000
+
+// fuzzReady 是程序里已经有了的那几样。还没有的先不换，碰到的那一串自己会说。
+func fuzzReady() (seams [][3]string) {
+	for _, s := range fuzzSeams {
+		if fuzzHas(s) {
+			seams = append(seams, s)
+		}
+	}
+	return seams
 }
 
 func fuzzHas(s [3]string) bool {
@@ -87,6 +102,7 @@ type fuzzAsk struct {
 	Now, Fail, Away                     bool
 	X                                   json.RawMessage
 	Seen                                []string
+	Lines                               [][]json.RawMessage
 	Born                                int64
 	K                                   struct {
 		SID, Path, ID, Lack, Src string
@@ -107,7 +123,6 @@ type fuzzJudge struct {
 	pressed int
 	asks    int
 	holds   []string // 你按过的“先停下”
-	awake   int64
 }
 
 func fuzzNew(t *testing.T, begin string) *fuzzJudge {
@@ -129,19 +144,19 @@ func fuzzNew(t *testing.T, begin string) *fuzzJudge {
 			}
 		}
 	}
-	f.zero = stampNow()
+	f.zero = f.now()
 	return f
 }
 
 // first 是开头好好的一轮：开始、写完、停下，信办完。
 func (f *fuzzJudge) first(n int) {
 	l := *f.j.Gate.Letter
-	f.hook("start", n, "s1", "s1", nil, "", hook.Note(&l), "", stampNow(), f.size("s1"), true, false, "")
+	f.hook("start", n, "s1", "s1", nil, "", hook.Note(&l), "", f.now(), f.size("s1"), true, false, "")
 	f.receive()
 	f.outerWorld.line("start", n, map[string]string{"prompt": hook.Note(&l)})
 	f.code++
 	f.receipt()
-	f.hook("stop", n, "s1", "s1", nil, "", "", "", stampNow(), f.size("s1"), true, false, "")
+	f.hook("stop", n, "s1", "s1", nil, "", "", "", f.now(), f.size("s1"), true, false, "")
 	f.receive()
 	f.outerWorld.line("end", n, map[string]string{"how": "done"})
 	f.look()
@@ -172,7 +187,7 @@ func chatFile(path string) string { return task.Dir + "chat-" + path }
 func (f *fuzzJudge) hook(op string, no int, sid, path string, seat []int, lack, prompt, src string, born, length int64, alive, quota bool, id string) {
 	me := proc.Self()
 	m := task.Message{Op: op, Launch: f.j.Gate.Launch, SeatGen: f.j.Seats["dev"].Gen, PID: me.PID, Session: sid, Path: chatFile(path), Prompt: prompt,
-		HookPID: 99999999, HookBorn: me.Born + born - f.zero}
+		HookPID: 99999999, HookBorn: me.Born + born%fuzzBoot - f.zero%fuzzBoot}
 	if len(seat) == 2 {
 		m.SeatGen, m.Launch = f.gens[seat[0]-1], seat[1]
 	}
@@ -191,7 +206,8 @@ func (f *fuzzJudge) hook(op string, no int, sid, path string, seat []int, lack, 
 		m.Path = ""
 	}
 	all := fields(m, map[string]any{})
-	all["Born"], all["Boot"], all["ChatSize"] = born, stampBoot(), length
+	at, boot := stampOf(born)
+	all["Born"], all["Boot"], all["ChatSize"] = at, boot, length
 	if lack == "size" || lack == "path" {
 		delete(all, "ChatSize")
 	}
@@ -202,12 +218,6 @@ func (f *fuzzJudge) hook(op string, no int, sid, path string, seat []int, lack, 
 		id = "own" + task.Num(no) + op
 	}
 	saveIn(task.Dir+"in/"+id+".json", all)
-}
-
-// awakePass 拨醒着的钟。sleep 只拨别的钟，不拨它。
-func (f *fuzzJudge) awakePass(ms int64) {
-	f.awake += ms
-	task.Must(os.Setenv("FW_OUTER_AWAKE", strconv.FormatInt(f.awake, 10)))
 }
 
 func (f *fuzzJudge) pass(ms int64) {
@@ -234,12 +244,23 @@ func (f *fuzzJudge) said(name string) any {
 func (f *fuzzJudge) press(op string, born int64, a ...string) any {
 	f.pressed++
 	name := fmt.Sprintf("p%06d.json", f.pressed)
-	all := map[string]any{"Op": op, "Args": a, "Born": born, "Boot": stampBoot()}
+	at, boot := stampOf(born)
+	all := map[string]any{"Op": op, "Args": a, "Born": at, "Boot": boot}
 	saveIn(task.Dir+"in/"+name, all)
 	if !f.away {
 		f.receive()
 	}
 	return f.said(name)
+}
+
+// now 是 fuzz.py 看见的钟，stampOf 把它拆回那时的钟和那次开机的编号。
+func (f *fuzzJudge) now() int64 { return int64(stampBoots)*fuzzBoot + stampNow() }
+
+func stampOf(at int64) (int64, string) {
+	was := stampBoots
+	defer func() { stampBoots = was }()
+	stampBoots = int(at / fuzzBoot)
+	return at % fuzzBoot, stampBoot()
 }
 
 func (f *fuzzJudge) when(born int64) int64 {
@@ -277,29 +298,30 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 			f.look()
 		}
 	case "line":
-		rest := map[string]string{"prompt": "随便聊聊"}
-		var knock []int
-		if a.Kind == "more" {
-		} else if a.Kind == "end" {
-			var how string
-			task.Must(json.Unmarshal(a.X, &how))
-			rest = map[string]string{"how": how}
-		} else if json.Unmarshal(a.X, &knock); len(knock) == 2 {
-			l := f.letters[knock[0]]
-			l.Knock = knock[1]
-			rest["prompt"] = hook.Note(&l)
-		}
-		if rest["type"], rest["turn"] = a.Kind, fmt.Sprint(no); a.Kind == "more" { // 一轮中间的一行，没写是哪一轮的
-			rest = map[string]string{"type": "more"}
-		}
 		f.sids[a.SID] = true
-		text := strings.ReplaceAll(string(task.JSON(rest)), "\n", "")
-		rest["pad"] = strings.Repeat("_", max(0, fuzzLine-len(text)-9)) // 9：,"pad":"" 是 9 个字，换行另算在里面
 		w, err := os.OpenFile(chatFile(a.SID), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 		task.Must(err)
-		_, err = w.WriteString(strings.ReplaceAll(string(task.JSON(rest)), "\n", "") + "\n")
+		_, err = w.WriteString(f.row(a.Kind, no, a.X))
 		task.Must(err)
 		task.Must(w.Close())
+	case "rewrite": // 这份记录整份换了内容，看过三眼，每两眼至少隔一秒
+		var all strings.Builder
+		for _, l := range a.Lines {
+			var kind string
+			var n int
+			task.Must(json.Unmarshal(l[0], &kind))
+			json.Unmarshal(l[1], &n) // 一轮中间的行没有轮号
+			all.WriteString(f.row(kind, n, l[2]))
+		}
+		w, err := os.OpenFile(chatFile(a.SID), os.O_TRUNC|os.O_WRONLY, 0o600)
+		task.Must(err)
+		_, err = w.WriteString(all.String())
+		task.Must(err)
+		task.Must(w.Close())
+		for range 3 {
+			f.glance()
+			f.pass(1100)
+		}
 	case "look":
 		f.look()
 	case "receive":
@@ -324,17 +346,17 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 	case "act":
 		switch a.What {
 		case "merge":
-			did = f.press("merge", stampNow(), wait)
+			did = f.press("merge", f.now(), wait)
 		case "rework":
-			did = f.press("rework", stampNow(), wait, "再改改")
+			did = f.press("rework", f.now(), wait, "再改改")
 		case "ack":
 			for rid := range j.Gate.Rework {
-				did = f.press("ack", stampNow(), wait, rid)
+				did = f.press("ack", f.now(), wait, rid)
 			}
 		}
 		f.glance()
 	case "pause":
-		f.press("pause", stampNow())
+		f.press("pause", a.Born)
 	case "resume":
 		f.press("resume", f.when(a.Born), a.Seen...)
 	case "human":
@@ -371,7 +393,7 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		f.ready["appeal"] = &result{Kept: &a.Now}
 		f.look()
 	case "answer":
-		f.press("answer", stampNow(), wait, a.How)
+		f.press("answer", f.now(), wait, a.How)
 		name := fmt.Sprintf("p%06d.json", f.pressed)
 		if did = name; a.How == "hold" {
 			f.holds = append(f.holds, name)
@@ -381,7 +403,9 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		if !fuzzHas(fuzzSeams[0]) {
 			panic("程序里还没有往回翻的上限：" + fuzzSeams[0][1])
 		}
-		task.Must(os.Setenv("FW_OUTER_BACK", strconv.Itoa(no*fuzzLine)))
+		var lines float64 // 带半行的，是上限落在一行中间
+		task.Must(json.Unmarshal(a.X, &lines))
+		task.Must(os.Setenv("FW_OUTER_BACK", strconv.Itoa(int(lines*fuzzLine))))
 	case "sleep": // 合着盖子过了一小时，打开看一眼：醒着的钟没走
 		if !fuzzHas(fuzzSeams[1]) {
 			panic("程序里还没有醒着才走的钟：" + fuzzSeams[1][1])
@@ -390,25 +414,30 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		stampLast += 3_600_000_000_000
 		f.look()
 	case "reborn": // 裁判没了又起来，照流水重放
-		h := j.h
-		if f.j = replay(true); f.j != nil {
-			f.j.h = h
-			f.j.record("restart", facts{})
+		f.reborn()
+		f.look()
+	case "reboot": // 电脑重启：钟从头走，等着的钩子、客户端、裁判都没了，收件夹里的还在
+		if !fuzzHas(fuzzSeams[2]) {
+			panic("程序里还没有出生时刻和开机编号这一处：" + fuzzSeams[2][1])
 		}
-		f.look()
+		for _, path := range task.Files("in") {
+			all := map[string]any{}
+			if task.Read(path, &all) && all["HookPID"] != nil {
+				all["HookPID"] = 99999999
+				task.Save(path, all)
+			}
+		}
+		stampReboot()
+		f.reborn()
+		f.exited()
 	case "unstick":
-		f.press("decide", stampNow(), wait, a.How)
-		f.look()
+		f.press("decide", f.now(), wait, a.How)
+		f.glance()
 	case "freed":
-		f.press("quota", stampNow(), "back")
+		f.press("quota", f.now(), "back")
 		f.look()
 	case "exited": // 客户端没了，裁判自己再开一格，接回原来的会话
-		c, next := proc.ClientAt("dev", j.Gate.Launch), f.next
-		c.PID, c.Born = 99999999, 1
-		task.Save(hook.Path("dev", j.Gate.Launch), c)
-		f.session, f.next = j.Thread, j.Thread
-		f.look()
-		f.next = next
+		f.exited()
 	case "next":
 		f.next = a.SID
 	case "moved":
@@ -416,11 +445,49 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 	case "gone":
 		f.away = a.Away
 	case "now":
-		did = stampNow()
+		did = f.now()
 	default:
 		panic("不认得 " + a.Do)
 	}
 	return did
+}
+
+// row 是对话记录里的一行，每一行都垫到一样长。
+func (f *fuzzJudge) row(kind string, no int, x json.RawMessage) string {
+	rest := map[string]string{"prompt": "随便聊聊"}
+	var knock []int
+	if kind == "end" {
+		var how string
+		task.Must(json.Unmarshal(x, &how))
+		rest = map[string]string{"how": how}
+	} else if json.Unmarshal(x, &knock); len(knock) == 2 {
+		l := f.letters[knock[0]]
+		l.Knock = knock[1]
+		rest["prompt"] = hook.Note(&l)
+	}
+	if rest["type"], rest["turn"] = kind, fmt.Sprint(no); kind == "more" { // 一轮中间的一行，没写是哪一轮的
+		rest = map[string]string{"type": "more"}
+	}
+	text := strings.ReplaceAll(string(task.JSON(rest)), "\n", "")
+	rest["pad"] = strings.Repeat("_", max(0, fuzzLine-len(text)-9)) // 9：,"pad":"" 是 9 个字，换行另算在里面
+	return strings.ReplaceAll(string(task.JSON(rest)), "\n", "") + "\n"
+}
+
+func (f *fuzzJudge) reborn() {
+	h := f.j.h
+	if f.j = replay(true); f.j != nil {
+		f.j.h = h
+		f.j.record("restart", facts{})
+	}
+}
+
+func (f *fuzzJudge) exited() {
+	c, next := proc.ClientAt("dev", f.j.Gate.Launch), f.next
+	c.PID, c.Born = 99999999, 1
+	task.Save(hook.Path("dev", f.j.Gate.Launch), c)
+	f.session, f.next = f.j.Thread, f.j.Thread
+	f.look()
+	f.next = next
 }
 
 // see 是裁判现在的样子，fuzz.py 只看这些。
@@ -428,7 +495,10 @@ func (f *fuzzJudge) see() map[string]any {
 	j := f.j
 	g := j.Gate
 	j.publish()
-	var shown struct{ HookAsked []string }
+	var shown struct {
+		HookAsked []string
+		Unread    string // 交付页摆着时开发又写了一份，还没读：是哪一份
+	}
 	task.Must(task.ReadJSON(task.Dir+"state.json", &shown))
 	if gen := j.Seats["dev"].Gen; !slices.Contains(f.gens, gen) {
 		f.gens = append(f.gens, gen)
@@ -451,7 +521,12 @@ func (f *fuzzJudge) see() map[string]any {
 	if g.Wait != nil && g.Wait.Kind == "question" {
 		v["shown"] = j.Question.Question
 	}
-	v["torn"] = slices.ContainsFunc(j.Held, func(why string) bool { return why != "user" && why != "hook" })
+	// 同样是读不明停着（read），看点名的是哪一个文件：题和申诉读不懂，还是对话记录变了。别的来由一样都不认，停着就是毛病
+	read := slices.Contains(j.Held, "read")
+	v["torn"] = read && (strings.Contains(j.Problem, "question.json") || strings.Contains(j.Problem, "dispute.json"))
+	v["odd"] = read && strings.Contains(j.Problem, "chat-")
+	v["reading"] = strings.TrimPrefix(cmp.Or(j.Transcript, chatFile(j.Thread)), chatFile(""))
+	v["unread"], v["skipped"] = shown.Unread != "", g.Done && fuzzLogged("unread")
 	for path := range f.sids {
 		lens[path] = f.size(path)
 	}
@@ -471,6 +546,17 @@ func (f *fuzzJudge) see() map[string]any {
 	}
 	v["state"] = map[string]any{"会话": j.Thread, "轮": j.Turn, "忙闲": j.Session, "提醒": j.HookProblem, "停着": j.Held, "信": letter, "额度": g.Quota, "约定": g.Contract}
 	return v
+}
+
+// fuzzLogged 流水里有没有记过这一种。
+func fuzzLogged(kind string) bool {
+	for l := range bytes.Lines(task.Events(false)) {
+		var e event
+		if task.Must(json.Unmarshal(l, &e)); e.Kind == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func fuzzTry(fn func()) (why string) {

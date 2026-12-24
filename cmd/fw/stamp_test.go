@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"strconv"
 
 	"golang.org/x/sys/unix"
 
@@ -12,20 +13,36 @@ import (
 
 // 放进收件夹的每一条，都像真的那样写着自己哪一刻出生、哪一次开机；钩子还写着那时对话记录有多长。
 
-var stampLast int64
+var (
+	stampLast  int64
+	stampZero  int64 // 重启过电脑：钟从这一刻重新走
+	stampBoots int   // 重启过几回
+)
 
 // stampNow 是钩子和 fw ctl 一起来就读的那个钟，一回比一回大。
 func stampNow() int64 {
 	var ts unix.Timespec
 	task.Must(unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts))
-	stampLast = max(stampLast+1, ts.Nano())
+	stampLast = max(stampLast+1, ts.Nano()-stampZero)
 	return stampLast
 }
 
 func stampBoot() string {
 	b, err := unix.Sysctl("kern.bootsessionuuid")
 	task.Must(err)
+	if stampBoots > 0 {
+		b += "-" + task.Num(stampBoots)
+	}
 	return b
+}
+
+// stampReboot 是电脑重启了一回：钟从头走，换了一个开机编号。程序里读这个钟的那一处照着变（见 fuzzSeams）。
+func stampReboot() {
+	stampZero += stampNow()
+	stampLast = 0
+	stampBoots++
+	task.Must(os.Setenv("FW_OUTER_ZERO", strconv.FormatInt(stampZero, 10)))
+	task.Must(os.Setenv("FW_OUTER_BOOTS", "-"+task.Num(stampBoots)))
 }
 
 // saveIn 放一条进收件夹。自己写明了的不动；没写明哪一刻出生，就是现在。

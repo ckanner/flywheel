@@ -218,6 +218,26 @@ func TestYourChangesWaitBehindAHookLeftOver(t *testing.T) {
 	}
 }
 
+// 裁判这时判不了的键放着，不挡后面的：后来的钩子照收、照办，攒成一批办也一样。
+func TestAKeyHeldBackDoesNotHoldTheHooks(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		j := v5Seated(t)
+		r5Look(j)
+		j.WaitingLock = "host.lock" // 有人正在开格子：重开这时判不了
+		saveIn(task.Dir+"in/1.json", task.Message{Op: "reopen", Args: []string{"plan"}})
+		if !batch {
+			j.input(task.Files("in"))
+		}
+		v6Post(j, task.Message{Op: "start", Session: "s1", Turn: "t1", Prompt: hook.Note(j.Gate.Letter)}, j.Transcript, 0, true)
+		if left := task.Files("in"); len(left) != 1 || !strings.HasSuffix(left[0], "/1.json") {
+			t.Fatalf("一批办=%v：该只剩那条重开，剩 %v", batch, left)
+		}
+		if j.Turn != "t1" || j.Session != "busy" {
+			t.Errorf("一批办=%v：后来的开始该照办：%s", batch, v5Show(j))
+		}
+	}
+}
+
 // 提醒各撤各的：坏的停下，有一轮结掉就撤；坏的开始，哪一轮结掉都不撤，问过你、你按了继续才撤。
 func TestRemindersAreLiftedForTheirOwnReason(t *testing.T) {
 	j := t3Page(t)

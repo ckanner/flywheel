@@ -31,7 +31,7 @@ type outerWorld struct {
 	late        *outerOld // 决定换会话以后，旧客户端才写下的
 	race        int       // 正要再看一眼的时候落盘的回执和代码
 	asked       int
-	skew        int64
+	skew, awake int64
 	texts       []string        // 用过的每一句话
 	rids        map[int]string  // 规格那边的返工号，对应这边的
 	started     map[string]bool // 对话记录里写过开始的
@@ -216,6 +216,12 @@ func (o *outerWorld) look() bool {
 		}
 	}
 	return false
+}
+
+// awakePass 拨醒着的钟。sleep 只拨别的钟，不拨它。
+func (o *outerWorld) awakePass(ms int64) {
+	o.awake += ms
+	task.Must(os.Setenv("FW_OUTER_AWAKE", strconv.FormatInt(o.awake, 10)))
 }
 
 func (o *outerWorld) pass(ms int64) {
@@ -578,6 +584,8 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			t.Fatalf("不认得的操作 %q", p.Op)
 		}
 		settled := o.look()
+		o.awakePass(1100) // 收不回来的事先等一眼：规格里没有这一眼，走过去再比
+		settled = o.look() && settled
 		j := o.j
 		want := string(task.JSON(p.Want))
 		trail = append(trail, outerBrief(p))

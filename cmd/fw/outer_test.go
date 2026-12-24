@@ -123,7 +123,7 @@ func TestOuterLayerFollowsSpec(t *testing.T) {
 // 分几个进程一起走。edit 是要改坏的那几处：文件名（和这里同一个目录）、原文、改成什么。
 func outerDuel(t *testing.T, runs int, edit [][3]string) (bool, string) {
 	t.Helper()
-	bin := outerBuild(t, edit)
+	bin := outerBuild(t, slices.Concat(edit, fuzzReady()))
 	const parts = 4
 	var wg sync.WaitGroup
 	var said [parts]string

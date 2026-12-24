@@ -360,4 +360,7 @@ o = page(); o.phys = "s2"; o.line("start", 7); o.post("session", src="resume", l
 o.post("start", 8, alive=True, lack="size"); eq("37 开始没带长度：落闸，合并先问人", (o.session(), o.page(lambda: 1), o.asked), ("idle", False, True))
 o = page(); o.phys = "s2"; o.post("session", src="startup"); o.post("start", 1, alive=True); eq("37 记录还不存在，长度写着 0：照常", (o.session(), o.notes), ("busy", []))
 
+# 38 查不出文件身份的时候客户端退了：不当场换代，查得出了，先收它留下的话、再结、再换。电脑重启、按键的先后，见 fuzz.py 定好的几串
+o = page(); o.post("start", 5, alive=True); o.blind = True; o.post("stop", 5, quota=True); o.exited(); eq("38 查不出的那一眼：不换代", (o.gen, o.j.quota), (1, False))
+o.blind = False; o.settle(); eq("38 查得出了：额度记上，换了代", (o.gen, o.j.quota, o.session()), (2, True, "idle"))
 print("不对的 %d 处" % wrong); sys.exit(wrong > 0)
