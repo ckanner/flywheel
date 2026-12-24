@@ -65,6 +65,13 @@ func TestMain(m *testing.M) {
 		switch role {
 		case "run":
 			task.Save(task.Dir+"parent", Self())
+			go func() { // 每 100 毫秒走一拍，见 beats
+				task.Mk(task.Dir + "s3-beat")
+				for n := 0; ; n++ {
+					os.WriteFile(task.Dir+"s3-beat/"+task.Num(os.Getpid())+"-"+task.Num(n), nil, 0o600)
+					time.Sleep(100 * time.Millisecond)
+				}
+			}()
 			Run(task.Generation(os.Args[3]))
 		case "judge":
 			unix.CloseOnExec(3)

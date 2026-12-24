@@ -326,10 +326,12 @@ func Point(name string) {
 }
 
 // blind 是一条“系统这一眼读不了”：谁（Role，空的不管是谁）、读哪个文件（File，正则）、从哪段程序里走到这里（In，正则，对着函数名，
-// 从外往里用空格连着），放过前几眼（Skip），读不了几眼（Times，0 是一直读不了；负的不是读不了，是停在这一眼上，直到规则换了）。
+// 从外往里用空格连着），放过前几眼（Skip），读不了几眼（Times，0 是一直读不了；负的不是读不了，是这几眼每一眼都
+// 停住，停到规则换了，或者停够 Wait 毫秒）。
 type blind struct {
 	Role, File, In string
 	Skip, Times    int
+	Wait           int
 }
 
 // Reading 由测试版在每次打开、列目录、看一眼文件之前叫一次（见 internal/e2e/review5_unread_test.go）。
@@ -348,7 +350,10 @@ func Reading(path string) error {
 			continue
 		}
 		if bad := r.look(i, path); bad && r.Times < 0 {
-			for end := time.Now().Add(2 * time.Minute); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if r.Wait == 0 {
+				r.Wait = 120000
+			}
+			for end := time.Now().Add(time.Duration(r.Wait) * time.Millisecond); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 				if now, _ := os.ReadFile(Home + "/unreadable.json"); !bytes.Equal(now, b) {
 					break
 				}
@@ -379,7 +384,7 @@ func (r blind) look(i int, path string) (bad bool) {
 			n++
 		}
 	}
-	bad = n >= r.Skip && (r.Times <= 0 || n < r.Skip+r.Times)
+	bad = n >= r.Skip && (r.Times == 0 || n < r.Skip+max(r.Times, -r.Times))
 	fmt.Fprintf(f, "%d %t %d %s %d %s\n", i, bad && r.Times >= 0, os.Getpid(), Role, time.Now().UnixMilli(), path)
 	return bad
 }

@@ -272,7 +272,7 @@ func TestUnwritableIsSaid(t *testing.T) {
 			for _, door := range []string{"claude", "codex"} {
 				t.Run(door, func(t *testing.T) {
 					t.Parallel()
-					l := fullLab(t, door, blind{c.role, c.file, c.in, 0, 0})
+					l := fullLab(t, door, blind{c.role, c.file, c.in, 0, 0, 0})
 					l.writeSpec(l.dir + "/spec.json")
 					l.ctl("open", l.dir+"/spec.json") // 起不起得来都行，下面看现状
 					var s status
@@ -310,7 +310,7 @@ func TestMailboxRegistrationIsTriedAgain(t *testing.T) {
 	for _, times := range []int{1, 2, 0} {
 		t.Run(fmt.Sprint(times), func(t *testing.T) {
 			t.Parallel()
-			l := fullLab(t, "claude", blind{"judge", `/写/建.*/mail/mailbox\.json$`, ``, 0, times})
+			l := fullLab(t, "claude", blind{"judge", `/写/建.*/mail/mailbox\.json$`, ``, 0, times, 0})
 			l.open()
 			if times > 0 {
 				l.untilWait("deliver")
@@ -343,7 +343,7 @@ func TestFinishedCheckIsWrittenAgain(t *testing.T) {
 	for _, door := range []string{"claude", "codex"} {
 		t.Run(door, func(t *testing.T) {
 			t.Parallel()
-			l := fullLab(t, door, blind{"job", `/写/建.*/jobs/`, `finishCommand`, 0, 1})
+			l := fullLab(t, door, blind{"job", `/写/建.*/jobs/`, `finishCommand`, 0, 1, 0})
 			l.open()
 			l.untilWait("deliver")
 			if n := len(l.blinked()); n != 1 {
@@ -364,7 +364,7 @@ func TestHeldIsSaidWhenItCannotBeRecorded(t *testing.T) {
 	for _, door := range []string{"claude", "codex"} {
 		t.Run(door, func(t *testing.T) {
 			t.Parallel()
-			l := fullLab(t, door, blind{"run", `/写/建.*/failure\.json$`, ``, 0, 0})
+			l := fullLab(t, door, blind{"run", `/写/建.*/failure\.json$`, ``, 0, 0, 0})
 			l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "干着"})
 			l.open()
 			l.untilLog("正干着", 1, holding("干着"))
@@ -410,7 +410,7 @@ func TestSteadyClientIsNotEarlyWhenItsRecordFailed(t *testing.T) {
 	for _, door := range []string{"claude", "codex"} {
 		t.Run(door, func(t *testing.T) {
 			t.Parallel()
-			l := fullLab(t, door, blind{"guard", `/写/建.*/seats/`, ``, 0, 1})
+			l := fullLab(t, door, blind{"guard", `/写/建.*/seats/`, ``, 0, 1, 0})
 			l.oneReturn()
 			l.open()
 			l.untilWait("deliver")
@@ -431,7 +431,7 @@ func TestSteadyClientIsNotEarlyWhenItsRecordFailed(t *testing.T) {
 // 只有 claude 有挂着等的钩子；真客户端把它的报错显示在哪儿，接真客户端的时候再量。
 func TestHookSaysWhichFileItCannotWrite(t *testing.T) {
 	t.Parallel()
-	l := fullLab(t, "claude", blind{"hook", `/写/建.*/wait/`, ``, 0, 0})
+	l := fullLab(t, "claude", blind{"hook", `/写/建.*/wait/`, ``, 0, 0, 0})
 	l.oneReturn()
 	l.open()
 	failed := func(e entry) bool { return e.Ev == "waiter-exit" && e.Stderr != "" }
@@ -448,7 +448,7 @@ func TestHookSaysWhichFileItCannotWrite(t *testing.T) {
 func TestOpenThatFailedLateSaysFind(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		l.r4Use(fullFw(t))
-		l.blind(blind{"ctl", `/写/建.*/tasks/T1/host\.json$`, ``, 0, 0})
+		l.blind(blind{"ctl", `/写/建.*/tasks/T1/host\.json$`, ``, 0, 0, 0})
 		l.writeSpec(l.dir + "/spec.json")
 		code, out := l.ctl("open", l.dir+"/spec.json")
 		if code == 0 || !strings.Contains(out, "host.json") {

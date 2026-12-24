@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -63,55 +64,60 @@ func TestWhoeverSeesAnAbandonedStopFinishesIt(t *testing.T) {
 	}
 }
 
-// AM02 平常的父进程碰上一条停止：停不成（规格坏了），答复又写不出去。试一回就不自己再试，这时按找回再试一回、说停不成；
-// 修好以后按找回，把那条停止办完。failure.json 一直没有。
+// AM02 平常的父进程碰上一条停止：停不成（规格坏了），答复又写不出去。试一回就不自己再试，这时按找回、按继续都再试一回、说停不成；
+// 修好以后按找回或继续，把那条停止办完。failure.json 一直没有。试了几回，数的是起过几个裁判，不数它说了几句。
 func TestUnansweredStopIsNotRetriedForever(t *testing.T) {
-	r4Doors(t, "none", func(t *testing.T, l *lab) {
-		l.r5One()
-		args, env := l.sameRun()
-		l.killBoth()
-		spec, good := l.taskDir()+"/spec.json", ""
-		good = read(spec)
-		l.ok(os.MkdirAll(l.taskDir()+"/out", 0o700))
-		l.Cleanup(func() { os.Chmod(l.taskDir()+"/out", 0o700) })
-		l.ok(os.Chmod(l.taskDir()+"/out", 0o500))
-		l.write(spec, "{")
-		l.write(l.taskDir()+"/in/1-00.json", `{"Op":"stop"}`)
-		c := exec.Command(l.fw, args...)
-		c.Env, c.Dir = append(l.env(), env...), l.dir
-		out, err := os.Create(l.dir + "/父进程.out")
-		l.ok(err)
-		c.Stdout, c.Stderr = out, out
-		l.ok(c.Start())
-		out.Close()
-		gone := make(chan struct{})
-		go func() { c.Wait(); close(gone) }()
-		l.Cleanup(func() { c.Process.Kill(); <-gone })
-		tries := func() int { return strings.Count(read(l.dir+"/父进程.out"), "停止未能确认") }
-		same := func(what string, want int) {
-			l.Helper()
-			l.poll(what, func() bool { return tries() >= want })
-			time.Sleep(3 * time.Second)
-			if n := tries(); n != want || read(l.taskDir()+"/failure.json") != "" {
-				l.fail("%s：该试 %d 回，试了 %d 回；failure.json 是 %q", what, want, n, read(l.taskDir()+"/failure.json"))
-			}
-			if line, needs := l.r5Line(); !needs || !strings.Contains(line, "停止未能确认") {
-				l.fail("%s：现状该说停不成、要你来：%v %s", what, needs, line)
-			}
-		}
-		same("停不成、答不出", 1)
-		if code, out := l.ctl("find"); code != 4 || !strings.Contains(out, "停止未能确认") {
-			l.fail("没修好就按找回，退出 %d：%s", code, out)
-		}
-		same("按找回又试一回", 2)
-		l.write(spec, good)
-		l.ok(os.Chmod(l.taskDir()+"/out", 0o700))
-		if code, out := l.ctl("find"); code != 4 || !strings.Contains(out, "已停止") {
-			l.fail("修好以后按找回，退出 %d：%s", code, out)
-		}
-		l.poll("停妥了，都退了", func() bool { return l.stopDone() && l.noRun() })
-		l.r5Over()
-	})
+	for _, last := range []string{"find", "resume"} {
+		t.Run("修好以后按 "+last, func(t *testing.T) {
+			r4Doors(t, "none", func(t *testing.T, l *lab) {
+				l.r4Use(blindFw(t))
+				l.r5One()
+				args, env := l.sameRun()
+				l.killBoth()
+				spec, good := l.taskDir()+"/spec.json", ""
+				good = read(spec)
+				l.ok(os.MkdirAll(l.taskDir()+"/out", 0o700))
+				l.Cleanup(func() { os.Chmod(l.taskDir()+"/out", 0o700) })
+				l.ok(os.Chmod(l.taskDir()+"/out", 0o500))
+				l.write(spec, "{")
+				l.write(l.taskDir()+"/in/1-00.json", `{"Op":"stop"}`)
+				l.blind(watch("run", `/in$`), watch("judge", `/run\.json$`))
+				c := exec.Command(l.fw, args...)
+				c.Env, c.Dir = append(l.env(), env...), l.dir
+				l.ok(c.Start())
+				gone := make(chan struct{})
+				go func() { c.Wait(); close(gone) }()
+				l.Cleanup(func() { c.Process.Kill(); <-gone })
+				tries := func() int { return len(byProcess(l.glances("judge", `/run\.json$`))) }
+				same := func(what string, want int) {
+					l.Helper()
+					l.poll(what, func() bool { return tries() >= want })
+					l.poll(what+"，那一个裁判退了", func() bool { _, j := l.runs(); return j == 0 || tries() > want })
+					l.idles(25)
+					if n := tries(); n != want || read(l.taskDir()+"/failure.json") != "" {
+						l.fail("%s：该试 %d 回，试了 %d 回；failure.json 是 %q", what, want, n, read(l.taskDir()+"/failure.json"))
+					}
+					if line, needs := l.r5Line(); !needs || !strings.Contains(line, "停止未能确认") {
+						l.fail("%s：现状该说停不成、要你来：%v %s", what, needs, line)
+					}
+				}
+				same("停不成、答不出", 1)
+				for n, op := range []string{"find", "resume"} {
+					if code, out := l.ctl(op); code != 4 || !strings.Contains(out, "停止未能确认") {
+						l.fail("没修好就按 %s，退出 %d：%s", op, code, out)
+					}
+					same("按 "+op+" 又试一回", n+2)
+				}
+				l.write(spec, good)
+				l.ok(os.Chmod(l.taskDir()+"/out", 0o700))
+				if code, out := l.ctl(last); code != 4 || !strings.Contains(out, "已停止") {
+					l.fail("修好以后按 %s，退出 %d：%s", last, code, out)
+				}
+				l.poll("停妥了，都退了", func() bool { return l.stopDone() && l.noRun() })
+				l.r5Over()
+			})
+		})
+	}
 }
 
 // AM06 停妥了，检查用的旧副本有一份删不掉：停止照样成，说清是哪一份；修好权限再按一次就删掉，“停妥”一直不动。
@@ -147,10 +153,79 @@ func TestLeftoverCopyAfterStopIsSaidAndCleared(t *testing.T) {
 	})
 }
 
+// AM06 旧副本删到一半，裁判和父进程没了（断电、被杀）；或者太多，停止的总期限以内删不完。停还是停成了：答得出“已停止”，
+// 说得出还剩哪一份；再按停止就接着删，删完了不再提，流水一条都不多。
+func TestLeftoverCopyThatIsNotFinished(t *testing.T) {
+	for _, killed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "期限以内删不完", true: "删到一半被杀"}[killed], func(t *testing.T) {
+			r4Doors(t, "none", func(t *testing.T, l *lab) {
+				l.r4Use(blindFw(t))
+				l.r5One()
+				n, slow := 60, blind{"", `^/删/.*/check-old/tree`, ``, 0, -60, 300} // 每一份删 0.3 秒，一共 18 秒
+				if killed {
+					n, slow = 1, blind{"", `^/删/.*/check-old/tree`, ``, 0, -1, 0} // 就一份，停在动手以前
+				}
+				for i := range n {
+					at := fmt.Sprintf("%s/rounds/%d/check-old/tree/里面", l.taskDir(), i+1)
+					l.ok(os.MkdirAll(at, 0o700))
+					l.write(at+"/f", "x")
+				}
+				left := func() (all []string) {
+					all, _ = filepath.Glob(l.taskDir() + "/rounds/*/check-old/tree")
+					for i := range all {
+						all[i] = strings.TrimPrefix(all[i], l.taskDir()+"/")
+					}
+					return
+				}
+				names := func(what, said string) { // 话里点到的，至少有一份真的还在
+					l.Helper()
+					if !slices.ContainsFunc(left(), func(p string) bool { return strings.Contains(said, p) }) {
+						l.fail("%s没说还剩哪一份，盘上还有 %d 份：%s", what, len(left()), said)
+					}
+				}
+				l.blind(slow)
+				done := l.later("stop", l.task)
+				l.poll("停妥已经落盘，正在删旧副本", func() bool { return l.stopDone() && len(l.glances("", `^/删/`)) > 0 })
+				events := read(l.taskDir() + "/events.jsonl")
+				if killed {
+					l.crash()
+					done()
+				} else {
+					code, out := done()
+					if code != 0 {
+						l.fail("旧副本来不及删完，停是停成了，按停止却退出 %d：%s", code, out)
+					}
+					names("停止的答复", out)
+					l.poll("到了期限就退，不接着删", l.noRun)
+				}
+				said := l.r5Says()
+				names("现状", said)
+				if !strings.Contains(said, "fw ctl stop "+l.task) {
+					l.fail("现状没说怎么接着删：%s", said)
+				}
+				l.r5Over()
+				l.blind()
+				if code, out := l.halt(); code != 0 || strings.Contains(out, "rounds/") {
+					l.fail("再按一次停止，退出 %d：%s", code, out)
+				}
+				if all := left(); len(all) != 0 {
+					l.fail("再按一次停止，副本还在：%v", all)
+				}
+				if now := read(l.taskDir() + "/events.jsonl"); now != events || strings.Contains(l.r5Says(), "rounds/") {
+					l.fail("副本删掉了，流水多了 %q，现状说 %s", strings.TrimPrefix(now, events), l.r5Says())
+				}
+				l.r5Over()
+			})
+		})
+	}
+}
+
 // AM10 裁判死的时候现状那份文件是坏的：父进程不走，停住等人；按什么都说清哪个文件、怎么办。照话删掉、按找回，接着干活。
 func TestBrokenStateWaitsForYou(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r4Use(blindFw(t))
 		l.r5One()
+		l.blind(watch("run", `/in$`))
 		parent, judge := l.runs()
 		state, before := l.taskDir()+"/state.json", born(parent)
 		l.ok(exec.Command("kill", "-STOP", fmt.Sprint(parent)).Run())
@@ -162,7 +237,7 @@ func TestBrokenStateWaitsForYou(t *testing.T) {
 		l.kill(judge, born(judge))
 		l.write(state, "")
 		l.ok(exec.Command("kill", "-CONT", fmt.Sprint(parent)).Run())
-		time.Sleep(2 * time.Second)
+		l.idles(15)
 		if p, j := l.runs(); p != parent || j != 0 {
 			l.fail("现状读不明：该是父进程 %d 停住等人，现在飞轮 %d、裁判 %d", parent, p, j)
 		}
@@ -217,9 +292,11 @@ func TestStoppedThenRenamedSaysStopped(t *testing.T) {
 
 // AM08 两个停止同时在办：后一个是在前一个把话说完以前按的，不算看过，也得说。两个都答完再按，才不再提。
 // 不再提的只是话，登记里这一代还是“发过开格的命令、没确认”。
+// 比的是命令起来的时刻：后一个起来以后先拦在进门的地方，等前一个答完了才放它往下走，照样得说。
 func TestTwoStopsAtOnceBothAskYouToLook(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, "claude", "rex")
+	l.r4Use(blindFw(t))
 	l.r5One()
 	if code, out := l.halt(); code != 0 || !l.stopDone() {
 		l.fail("按停止，退出 %d：%s", code, out)
@@ -244,23 +321,22 @@ func TestTwoStopsAtOnceBothAskYouToLook(t *testing.T) {
 	l.ok(err)
 	defer f.Close()
 	l.poll("拿到登记锁", func() bool { return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil })
-	first, second := l.later("stop", l.task), l.later("stop", l.task)
-	l.poll("两个停止都在办", func() bool {
-		n := 0
-		for _, p := range l.procs() {
-			if p.Parent == os.Getpid() && strings.HasPrefix(p.Args, l.fw+" ctl stop ") {
-				n++
-			}
-		}
-		return n == 2
-	})
-	time.Sleep(time.Second) // 两个都走到等锁那一步
-	f.Close()
-	for i, done := range []func() (int, string){first, second} {
+	says := func(which string, done func() (int, string)) {
+		l.Helper()
 		if code, out := done(); code != 0 || !strings.Contains(out, "dev 格号未确认") {
-			l.fail("同时按的第 %d 个停止，退出 %d，没请人看一眼：%s", i+1, code, out)
+			l.fail("同时按的%s停止，退出 %d，没请人看一眼：%s", which, code, out)
 		}
 	}
+	l.blind(watch("ctl", `/host\.lock$`))
+	first := l.later("stop", l.task)
+	l.poll("前一个走到了等登记锁", func() bool { return len(l.glances("ctl", `/host\.lock$`)) > 0 })
+	l.blind(blind{"ctl", `/state\.json$`, `ReadStop`, 0, -1, 0})
+	second := l.later("stop", l.task)
+	l.poll("后一个起来了，拦在进门的地方", func() bool { return len(l.glances("ctl", `/state\.json$`)) > 0 })
+	f.Close()
+	says("前一个", first)
+	l.blind()
+	says("后一个", second)
 	if said := l.r5Panes(); !strings.Contains(said, "dev 格号未确认") {
 		l.fail("还没有人看过，现状就不提了：%q", said)
 	}
@@ -297,13 +373,11 @@ func TestRecountAfterStopLeavesNoPaneUnsaid(t *testing.T) {
 			l.fail("删掉现状再按找回，退出 %d：%s", code, out)
 		}
 		l.poll("重算完，都退了", func() bool { return l.stopDone() && l.noRun() })
-		time.Sleep(2 * time.Second) // 该关的有工夫关
-		said := l.r5Panes()
-		for _, left := range l.blocks() {
-			if !strings.Contains(said, left.ID) {
-				l.fail("重算完多出一格 %s（%s），现状一个字没说：%q", left.ID, left.Args, said)
-			}
-		}
+		said := ""
+		l.poll("多出来的格子，要么关掉了，要么现状说得出还剩它", func() bool {
+			said = l.r5Panes()
+			return !slices.ContainsFunc(l.blocks(), func(b block) bool { return !strings.Contains(said, b.ID) })
+		})
 		if len(l.blocks()) == 0 && said != "" {
 			l.fail("一格没剩，现状却说：%s", said)
 		}

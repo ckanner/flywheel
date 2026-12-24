@@ -54,7 +54,37 @@ func TestStopIsUnknownUnlessTheFileSaysSo(t *testing.T) {
 	}
 }
 
-// AM02 停不成，答复又写不出去：试过一回就不再自己试，等新投的停止，或者找回。每来一次再试一回。
+// beats 等父进程（测试替身）自己又走了 n 拍，一拍 100 毫秒，和它看收件夹一样勤。机器忙的时候它走得慢，这里也跟着等。
+// 要看“它不再动手”，等的是它有过机会、没动手，不是墙上过了几秒。它没了就不等了。
+func beats(t *testing.T, parent Record, n int) {
+	t.Helper()
+	count := func() int { all, _ := os.ReadDir(task.Dir + "s3-beat"); return len(all) }
+	was := count()
+	for end := time.Now().Add(time.Minute); parent.Alive() && count() < was+n; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("没摆成：父进程一分钟走不完 %d 拍", n)
+		}
+	}
+}
+
+// parked 是父进程自己停住等人记的那一笔（run.json 的 Held）：为什么、什么时候。
+func parked() (held struct {
+	Reason string
+	At     int64
+}) {
+	var r struct {
+		Held *struct { // 约定见 docs/files.md“停止”
+			Reason string
+			At     int64
+		}
+	}
+	if task.Read(task.Dir+"run.json", &r) && r.Held != nil {
+		held.Reason, held.At = r.Held.Reason, r.Held.At
+	}
+	return
+}
+
+// AM02 停不成，答复又写不出去：试过一回就不再自己试，等新投的停止，或者找回、继续。每来一次再试一回；父进程换了一个，也算新的一回。
 // 这些都不碰 failure.json：以前没有就还是没有，以前有就一个字不动，重起以前的清理没收完也不往里接。
 func TestStopThatCannotBeAnsweredIsTriedOnce(t *testing.T) {
 	for _, old := range []string{"", `{"Judge":{},"Role":"judge","Phase":"重放","Reason":"旧原因","At":7,"Recovered":0,"Count":2,"Held":false,"Retry":""}`} {
@@ -71,7 +101,7 @@ func TestStopThatCannotBeAnsweredIsTriedOnce(t *testing.T) {
 		settled := func(what string, want int) {
 			t.Helper()
 			waitFor(t, func() bool { return s3Starts() >= want })
-			time.Sleep(2500 * time.Millisecond)
+			beats(t, parent, 25)
 			if n := s3Starts(); n != want {
 				t.Fatalf("%s，一共该起 %d 次裁判，起了 %d 次", what, want, n)
 			}
@@ -83,10 +113,14 @@ func TestStopThatCannotBeAnsweredIsTriedOnce(t *testing.T) {
 			}
 		}
 		settled("停不成、答不出", 1)
-		task.Save(task.Dir+"in/s2.json", task.Message{Op: "stop"})
-		settled("又投了一条停止", 2)
-		task.Save(task.Dir+"in/f.json", task.Message{Op: "find"})
-		settled("又按了找回", 3)
+		for n, c := range []struct{ what, op string }{{"又投了一条停止", "stop"}, {"又按了找回", "find"}, {"又按了继续", "resume"}, {"又按了一次继续", "resume"}} {
+			task.Save(task.Dir+"in/"+task.Num(n)+".json", task.Message{Op: c.op})
+			settled(c.what, n+2)
+		}
+		parent.Kill(false, soon())
+		waitFor(t, func() bool { return !parent.Alive() })
+		parent = s3Run(t)
+		settled("父进程被杀了又带回来", 6)
 	}
 }
 
@@ -103,7 +137,11 @@ func TestClearingAStopFailureDoesNotStopTheJudge(t *testing.T) {
 	task.Mk(task.Dir + "run.json")
 	task.Put(task.Dir+"run.json/x", nil, 0o600) // 目录里有东西，原子改名也盖不掉
 	task.Put(task.Dir+"s3-go", nil, 0o600)
-	time.Sleep(1200 * time.Millisecond)
+	waitFor(t, func() bool {
+		var j Judge
+		return task.Read(task.Dir+"judge.json", &j) && j.Recovered != 0 || !parent.Alive()
+	})
+	beats(t, parent, 12)
 	if !parent.Alive() || !child.Alive() || s3Starts() != 1 {
 		t.Fatalf("登记一次写不进去，父进程在=%v、裁判在=%v，起了 %d 次", parent.Alive(), child.Alive(), s3Starts())
 	}
@@ -112,22 +150,26 @@ func TestClearingAStopFailureDoesNotStopTheJudge(t *testing.T) {
 	waitFor(t, func() bool { var r RunRecord; return task.Read(task.Dir+"run.json", &r) && r.StopFailed.At == 0 })
 }
 
-// AM10 裁判死了，现状那份文件又读不明：不知道停没停妥，不再起裁判；父进程也不走，停住等人，话里说清哪个文件、怎么办。
-// 照话把它删掉、按找回，就接着跑。
+// AM10 裁判死了，现状那份文件的内容又是坏的：不知道停没停妥，不再起裁判；父进程也不走，停住等人，话里说清哪个文件、怎么办。
+// 停住记在 run.json 里，现状看得到；failure.json 照旧只有裁判死的那一笔。照话把坏的删掉，按找回或继续，就接着跑，那一笔也清掉。
+// 系统说读不了的要看三眼，见 internal/e2e/review5_unread_test.go。
 func TestUnreadableStateHoldsTheParent(t *testing.T) {
-	for _, broken := range []string{"", "{}", `{"gate":{"La`} {
+	for broken, op := range map[string]string{"": "find", "{}": "resume", `{"gate":{"La`: "find"} {
 		s3Home(t, "s3-take", "s3-spoil")
 		task.Put(task.Dir+"s3-spoil", []byte(broken), 0o600)
 		parent := s3Run(t)
-		waitFor(t, func() bool { return s3Failure(t).Held || !parent.Alive() })
-		time.Sleep(1500 * time.Millisecond)
-		if f := s3Failure(t); !parent.Alive() || !f.Held || s3Starts() != 1 ||
-			!strings.Contains(f.String(), task.Dir+"state.json") || !strings.Contains(f.String(), "删掉") {
-			t.Fatalf("现状是 %q：父进程在=%v，起了 %d 次裁判，记的是 %+v", broken, parent.Alive(), s3Starts(), f)
+		waitFor(t, func() bool { return parked().At != 0 || !parent.Alive() })
+		beats(t, parent, 15)
+		if h := parked(); !parent.Alive() || h.At == 0 || s3Starts() != 1 || !strings.Contains(h.Reason, task.Dir+"state.json") || !strings.Contains(h.Reason, "删掉") {
+			t.Fatalf("现状是 %q：父进程在=%v，起了 %d 次裁判，run.json 里记的是 %+v", broken, parent.Alive(), s3Starts(), h)
+		}
+		if f := s3Failure(t); strings.Contains(f.Reason, "state.json") {
+			t.Fatalf("停住等人写进了 failure.json：%+v", f)
 		}
 		task.Must(os.Remove(task.Dir + "state.json"))
-		task.Save(task.Dir+"in/f.json", task.Message{Op: "find"})
+		task.Save(task.Dir+"in/f.json", task.Message{Op: op})
 		waitFor(t, func() bool { var c Record; return s3Starts() == 2 && task.Read(task.Dir+"child", &c) && c.Alive() })
+		waitFor(t, func() bool { return parked().At == 0 })
 	}
 }
 

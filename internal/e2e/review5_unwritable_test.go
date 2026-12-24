@@ -50,7 +50,7 @@ func TestLookWhenUnwritable(t *testing.T) {
 				t.Parallel()
 				l := newLab(t, "claude", "none")
 				l.r4Use(fullFw(t))
-				l.blind(blind{c.role, c.file, c.in, c.skip, times})
+				l.blind(blind{c.role, c.file, c.in, c.skip, times, 0})
 				l.writeSpec(l.dir + "/spec.json")
 				code, said := l.ctl("open", l.dir+"/spec.json")
 				t.Logf("看：open 退出 %d：%s", code, said)
@@ -84,7 +84,7 @@ func tail(s string) string {
 // full 起一块场地，盘还没满；rule 说哪一处写不进去，写到第几遍。
 func (l *lab) fullOn(role, file string, times int) {
 	l.Helper()
-	l.blind(blind{role, file, "", 0, times})
+	l.blind(blind{role, file, "", 0, times, 0})
 }
 
 func (l *lab) lookAt(what string) {
@@ -209,7 +209,7 @@ func TestLookWhenUnwritableMore(t *testing.T) {
 				t.Parallel()
 				l := newLab(t, "claude", where)
 				l.r4Use(fullFw(t))
-				l.blind(blind{"ctl", `/写/建.*` + file, "", 0, 0})
+				l.blind(blind{"ctl", `/写/建.*` + file, "", 0, 0, 0})
 				l.writeSpec(l.dir + "/spec.json")
 				code, out, took := l.r4Timed("open", l.dir+"/spec.json")
 				l.Logf("看：open %s 后退出 %d：%s", took, code, out)
