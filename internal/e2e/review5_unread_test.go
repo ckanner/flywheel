@@ -311,8 +311,8 @@ func (l *lab) needsYou(file string) {
 	})
 }
 
-// threeEach 看读不了的进程：看满三眼才退，每眼至少隔一秒，一眼都不多看。还在看的不算；没看满就被下一代换掉的也可能有，
-// 所以要的是：有看满三眼的，没有多看的。
+// threeEach 看读不了的进程：看满三眼才退，每眼至少隔一秒。还在看的不算；没看满就被下一代换掉的也可能有，所以要的是有看满三眼的。
+// 同一个文件有两处要看（核对原件就是），一处三眼、换一处再三眼，不算错；再多就是没有数。
 func (l *lab) threeEach() {
 	l.Helper()
 	all, full := byProcess(l.blinked()), 0
@@ -321,9 +321,9 @@ func (l *lab) threeEach() {
 	}
 	for pid, one := range all {
 		switch n := looks(one); {
-		case n > 3:
-			l.fail("%s %d 看了三眼还在看，一共 %d 眼：%v", one[0].role, pid, n, one)
-		case n == 3 && born(pid) == 0:
+		case n > 6:
+			l.fail("%s %d 看了三眼还一直看，一共 %d 眼：%v", one[0].role, pid, n, one)
+		case n >= 3 && born(pid) == 0:
 			full++
 		}
 	}
