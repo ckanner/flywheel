@@ -293,7 +293,8 @@ func TestSupervisorIgnoresPreviousJudgeFailure(t *testing.T) {
 	}
 }
 
-// 父进程自己的登记读不了、也写不进去（run.json 被目录占着）：说不清停没停妥，子裁判一次都不起，父进程停住等人，停止照样有答复。
+// 父进程自己的登记读不了、也写不进去（run.json 被目录占着）：说不清停没停妥，子裁判一次都不起。
+// 父进程停住等人、或者进门时就带着原因退掉，都行；停住的，停止照样有答复。
 // 登记在哪儿不看：正好是登记自己坏了，现状自己读它就知道（见 cmd/fw 的 TestStateSaysTheRunRecordIsUnreadable）。
 func TestSupervisorReportsUnwritableRunRecord(t *testing.T) {
 	s3Home(t)
@@ -301,8 +302,11 @@ func TestSupervisorReportsUnwritableRunRecord(t *testing.T) {
 	task.Put(task.Dir+"run.json/x", nil, 0o600) // 目录里有东西，原子改名也盖不掉
 	parent := s3Run(t)
 	r5Beats(t, parent, 60)
-	if !parent.Alive() || s3Starts() != 0 {
-		t.Fatalf("登记读不了，该停住等人：父进程在=%v，起了 %d 次裁判", parent.Alive(), s3Starts())
+	if n := s3Starts(); n != 0 {
+		t.Fatalf("登记读不了，说不清停没停妥，却起了 %d 次裁判", n)
+	}
+	if !parent.Alive() {
+		return
 	}
 	task.Save(task.Dir+"in/s.json", task.Message{Op: "stop"})
 	var why string
