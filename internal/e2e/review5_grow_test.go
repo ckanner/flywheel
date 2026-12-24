@@ -121,7 +121,7 @@ func TestReleasedMailboxesAreKeptByCount(t *testing.T) {
 			l.ok(os.MkdirAll(filepath.Dir(path), 0o700))
 			l.write(path, text)
 		}
-		put(alive+"/state.json", "{}")
+		put(alive+"/state.json", `{"gate":{"Launch":1}}`)
 		plant := func(name, box string) string { // 按放开的先后摆，一份比一份晚
 			put(work+"摆着/mailbox.json", box)
 			put(work+"摆着/inbox/1.md", name)

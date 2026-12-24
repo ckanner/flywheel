@@ -383,8 +383,9 @@ func TestSuggestedCommandsWork(t *testing.T) {
 					} else if s.Me != "停完" && s.Me != "合并" && slices.Contains([]string{"占", "拒", "先找", "活", "疑", "失"}, v) && (len(cmds) == 0 || cmds[len(cmds)-1][2] != "T1") {
 						bad("最后一步没给出自己这一件该敲的命令")
 					}
-					// 说不清是谁的、或者停完了用不着看的，收证据那一层不看客户端，摆不出这一格
-					if client != "没了" && (s.Home == "查不清" || !(s.Box == "本号" || op != "stop" && s.Me != "停完") || !(m.CanTouch() || m.Unnamed())) {
+					// 登记着的那一件可能还在干，或者停完了用不着看的，收证据那一层不看客户端，摆不出这一格。
+					// 跳哪些由这里自己定，不问程序：程序认错了，这里不能跟着少看
+					if client != "没了" && (s.Home == "查不清" || !(s.Box == "本号" || op != "stop" && s.Me != "停完") || mailUnsure(s) && !unknown) {
 						continue
 					}
 					// 照话做：占着的已经合并，停它是一条路，停不掉、整个挪走是另一条

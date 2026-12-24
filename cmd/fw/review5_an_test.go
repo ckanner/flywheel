@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -14,29 +15,32 @@ import (
 // AN06 一件停没停妥只有一个判断，看自己和看别人用同一个：先看 state.json，它不在才看 run.json；
 // 读不明就是查不清，说出是哪个文件，不当成还在干，也不当成停完。
 func TestOneAnswerToWhetherATaskHasStopped(t *testing.T) {
-	ended := `{"Exit":"` + proc.Stopped + `","Gen":"r1"}`
+	// 父进程登记也照它自己写的样子写全
+	run := func(exit string) string {
+		return string(task.JSON(proc.RunRecord{Record: proc.Record{PID: 1, Born: 1}, Gen: "r1", JudgeGen: "j1", Since: 1, Exit: exit}))
+	}
+	ended := run(proc.Stopped)
 	for name, c := range map[string]struct {
 		state, run string // 空是没有这个文件
 		shut       string // 不让读的
 		there      string
 		says       string
 	}{
-		"现状说停妥了":          {`{"Stopped":true,"StopComplete":true}`, "", "", "停完", ""},
+		"现状说停妥了":          {stateFile(stopped), "", "", "停完", ""},
 		"没有现状，运行登记说停妥了":   {"", ended, "", "停完", ""},
-		"没有现状，运行登记没说停":    {"", `{"Gen":"r1"}`, "", "在", ""},
+		"没有现状，运行登记没说停":    {"", run(""), "", "在", ""},
 		"两份都没有":           {"", "", "", "在", ""},
-		"现状说没停，运行登记是旧的":   {`{"Gate":{},"Stopped":false}`, ended, "", "在", ""},
-		"没有现状，运行登记只有半份":   {"", `{"Exit":"sto`, "", "查不清", "run.json"},
+		"现状说没停，运行登记是旧的":   {stateFile(working), ended, "", "在", ""},
+		"没有现状，运行登记只有半份":   {"", ended[:len(ended)/2], "", "查不清", "run.json"},
 		"没有现状，运行登记不让读":    {"", ended, "run.json", "查不清", "run.json"},
-		"现状只有半份，运行登记说停妥了": {`{"Stopped":tr`, ended, "", "查不清", "state.json"},
-		"现状不让读，运行登记说停妥了":  {`{"Stopped":true,"StopComplete":true}`, ended, "state.json", "查不清", "state.json"},
-		"合并了没停":           {`{"Gate":{"Done":true}}`, "", "", "合并", ""},
+		"现状只有半份，运行登记说停妥了": {stateFile(stopped)[:40], ended, "", "查不清", "state.json"},
+		"现状不让读，运行登记说停妥了":  {stateFile(stopped), ended, "state.json", "查不清", "state.json"},
+		"合并了没停":           {stateFile(merged), "", "", "合并", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			first := mailScenery(t)
 			dir := first + "/tasks/T9"
-			mailPut(dir+"/mailbox.json", `"`+mailOther+`"`)
-			mailPut(dir+"/host.json", `{"Instance":"`+mailOther+`","Task":"T9"}`)
+			mailTask(dir, mailOther, "/别处的树")
 			for file, text := range map[string]string{"state.json": c.state, "run.json": c.run} {
 				if text != "" {
 					mailPut(dir+"/"+file, text)
@@ -68,7 +72,7 @@ func TestEvidenceSaysWhereTheTaskItselfIs(t *testing.T) {
 		"自己记的家看不清": func(_ *testing.T, _ string) { mailPut(mailHere()+"/host.json", `{"Home":"/半`) },
 	}
 	for what, set := range unclear {
-		for state, me := range map[string]string{`{"Gate":{"Done":true}}`: "合并", `{"Gate":{"Done":true},"Stopped":true,"StopComplete":true}`: "停完", `{"Gate":{}}`: "在干"} {
+		for state, me := range map[string]string{stateFile(merged): "合并", stateFile(mergedOver): "停完", stateFile(working): "在干"} {
 			t.Run(what+"，"+me, func(t *testing.T) {
 				first := mailScenery(t)
 				set(t, first)
@@ -126,6 +130,40 @@ func TestLiveClientWithBrokenSeatRecordHasAWayOut(t *testing.T) {
 			}
 			if c.shut != strings.Contains(said, "关掉") || c.shut == strings.Contains(said, "退了以后") {
 				t.Errorf("该叫关=%v，说的是：%s", c.shut, said)
+			}
+		})
+	}
+}
+
+// AR20 自己的现状读不明时按放开：不知道停没停妥，就不能说“它没停、先去停”。说清是哪个文件、怎么办，信箱一动不动。
+// 有登记说得出停妥了的（现状没有了，父进程登记写着），照停妥了放。
+func TestReleaseWithOwnStateUnreadable(t *testing.T) {
+	over := string(task.JSON(proc.RunRecord{Record: proc.Record{PID: 1, Born: 1}, Gen: "r1", JudgeGen: "j1", Since: 1, Exit: proc.Stopped}))
+	for name, c := range map[string]struct {
+		state, run string
+		free       bool
+	}{
+		"停妥了，现状只有半份":     {stateFile(stopped)[:40], over, false},
+		"停妥了，现状是空对象":     {"{}", over, false},
+		"没停，现状只有半份":      {stateFile(working)[:40], "", false},
+		"停妥了，现状没有了，登记还在": {"", over, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mailScenery(t)
+			mailSay(mailMine, mailHere())
+			for file, text := range map[string]string{"state.json": c.state, "run.json": c.run} {
+				if text != "" {
+					mailPut(mailHere()+"/"+file, text)
+				}
+			}
+			v, said := releaseMail("release", time.Time{})
+			_, err := os.Stat(mailDir() + "mailbox.json")
+			if c.free != (v == "放") || c.free != os.IsNotExist(err) {
+				t.Fatalf("该放开=%v，得到 %q，信箱登记 %v：%s", c.free, v, err, said)
+			}
+			if !c.free && (!strings.Contains(said, mailHere()+"/state.json") || !strings.Contains(said, "删掉") || !strings.Contains(said, task.Ctl("find", "T1", task.Home)) ||
+				strings.Contains(said, "停止后") || strings.Contains(said, "fw ctl stop")) {
+				t.Errorf("没说清是哪个文件、怎么办，或者说成了没停：%s", said)
 			}
 		})
 	}
