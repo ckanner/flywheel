@@ -177,9 +177,6 @@ func TestStopWithCleanupLeftSaysSo(t *testing.T) {
 func TestUnrecordedThirdStartStillCounts(t *testing.T) {
 	j := newJudge(t)
 	t.Setenv("FW_HOST", "none")
-	self := task.Self
-	t.Cleanup(func() { task.Self = self })
-	task.Self = "/usr/bin/true" // 开格只起这个，什么也不做
 	task.Config.Dev = task.Client{Door: "codex", Command: []string{"/usr/bin/true"}}
 	task.Config.Segments = 1
 	task.Save(task.Dir+"spec.json", task.Config)

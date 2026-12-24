@@ -258,6 +258,12 @@ func TestOneDecisionReadsContentOnce(t *testing.T) {
 // 私有引用要在合并决定记下以前固定好：固定不下来，这一份随时会被 git 收走，不许说已经交付。
 func TestMergeNeedsTheFrozenOneKept(t *testing.T) {
 	j := r5Page(t)
+	// 冻结的时候就建好了也算固定好：先拿掉，再让它从此写不进去
+	refs, err := exec.Command("git", "-C", task.Config.Tree, "for-each-ref", "--format=%(refname)", "refs/fw/").Output()
+	task.Must(err)
+	for ref := range strings.FieldsSeq(string(refs)) {
+		task.Must(exec.Command("git", "-C", task.Config.Tree, "update-ref", "-d", ref).Run())
+	}
 	r5Git(t, "update-ref", "echo 引用写不进去 >&2; exit 1")
 	page := j.Gate.Wait.ID
 	saveIn(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(page)}})

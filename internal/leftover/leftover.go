@@ -20,6 +20,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -63,8 +64,31 @@ func (p Proc) String() string {
 	return fmt.Sprintf("%d（出生 %d）%s", p.Pid, p.Born, p.Args)
 }
 
+// asFw：单元测试里 task.Self 就是测试程序自己，被当成 fw 起来时走到这里。只认一个入口，别的一样也不做、退 0，
+// 免得把整包测试又跑一遍。认的是“放行”：fw query <编号> <命令> <参数…>，管道在 3 号上，读到一个字节就原地换成那条命令，断了就退。
+func asFw() {
+	if len(os.Args) < 2 || strings.HasPrefix(os.Args[1], "-test.") {
+		return
+	}
+	if len(os.Args) < 4 || os.Args[1] != "query" {
+		os.Exit(0)
+	}
+	gate := os.NewFile(3, "放行")
+	if n, _ := gate.Read(make([]byte, 1)); n != 1 {
+		os.Exit(1)
+	}
+	gate.Close()
+	path, err := exec.LookPath(os.Args[3])
+	if err == nil {
+		err = unix.Exec(path, os.Args[3:], os.Environ())
+	}
+	fmt.Fprintln(os.Stderr, os.Args[3], err)
+	os.Exit(127)
+}
+
 // Run 在测试包的 TestMain 里包住真正跑测试的那一段（通常是 m.Run），返回退出码。
 func Run(body func() int) int {
+	asFw()
 	if err := dropServer(); err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL", err)
 		return 1

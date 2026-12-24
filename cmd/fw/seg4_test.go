@@ -22,9 +22,8 @@ func s4Judge(t *testing.T) *runner {
 	t.Helper()
 	j := newJudge(t)
 	t.Setenv("FW_HOST", "none")
-	self := task.Self
+	self := task.Self // 查完一轮会去开座位，起的是测试程序自己：除了放行只读命令，什么也不做（internal/leftover 的 asFw）
 	t.Cleanup(func() { task.Self = self })
-	task.Self = "/usr/bin/true" // 查完一轮会去开座位：别把测试程序自己当成 fw 再跑一遍
 	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
 	j.h = host.FromEnv()
 	j.h.Register()

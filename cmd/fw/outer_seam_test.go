@@ -49,7 +49,6 @@ func outerJudge(t *testing.T) *runner {
 	task.Init("judge", "T1")
 	task.Config.Tree, task.Config.Segments = tree, 1
 	task.Config.MS.Grace, task.Config.MS.Lost = 3_600_000, 3_600_000_000
-	task.Self = "/usr/bin/true" // 开座位时别把测试程序自己当成 fw 再跑一遍
 	task.Must(exec.Command("git", "init", "-q", tree).Run())
 	attach()
 	j := &runner{State: task.New()}

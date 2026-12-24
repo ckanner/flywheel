@@ -59,7 +59,7 @@ func lockFree() bool {
 
 // 用测试程序扮演 run 的子进程，所有强杀都复核它自己写的登记。
 func TestMain(m *testing.M) {
-	if len(os.Args) > 2 && os.Getenv("FW_PROC_TEST") == "yes" {
+	if len(os.Args) > 2 && os.Getenv("FW_PROC_TEST") == "yes" && os.Args[1] != "query" { // 放行只读命令的入口在 leftover.Run 里
 		role := os.Args[1]
 		task.Init(role, os.Args[2])
 		switch role {

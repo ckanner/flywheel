@@ -251,7 +251,8 @@ func TestQuietExitSeesTheNewborn(t *testing.T) {
 		missed = true
 		return true
 	}
-	_, err := task.Run(context.Background(), "sh", []string{"-c", fmt.Sprintf(`echo $$ > "%[1]sgroup"; sleep 60 </dev/null >/dev/null 2>&1 & echo $! > "%[1]skid"; exit 0`, task.Dir)}, nil)
+	// 后代先把管道放下，命令再退：不然机器一忙，先报的是管道没收完
+	_, err := task.Run(context.Background(), "sh", []string{"-c", fmt.Sprintf(`echo $$ > "%[1]sgroup"; (: > "%[1]sfree"; exec /bin/sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "%[1]skid"; until [ -e "%[1]sfree" ]; do :; done; exit 0`, task.Dir)}, nil)
 	kid := Lookup(number("kid"))
 	t.Cleanup(func() { kid.Kill(false, soon()) })
 	if err != nil || number("kid") == 0 {
