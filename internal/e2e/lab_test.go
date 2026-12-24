@@ -847,8 +847,6 @@ func (l *lab) killJudge() {
 	})
 }
 
-// killBoth 父子一起强杀，等于飞轮突然没了。两个信号紧挨着发；先确认都是活的、号对得上。
-// 发出去以后有一个已经自己退了不要紧（父的一死，裁判自己会走），要的是两个最后都不在。
 // sameRun 是飞轮自己起的那条 fw run：参数、环境照正在跑的那一个抄。演“又来一份”“重启以后照原样带回来”用它。
 // 人手敲的不带这些，另见 review5_hand_test.go。
 func (l *lab) sameRun() (args, env []string) {
@@ -901,6 +899,8 @@ func (l *lab) ownPane(beside string) string {
 	return ""
 }
 
+// killBoth 父子一起强杀，等于飞轮突然没了。两个信号紧挨着发；先确认都是活的、号对得上。
+// 发出去以后有一个已经自己退了不要紧（父的一死，裁判自己会走），要的是两个最后都不在。
 func (l *lab) killBoth() {
 	l.Helper()
 	parent, judge := l.runs()

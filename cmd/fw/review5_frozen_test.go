@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
@@ -178,7 +179,7 @@ func TestPageNeverStandsOnStaleContent(t *testing.T) {
 			task.Self = fw // 检查的组长由 fw 来当
 			s10Seat(j, proc.Self())
 			task.Save(task.Dir+"judge.json", proc.Judge{Record: proc.Self(), Gen: "j1"})
-			task.Must(json.Unmarshal([]byte(`{"ms":{"refresh":3600000,"poll":50}}`), &task.Config))
+			r5MS(t, `{"refresh":3600000,"poll":50}`)
 			lab := t.TempDir()
 			job := func(kind, result string) []string {
 				return []string{"/bin/sh", "-c", `echo "$(cat code)" >> "$0/` + kind + `"; while test -e "$0/hold-` + kind + `"; do sleep 0.02; done; echo '` + result + `' > "$FW_OUT/result.json"`, lab}
@@ -355,7 +356,7 @@ func TestMissedEditIsFoundByContentRefresh(t *testing.T) {
 			s10Seat(j, proc.Self())
 			task.Config.Check = []string{"/usr/bin/true"} // 撤页以后会去查
 			t.Cleanup(j.cancel)
-			task.Must(json.Unmarshal([]byte(`{"ms":{"refresh":300,"poll":50}}`), &task.Config))
+			r5MS(t, `{"refresh":300,"poll":50}`)
 			page, rounds := j.Gate.Wait.ID, r5Reads(t, j)
 			r5Missed(t, j, c.next, time.Unix(1700000000, 0))
 			was := rounds()
@@ -382,7 +383,7 @@ func TestFailedContentRefreshOnlyWarns(t *testing.T) {
 	j := r5Page(t)
 	s10Seat(j, proc.Self())
 	t.Cleanup(j.cancel)
-	task.Must(json.Unmarshal([]byte(`{"ms":{"refresh":300,"poll":50}}`), &task.Config))
+	r5MS(t, `{"refresh":300,"poll":50}`)
 	page, rounds := j.Gate.Wait.ID, r5Reads(t, j)
 	was := rounds()
 	// 读内容的那一步从此都失败；平常那一眼不读内容，不受影响
@@ -405,6 +406,58 @@ func TestFailedContentRefreshOnlyWarns(t *testing.T) {
 	if w := j.Gate.Wait; j.Problem != "" || len(j.Held) != 0 || w == nil || w.ID != page {
 		t.Errorf("只该提醒，却停下来了或者撤了页：%q，停着 %v，等的是 %+v", j.Problem, j.Held, w)
 	}
+}
+
+// 没配 ms.refresh，就是一分钟核对一遍；刚为别的事从内容算过，重新数一分钟。
+// 钟是拨的（testing/synctest）：外面的命令照常跑，程序一等，钟就直接走到头。
+func TestContentRefreshEveryMinuteByDefault(t *testing.T) {
+	today := time.Now().UnixNano()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(time.Unix(0, today))) // 里面的钟从 2000 年起，先拨到今天，和文件的时间对得上
+		j := r5Page(t)
+		s10Seat(j, proc.Self())
+		defer j.cancel()
+		rounds := r5Reads(t, j)
+		again := func() time.Time { // 一秒看一眼，看到它又从内容算了一遍
+			t.Helper()
+			was, start := rounds(), time.Now()
+			for rounds() == was {
+				if time.Since(start) > 3*time.Minute {
+					t.Fatalf("什么都没配，三分钟里一遍都没从内容核对：%q %q", j.Warning, j.Problem)
+				}
+				time.Sleep(time.Second)
+				j.tick()
+			}
+			return time.Now()
+		}
+		minute := func(what string, took time.Duration) {
+			t.Helper()
+			if took < 58*time.Second || took > 65*time.Second {
+				t.Errorf("%s，隔了 %v 才再核对一遍，该是一分钟", what, took)
+			}
+		}
+		from := again()
+		to := again()
+		minute("什么都没做", to.Sub(from))
+		for range 40 {
+			time.Sleep(time.Second)
+			j.tick()
+		}
+		was := rounds()
+		if why := r5Ask(t, j, "m.json", task.Message{Op: "rework", Args: []string{task.Num(j.Gate.Wait.ID), "表头再改改"}}); why != "" || rounds() == was {
+			t.Fatalf("没摆成要验的样子：代码没动，返工该收下，也该从内容算过一遍（%d 遍）：%q", rounds()-was, why)
+		}
+		from = time.Now()
+		minute("刚为返工从内容算过", again().Sub(from))
+	})
+}
+
+// r5MS 配几样期限，这一条测完还回去：后面的测试要认默认的。
+func r5MS(t *testing.T, ms string) {
+	t.Helper()
+	was := task.Config.MS
+	t.Cleanup(func() { task.Config.MS = was })
+	task.Must(json.Unmarshal([]byte(`{"ms":`+ms+`}`), &task.Config))
 }
 
 func r5Config(t *testing.T, key string) string {

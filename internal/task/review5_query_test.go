@@ -123,3 +123,123 @@ func TestQueryKeepsWhyItFailedWhenCancelledToo(t *testing.T) {
 		t.Errorf("命令自己先退出 3 了，说的是 %v", err)
 	}
 }
+
+// 自己另起会话走开的后代（像 git 的 fsmonitor 守护）不在这一组里：不收，也不去找。
+// 取消的那一格，它的父进程还是那条命令，顺着父子关系找的话一定找得到它。
+func TestQueryLeavesTheOneThatWalkedAway(t *testing.T) {
+	for _, what := range []string{"正常退出", "取消"} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			path := t.TempDir() + "/away"
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			away := func() int {
+				b, _ := os.ReadFile(path)
+				n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+				return n
+			}
+			t.Cleanup(func() {
+				if n := away(); n > 1 && asleep(n) {
+					unix.Kill(n, unix.SIGKILL)
+				}
+			})
+			script := fmt.Sprintf(`/usr/bin/perl -MPOSIX -e 'POSIX::setsid() > 0 or die; open F, ">", "%[1]s.new"; print F $$; close F; rename "%[1]s.new", "%[1]s"; exec "/bin/sleep", "60"' </dev/null >/dev/null 2>&1 &
+while ! test -s %[1]s; do sleep 0.01; done; `, path)
+			if what == "取消" {
+				script += "exec sleep 50"
+				go func() {
+					for away() == 0 && ctx.Err() == nil {
+						time.Sleep(5 * time.Millisecond)
+					}
+					cancel()
+				}()
+			}
+			start := time.Now()
+			_, err := Run(ctx, "sh", []string{"-c", script}, nil)
+			took, n := time.Since(start), away()
+			if n == 0 {
+				t.Fatalf("没摆成：后代没走开（%v）", err)
+			}
+			if sid, e := unix.Getsid(n); e != nil && asleep(n) || e == nil && sid != n {
+				t.Fatalf("没摆成：%d 该自己一个会话，实际是 %d（%v）", n, sid, e)
+			}
+			if !asleep(n) {
+				t.Errorf("%d 早就另起会话走开了，还是被收了", n)
+			}
+			if what == "正常退出" && err != nil || what == "取消" && !errors.Is(err, context.Canceled) || took > 10*time.Second {
+				t.Errorf("走开的那一个不归它管，用了 %v，说的却是 %v", took, err)
+			}
+		})
+	}
+}
+
+// 收不动：有期限，说得出是哪一组。信号由系统的沙箱拦，程序怎么发都一样发不出去。
+func TestQuerySaysWhichGroupWillNotDie(t *testing.T) {
+	for what, then := range map[string]string{"命令好好退了": "echo 好", "取消，命令自己也收不动": "exec sleep 50"} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			number := func(name string) int {
+				b, _ := os.ReadFile(dir + "/" + name)
+				n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+				return n
+			}
+			t.Cleanup(func() {
+				if n := number("kid"); n > 1 && asleep(n) {
+					unix.Kill(n, unix.SIGKILL)
+				}
+				if n := number("group"); n > 1 {
+					if out, _ := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(n)).Output(); strings.TrimSpace(string(out)) == "sleep 50" {
+						unix.Kill(n, unix.SIGKILL)
+					}
+				}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			c := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny signal)(allow signal (target self))", os.Args[0], "-test.run=^TestInsideTheSandbox$", "-test.v")
+			c.Env = append(os.Environ(), "FW_TEST_DEAF="+dir, "FW_TEST_THEN="+then)
+			c.WaitDelay = time.Second
+			b, err := c.CombinedOutput()
+			out := string(b)
+			if ctx.Err() != nil {
+				t.Fatalf("收不动就一直等，没有期限：六十秒了还没回来\n%s", out)
+			}
+			// 退出号不看：里面收不动的那一个，本来就要留下来给外面收
+			if !strings.Contains(out, "拦住了") || !strings.Contains(out, "\n说完了") {
+				t.Fatalf("没摆成（不算程序不对）：%v\n%s", err, out)
+			}
+			_, said, _ := strings.Cut(out, "说的是：")
+			said, _, _ = strings.Cut(said, "\n说完了")
+			if group := strconv.Itoa(number("group")); !strings.Contains(said, group) {
+				t.Errorf("组 %s 收不动，没说是哪一组：%q", group, said)
+			}
+		})
+	}
+}
+
+// 上面那条在沙箱里跑的一半。
+func TestInsideTheSandbox(t *testing.T) {
+	dir := os.Getenv("FW_TEST_DEAF")
+	if dir == "" {
+		t.Skip("由 TestQuerySaysWhichGroupWillNotDie 叫起来")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	then := os.Getenv("FW_TEST_THEN")
+	go func() {
+		for strings.HasPrefix(then, "exec") {
+			if b, _ := os.ReadFile(dir + "/kid"); len(b) != 0 {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	_, err := Run(ctx, "sh", []string{"-c", fmt.Sprintf(`echo $$ > %[1]s/group; sleep 60 </dev/null >/dev/null 2>&1 & echo $! > %[1]s/kid; %[2]s`, dir, then)}, nil)
+	b, _ := os.ReadFile(dir + "/kid")
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	if e := unix.Kill(n, 0); n > 1 && e == unix.EPERM {
+		fmt.Println("拦住了")
+	}
+	fmt.Printf("说的是：%v\n说完了\n", err)
+}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -173,24 +174,17 @@ func TestQueryRecordOfSomeoneElseIsSpared(t *testing.T) {
 	l.ok(os.Remove(hang))
 	l.killBoth()
 	other, ob := l.r5Stranger()
-	number, changed := regexp.MustCompile(`\b`+strconv.Itoa(git)+`\b`), 0
-	l.ok(filepath.WalkDir(l.taskDir(), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() || strings.HasSuffix(path, ".jsonl") {
-			return err
-		}
-		if b := read(path); number.MatchString(b) {
-			changed++
-			l.write(path, number.ReplaceAllString(b, strconv.Itoa(other)))
-		}
-		return nil
-	}))
+	records := l.r5Records(git)
+	for _, path := range records {
+		l.write(path, regexp.MustCompile(`\b`+strconv.Itoa(git)+`\b`).ReplaceAllString(read(path), strconv.Itoa(other)))
+	}
 	if born(git) == gb { // 登记已经指到别处，这一条由这里收
 		l.kill(git, gb)
 	}
 	if born(kid) == kb {
 		l.kill(kid, kb)
 	}
-	if changed == 0 {
+	if len(records) == 0 {
 		l.unset("任务目录里找不到写着 %d 的登记", git)
 	}
 	l.ctl("find") // 收下、说对不上都行
@@ -198,6 +192,127 @@ func TestQueryRecordOfSomeoneElseIsSpared(t *testing.T) {
 	if born(other) != ob {
 		l.fail("登记里的号已经是别人的（%d），出生时间对不上，却把它收了", other)
 	}
+	l.settled()
+}
+
+// r5Records 是任务目录里写着这条命令进程号的登记。放在哪儿、叫什么由程序定；流水、现状、父子自己的登记不算。
+func (l *lab) r5Records(git int) (paths []string) {
+	l.Helper()
+	number := regexp.MustCompile(`\b` + strconv.Itoa(git) + `\b`)
+	l.ok(filepath.WalkDir(l.taskDir(), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		switch name := d.Name(); {
+		case strings.HasSuffix(name, ".jsonl"), strings.HasSuffix(name, ".out"), slices.Contains([]string{"state.json", "run.json", "judge.json", "failure.json"}, name):
+		case number.MatchString(read(path)):
+			paths = append(paths, path)
+		}
+		return nil
+	}))
+	return paths
+}
+
+// r5Said 是你看得见的话：找回的答复，加上现状。
+func (l *lab) r5Said() string {
+	l.Helper()
+	_, found := l.ctl("find")
+	_, state := l.ctl("state")
+	return found + state
+}
+
+// r5Comeback 收得动、读得懂了以后，照平常的办法叫它接着办，最后要收干净。
+func (l *lab) r5Comeback(when string, git int, gb int64, kid int, kb int64) {
+	l.Helper()
+	for end := time.Now().Add(40 * time.Second); l.r5Alive(git, gb, kid, kb) != "" && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		l.ctl("resume")
+		l.ctl("find")
+	}
+	if left := l.r5Alive(git, gb, kid, kb); left != "" {
+		l.fail("%s，又找回了好几次，还没人收：%s", when, left)
+	}
+}
+
+// 登记是完整的，里面写的却读不懂（像以后的版本写的）：不能当成没有、删了了事，也不能照猜的去收。
+// 留着，说出来是哪一个文件；读得懂了再收。
+func TestUnknownQueryRecordIsKeptAndSaid(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "claude", "none")
+	l.spec["ms"].(map[string]int)["wake"] = 15000
+	hang := l.r5SlowGit()
+	l.r4Idle()
+	git, gb := l.s8Hung(hang)
+	kid, kb := l.r5Kid(hang)
+	l.ok(os.Remove(hang))
+	l.killBoth()
+	records := l.r5Records(git)
+	if len(records) == 0 {
+		l.kill(git, gb)
+		l.unset("任务目录里找不到写着 %d 的登记", git)
+	}
+	const strange = `{"以后的版本才有的": {"一段": 1}}`
+	was := map[string]string{}
+	for _, path := range records {
+		was[path] = read(path)
+		l.write(path, strange)
+	}
+	said, heard := false, ""
+	for end := time.Now().Add(60 * time.Second); !said && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		heard = l.r5Said()
+		said = strings.Contains(heard, filepath.Base(records[0]))
+	}
+	if !said {
+		t.Errorf("登记 %s 读不懂，没说出来是哪一个：%.600s", records[0], heard)
+	}
+	for _, path := range records {
+		if read(path) != strange {
+			t.Errorf("读不懂的登记 %s 该原样留着，现在是 %q", path, read(path))
+		}
+		l.ok(os.MkdirAll(filepath.Dir(path), 0o700))
+		l.write(path+".new", was[path])
+		l.ok(os.Rename(path+".new", path))
+	}
+	l.r5Comeback("登记换回读得懂的", git, gb, kid, kb)
+	l.settled()
+}
+
+// 上一任留下的那一条收不动，下一任自己也要起命令：各占各的，上一条的登记不许被盖掉、不许丢。
+// 收不动的时候说得出是哪一组；收得动了，照登记收干净。
+func TestUncollectedQueryIsNotForgotten(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "claude", "none")
+	l.spec["ms"].(map[string]int)["wake"] = 15000
+	hang := l.r5SlowGit()
+	unkillable := l.useStubbornFw(stubbornFwWith(t, "r5-git", map[string][2]string{
+		"internal/task/tree.go": {`gitWait, "git", append(`, `gitWait, Home+"/s4-git", append(`}}))
+	l.r4Idle()
+	git, gb := l.s8Hung(hang)
+	kid, kb := l.r5Kid(hang)
+	l.ok(os.Remove(hang))
+	group, err := unix.Getpgid(git)
+	l.ok(err)
+	unkillable("refused", entry{Pgid: group})
+	_, judge := l.runs()
+	l.r4Steps()
+	l.kill(judge, born(judge))
+	number, heard, said := regexp.MustCompile(`组 ?`+strconv.Itoa(group)+`\b`), "", false
+	for end := time.Now().Add(60 * time.Second); !said && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		heard = l.r5Said()
+		said = number.MatchString(heard)
+	}
+	if !said {
+		t.Errorf("上一任留下的组 %d 收不动，没说是哪一组：%.600s", group, heard)
+	}
+	// 接着办的，让它自己也起几条；停下来等人的，等不到，往下走
+	looks := func() int { return strings.Count(read(l.home+"/writes.log"), " git git<") }
+	for from, end := looks(), time.Now().Add(10*time.Second); looks() < from+10 && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if born(git) != gb {
+		l.unset("%d 该一直收不动，却没了", git)
+	}
+	l.ok(os.Remove(l.home + "/unkillable"))
+	l.r5Comeback("上一任留下的那一组收得动了", git, gb, kid, kb)
 	l.settled()
 }
 
@@ -292,9 +407,9 @@ func TestJudgeTakesOverFromDeadGuard(t *testing.T) {
 }
 
 // r5Orphan 摆一个收尾时卡死的孤儿裁判：旁听的那一头照样答得出“在收尾”。phase 是它最后停在哪一步。
-func (l *lab) r5Orphan(orphan int) (judge int, jb int64, phase string) {
+func (l *lab) r5Orphan(orphan int, more ...edit) (judge int, jb int64, phase string) {
 	l.Helper()
-	l.r5StuckLeaving()
+	l.r5StuckLeaving(more...)
 	l.spec["ms"].(map[string]int)["orphan"] = orphan
 	l.r4Idle()
 	parent, judge := l.runs()
@@ -349,18 +464,153 @@ func TestStuckOrphanIsReplaced(t *testing.T) {
 				}
 				noted := func() bool {
 					for line := range strings.Lines(read(l.taskDir() + "/events.jsonl")[before:]) {
-						if strings.Contains(line, strconv.Itoa(judge)) && (strings.Contains(line, phase) || strings.Contains(line, "收尾")) {
+						if strings.Contains(line, strconv.Itoa(judge)) && (strings.Contains(line, phase) || strings.Contains(line, "收尾")) && l.r5TookLogged(line, took, judge) {
 							return true
 						}
 					}
 					return false
 				}
-				l.poll("流水里记着收的是哪一个（"+strconv.Itoa(judge)+"）、停在哪一步（"+phase+"）", noted)
+				l.poll("流水里记着收的是哪一个（"+strconv.Itoa(judge)+"）、停在哪一步（"+phase+"）、等了多久（"+took.String()+" 以内）", noted)
 				os.Remove(l.home + "/stuck-close")
 				l.settled()
 			})
 		})
 	}
+}
+
+// r5TookLogged 是这一行里写没写等了多久：写成秒、毫秒、几分几秒，放在话里还是单独一栏，都行；数要对得上，四秒起、不超过真用掉的。
+func (l *lab) r5TookLogged(line string, took time.Duration, judge int) bool {
+	l.Helper()
+	var e map[string]any
+	l.ok(json.Unmarshal([]byte(line), &e))
+	delete(e, "at")
+	delete(e, "seq")
+	b, err := json.Marshal(e)
+	l.ok(err)
+	text := regexp.MustCompile(`\b`+strconv.Itoa(judge)+`\b`).ReplaceAllString(string(b), "")
+	fits := func(d time.Duration) bool { return d >= 3900*time.Millisecond && d <= took+time.Second }
+	for _, m := range regexp.MustCompile(`(?:(\d+) ?(?:m|分钟?) ?)?(\d+(?:\.\d+)?) ?(ms|毫秒|s|秒)?`).FindAllStringSubmatch(text, -1) {
+		minutes, _ := strconv.Atoi(m[1])
+		n, _ := strconv.ParseFloat(m[2], 64)
+		seconds, millis := time.Duration(minutes)*time.Minute+time.Duration(n*float64(time.Second)), time.Duration(n*float64(time.Millisecond))
+		switch m[3] {
+		case "s", "秒":
+			if fits(seconds) {
+				return true
+			}
+		case "ms", "毫秒":
+			if fits(millis) {
+				return true
+			}
+		default: // 单独一栏的数，单位在栏名里，多半是毫秒
+			if fits(millis) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// 收了旧裁判，锁却还在别人手里：不许抢现场，也不许把锁换成一把新的，等它真放开。
+func TestReapedOrphanLockIsStillRespected(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "claude", "none")
+	judge, jb, _ := l.r5Orphan(2000)
+	lock, events := l.taskDir()+"/run.lock", len(read(l.taskDir()+"/events.jsonl"))
+	// 在锁上排着：旧裁判一没，锁就到这里。另起一个进程去排，不走的话收得掉
+	c := exec.Command("/usr/bin/perl", "-e", `open F, "+<", $ARGV[0] or die; flock(F, 2) or die; $| = 1; print "拿到了\n"; sleep 300`, lock)
+	got, err := c.StdoutPipe()
+	l.ok(err)
+	l.ok(c.Start())
+	release := sync.OnceFunc(func() { c.Process.Kill(); c.Wait() })
+	l.Cleanup(release)
+	l.poll("排上了", func() bool { return waitsAt(c.Process.Pid, lock) })
+	found := l.later("find", l.task)
+	mine := make(chan bool, 1)
+	go func() { n, _ := got.Read(make([]byte, 64)); mine <- n > 0 }()
+	select {
+	case ok := <-mine:
+		if !ok {
+			l.unset("排着的那一个没拿到锁就走了")
+		}
+	case <-time.After(60 * time.Second):
+		l.fail("期限是两秒，六十秒了旧裁判还没放开现场：它还在=%v", born(judge) == jb)
+	}
+	l.poll("旧裁判真没了", func() bool { return born(judge) != jb }) // 正在退的，锁先放开
+	for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if _, now := l.runs(); now != 0 && now != judge || len(read(l.taskDir()+"/events.jsonl")) != events {
+			l.fail("锁还在别人手里，它就接过现场了：裁判 %d", now)
+		}
+	}
+	l.ok(os.Remove(l.home + "/stuck-close")) // 接手的那一个停得掉
+	release()
+	found() // 等到了、没等到都行，要紧的是没抢
+	l.must("find")
+	l.settled()
+}
+
+// 期限按真的过掉的时间算，墙上的钟怎么跳都不算：合着盖子睡一觉醒来，钟跳了，它没有真等。
+// 睡一觉摆不出来，换成拨钟：测试版程序里墙上的钟每 0.1 秒多走十分钟，单调的那一头不动，和睡醒了一样。
+func TestOrphanDeadlineIgnoresTheWallClock(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "claude", "none")
+	std, err := exec.Command("go", "env", "GOROOT").Output()
+	l.ok(err)
+	src := strings.TrimSpace(string(std)) + "/src/time/"
+	lid := []edit{
+		{src + "time.go", "\tsec, nsec, mono := runtimeNow()\n", "\tsec, nsec, mono := runtimeNow()\n\tsec += lid(mono)\n"},
+		{src + "sys_unix.go", "\t\"runtime\"\n", "\t\"runtime\"\n\t\"sync/atomic\"\n"},
+		{src + "sys_unix.go", "func closefd(fd uintptr) {", `// lid 是合盖睡过去的那些秒：FW_HOME/lid 在，就一直在长。另开一条去看文件：Now 有时在系统栈上叫，那里开不了文件。
+func lid(mono int64) int64 {
+	if !lidShut.Load() {
+		return 0
+	}
+	return mono / 1e8 * 600
+}
+
+var lidShut atomic.Bool
+
+func init() {
+	home, _ := syscall.Getenv("FW_HOME")
+	look := func() {
+		fd, err := open(home + "/lid")
+		if err == nil {
+			closefd(fd)
+		}
+		lidShut.Store(err == nil)
+	}
+	if home != "" {
+		look()
+		go func() {
+			for {
+				Sleep(20 * Millisecond)
+				look()
+			}
+		}()
+	}
+}
+
+func closefd(fd uintptr) {`},
+	}
+	judge, jb, _ := l.r5Orphan(6000, lid...)
+	start := time.Now()
+	l.write(l.home+"/lid", "")
+	if out, err := exec.Command("env", append(l.env(), l.fw, "ctl", "state", l.task)...).CombinedOutput(); err != nil && len(out) == 0 {
+		l.unset("拨了钟，程序连现状都答不出：%v", err)
+	}
+	l.later("find", l.task)
+	for born(judge) == jb && time.Since(start) < 60*time.Second {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if took := time.Since(start); born(judge) == jb {
+		l.fail("期限是六秒，%v 了旧裁判还没被收", took)
+	} else if took < 5*time.Second {
+		l.fail("真的才过了 %v 就收了：墙上的钟跳过去的也算了", took)
+	}
+	l.ok(os.Remove(l.home + "/lid"))
+	os.Remove(l.home + "/stuck-close")
+	l.poll("钟拨回来，找回接得上", func() bool { code, _ := l.ctl("find"); return code == 0 })
+	l.settled()
 }
 
 // 到了期限，收它以前要核对四样：父进程真没了、进程号加出生时间、父代号、子代号，都和登记对得上。
@@ -461,8 +711,12 @@ func TestSlowOrphanIsWaitedFor(t *testing.T) {
 	})
 }
 
-func (l *lab) r5StuckLeaving() {
+func (l *lab) r5StuckLeaving(more ...edit) {
 	l.Helper()
-	l.r4Use(r4OverlayFw(l.T, "r5-stuck-close", "../../cmd/fw/judge.go", "	defer status.Leaving()\n",
-		"	defer func() { status.Leaving(); if _, e := os.Stat(task.Home + \"/stuck-close\"); e == nil { os.WriteFile(task.Home + \"/stuck-close.seen\", []byte(\"x\"), 0600) }; for { if _, e := os.Stat(task.Home + \"/stuck-close\"); e != nil { break }; time.Sleep(50 * time.Millisecond) } }()\n"))
+	name := "r5-stuck-close"
+	if len(more) != 0 {
+		name += "-more"
+	}
+	l.r4Use(overlayFw(l.T, name, append([]edit{{"../../cmd/fw/judge.go", "	defer status.Leaving()\n",
+		"	defer func() { status.Leaving(); if _, e := os.Stat(task.Home + \"/stuck-close\"); e == nil { os.WriteFile(task.Home + \"/stuck-close.seen\", []byte(\"x\"), 0600) }; for { if _, e := os.Stat(task.Home + \"/stuck-close\"); e != nil { break }; time.Sleep(50 * time.Millisecond) } }()\n"}}, more...)))
 }
