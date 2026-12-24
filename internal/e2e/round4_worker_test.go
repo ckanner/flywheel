@@ -190,10 +190,10 @@ func TestSeatMustLeadItsSession(t *testing.T) {
 		l.poll("起了的客户端收掉了", func() bool { return len(members(c.Pid)) == 0 })
 		l.fail("座位不是会话的头一个进程（客户端 %d 所在的会话是 %d），照样起了客户端：以后它留下的后台进程会被当成别人的", c.Pid, sid)
 	}
-	if n := l.count(ev("open")); n != 0 { // 说了不起，就真的一次也没起
+	l.must("stop") // 停妥以后再数：刚说完那句的时候，它可能还没来得及起
+	if n := l.count(ev("open")); n != 0 {
 		l.fail("座位说了不起（%s），还是起过 %d 次客户端", refused, n)
 	}
-	l.must("stop")
 }
 
 // w4FindHome 搭一个最小的数据目录：飞轮那一格记在 wheel、开发在 editor，会话 orig；

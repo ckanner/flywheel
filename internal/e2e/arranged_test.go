@@ -209,7 +209,7 @@ func killArrangedOnce(t *testing.T, door string, a arrangement, ref *ref, p targ
 	setup := func(l *lab) { in = l; a.setup(l) }
 	steps := byInstance(ref.all)[p.inst]
 	for range 3 {
-		how := killOne(t, door, steps, p.inst, p.n, setup, false, "乙", ref.happened, true, a.in)
+		how, _ := killOne(t, door, steps, p.inst, p.n, setup, false, "乙", ref.happened, true, a.in)
 		if how == "" {
 			return false
 		}

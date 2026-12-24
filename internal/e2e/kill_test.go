@@ -133,7 +133,7 @@ func notShrunk(t *testing.T, door string, long bool, all []point) {
 		t.Fatal(err)
 	}
 	if last[key] == nil {
-		t.Logf("和上回对不上：%s 上回的数还没记过，抄进 testdata/steps.json：%s", key, line)
+		t.Errorf("%s 上回的数还没记过，没有东西可比，这一遍不算。看过没少，把这一行抄进 testdata/steps.json：%s", key, line)
 		return
 	}
 	say, bad := shrunk(last[key], now)
@@ -595,8 +595,8 @@ func killAll(t *testing.T, long bool, step int, final string) {
 		whole := len(probes) + (len(plan)+step-1)/step // 该杀几次，排之前就定了
 		t.Run(door, func(t *testing.T) {
 			var mu sync.Mutex
-			planned, exact, earlier, loosened, first := 0, 0, 0, 0, 0
-			var missed []string
+			planned, exact, earlier := 0, 0, 0
+			var missed, loosened, first []string // 杀得不准的，一个一行：要杀的和真杀的各是哪种局面
 			var spared []sparedPoint
 			t.Cleanup(func() {
 				slices.Sort(missed)
@@ -606,13 +606,19 @@ func killAll(t *testing.T, long bool, step int, final string) {
 				if n := len(spareCodes(spared)); n > maxUnreached {
 					t.Errorf("放过的落点有 %d 处代码，最多 %d 处", n, maxUnreached)
 				}
-				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个，另加问在不在的 %d 次，同一处再来的 %d 次不排）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；这一处代码头一次走到就杀（不看裁判最近记的是哪种事）%d 次；没走到、在名单上、放过的 %d 个（上面一行一个）；没走到、也不能放过的 %d 个：%s",
-					door, len(insts), len(plan)+len(probes)+left, planned, step, len(probes), left, exact, earlier, loosened, first, len(spared), len(missed), strings.Join(missed, "、"))
+				for what, lines := range map[string][]string{"不看前一步是什么、按这个位置第几次杀的（算杀到）": loosened, "这一处代码头一次走到就杀的（不算杀到，照没走到办）": first} {
+					slices.Sort(lines)
+					for i, line := range lines {
+						t.Logf("%s（%s）%d/%d：%s", what, door, i+1, len(lines), line)
+					}
+				}
+				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个，另加问在不在的 %d 次，同一处再来的 %d 次不排）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；没走到、在名单上、放过的 %d 个（上面一行一个）；没走到、也不能放过的 %d 个：%s",
+					door, len(insts), len(plan)+len(probes)+left, planned, step, len(probes), left, exact, earlier, len(loosened), len(spared), len(missed), strings.Join(missed, "、"))
 				if pick := flag.Lookup("test.run").Value.String(); planned != whole && strings.Count(pick, "/") < 2 && !t.Failed() {
 					t.Errorf("该杀 %d 次，真去杀的只有 %d 次", whole, planned)
 				}
-				if planned != exact+earlier+loosened+first+len(missed)+len(spared) && !t.Failed() {
-					t.Errorf("对不上：计划 %d，原位置 %d，靠前 %d，放宽 %d，头一次 %d，没走到 %d，放过 %d", planned, exact, earlier, loosened, first, len(missed), len(spared))
+				if planned != exact+earlier+len(loosened)+len(missed)+len(spared) && !t.Failed() {
+					t.Errorf("对不上：计划 %d，原位置 %d，靠前 %d，放宽 %d，没走到 %d，放过 %d", planned, exact, earlier, len(loosened), len(missed), len(spared))
 				}
 				if len(missed) > 0 && !t.Failed() {
 					t.Errorf("有 %d 个落点十二遍都没走到，计划和杀到的对不上", len(missed))
@@ -630,24 +636,25 @@ func killAll(t *testing.T, long bool, step int, final string) {
 					planned++ // 真跑到这一项才算进计划：用 -run 只挑几项时，汇总照样对得上
 					mu.Unlock()
 					t.Parallel()
-					how := killOne(t, door, steps, p.inst, p.n, func(l *lab) { l.way(long) }, long, final, ref.happened, false, span{})
+					how, hit := killOne(t, door, steps, p.inst, p.n, func(l *lab) { l.way(long) }, long, final, ref.happened, false, span{})
 					what, by := fmt.Sprintf("%s 第 %d 步 %s", p.inst, p.n, steps[p.n-1].place), "" // 不从计划里减：按实例列出来，写进汇总
-					if how == "" {
+					if how == "" || how == "first" {
 						t.Logf("十二遍都没走到 %s 的第 %d 个落点（%s）", p.inst, p.n, name)
 						by = sparedBy(t, door, p.inst, steps[p.n-1].place)
 					}
 					mu.Lock()
 					defer mu.Unlock()
 					switch how {
-					case "first":
-						first++
 					case "loosened":
-						loosened++
+						loosened = append(loosened, what+"，真杀的是 "+hit)
 					case "earlier":
 						earlier++
 					case "exact":
 						exact++
 					default:
+						if how == "first" {
+							first = append(first, what+"，真杀的是 "+hit)
+						}
 						if by != "" { // 在名单上（arranged_test.go 的 unreached）：放过，照样列出来
 							spared = append(spared, sparedPoint{p.inst, p.n, roundAt(steps, p.n), steps[p.n-1].place, by})
 						} else {
@@ -661,14 +668,14 @@ func killAll(t *testing.T, long bool, step int, final string) {
 }
 
 // killOne 在一块块新场地上，杀这个进程实例走到的第 n 个落点：时机差一点，走的就是另一段，没走到就换一块场地再来，最多十二遍。
-// 杀到了核对结果，返回是按哪种瞄法杀到的；十二遍都没走到返回空。setup 摆好这块场地的剧本。
+// 杀到了核对结果，返回是按哪种瞄法杀到的、真杀在哪一处；十二遍都没走到返回空。"first" 只是同一处代码，局面不对：结果照样核对，不算杀到。setup 摆好这块场地的剧本。
 // strict 是裁判最近记下的是哪种事也不许差：摆出来的用例要证明的就是那一种局面，杀在同一行代码、别的局面上不算。
-func killOne(t *testing.T, door string, steps []point, inst string, n int, setup func(l *lab), long bool, final, want string, strict bool, in span) string {
+func killOne(t *testing.T, door string, steps []point, inst string, n int, setup func(l *lab), long bool, final, want string, strict bool, in span) (how, hit string) {
 	t.Helper()
 	steps, n, ok := in.cut(steps, n)
 	if !ok {
 		t.Logf("要杀的那一个不在说好的那一段里（%+v）", in)
-		return ""
+		return "", ""
 	}
 	for try := range 12 { // 时机差一点，走的就是另一段：没走到就换一块场地再来
 		how := aimAt(steps, n)
@@ -720,15 +727,15 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 		}
 		switch {
 		case how.Stack:
-			return "first"
+			return "first", l.victim().Place
 		case how.Loose:
-			return "loosened"
+			return "loosened", l.victim().Place
 		case how.N != aimAt(steps, n).N:
-			return "earlier"
+			return "earlier", ""
 		}
-		return "exact"
+		return "exact", ""
 	}
-	return ""
+	return "", ""
 }
 
 // sparedPoint 是没走到、放过了的一个落点：哪个进程的第几步、第几轮、哪一处、凭什么放过。

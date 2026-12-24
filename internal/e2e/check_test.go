@@ -123,6 +123,7 @@ func TestShrunkReferenceIsSaid(t *testing.T) {
 		{"一样", last, 0, false},
 		{"多了、多一种", map[string]int{"judge": 310, "ctl:merge": 4, "job:check": 14, "hook:wait": 14, "hook:stop": 9}, 0, false},
 		{"裁判少看了几眼", map[string]int{"judge": 295, "ctl:merge": 4, "job:check": 14, "hook:wait": 14}, 1, false},
+		{"裁判少了一成多一点", map[string]int{"judge": 265, "ctl:merge": 4, "job:check": 14, "hook:wait": 14}, 1, true},
 		{"裁判少了一半", map[string]int{"judge": 150, "ctl:merge": 4, "job:check": 14, "hook:wait": 14}, 1, true},
 		{"按合并的整个没了", map[string]int{"judge": 300, "job:check": 14, "hook:wait": 14}, 1, true},
 		{"挂着等的少两步", map[string]int{"judge": 300, "ctl:merge": 4, "job:check": 14, "hook:wait": 12}, 1, false},
@@ -132,6 +133,22 @@ func TestShrunkReferenceIsSaid(t *testing.T) {
 		if say, bad := shrunk(last, c.now); len(say) != c.say || bad != c.bad {
 			t.Errorf("%s：该说 %d 条、算不得数=%v，说的是 %q、%v", c.what, c.say, c.bad, say, bad)
 		}
+	}
+}
+
+// 名单上一条只许管一处代码：正好管到两处就要红，同一处走过几回不算多。
+func TestListEntryCoversOnePlace(t *testing.T) {
+	u := unreached[0]
+	at := lineOf(listFile, u.fn, u.text)
+	if len(at) != 1 {
+		t.Fatalf("名单第 1 处在源码里对到 %d 行", len(at))
+	}
+	one, other := point{place: u.name + "<" + at[0] + "<" + u.last}, point{place: u.name + "<cmd/fw/别处.go:1<" + at[0] + "<" + u.last}
+	if bad := listWidth(map[string][]point{"judge#1": {one, one}, "judge#2": {one}}); len(bad) != 0 {
+		t.Errorf("只管到一处，却说 %q", bad)
+	}
+	if bad := listWidth(map[string][]point{"judge#1": {one}, "judge#2": {other}}); len(bad) != 1 {
+		t.Errorf("管到了两处代码，该说一条，说的是 %q", bad)
 	}
 }
 

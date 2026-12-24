@@ -116,7 +116,7 @@ var runtimeMutants = []mutant{
 	{"信箱的流水存整句", "cmd/fw/mailbox.go", `j.record("mailbox", d)`, `j.record("mailbox", facts{ID: mailReason(m, v)})`, "TestMailboxTroubleEndsWithACommand", [2]string{}, "流水里只记事实"},
 	{"不叫人关旧客户端", "cmd/fw/mailbox.go", `why += "请关掉旧客户端。"`, ``, "TestSuggestedCommandsWork", [2]string{}, "没叫人先关掉还开着的客户端"},
 	{"没确认那一件不用了，就叫人放开", "cmd/fw/mailbox.go", `why += "请先确认原任务不再使用这个信箱。"`, ``, "TestSuggestedCommandsWork", [2]string{}, "没请人先确认"},
-	{"现状里不补命令", "cmd/fw/state.go", `result.ReleaseWarning = mailDisplay(result.State, result.ReleaseWarning)`, ``, "TestStoppedThenMovedNamesTheNewPlace", [2]string{}, ""},
+	{"现状里不补命令", "cmd/fw/state.go", `result.ReleaseWarning = mailDisplay(result.State, result.ReleaseWarning)`, ``, "TestStoppedThenMovedNamesTheNewPlace", [2]string{}, "该叫人敲"},
 	{"回执认不出，也不看这一代上次在哪一格", "internal/host/rex.go", `id = first.Block`, ``, "TestCheckBlock", [2]string{}, "该是"},
 	{"起动登记坏了当没有", "internal/host/rex.go", `err != nil && !os.IsNotExist(err)`, `false`, "TestCheckBlock", [2]string{}, "该是"},
 	{"查不清的那一件也当成不在干活", "internal/proc/mailbox.go", `[]string{"停完", "没了", "空了", "换号"}, s.There)`, `[]string{"停完", "没了", "空了", "换号", "查不清", "链接"}, s.There)`, "TestSuggestedCommandsWork", [2]string{}, "提都不提它的客户端"},
@@ -130,7 +130,7 @@ var runtimeMutants = []mutant{
 	{"开格之前不看停没停", "internal/host/open.go", "\t\tcheck(p)\n\t\t_, failed", "\t\t_, failed", "TestBlockedOpenLeavesNoUnknownPane", [2]string{}, "Rex 收到的是"},
 	{"开格、叫醒都不看停没停", "internal/host/open.go", "func checkOpening() {\n", "func checkOpening() {\n\tif task.ID != \"\" {\n\t\treturn\n\t}\n", "TestNoPaneOpensWhileStopping", [2]string{}, "正在停止，开格答的是"},
 	{"停机专用的当成普通父进程", "internal/host/open.go", `if !r.StopOnly && r.Exit`, `if r.Exit`, "TestWakeDoesNotMistakeTheStopperForARun", [2]string{}, "找回没有开飞轮那一格"},
-	{"拦下的那一次开格照样算没确认", "internal/host/open.go", `p.Phase = "closed"`, `p.Phase = "opening"`, "TestBlockedOpenLeavesNoUnknownPane", [2]string{}, ""},
+	{"拦下的那一次开格照样算没确认", "internal/host/open.go", `p.Phase = "closed"`, `p.Phase = "opening"`, "TestBlockedOpenLeavesNoUnknownPane", [2]string{}, "停完说的是"},
 	{"现状读不了就当没停妥", "internal/proc/supervisor.go", `return err == nil && s.StopComplete, err`, `return err == nil && s.StopComplete, nil`, "TestUnknownStopDoesNotReviveTheTask", [2]string{}, "该说到 state.json"},
 	{"拿到运行锁不看停妥没有", "internal/proc/proc.go", "\tif done {\n", "\tif done && false {\n", "TestQueuedRunDoesNotReviveAStoppedTask", [2]string{}, "一声没说"},
 	{"停不成也记进故障次数", "internal/proc/supervisor.go", `s.reg.StopFailed = stopFailure{phase, err.Error(), task.Now()}`, "s.reg.StopFailed = stopFailure{phase, err.Error(), task.Now()}\n\ts.f.Count++\n\ts.save(\"failure.json\", s.f)", "TestStopLeavesTheFailureRecordAlone", [2]string{}, "failure.json 变了"},
@@ -300,7 +300,9 @@ func TestRuntimeMutants(t *testing.T) {
 			t.Errorf("%s：%s 里没有 %s 这条测试", m.name, dir, name)
 		}
 		for _, expect := range strings.Split(m.expect, " 或者 ") {
-			if expect = strings.TrimPrefix(expect, "等不到："); expect != "" && !slices.ContainsFunc(said[dir], func(lit string) bool { return couldSay(lit, expect) }) {
+			if expect = strings.TrimPrefix(expect, "等不到："); expect == "" {
+				t.Errorf("%s：该撞的话是空的，那条测试因为什么红都会算抓到", m.name)
+			} else if !slices.ContainsFunc(said[dir], func(lit string) bool { return couldSay(lit, expect) }) {
 				t.Errorf("%s：该撞的那句 %q，测试和程序里都没人说了", m.name, expect)
 			}
 		}
