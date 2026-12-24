@@ -369,7 +369,7 @@ func TestR5GroupThatWillNotDie(t *testing.T) {
 							return
 						}
 						if time.Now().After(end) {
-							l.fail("%s：二十秒了还没停下来重新说第 %d 组收不动、剩下 %d、为什么（%s）", what, g.Pgid, pid, how)
+							l.fail("%s：二十秒了还没停下来重新说第 %d 组收不动、剩下 %d、为什么（%s）；这中间重新说了 %d 次，组里现在有 %v，登记还剩 %d 份", what, g.Pgid, pid, how, l.cleanups()-before, members(g.Pgid), jobs())
 						}
 					}
 				}

@@ -422,8 +422,17 @@ func TestCrashOutputKept(t *testing.T) {
 				if !l.killed() {
 					l.fail("没有崩到")
 				}
-				if where := l.find("故意崩一次 " + inst); where == "" {
-					l.fail("%s 崩了，报错哪儿都找不到", inst)
+				// 要在它自己的那一份里，不是随便哪儿有这句话就算
+				own := map[string]string{"job:check#1": "/rounds/*/check-*/out/job.out", "worker:check#1": "/rounds/*/check-*/out/worker.out", "guard:dev#1": "/dev-guard-*.out"}[inst]
+				files, _ := filepath.Glob(l.home + "/tasks/" + l.task + own)
+				kept, seen := false, []string{}
+				for _, path := range files {
+					b, err := os.ReadFile(path)
+					seen = append(seen, fmt.Sprintf("%s %d 字节 %v", path, len(b), err))
+					kept = kept || strings.Contains(string(b), "故意崩一次 "+inst)
+				}
+				if !kept {
+					l.fail("%s 崩了，它自己的那份输出里找不到报错；看过的：%s；别处：%q", inst, strings.Join(seen, "；"), l.find("故意崩一次 "+inst))
 				}
 				l.settled()
 			})

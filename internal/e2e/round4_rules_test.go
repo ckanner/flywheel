@@ -203,6 +203,37 @@ func TestStartWrittenByDeadClientEnds(t *testing.T) {
 					n.Pid, s.Session, s.wait(), code, strings.TrimSpace(out))
 			}
 		}
+		// 不只看最后空闲：这一轮真的读到了，记在死了的那一代名下，只结一次
+		var gens []string
+		starts, ends := 0, 0
+		for _, line := range strings.Split(read(l.home+"/tasks/"+l.task+"/events.jsonl"), "\n") {
+			var e struct {
+				Kind string
+				Data struct {
+					ID, Gen string
+					Message struct {
+						Turn    string `json:"turn_id"`
+						SeatGen string
+					}
+				}
+			}
+			if json.Unmarshal([]byte(line), &e) != nil {
+				continue
+			}
+			switch {
+			case e.Kind == "launch" && e.Data.ID == "dev":
+				gens = append(gens, e.Data.Gen)
+			case e.Kind == "transcript.start" && e.Data.Message.Turn == "stale-1":
+				if starts++; len(gens) == 0 || e.Data.Message.SeatGen != gens[0] {
+					l.fail("旧客户端写的那一轮记在 %q 名下，开过的几代是 %v", e.Data.Message.SeatGen, gens)
+				}
+			case (e.Kind == "timeout" || e.Kind == "end" || e.Kind == "interrupted") && e.Data.ID == "stale-1":
+				ends++
+			}
+		}
+		if starts != 1 || ends != 1 {
+			l.fail("旧客户端写的那一轮该读到一次、结一次：读到 %d 次，结了 %d 次", starts, ends)
+		}
 		l.merge(expect{})
 	})
 }
@@ -243,16 +274,21 @@ func TestStartupCountsFromClientNotSeat(t *testing.T) {
 
 // 2c 父的没了，裁判正卡在一轮里的长等待上（这里是有人拿着座位锁），一直拿着继承来的 run.lock。
 // 它得尽早发现父的没了、放手，不然谁也起不来新的。开不开 Rex 都一样。
+// 平常等两秒自己也会到期，那样看不出是不是因为父的没了才放手：这里把这一处的期限放长到一分钟，等进去的那一刻留个记号。
 func TestOrphanJudgeLetsGoWhileWaiting(t *testing.T) {
 	t.Parallel()
+	const line = "\tlockEnd := time.Now().Add(min(2*time.Second, time.Until(end)))\n"
+	fw := r4OverlayFw(t, "r4-lock-long", "../../cmd/fw/judge.go", line, line+
+		"\tif _, e := os.Stat(task.Home + \"/r4-lock-long\"); e == nil && role == \"dev\" {\n\t\tlockEnd = time.Now().Add(time.Minute)\n\t\tos.WriteFile(task.Home+\"/r4-lock-in\", nil, 0600)\n\t}\n")
 	for _, where := range bothHosts() {
 		t.Run(where, func(t *testing.T) {
 			t.Parallel()
 			l := newLab(t, "codex", where)
-			l.r4Steps()
+			l.r4Use(fw)
 			l.r4Idle()
 			release := l.flock(l.tree + "/.fw/dev.lock")
-			l.r4Stuck("座位锁上")
+			l.write(l.home+"/r4-lock-long", "")
+			l.poll("裁判等在座位锁上", func() bool { _, err := os.Stat(l.home + "/r4-lock-in"); return err == nil })
 			parent, judge := l.runs()
 			jb := born(judge) // 杀父的之前记：开着 Rex 时终端一断，裁判当场就跟着退了，之后再记就是 0
 			if jb == 0 {
@@ -265,6 +301,7 @@ func TestOrphanJudgeLetsGoWhileWaiting(t *testing.T) {
 					l.fail("父的没了五秒，裁判 %d 还卡在等座位锁上，一直拿着 run.lock：这期间谁叫醒的新 fw run 都拿不到锁", judge)
 				}
 			}
+			l.ok(os.Remove(l.home + "/r4-lock-long"))
 			release()
 			l.poll("裁判父子都没了", l.noRun)
 			l.must("find")

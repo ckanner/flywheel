@@ -93,8 +93,11 @@ func TestSameIDCheckDoesNotEraseReview(t *testing.T) {
 // 规则：放行之前的最后一步重新取它依据的代码版本；中间隔了慢动作（列格）就必须重取。
 func TestMergeRechecksCodeAfterListingPanes(t *testing.T) {
 	j, a, _, _ := mergeWhileListing(t, true)
-	if now := j.snapshot().Code; j.Gate.Done && now != a.Code {
-		t.Fatalf("验过的是 %s，按合并时列格期间代码已经变成 %s，还是记成已交付", a.Code, now)
+	if b, err := os.ReadFile(task.Config.Tree + "/code"); err != nil || string(b) != "B" { // 直接看文件，不问正在验的那份指纹
+		t.Fatalf("没摆成要验的样子：列格时该把代码改成 B，现在是 %q（%v）", b, err)
+	}
+	if j.Gate.Done {
+		t.Fatalf("验过的是 %s，按合并时列格期间代码已经改了，还是记成已交付", a.Code)
 	}
 }
 

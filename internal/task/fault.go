@@ -227,10 +227,15 @@ func (a aim) hit(name, at string) bool {
 	return false
 }
 
+var logged int // 开着记录时，这个进程记到第几步
+
 func Point(name string) {
 	mu.Lock()
 	defer mu.Unlock()
 	_, logging := os.Stat(Home + "/writes.log")
+	if logging != nil && !os.IsNotExist(logging) {
+		faultError("看落点记录在不在", logging)
+	}
 	var k struct {
 		Role, Inst, Name, Who, Do, After string
 		N                                int64
@@ -241,11 +246,12 @@ func Point(name string) {
 		return
 	}
 	me, at := instance(), place(name)
-	if logging == nil { // 开着记录，就一行都不许丢：一次写完整的一行，写不成就记下来
+	if logging == nil { // 开着记录，就一行都不许丢：一次写完整的一行，写不成就记下来。每行带着是第几步，少了一行对得出来
+		logged++
 		if f, e := os.OpenFile(Home+"/writes.log", os.O_WRONLY|os.O_APPEND, 0); e != nil {
 			faultError("打开落点记录", e)
 		} else {
-			if _, e := fmt.Fprintf(f, "%s %s %d %s %s\n", Role, me, os.Getpid(), name, at); e != nil {
+			if _, e := fmt.Fprintf(f, "%s %s %d/%d %s %s\n", Role, me, os.Getpid(), logged, name, at); e != nil {
 				faultError("写落点记录", e)
 			}
 			if e := f.Close(); e != nil {

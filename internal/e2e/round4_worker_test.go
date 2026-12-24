@@ -100,7 +100,7 @@ func TestStopWaitsForTheWorker(t *testing.T) {
 	l := newLab(t, "codex", "none")
 	l.w4Use(w4Fw(t, "worker-slow", "internal/proc/job.go",
 		"\t// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。\n",
-		"\tif _, e := os.Stat(task.Home + \"/w4-worker-slow\"); e == nil {\n\t\ttime.Sleep(1500 * time.Millisecond)\n\t}\n\t// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。\n"))
+		"\tif _, e := os.Stat(task.Home + \"/w4-worker-slow\"); e == nil {\n\t\tos.WriteFile(task.Home+\"/w4-worker-in\", nil, 0600)\n\t\ttime.Sleep(1500 * time.Millisecond)\n\t}\n\t// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。\n"))
 	l.book("check", rule{"when": "", "hold": "查着"})
 	l.open()
 	l.untilLog("正查着", 1, holding("查着"))
@@ -109,16 +109,19 @@ func TestStopWaitsForTheWorker(t *testing.T) {
 	l.write(l.home+"/w4-worker-slow", "")
 	l.write(l.home+"/writes.log", "") // 每个落点记一行：看 worker 醒来以后有没有再按旧号收组
 	code, out := l.ctl("stop")
-	answered := time.Now()
+	answered, before := time.Now(), len(read(l.home+"/writes.log")) // 答复以前记下的，不算迟到
 	left := l.w4Workers()
 	// 不管结果怎样，等卡住的 worker 自己醒来走完，场地才收得干净
 	l.poll("卡住的 worker 自己走了", func() bool { return len(l.w4Workers()) == 0 })
+	if _, err := os.Stat(l.home + "/w4-worker-in"); err != nil { // 收掉它还是等它走完都行，可得真卡住过
+		l.fail("没摆成要验的样子：worker 没走到慢的那一步：%v", err)
+	}
 	var late []string
-	for _, line := range strings.Split(read(l.home+"/writes.log"), "\n") {
+	for _, line := range strings.Split(read(l.home + "/writes.log")[before:], "\n") {
 		f := strings.Fields(line)
 		if len(f) >= 4 && f[3] == "kill" {
 			for _, w := range workers {
-				if f[2] == strconv.Itoa(w) {
+				if strings.HasPrefix(f[2], strconv.Itoa(w)+"/") {
 					late = append(late, line)
 				}
 			}
@@ -151,8 +154,8 @@ func TestSeatMustLeadItsSession(t *testing.T) {
 		"\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n\t\tp := issue()\n",
 		"\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n\t\tif _, e := os.Stat(task.Home + \"/w4-no-setsid\"); e == nil && role != \"run\" {\n\t\t\tc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}\n\t\t}\n\t\tp := issue()\n"))
 	l.write(l.home+"/w4-no-setsid", "")
-	// 改好以后座位会报错不起；报错的样子由改的人定，这块场地放过它的报错
-	l.planned, l.plannedTimes = "panic: ", 10
+	const why = "客户端需要由会话的头一个进程启动"
+	l.planned, l.plannedTimes = "panic: "+why, 10 // 只放过这一句
 	l.open()
 	var c entry
 	refused := false
@@ -160,8 +163,7 @@ func TestSeatMustLeadItsSession(t *testing.T) {
 		if c = l.client("dev"); c.Pid != 0 {
 			return true
 		}
-		b, _ := os.ReadFile(l.home + "/tasks/" + l.task + "/seat-dev.out")
-		refused = strings.TrimSpace(string(b)) != ""
+		refused = strings.Contains(read(l.home+"/tasks/"+l.task+"/seat-dev.out"), why)
 		return refused
 	})
 	if c.Pid != 0 {

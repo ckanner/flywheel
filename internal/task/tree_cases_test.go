@@ -47,8 +47,13 @@ func TestTreeOddities(t *testing.T) {
 		if now == last {
 			t.Fatalf("%s：没看出来", what)
 		}
+		// 从头看的那一份会清掉留下的旧索引：先把接着看的这一份挪开，看完再放回去，不然后面每一步都成了从头看。
+		aside := t.TempDir() + "/index"
+		Must(os.Rename(cache.index, aside))
 		var fresh Cache
-		if again := fresh.Tree().Code; again != now {
+		again := fresh.Tree().Code
+		Must(os.Rename(aside, cache.index))
+		if again != now {
 			t.Fatalf("%s：接着看的是 %s，从头看的是 %s", what, now, again)
 		}
 		last = now

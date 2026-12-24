@@ -41,7 +41,12 @@ func TestMergeRechecksTableAfterListingPanes(t *testing.T) {
 		}
 		saveIn(task.Dir+"in/merge.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 		j.input(task.Files("in"))
-		changed := j.snapshot().Table != a.Table
+		b, err := os.ReadFile(task.Config.Tree + "/.fw/cases.json") // 直接看文件，不问正在验的那一份
+		task.Must(err)
+		changed := what != "什么都没变"
+		if (string(b) != `{"原来的":"一条"}`) != changed {
+			t.Fatalf("%s：没摆成要验的样子，用例表现在是 %s", what, b)
+		}
 		if changed && j.Gate.Done {
 			t.Errorf("%s：验过的是原来的用例表，列格期间换了一份，还是记成已交付", what)
 		}

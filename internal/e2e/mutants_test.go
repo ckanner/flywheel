@@ -71,6 +71,11 @@ var runtimeMutants = []mutant{
 			return fmt.Errorf("组`, `if end.IsZero() {
 			return fmt.Errorf("组`, "TestR5GroupThatWillNotDie", [2]string{}, "暂停：二十秒了还没停下来重新说"},
 	{"收不动，照样删了登记", "internal/proc/proc.go", "\tif err := r.Kill(true, end); err != nil {\n\t\treturn err\n\t}\n\ttask.Remove(path)\n\treturn nil\n", "\terr := r.Kill(true, end)\n\ttask.Remove(path)\n\treturn err\n", "TestR5GroupThatWillNotDie", [2]string{}, "客户端退了：二十秒了还没停下来重新说"},
+	{"检查收不动，照样删了登记", "internal/proc/job.go", "\t\t\t\treturn false, fmt.Errorf(\"%s：%w\", path, errors.Join(lockErr, err))\n", "\t\t\t\ttask.Remove(path)\n\t\t\t\treturn false, fmt.Errorf(\"%s：%w\", path, errors.Join(lockErr, err))\n", "TestR5GroupThatWillNotDie", [2]string{}, "没收干净，登记却有 0 份"},
+	{"停妥了没有，不等收完就答", "cmd/fw/jobs.go", "\t\tj.report(\"jobs\", proc.StopJobs(j.job, end))\n", "\t\tj.record(\"stopped\", facts{})\n\t\tj.report(\"jobs\", proc.StopJobs(j.job, end))\n", "TestR5GroupThatWillNotDie", [2]string{}, "停的时候收不动，停止答的是退出"},
+	{"父进程重起裁判以前不按登记收", "internal/proc/supervisor.go", "\t\t\tjobs, seats := Sweep(time.Now().Add(ExitWait))\n\t\t\ttask.Must(errors.Join(jobs, seats))\n", "", "TestStopWhileHeldDoesNothingElse", [2]string{}, "等不到：连着失败三次"},
+	{"座位收组还用原来那把锁", "internal/proc/guard.go", `task.Dir+role+".group.lock"`, `task.Work(role+".lock")`, "TestPauseAnsweredWhileGroupLockHeld", [2]string{}, "等不到：开发办完第一封信"}, // 两把锁并成一把，座位自己等自己，一个客户端都开不出来
+	{"起动时带进来的那把锁漏给子进程", "cmd/fw/main.go", `unix.CloseOnExec(3)`, `_ = unix.CloseOnExec`, "Test13BothKilled", [2]string{}, "找不回来：1"},
 	{"信里多行的原话压成一行", "internal/hook/hook.go", `strings.ReplaceAll(desc, "\n", "\n  ")`, `strings.ReplaceAll(desc, "\n", " ")`, "TestR6ExactWords", [2]string{}, "信里送到的是"},
 	{"没点头的返工，合并时替你点了", "cmd/fw/control.go", "\tcase \"merge\":\n", "\tcase \"merge\":\n\t\tfor r := range g.Rework {\n\t\t\tg.Ack(id, r, w)\n\t\t}\n", "TestKillLongWay", [2]string{}, "还没点头，合并就收下了"},
 	{"待关的旧格不算", "internal/host/pane.go", `visible := h.hasBlock(ctx, p.Block)`, `visible := p.Phase == "ready" && h.HasBlock(p.Block)`, "TestWakeLeavesNoSecondPane/moved", [2]string{}, "旧格没关就开了新的"},

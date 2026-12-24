@@ -74,12 +74,14 @@ func TestDoorKilledIsTheLostDoor(t *testing.T) {
 
 // 落点记录有一点不对就不能拿来排计划：半行、编号没定下来、同一个编号两个进程、记的时候出过错。
 func TestPointsRejectBadRecord(t *testing.T) {
-	good := "judge judge#1 10 write write<task.go:80<idle\nctl ctl:merge#1 11 rename rename<task.go:82\n"
+	good := "judge judge#1 10/1 write write<task.go:80<idle\nctl ctl:merge#1 11/1 rename rename<task.go:82\n"
 	for _, c := range []struct{ what, log, errs string }{
-		{"半行", good + "judge judge#1 10 wri", ""},
-		{"缺一段", good + "judge judge#1 10 write\n", ""},
-		{"编号没定下来", good + "ctl ctl:stop#? 12 write write<task.go:80\n", ""},
-		{"同一个编号两个进程", good + "ctl ctl:merge#1 13 write write<task.go:80\n", ""},
+		{"半行", good + "judge judge#1 10/2 wri", ""},
+		{"缺一段", good + "judge judge#1 10/2 write\n", ""},
+		{"编号没定下来", good + "ctl ctl:stop#? 12/1 write write<task.go:80\n", ""},
+		{"同一个编号两个进程", good + "ctl ctl:merge#1 13/2 write write<task.go:80\n", ""},
+		{"中间少了一整行", good + "judge judge#1 10/3 write write<task.go:80<idle\n", ""},
+		{"头一行没了", good + "ctl ctl:stop#1 12/2 write write<task.go:80\n", ""},
 		{"记的时候出过错", good, "12 ctl 写落点记录 short write\n"},
 	} {
 		home := t.TempDir()

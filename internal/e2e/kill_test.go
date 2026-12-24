@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -32,7 +33,7 @@ func points(home string) (all []point, err error) {
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		return nil, fmt.Errorf("落点记录最后一行没写完：%q", text[strings.LastIndex(text, "\n")+1:])
 	}
-	pids := map[string]string{}
+	pids, last := map[string]string{}, map[string]int{}
 	for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 		if text == "" {
 			break
@@ -44,11 +45,15 @@ func points(home string) (all []point, err error) {
 		if !instName.MatchString(f[1]) {
 			return nil, fmt.Errorf("落点记录第 %d 行的实例号没定下来：%q", i+1, line)
 		}
-		if was, ok := pids[f[1]]; ok && was != f[2] {
-			return nil, fmt.Errorf("实例 %s 是两个进程（%s、%s）", f[1], was, f[2])
+		pid, seq, _ := strings.Cut(f[2], "/")
+		if was, ok := pids[f[1]]; ok && was != pid {
+			return nil, fmt.Errorf("实例 %s 是两个进程（%s、%s）", f[1], was, pid)
 		}
-		pids[f[1]] = f[2]
-		all = append(all, point{f[0], f[1], f[2], f[3], f[4]})
+		pids[f[1]] = pid
+		if last[f[1]]++; seq != strconv.Itoa(last[f[1]]) { // 整行没了，别处看不出来：计划只是悄悄变小
+			return nil, fmt.Errorf("落点记录第 %d 行是实例 %s 的第 %s 步，前面只有 %d 步：少了几行", i+1, f[1], seq, last[f[1]]-1)
+		}
+		all = append(all, point{f[0], f[1], pid, f[3], f[4]})
 	}
 	return all, nil
 }
@@ -407,13 +412,23 @@ func killAll(t *testing.T, long bool, step int, final string) {
 		insts := byInstance(ref.all)
 		var plan, probes []target
 		seen, left := map[string]int{}, 0
+		short := map[string]bool{} // 短的那条路上问过、答过的每一处代码
+		if long {
+			for inst, steps := range byInstance(reference(t, door, host(), false).all) {
+				for _, p := range steps {
+					if p.probing() {
+						short[strings.SplitN(inst, "#", 2)[0]+" "+codeOf(inst, p.place)] = true
+					}
+				}
+			}
+		}
 		for _, inst := range slices.Sorted(maps.Keys(insts)) {
 			for n, p := range insts[inst] {
 				// 问在不在、答话的次数跟着测试自己看现状的次数变，每遍都不一样：每种进程的每一处代码只留头一次，单独排，都杀。
-				// 长的那条路走的是同样几处，不再排一遍。
+				// 长的那条路只排短的那条没走过的：短的已经一处一处杀过了。
 				if p.probing() {
 					key := strings.SplitN(inst, "#", 2)[0] + " " + codeOf(inst, p.place)
-					if seen[key]++; seen[key] == 1 && !long {
+					if seen[key]++; seen[key] == 1 && !short[key] {
 						probes = append(probes, target{inst, n + 1})
 					} else {
 						left++
@@ -423,6 +438,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 				plan = append(plan, target{inst, n + 1})
 			}
 		}
+		whole := len(probes) + (len(plan)+step-1)/step // 该杀几次，排之前就定了
 		t.Run(door, func(t *testing.T) {
 			var mu sync.Mutex
 			planned, exact, earlier, loosened, first := 0, 0, 0, 0, 0
@@ -432,6 +448,9 @@ func killAll(t *testing.T, long bool, step int, final string) {
 				slices.Sort(spared)
 				t.Logf("%s：%d 个进程实例、%d 个落点，计划杀 %d 次（每 %d 个杀一个，另加问在不在的 %d 次，同一处再来的 %d 次不排）。每次都核对过是同一个实例、同一个动作、同一处代码：杀在原位置 %d 次；同一段等待里取了靠前的一眼 %d 次；不看前一步是什么、按这个位置第几次 %d 次；这一处代码头一次走到就杀（不看裁判最近记的是哪种事）%d 次；没走到 %d 个：%s；没走到、但有专门摆出来的用例在这一处代码杀过、放过的 %d 个（最多 %d 个）：%s",
 					door, len(insts), len(plan)+len(probes)+left, planned, step, len(probes), left, exact, earlier, loosened, first, len(missed), strings.Join(missed, "、"), len(spared), maxSpared, strings.Join(spared, "、"))
+				if pick := flag.Lookup("test.run").Value.String(); planned != whole && strings.Count(pick, "/") < 2 && !t.Failed() {
+					t.Errorf("该杀 %d 次，真去杀的只有 %d 次", whole, planned)
+				}
 				if planned != exact+earlier+loosened+first+len(missed)+len(spared) && !t.Failed() {
 					t.Errorf("对不上：计划 %d，原位置 %d，靠前 %d，放宽 %d，头一次 %d，没走到 %d，放过 %d", planned, exact, earlier, loosened, first, len(missed), len(spared))
 				}
