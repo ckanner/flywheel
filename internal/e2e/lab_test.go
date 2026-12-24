@@ -235,9 +235,6 @@ func newLab(t *testing.T, door, host string) *lab {
 	if host == "rex" && os.Getenv("FW_E2E_HOST") == "none" {
 		t.Skip("外面写明了不开 Rex，没跑") // 写死要 Rex 的那些也得听它的
 	}
-	if host == "rex" && os.Getenv("FW_E2E_HOST") == "none" {
-		t.Skip("外面写明了不开 Rex，没跑")
-	}
 	if _, err := os.Stat(rexApp); host == "rex" && err != nil {
 		t.Skip("这台机器没有 Rex，没跑")
 	}

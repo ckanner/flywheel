@@ -1,8 +1,12 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,7 +30,7 @@ func (l *lab) r5Seat(role string, old entry) (c entry) {
 }
 
 // r5Reopens 一次次等客户端起稳了再杀掉。自己重开满 total 次以前不许停；再没了就停在 startup 上，说清几次、为什么、敲什么，不再开格。
-// 中间裁判也崩一回：数不能只在它脑子里。返回最后杀掉的那一个。
+// 中间裁判也崩一回：数不能只在它脑子里。还夹着一个没活过启动期的：那是早退，另有自己的三次，不算在这里。返回最后杀掉的那一个。
 func (l *lab) r5Reopens(c entry, total int, what string) entry {
 	l.Helper()
 	for n := 0; n <= total; n++ { // 开着的这一个，加上自己重开的那些
@@ -39,6 +43,15 @@ func (l *lab) r5Reopens(c entry, total int, what string) entry {
 			l.r5Steady()
 		}
 		l.kill(c.Pid, c.Born)
+		if n == 0 {
+			was, early := c, l.s5Events("early.exit")
+			l.poll(what+"：又开了一格", func() bool { c = l.client("dev"); return c.Pid != 0 && c.Pid != was.Pid })
+			l.kill(c.Pid, c.Born)
+			l.poll(what+"：飞轮知道它没了，又开了一格", func() bool { now := l.client("dev"); return now.Pid != 0 && now.Pid != c.Pid })
+			if l.s5Events("early.exit") == early {
+				l.unset("刚开出来就杀，没赶在它活过启动期以前")
+			}
+		}
 	}
 	var s status
 	l.poll(what+"：事情没往前走，停在 startup 上", func() bool {
@@ -194,6 +207,38 @@ func TestRestartsAreNotProgress(t *testing.T) {
 	})
 }
 
+// 裁判崩一次，敲门丢一次、重敲一次。信还是那一封，一直没人办：重敲不是往前走，第三次照样停。
+// 只有 codex：claude 那扇门是挂着等的，丢一次就没门可敲了，没有“重敲”。
+func TestKnockingAgainIsNotProgress(t *testing.T) {
+	t.Run("codex", func(t *testing.T) {
+		t.Parallel()
+		l := newLab(t, "codex", "none")
+		l.spec["ms"] = map[string]int{"poll": 50, "grace": 500, "lost": 3000, "hook": 5000}
+		l.oneReturn()
+		l.book("knock", rule{"when": "-", "times": 2, "do": "lose"}, rule{"when": "-", "times": 1, "hold": "敲第三次"})
+		l.open()
+		for n := 1; n <= 3; n++ {
+			l.untilLog(fmt.Sprintf("敲了第 %d 次", n), n, ev("knocked"))
+			l.poll("裁判记下送出去了", func() bool { return l.s5Events("sent") >= n }) // 没记下就崩，回来是把那一次原样再送，不算重敲
+			judge := l.r5Crash()
+			if k := l.count(ev("knocked")); k != n {
+				l.unset("崩第 %d 次的时候已经敲过 %d 次了", n, k)
+			}
+			if n < 3 {
+				l.r5Back(judge, fmt.Sprintf("才连着崩了 %d 次", n))
+			} else {
+				l.r5Parked(judge, "信没人办，只是重敲过两次，连着崩了三次")
+			}
+		}
+		if n := l.s5Events("gate.knock"); n != 4 {
+			l.unset("开工一次、退回一次，加上重敲两次，该敲 4 次，流水里是 %d 次", n)
+		}
+		l.r5Go("fw ctl find T1")
+		l.release("敲第三次")
+		l.merge(expect{})
+	})
+}
+
 // dieFw 是刚把 r5-die 里写着的那种事记进流水、还没来得及做别的，就没了的那一版裁判。只死一次。
 func dieFw(t *testing.T) string {
 	t.Helper()
@@ -279,17 +324,133 @@ func TestClockJumpWhileJudgeAway(t *testing.T) {
 	})
 }
 
+// r5Shift 把流水里记的时刻全挪一挪，像是那么久以前（以后）记的。裁判不在的时候才能动它。
+func (l *lab) r5Shift(by time.Duration) {
+	l.Helper()
+	path := l.taskDir() + "/events.jsonl"
+	at := regexp.MustCompile(`(?m)^(\{"seq":\d+,"at":)(\d+)`)
+	old, n := read(path), 0
+	now := at.ReplaceAllStringFunc(old, func(s string) string {
+		n++
+		p := at.FindStringSubmatch(s)
+		ms, err := strconv.ParseInt(p[2], 10, 64)
+		l.ok(err)
+		return p[1] + strconv.FormatInt(ms+by.Milliseconds(), 10)
+	})
+	if n == 0 || n != strings.Count(old, "\n") {
+		l.unset("流水有 %d 行，认出时刻的只有 %d 行", strings.Count(old, "\n"), n)
+	}
+	l.write(path, now)
+}
+
+// 流水里的时刻只给人看。父子都没了，流水里记的是一小时以前，或者一小时以后（钟拨回去了）：回来重放，在等的每一样都重新等满一整段，
+// 不当场算到期，也不多等一小时。这里不换程序里取钟的那一处，它从哪儿取都一样看得见。
+func TestTimesInTheLogDecideNothing(t *testing.T) {
+	t.Parallel()
+	for i, c := range []struct {
+		name  string
+		book  func(l *lab)
+		at    func(l *lab)
+		least time.Duration
+	}{
+		{"敲门丢了", func(l *lab) { // 只有 codex 会重敲
+			l.spec["ms"] = map[string]int{"poll": 50, "grace": 500, "lost": 4000, "hook": 5000}
+			l.oneReturn()
+			l.book("knock", rule{"when": "-", "times": 1, "do": "lose"})
+		}, func(l *lab) {
+			l.untilLog("敲过了，丢了", 1, ev("knocked"))
+			l.r5Looked("judge", 30) // 等它记下“送出去了”
+		}, 4 * time.Second},
+		{"停下的钩子没来", func(l *lab) {
+			l.spec["ms"] = map[string]int{"poll": 50, "grace": 4000, "lost": 60000, "hook": 5000}
+			l.book("turn", rule{"when": "start 1", "code": "甲"})
+			l.book("turn-hooks", rule{"when": "-", "times": 1, "hooks": []string{"drop-stop"}})
+		}, func(l *lab) {
+			l.until("记录里写了结束，在等停下的钩子", func(s status) bool { return s.Session == "grace" && l.count(ev("turn-end")) == 1 })
+		}, 4 * time.Second},
+		{"刚按了 Esc", func(l *lab) {
+			l.spec["ms"] = map[string]int{"poll": 50, "grace": 4000, "lost": 60000, "hook": 5000}
+			l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix 意见1", "times": 1, "do": "esc", "code": "半截"}, rule{"when": "fix 意见1", "code": "乙"})
+			l.book("review", rule{"when": "甲|", "open": []string{"意见1"}}, rule{"when": "半截|", "open": []string{"意见1"}})
+		}, func(l *lab) {
+			l.until("Esc 以后在等你说话", func(s status) bool {
+				return s.Session == "grace" && l.count(func(e entry) bool { return e.Ev == "turn-end" && e.Do == "esc" }) == 1
+			})
+		}, 4 * time.Second},
+	} {
+		for k, by := range []time.Duration{-time.Hour, time.Hour} {
+			t.Run(fmt.Sprintf("%s，记的是%s", c.name, []string{"一小时前", "一小时后"}[k]), func(t *testing.T) {
+				t.Parallel()
+				door := []string{"claude", "codex"}[(i+k)%2]
+				if i == 0 {
+					door = "codex"
+				}
+				l := newLab(t, door, "none")
+				l.r4Use(overlayFw(t, "glances", r5Glances()))
+				c.book(l)
+				l.open()
+				c.at(l)
+				l.killBoth()
+				l.poll("父子都没了", l.noRun)
+				l.r5Shift(by)
+				l.must("find")
+				back := born(l.r5Steady())
+				if back == 0 {
+					l.unset("回来的裁判又没了")
+				}
+				l.merge(expect{}) // 一小时后的那一半：多等一小时，这里就等不到
+				l.r5Waited(back, c.least, "重放以后")
+			})
+		}
+	}
+}
+
 // fullLab 是盘会满的一块场地。写不进去时进程可以带着这句话退出，留在它自己的输出里，不算程序自己崩过。
-func fullLab(t *testing.T, door string, rule blind) *lab {
+// 话怎么开头不管：说得出是哪个被摆成写不进去的文件、系统说的原因，就放过；说不出的，照样算崩。
+func fullLab(t *testing.T, door string, rules ...blind) *lab {
 	t.Helper()
 	l := newLab(t, door, "none")
 	l.r4Use(fullFw(t))
-	l.blind(rule)
-	l.planned, l.plannedTimes, l.knockOn = "panic: write ", 10, "panic: 等待 dev 守护进程 "
+	l.blind(rules...)
+	l.planned, l.plannedTimes = "panic: ", 20
+	l.Cleanup(func() { l.r5OnlyUnwritable(rules[0].Role == "guard") }) // 排在场地收掉以前
 	return l
 }
 
+// r5Full 是系统说的原因：盘满，或者（场地里有 r5-denied 时）没权限。
+func (l *lab) r5Full() string {
+	if _, err := os.Stat(l.home + "/r5-denied"); err == nil {
+		return "permission denied"
+	}
+	return "no space left"
+}
+
+// r5OnlyUnwritable 看每一句 panic 是不是都为了那个写不进去的文件。守护写不了登记就退，座位跟着报它没起来，那一句可以不带文件名。
+func (l *lab) r5OnlyUnwritable(guard bool) {
+	l.Helper()
+	var paths []string
+	for _, b := range l.blinked() {
+		if _, tail, ok := strings.Cut(b.path, l.home); ok && !slices.Contains(paths, tail) {
+			paths = append(paths, tail)
+		}
+	}
+	filepath.WalkDir(l.home, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		for _, line := range regexp.MustCompile(`(?m)^\s*panic: .*$`).FindAllString(read(path), -1) {
+			named := slices.ContainsFunc(paths, func(p string) bool { return strings.Contains(line, p) }) && strings.Contains(line, l.r5Full())
+			if !named && (!guard || strings.Contains(line, "runtime error")) {
+				l.Errorf("程序自己崩过，不是为了写不进去：%s 里有 %s", path, line)
+			}
+		}
+		return nil
+	})
+}
+
 // 一直写不进去，停下来叫人：现状那一行说得出是哪个文件、为什么。盘腾出来以后按一下，照样走到交付。
+// claude 那一半是盘满，codex 那一半是没权限：系统说的是哪一样都算。
+// 检查已经跑完、只是记不下来的，停下来以前不许自己把它再跑一遍。
 func TestUnwritableIsSaid(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ name, role, file, in, says string }{
@@ -305,14 +466,22 @@ func TestUnwritableIsSaid(t *testing.T) {
 				t.Run(door, func(t *testing.T) {
 					t.Parallel()
 					l := fullLab(t, door, blind{c.role, c.file, c.in, 0, 0, 0})
+					if door == "codex" {
+						l.write(l.home+"/r5-denied", "")
+					}
+					wait := 40 * time.Second
+					if c.in != "" { // 在 ms.job 里接着写：等的跟着它算
+						l.spec["ms"].(map[string]int)["job"] = 5000
+						wait += 2 * 5 * time.Second
+					}
 					l.writeSpec(l.dir + "/spec.json")
 					l.ctl("open", l.dir+"/spec.json") // 起不起得来都行，下面看现状
 					var s status
-					for end := time.Now().Add(40 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+					for end := time.Now().Add(wait); ; time.Sleep(100 * time.Millisecond) {
 						// 前几回正重来的时候，那一行可能先说别的；要的是停下来以后一直这么说
 						if now, ok := l.tryState(); ok {
 							same := now.NeedsYou && now.Line == s.Line
-							if s = now; same && strings.Contains(s.Line, c.says) && strings.Contains(s.Line, "no space left") {
+							if s = now; same && strings.Contains(s.Line, c.says) && strings.Contains(s.Line, l.r5Full()) {
 								break
 							}
 						}
@@ -320,16 +489,21 @@ func TestUnwritableIsSaid(t *testing.T) {
 							if len(l.blinked()) == 0 {
 								l.unset("一次都没碰上写不进去")
 							}
-							l.fail("一直写不进去，现状是 needs_you=%v，%q：该停下来叫人，说得出哪个文件（%s）、为什么（no space left）", s.NeedsYou, s.Line, c.says)
+							l.fail("一直写不进去，现状是 needs_you=%v，%q：该停下来叫人，说得出哪个文件（%s）、为什么（%s）", s.NeedsYou, s.Line, c.says, l.r5Full())
 						}
 					}
 					if strings.Contains(s.Line, "跑不通") || strings.Contains(s.Line, "没过") {
 						l.fail("是写不进去，不是检查的毛病，说的是 %q", s.Line)
 					}
+					if n := l.count(func(e entry) bool { return e.Ev == "job" && e.Kind == "check" }); c.in != "" && n != 1 {
+						l.fail("检查已经跑完，只是记不下来：没人按过什么，它自己跑了 %d 遍", n)
+					}
 					l.blind()
-					l.must("find")
+					if code, out := l.ctl("find"); code != 0 { // 按一下找回就够了，不用再按继续
+						l.fail("盘腾出来了，按找回退出 %d：%s", code, out)
+					}
 					if s := l.state(); len(s.Held) > 0 {
-						l.must("resume")
+						l.fail("盘腾出来了，也按过找回了，还停着：%v %q", s.Held, s.Line)
 					}
 					l.merge(expect{})
 				})
@@ -341,10 +515,14 @@ func TestUnwritableIsSaid(t *testing.T) {
 // 信箱的登记写不进去，和信一样隔一秒再试：两眼里好了，就当没发生过；三眼都不行才停下来等人。
 func TestMailboxRegistrationIsTriedAgain(t *testing.T) {
 	t.Parallel()
-	for _, times := range []int{1, 2, 0} {
-		t.Run(fmt.Sprint(times), func(t *testing.T) {
+	for i, times := range []int{1, 2, 0, 0} {
+		door := []string{"claude", "codex"}[i%2]
+		t.Run(fmt.Sprintf("%d/%s", times, door), func(t *testing.T) {
 			t.Parallel()
-			l := fullLab(t, "claude", blind{"judge", `/写/建.*/mail/mailbox\.json$`, ``, 0, times, 0})
+			l := fullLab(t, door, blind{"judge", `/写/建.*/mail/mailbox\.json$`, ``, 0, times, 0})
+			if door == "codex" { // 这一半是没权限
+				l.write(l.home+"/r5-denied", "")
+			}
 			l.open()
 			if times > 0 {
 				l.untilWait("deliver")
@@ -358,7 +536,7 @@ func TestMailboxRegistrationIsTriedAgain(t *testing.T) {
 				return
 			}
 			l.until("停下来等人，说清哪个文件、为什么", func(s status) bool {
-				return s.NeedsYou && strings.Contains(s.Line, "mailbox.json") && strings.Contains(s.Line, "no space left")
+				return s.NeedsYou && strings.Contains(s.Line, "mailbox.json") && strings.Contains(s.Line, l.r5Full())
 			})
 			if n := looks(l.blinked()); n != 3 {
 				l.fail("该隔着至少一秒试三次再停，实际试了 %d 次", n)
@@ -370,20 +548,30 @@ func TestMailboxRegistrationIsTriedAgain(t *testing.T) {
 	}
 }
 
-// 检查已经跑完，“跑完了”这一笔一次、接着四次写不进去（“三眼”是给读和信箱的，这里只有自己的期限）：在自己的期限里再写，不白跑一遍，也不算检查没跑成。
+// 检查已经跑完，“跑完了”这一笔写不进去：在自己的期限里接着写，不白跑一遍，也不算检查没跑成。
+// claude 那一半接着错四次（“三眼”是给读和信箱的，这里只有自己的期限）；codex 那一半一直错，隔了一秒多还在写，盘才腾出来：一口气试几次就算了的，过不了。
 func TestFinishedCheckIsWrittenAgain(t *testing.T) {
 	t.Parallel()
 	for _, door := range []string{"claude", "codex"} {
 		t.Run(door, func(t *testing.T) {
 			t.Parallel()
-			times := map[string]int{"claude": 1, "codex": 4}[door]
+			times := map[string]int{"claude": 4}[door]
 			l := fullLab(t, door, blind{"job", `/写/建.*/jobs/`, `finishCommand`, 0, times, 0})
 			l.open()
+			if times == 0 {
+				l.poll("隔了一秒多还在写", func() bool {
+					if n := l.count(func(e entry) bool { return e.Ev == "job" && e.Kind == "check" }); n > 1 {
+						l.fail("没接着写，把跑完的检查又跑了一遍")
+					}
+					return looks(l.blinked()) >= 2
+				})
+				l.blind()
+			}
 			l.untilWait("deliver")
 			if all := l.quiet(); len(all) > 0 {
-				l.fail("第 %d 次就写进去了，不该有这些波折：\n%s", times+1, strings.Join(all, "\n"))
+				l.fail("后来写进去了，不该有这些波折：\n%s", strings.Join(all, "\n"))
 			}
-			if n := len(l.blinked()); n != times {
+			if n := len(l.blinked()); times != 0 && n != times {
 				l.unset("该写不进去 %d 次，实际 %d 次", times, n)
 			}
 			l.merge(expect{})
@@ -393,32 +581,192 @@ func TestFinishedCheckIsWrittenAgain(t *testing.T) {
 
 // 裁判连着崩、父进程停下不再重起，偏偏 failure.json 也写不进去：停是停了，现状不能照旧显示“检查中”，像还在干活一样。
 // 要叫人来，说得出崩了几次、哪个文件写不进去；盘腾出来，按找回接着走。
+// 这件事不能只在父进程脑子里：它也没了，现状照旧这么说；客户端说句话、钩子来叫，都不白得三次。
 func TestHeldIsSaidWhenItCannotBeRecorded(t *testing.T) {
 	t.Parallel()
 	for _, door := range []string{"claude", "codex"} {
 		t.Run(door, func(t *testing.T) {
 			t.Parallel()
-			l := fullLab(t, door, blind{"run", `/写/建.*/failure\.json$`, ``, 0, 0, 0})
+			l := fullLab(t, door, blind{"run", `/写/建.*/failure\.json$`, ``, 0, 0, 0}, watch("run", `/in$`))
 			l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "干着"})
 			l.open()
 			l.untilLog("正干着", 1, holding("干着"))
 			l.r5Back(l.r5Crash(), "才崩了一次")
 			l.r5Back(l.r5Crash(), "才崩了两次")
-			if s := l.r5Parked(l.r5Crash(), "failure.json 写不进去，连着崩了三次"); !strings.Contains(s.Line, "failure.json") || !strings.Contains(s.Line, "no space left") {
-				l.fail("停下来叫你，没说 failure.json 写不进去、为什么：%q", s.Line)
+			says := func(when string, s status) {
+				if !s.NeedsYou || !r5Times(s.Line, 3) || !strings.Contains(s.Line, "failure.json") || !strings.Contains(s.Line, "no space left") {
+					l.fail("%s：该叫你来，说连着崩了 3 次、failure.json 写不进去、为什么，现状是 needs_you=%v，%q", when, s.NeedsYou, s.Line)
+				}
 			}
+			says("停下来了", l.r5Parked(l.r5Crash(), "failure.json 写不进去，连着崩了三次"))
 			if len(l.blinked()) == 0 {
 				l.unset("failure.json 没碰上写不进去")
 			}
+			parent, _ := l.runs()
+			l.kill(parent, born(parent))
+			l.poll("父进程也没了", l.noRun)
+			says("父进程也没了", l.state())
+			l.r5NobodyWakesIt()
+			says("钩子来叫过了", l.state())
 			l.blind()
-			l.must("find")
-			l.release("干着")
+			l.r5Go("fw ctl find T1")
 			l.merge(expect{})
 		})
 	}
 }
 
-// 守护记“已经起稳”写不进去，它还在接着写，客户端就没了：好好活过了启动期，不算一起来就退。没有那一笔，活了多久也算得出来。
+// r5NobodyWakesIt 放开手上那一轮，让客户端再说一句，把钩子都用上，看没有人把裁判带起来。父进程要是回来了，得让它看上三十眼：场地要 watch 着它。
+func (l *lab) r5NobodyWakesIt() {
+	l.Helper()
+	mark := l.taskDir() + "/judge.json"
+	was, looked, ends := read(mark), len(l.glances("run", `/in$`)), l.count(ev("turn-end"))
+	l.release("干着")
+	l.say(rule{"text": "在吗"})
+	l.untilLog("手上那一轮、又说的那一句都完了", ends+2, ev("turn-end"))
+	l.poll("钩子和它们叫的都办完了", func() bool {
+		if now := read(mark); now != was {
+			l.fail("停着等你，钩子一叫又起了裁判：%s", now)
+		}
+		if slices.ContainsFunc(l.procs(), func(p proc) bool {
+			return strings.HasPrefix(p.Args, l.fw+" --wake") || strings.HasPrefix(p.Args, l.fw+" hook") && !strings.Contains(p.Args, "wait")
+		}) {
+			return false
+		}
+		p, _ := l.runs()
+		return p == 0 || len(l.glances("run", `/in$`)) >= looked+30
+	})
+}
+
+// 连记在别处都不行：父进程自己的登记也全写不进去。它不退，停在那里，自己的输出上说原因；现状去问它，照它答的说。
+// 它也没了，就什么都没留下：现状那一行不动，另加一句提醒，说父进程不在了、没有留下原因、接下来敲什么，算要你来。盘还满着，钩子来叫也起不了裁判。
+// 答话的那条路留着没堵：连答话都递不出来，就真没有办法知道了。
+func TestHeldIsSaidWhenNothingCanBeRecorded(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r4Use(fullFw(t))
+		l.planned, l.plannedTimes = "panic: ", 20
+		l.Cleanup(func() { l.r5OnlyUnwritable(false) })
+		l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "干着"})
+		l.open()
+		l.untilLog("正干着", 1, holding("干着"))
+		l.r5Steady()
+		l.blind(blind{"run", `/写/.*/T1/[^/]+\.json$`, ``, 0, 0, 0}, watch("run", `/in$`))
+		parent, judge := l.runs()
+		l.kill(judge, born(judge))
+		var s status
+		for end := time.Now().Add(40 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			if born(parent) == 0 {
+				l.fail("哪儿都写不进去，父进程该停在那里等你，却退了：%s", tail(read(l.taskDir()+"/run.out")))
+			}
+			if now, ok := l.tryState(); ok {
+				if s = now; s.NeedsYou && r5Times(s.Line, 3) && strings.Contains(s.Line, "no space left") {
+					break
+				}
+			}
+			if time.Now().After(end) {
+				l.fail("什么都记不下来，父进程还在、知道自己停了：现状该照它说的叫你来（3 次、no space left），却是 needs_you=%v，%q", s.NeedsYou, s.Line)
+			}
+		}
+		if out := read(l.taskDir() + "/run.out"); !regexp.MustCompile(`(failure|run)\.json.*no space left`).MatchString(out) {
+			l.fail("父进程自己的输出里没说哪个文件写不进去、为什么：%q", tail(out))
+		}
+		l.kill(parent, born(parent))
+		l.poll("父进程也没了", l.noRun)
+		gone := func(when string) {
+			var last, said struct {
+				Line     string `json:"line"`
+				Needs    bool   `json:"needs_you"`
+				Snapshot bool   `json:"snapshot"`
+				Warning  string
+			}
+			l.ok(json.Unmarshal([]byte(read(l.taskDir()+"/state.json")), &last))
+			if last.Needs {
+				l.unset("最后那份现状已经在等人了：%q", last.Line)
+			}
+			_, out := l.ctl("state")
+			l.ok(json.Unmarshal([]byte(out), &said))
+			if !said.Needs || !said.Snapshot || !strings.Contains(said.Warning, "父进程不在了，没有留下原因") || !strings.Contains(said.Warning, "fw ctl find T1") {
+				l.fail("%s：该提醒父进程不在了、没有留下原因、按找回，叫你来，现状是 needs_you=%v，snapshot=%v，提醒是 %q", when, said.Needs, said.Snapshot, said.Warning)
+			}
+			if said.Line != last.Line {
+				l.fail("%s：现状那一行该照旧是 %q，变成了 %q", when, last.Line, said.Line)
+			}
+		}
+		gone("父进程没了，什么都没留下")
+		l.r5NobodyWakesIt()
+		if s := l.state(); !s.NeedsYou {
+			l.fail("盘还满着，钩子来叫过了，现状却不叫你：%q", s.Line)
+		}
+		l.blind()
+		l.must("find")
+		l.untilWait("deliver")
+		l.must("stop") // 盘满的时候钩子叫不醒人，会报错退出，那是有意摆的：收尾不走“一条钩子都没失败”那套核对
+	})
+}
+
+// 接着上一条：什么都没记下，父进程也没了；盘腾出来，钩子叫醒会照平常接着走，从盘上看不出它停过。当初崩的毛病还在，
+// 新起的就再崩满三次、再停一回，这回盘上记得下来：现状叫你来，failure.json 里有次数和原因。不能接着崩个没完，也不能又什么都没留下。
+func TestWokenJudgeStillCrashingStopsAndSaysWhy(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r4Use(fullFw(t))
+		l.planned, l.plannedTimes = "panic: ", 20
+		l.Cleanup(func() { l.r5OnlyUnwritable(false) })
+		l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "干着"})
+		l.open()
+		l.untilLog("正干着", 1, holding("干着"))
+		l.r5Steady()
+		l.blind(blind{"run", `/写/.*/T1/[^/]+\.json$`, ``, 0, 0, 0})
+		l.write(l.home+"/r5-broken", "")
+		parent, judge := l.runs()
+		l.kill(judge, born(judge))
+		l.poll("三次都没记下来", func() bool {
+			n := 0
+			for _, b := range l.blinked() {
+				if strings.HasSuffix(b.path, "/failure.json") {
+					n++
+				}
+			}
+			return n >= 3
+		})
+		l.kill(parent, born(parent)) // 今天的父进程这时候也还在：停着等你按找回
+		l.poll("父进程也没了", l.noRun)
+		if _, err := os.Stat(l.taskDir() + "/failure.json"); err == nil {
+			l.unset("盘满的时候就记下了 failure.json")
+		}
+		l.blind()
+		l.release("干着") // 这一轮完了，钩子来叫
+		var s status
+		var f s3Failure
+		judges := map[int]bool{}
+		for end := time.Now().Add(40 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+			if _, j := l.runs(); j != 0 {
+				judges[j] = true
+			}
+			if len(judges) > 3 {
+				l.fail("毛病还在，盘好了以后又崩了三次，该停下来，却起了第 %d 个裁判：%+v", len(judges), l.s3Failure())
+			}
+			if now, ok := l.tryState(); ok {
+				if s, f = now, l.s3Failure(); s.NeedsYou && f.Held && f.Count == 3 && strings.Contains(f.Reason, r5Broken) {
+					break
+				}
+			}
+			if time.Now().After(end) {
+				if parent, _ := l.runs(); parent == 0 && len(judges) == 0 && f.Count == 0 {
+					l.unset("盘好了，钩子没有把父进程叫起来")
+				}
+				l.fail("毛病还在，盘好了以后又连着崩：该停下来叫你，failure.json 里有 3 次、有原因，却是 needs_you=%v，%q，%+v", s.NeedsYou, s.Line, f)
+			}
+		}
+		if !r5Times(s.Line, 3) || !strings.Contains(s.Line, r5Broken) {
+			l.fail("停下来叫你，现状那一行没说崩了 3 次、为什么：%q", s.Line)
+		}
+		l.ok(os.Remove(l.home + "/r5-broken"))
+		l.r5Go("fw ctl find T1")
+		l.merge(expect{})
+	})
+}
+
+// 守护记“已经起稳”一直写不进去，它还在接着写，客户端就没了：好好活过了启动期，不算一起来就退。没有那一笔，活了多久也算得出来。
+// 连着三回都这样，也不能停成“客户端启动后连续退出”。活没活过启动期，看守护自己数满了、去写那一笔，不看墙上过了几秒。
 func TestSteadyClientIsNotEarlyWhenItsRecordFailed(t *testing.T) {
 	t.Parallel()
 	for _, door := range []string{"claude", "codex"} {
@@ -429,11 +777,24 @@ func TestSteadyClientIsNotEarlyWhenItsRecordFailed(t *testing.T) {
 			l.open()
 			l.untilWait("deliver")
 			c := l.client("dev")
-			l.poll("守护去写起稳那一笔", func() bool { return len(l.blinked()) > 0 })
-			l.kill(c.Pid, c.Born)
-			l.poll("又开了一格", func() bool { now := l.client("dev"); return now.Pid != 0 && now.Pid != c.Pid })
+			for n := 1; n <= 3; n++ {
+				l.poll("这一个的守护去写起稳那一笔", func() bool { return len(byProcess(l.blinked())) >= n })
+				time.Sleep(time.Second) // 多活一秒：裁判自己从看见它起计时的，比守护晚一点点，也算对
+				l.kill(c.Pid, c.Born)
+				was := c
+				l.poll("又开了一格", func() bool {
+					if k := l.s5Events("early.exit"); k != 0 {
+						l.fail("第 %d 个客户端活过了启动期才没的，被算成一起来就退", n)
+					}
+					if s, ok := l.tryState(); ok && len(s.Held) > 0 {
+						l.fail("活过了启动期的客户端才没了 %d 个，就停了：%v %s", n, s.Held, s.Line)
+					}
+					c = l.client("dev")
+					return c.Pid != 0 && c.Pid != was.Pid
+				})
+			}
 			l.blind()
-			l.r5Client(c)
+			l.r5Client(entry{})
 			if n := l.s5Events("early.exit"); n != 0 {
 				l.fail("活过了启动期的客户端被算成一起来就退 %d 次", n)
 			}
@@ -481,4 +842,48 @@ func TestOpenThatFailedLateSaysFind(t *testing.T) {
 		l.r5Follows(out, "fw ctl find T1")
 		l.merge(expect{})
 	})
+}
+
+// 任务开好了，裁判却半天办不了事，open 等满 ms.ready 就退：也要给出那一条 find，照着敲就接得上。
+func TestOpenThatTimedOutSaysFind(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r4Use(r4OverlayFw(t, "s3-hang", "../../cmd/fw/judge.go", `	status.Enter("认领信箱")`,
+			`	status.Enter("认领信箱"); for { if _, e := os.Stat(task.Home + "/s3-hang"); e != nil { break }; time.Sleep(20 * time.Millisecond) }`))
+		l.spec["ms"].(map[string]int)["ready"] = 1500
+		l.write(l.home+"/s3-hang", "")
+		l.writeSpec(l.dir + "/spec.json")
+		code, out := l.ctl("open", l.dir+"/spec.json")
+		l.ok(os.Remove(l.home + "/s3-hang"))
+		if code == 0 {
+			l.unset("裁判卡着，open 却说好了：%s", out)
+		}
+		l.r5Follows(out, "fw ctl find T1")
+		l.merge(expect{})
+	})
+}
+
+// codex 排队敲门的命令一直不回来，三次以后停下来说“信没送到”。它没有别的地方说话：为什么没送到、它自己的输出在哪，要在现状里。
+func TestQueueFailureSaysWhy(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "codex", "none")
+	l.spec["ms"].(map[string]int)["hook"] = 1500
+	l.s5QueueHung()
+	l.until("三次都没敲成，停下来找你", func(s status) bool { return s.wait() == "stuck" && s.NeedsYou })
+	_, out := l.ctl("state")
+	var said struct {
+		Line                         string `json:"line"`
+		Problem, Warning, JobWarning string
+	}
+	l.ok(json.Unmarshal([]byte(out), &said))
+	all := said.Line + "\n" + said.Problem + "\n" + said.Warning + "\n" + said.JobWarning
+	if !strings.Contains(all, "排队") || !regexp.MustCompile(`超时|超过|期限|等满`).MatchString(all) {
+		l.fail("排队敲门的命令每次都等到超时，停下来只说：%q", all)
+	}
+	where := regexp.MustCompile(regexp.QuoteMeta(l.taskDir()) + `/queue/[^\s，。；、：）"]+`).FindString(all)
+	if _, err := os.Stat(where); where == "" || err != nil {
+		l.fail("没说排队的命令自己的输出在哪，或者说的那一份已经没了（%q）：%q", where, all)
+	}
+	l.ok(os.Remove(l.dev + "/queue-hang"))
+	l.do("decide", strconv.Itoa(l.state().Gate.Wait.ID), "keep")
+	l.merge(expect{stuck: []string{"nodoor"}})
 }

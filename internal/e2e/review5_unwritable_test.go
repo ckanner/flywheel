@@ -9,18 +9,35 @@ import (
 	"time"
 )
 
+const r5Broken = "摆好的毛病，一起来就崩"
+
+// fullFw 是写不进去的那一版：平常报盘满；场地里有 r5-denied，报没权限。列目录、打开文件也记一笔，看得出一个进程又看了几眼。
+// 场地里有 r5-broken，裁判一起来就崩，和写不写得进去是两回事。
 func fullFw(t *testing.T) string {
 	t.Helper()
 	const file = "../task/task.go"
-	return overlayFw(t, "full", []edit{
+	return overlayFw(t, "full", append(r5Glances(), []edit{
+		{"../task/fault.go", "Err: syscall.ENOSPC}", `Err: map[bool]syscall.Errno{true: syscall.EACCES, false: syscall.ENOSPC}[func() bool { _, e := os.Stat(Home + "/r5-denied"); return e == nil }()]}`},
 		{file, "	f, err := d.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)", `	f, err := d.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode); if e := Writing("建", path); e != nil { if err == nil { f.Close(); d.Remove(tmp) }; err = e }`},
 		{file, "	err = d.Rename(tmp, name)", `	err = d.Rename(tmp, name); if e := Writing("改名后", path); err == nil && e != nil { err = e }`},
 		{file, "	syncWrite(path, f, append(data, '\\n'))", `	if e := Writing("流水", path); e != nil { f.Write(data[:len(data)/2]); f.Close(); mustWrite(path, e) }; syncWrite(path, f, append(data, '\n'))`},
-	})
+		{"../../cmd/fw/judge.go", `	status.Enter("重放 events.jsonl")` + "\n", `	status.Enter("重放 events.jsonl")
+	if _, e := os.Stat(task.Home + "/r5-broken"); e == nil { panic("` + r5Broken + `") }
+`},
+	}...))
+}
+
+// looking：下面两条只看、不判，写给人对着日志看的，平常不跑。要看：FW_LOOK=1，再点名。
+func looking(t *testing.T) {
+	t.Helper()
+	if os.Getenv("FW_LOOK") == "" {
+		t.Skip("只看，不判，平常不跑。要看：FW_LOOK=1")
+	}
 }
 
 // 只看，不判：每一处写不进去一次、一直写不进去，各看走到哪一步。
 func TestLookWhenUnwritable(t *testing.T) {
+	looking(t)
 	t.Parallel()
 	for _, c := range []struct {
 		name, role, file, in string
@@ -102,6 +119,7 @@ func (l *lab) healed() {
 
 // 前一张表没碰到的几处。只看，不判。
 func TestLookWhenUnwritableMore(t *testing.T) {
+	looking(t)
 	t.Parallel()
 	fix := func(l *lab, hold bool) {
 		l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix build", "code": "乙"})
@@ -202,7 +220,7 @@ func TestLookWhenUnwritableMore(t *testing.T) {
 	// 建新任务、开格：两种窗口都看
 	for _, where := range []string{"none", "rex"} {
 		for _, file := range []string{`/\.opening-[^/]*/mailbox\.json$`, `/\.opening-[^/]*/host\.json$`, `/\.opening-[^/]*/spec\.json$`, `/tasks/T1/host\.json$`, `/tasks/T1/panes/.*/receipt\.json$`} {
-			if where == "none" && strings.Contains(file, "receipt") {
+			if where == "none" && strings.Contains(file, "receipt") || where == "rex" && host() != "rex" {
 				continue
 			}
 			t.Run("建新任务/"+where+"/"+strings.NewReplacer("/", "_", "\\", "", "[^_]*", "").Replace(file), func(t *testing.T) {

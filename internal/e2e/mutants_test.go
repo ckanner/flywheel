@@ -148,6 +148,8 @@ var runtimeMutants = []mutant{
 	{"看见锁开着就算整轮看过", "internal/e2e/chaos_test.go", `return out >= at`, `return out >= at || true`, "TestFullLookWaitsForTheLookToEnd", [2]string{}, "一轮也没走完，就算整轮看过了"},
 	{"一律发 SIGQUIT", "internal/e2e/lab_test.go", `if k.Proc.P_sigcatch&(1<<(unix.SIGQUIT-1)) != 0 {`, `if k != nil {`, "TestQuitLeavesNoCrashReport", [2]string{}, "发的信号它不理"},
 	{"列不出来当成一格都没有", "internal/host/rex.go", `!= nil || rows == nil {`, `!= nil {`, "TestIncompletePaneLists", [2]string{}, "列表是 null：报错 <nil>"},
+	{"起稳也算早退，办完了信也停", "cmd/fw/events.go", `if e.Kind == "healthy" {`, `if false {`, "TestClientReopensWithProgressKeepGoing", [2]string{}, "每次之间都办完了一封信"},
+	{"等信的钩子写不进去，不说是哪个文件", "internal/hook/hook.go", "\t\ttask.Save(p, w)\n", "\t\tif proc.Protect(func() { task.Save(p, w) }) != nil {\n\t\t\tfmt.Fprintln(os.Stderr, \"等信的登记写不进去\")\n\t\t\tos.Exit(1)\n\t\t}\n", "TestHookSaysWhichFileItCannotWrite", [2]string{}, "没说是哪个文件、为什么"},
 }
 
 // ifThere 是“这一段要是还在，就一起换掉”：等写程序的人删掉的那几行，删了以后不用再来改表。

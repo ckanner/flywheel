@@ -202,6 +202,24 @@ func TestWallClockJumpIsNotElapsedTime(t *testing.T) {
 			l.merge(expect{})
 		})
 	})
+	t.Run("敲门真丢了，钟往回拨了一小时", func(t *testing.T) { // 过了 ms.lost 就重敲，不多等那一小时。只有 codex 会重敲
+		t.Run("codex", func(t *testing.T) {
+			t.Parallel()
+			l := newLab(t, "codex", "none")
+			jump := l.r5Clock()
+			l.spec["ms"] = map[string]int{"poll": 50, "grace": 500, "lost": 4000, "hook": 5000}
+			l.oneReturn()
+			l.book("knock", rule{"when": "-", "times": 1, "do": "lose"})
+			l.open()
+			l.untilLog("敲过了，丢了", 1, ev("knocked"))
+			l.r5Looked("judge", 30)
+			jump(-time.Hour)
+			if n := l.count(ev("knocked")); n != 1 {
+				l.unset("钟还没拨，已经重敲过了")
+			}
+			l.merge(expect{})
+		})
+	})
 }
 
 // 裁判有一眼读不了你按的命令，说好隔一秒再看。这一秒里钟往回拨了一小时：还是隔一秒，不能等上一小时。
