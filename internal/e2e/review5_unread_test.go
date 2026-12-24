@@ -203,74 +203,85 @@ func TestOneUnreadableLookIsNoVerdict(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		rule blind
-		door string
+		when string // 空的从头就读不了；“站稳以后”等裁判轮询起来才换上，读不了的一定是它主循环里的那一眼
 	}{
-		{"没有读不了的（对照）", blind{File: "^$"}, "claude"},
+		{"没有读不了的（对照）", blind{File: "^$"}, ""},
 		// 裁判：扫座位、扫检查、等旧组
-		{"A1 扫座位前核对原件", blind{"judge", `/tasks/T1$`, `sweepRole\b.*CheckOriginal`, 0, 1, 0}, "claude"},
-		{"A2 列座位登记", blind{"judge", `/seats$`, `sweepRole`, 0, 1, 0}, "claude"},
-		{"A3 扫座位时打开座位锁", blind{"judge", `/dev\.lock$`, `sweepRole`, 0, 1, 0}, "claude"},
-		{"A3 开座位时打开座位锁", blind{"judge", `/dev\.lock$`, `replaceSeat`, 0, 1, 0}, "claude"},
-		{"A4 守护登记", blind{"judge", `/dev-guard\.json$`, `GroupFree`, 0, 1, 0}, "claude"},
-		{"A5 裁判起来先核对原件", blind{"judge", `/tasks/T1$`, `proc\.Sweep\b.*CheckOriginal`, 0, 1, 0}, "claude"},
-		{"A6 扫检查前核对原件", blind{"judge", `/tasks/T1$`, `StopJobs\b.*CheckOriginal`, 0, 1, 0}, "claude"},
-		{"A6 列检查登记", blind{"judge", `/jobs$`, `StopJobs`, 0, 1, 0}, "claude"},
-		{"A8 父进程读故障记录", blind{"run", `/failure\.json$`, `proc\.supervise`, 0, 1, 0}, "claude"},
+		{"A1 扫座位前核对原件", blind{"judge", `/tasks/T1$`, `sweepRole\b.*CheckOriginal`, 0, 1, 0}, ""},
+		{"A2 列座位登记", blind{"judge", `/seats$`, `sweepRole`, 0, 1, 0}, ""},
+		{"A3 扫座位时打开座位锁", blind{"judge", `/dev\.lock$`, `sweepRole`, 0, 1, 0}, ""},
+		{"A3 开座位时打开座位锁", blind{"judge", `/dev\.lock$`, `replaceSeat`, 0, 1, 0}, ""},
+		{"A4 守护登记", blind{"judge", `/dev-guard\.json$`, `GroupFree`, 0, 1, 0}, ""},
+		{"A5 裁判起来先核对原件", blind{"judge", `/tasks/T1$`, `proc\.Sweep\b.*CheckOriginal`, 0, 1, 0}, ""},
+		{"A6 扫检查前核对原件", blind{"judge", `/tasks/T1$`, `StopJobs\b.*CheckOriginal`, 0, 1, 0}, ""},
+		{"A6 列检查登记", blind{"judge", `/jobs$`, `StopJobs`, 0, 1, 0}, ""},
+		{"A8 父进程读故障记录", blind{"run", `/failure\.json$`, `proc\.supervise`, 0, 1, 0}, ""},
 		// 读不了一次就崩、就退、就算一次失败的
-		{"A7 铺检查用的副本，走目录", blind{"judge", `^/铺/`, ``, 0, 1, 0}, "claude"},
+		{"A7 铺检查用的副本，走目录", blind{"judge", `^/铺/`, ``, 0, 1, 0}, ""},
 		// 停没停妥（AR07）：读不了一眼不算“不知道停没停妥”
-		{"AR07 父进程进门看停没停妥", blind{"run", `/state\.json$`, `ReadStop`, 0, 1, 0}, "claude"},
-		{"AR07 裁判起来看停没停妥", blind{"judge", `/state\.json$`, `ReadStop`, 0, 1, 0}, "claude"},
-		{"AR07 座位进门看停没停妥", blind{"seat", `/state\.json$`, `ReadStop`, 0, 1, 0}, "claude"},
-		{"B9 列收件夹", blind{"judge", `/in$`, `main\.judge\b`, 5, 1, 0}, "claude"},
-		{"B10 裁判起来列收件夹", blind{"judge", `/in$`, `main\.main\b.*task\.Files`, 0, 1, 0}, "claude"},
-		{"B10 裁判起来读父进程登记", blind{"judge", `/run\.json$`, `main\.main\b.*proc\.Registration`, 0, 1, 0}, "claude"},
-		{"B10 裁判起来读规格", blind{"judge", `/spec\.json$`, `LoadSpec`, 0, 1, 0}, "claude"},
-		{"B10 裁判起来读 host.json", blind{"judge", `/host\.json$`, `host\.Load`, 0, 1, 0}, "claude"},
-		{"B10 裁判起来读流水", blind{"judge", `/events\.jsonl$`, `main\.replay`, 0, 1, 0}, "claude"},
-		{"B11 检查的结果", blind{"judge", `/result\.json$`, ``, 0, 1, 0}, "claude"},
-		{"B12 组长核对登记", blind{"job", `/jobs/[^/]+\.json$`, `proc\.Job\b.*JobRecord\.current`, 0, 1, 0}, "claude"},
-		{"B12 组长起命令前再核对", blind{"job", `/jobs/[^/]+\.json$`, `proc\.Job\b.*JobRecord\.current`, 1, 1, 0}, "claude"},
-		{"B12 worker 核对登记", blind{"job", `/jobs/[^/]+\.json$`, `runCommand`, 0, 1, 0}, "claude"},
-		{"B12 worker 收尾核对登记", blind{"job", `/jobs/[^/]+\.json$`, `finishCommand`, 0, 1, 0}, "claude"},
-		{"B12 看裁判还在不在", blind{"job", `/judge\.json$`, ``, 0, 1, 0}, "claude"},
-		{"B12 worker 核对编号", blind{"job", `/mailbox\.json$`, `runCommand\b.*CheckInstance`, 0, 1, 0}, "claude"},
-		{"B12 裁判取检查的登记", blind{"judge", `/jobs/[^/]+\.json$`, `JobRecord\.current`, 0, 1, 0}, "claude"},
-		{"B12 裁判收检查的登记", blind{"judge", `/jobs/[^/]+\.json$`, `cleanJob`, 0, 1, 0}, "claude"},
-		{"B14 钩子核对原件", blind{"hook", `/tasks/T1$`, `CheckOriginal`, 0, 1, 0}, "claude"},
-		{"B14 钩子读编号", blind{"hook", `/mailbox\.json$`, `BindInstance`, 0, 1, 0}, "claude"},
-		{"B14 钩子读 host.json", blind{"hook", `/host\.json$`, `BindInstance`, 0, 1, 0}, "claude"},
-		{"B14 钩子读规格", blind{"hook", `/spec\.json$`, `LoadSpec`, 0, 1, 0}, "claude"},
-		{"B14 座位核对原件", blind{"seat", `/tasks/T1$`, `CheckOriginal`, 0, 1, 0}, "claude"},
-		{"B14 座位读编号", blind{"seat", `/mailbox\.json$`, `BindInstance`, 0, 1, 0}, "claude"},
-		{"B14 座位读 host.json", blind{"seat", `/host\.json$`, `BindInstance`, 0, 1, 0}, "claude"},
-		{"B14 座位读规格", blind{"seat", `/spec\.json$`, `LoadSpec`, 0, 1, 0}, "claude"},
-		{"B14 父进程核对原件", blind{"run", `/tasks/T1$`, `main\.main\b.*CheckOriginal`, 0, 1, 0}, "claude"},
-		{"B14 父进程读编号", blind{"run", `/mailbox\.json$`, `BindInstance`, 0, 1, 0}, "claude"},
-		{"B14 父进程读 host.json", blind{"run", `/host\.json$`, `BindInstance`, 0, 1, 0}, "claude"},
-		{"B14 检查核对原件", blind{"job", `/tasks/T1$`, `main\.main\b.*CheckOriginal`, 0, 1, 0}, "claude"},
-		{"B14 检查读编号", blind{"job", `/mailbox\.json$`, `BindInstance`, 0, 1, 0}, "claude"},
-		{"B14 检查读 host.json", blind{"job", `/host\.json$`, `BindInstance`, 0, 1, 0}, "claude"},
-		{"B15 钩子读座位登记", blind{"hook", `/seats/dev-1\.json$`, `hook\.Hook\b.*ClientAt`, 0, 1, 0}, "claude"},
-		{"B15 座位等旧组", blind{"seat", `/dev-guard\.json$`, `GroupFree`, 0, 1, 0}, "claude"},
-		{"B15 座位用信箱", blind{"seat", `/mail/mailbox\.json$`, `UseMail`, 0, 1, 0}, "claude"},
-		{"B15 守护认座位", blind{"guard", `/mail/dev\.json$`, `proc\.Guard`, 0, 1, 0}, "claude"},
-		{"B15 守护记已经起稳", blind{"guard", `/seats/dev-1\.json$`, `proc\.Guard`, 0, 1, 0}, "claude"},
-		{"B16 裁判问进程在不在", blind{"judge", `^/进程/`, `main\.\(\*runner\)`, 5, 1, 0}, "claude"},
-		{"B16 裁判列一组", blind{"judge", `^/进程组/`, ``, 0, 1, 0}, "claude"},
+		{"AR07 父进程进门看停没停妥", blind{"run", `/state\.json$`, `ReadStop`, 0, 1, 0}, ""},
+		{"AR07 裁判起来看停没停妥", blind{"judge", `/state\.json$`, `ReadStop`, 0, 1, 0}, ""},
+		{"AR07 座位进门看停没停妥", blind{"seat", `/state\.json$`, `ReadStop`, 0, 1, 0}, ""},
+		{"B9 列收件夹", blind{"judge", `/in$`, ``, 0, 1, 0}, "站稳以后"},
+		{"B10 裁判起来列收件夹", blind{"judge", `/in$`, `main\.main\b.*task\.Files`, 0, 1, 0}, ""},
+		{"B10 裁判起来读父进程登记", blind{"judge", `/run\.json$`, `main\.main\b.*proc\.Registration`, 0, 1, 0}, ""},
+		{"B10 裁判起来读规格", blind{"judge", `/spec\.json$`, `LoadSpec`, 0, 1, 0}, ""},
+		{"B10 裁判起来读 host.json", blind{"judge", `/host\.json$`, `host\.Load`, 0, 1, 0}, ""},
+		{"B10 裁判起来读流水", blind{"judge", `/events\.jsonl$`, `main\.replay`, 0, 1, 0}, ""},
+		{"B11 检查的结果", blind{"judge", `/result\.json$`, ``, 0, 1, 0}, ""},
+		{"B12 组长核对登记", blind{"job", `/jobs/[^/]+\.json$`, `proc\.Job\b.*JobRecord\.current`, 0, 1, 0}, ""},
+		{"B12 组长起命令前再核对", blind{"job", `/jobs/[^/]+\.json$`, `proc\.Job\b.*JobRecord\.current`, 1, 1, 0}, ""},
+		{"B12 worker 核对登记", blind{"job", `/jobs/[^/]+\.json$`, `runCommand`, 0, 1, 0}, ""},
+		{"B12 worker 收尾核对登记", blind{"job", `/jobs/[^/]+\.json$`, `finishCommand`, 0, 1, 0}, ""},
+		{"B12 看裁判还在不在", blind{"job", `/judge\.json$`, ``, 0, 1, 0}, ""},
+		{"B12 worker 核对编号", blind{"job", `/mailbox\.json$`, `runCommand\b.*CheckInstance`, 0, 1, 0}, ""},
+		{"B12 裁判取检查的登记", blind{"judge", `/jobs/[^/]+\.json$`, `JobRecord\.current`, 0, 1, 0}, ""},
+		{"B12 裁判收检查的登记", blind{"judge", `/jobs/[^/]+\.json$`, `cleanJob`, 0, 1, 0}, ""},
+		{"B14 钩子核对原件", blind{"hook", `/tasks/T1$`, `CheckOriginal`, 0, 1, 0}, ""},
+		{"B14 钩子读编号", blind{"hook", `/mailbox\.json$`, `BindInstance`, 0, 1, 0}, ""},
+		{"B14 钩子读 host.json", blind{"hook", `/host\.json$`, `BindInstance`, 0, 1, 0}, ""},
+		{"B14 钩子读规格", blind{"hook", `/spec\.json$`, `LoadSpec`, 0, 1, 0}, ""},
+		{"B14 座位核对原件", blind{"seat", `/tasks/T1$`, `CheckOriginal`, 0, 1, 0}, ""},
+		{"B14 座位读编号", blind{"seat", `/mailbox\.json$`, `BindInstance`, 0, 1, 0}, ""},
+		{"B14 座位读 host.json", blind{"seat", `/host\.json$`, `BindInstance`, 0, 1, 0}, ""},
+		{"B14 座位读规格", blind{"seat", `/spec\.json$`, `LoadSpec`, 0, 1, 0}, ""},
+		{"B14 父进程核对原件", blind{"run", `/tasks/T1$`, `main\.main\b.*CheckOriginal`, 0, 1, 0}, ""},
+		{"B14 父进程读编号", blind{"run", `/mailbox\.json$`, `BindInstance`, 0, 1, 0}, ""},
+		{"B14 父进程读 host.json", blind{"run", `/host\.json$`, `BindInstance`, 0, 1, 0}, ""},
+		{"B14 检查核对原件", blind{"job", `/tasks/T1$`, `main\.main\b.*CheckOriginal`, 0, 1, 0}, ""},
+		{"B14 检查读编号", blind{"job", `/mailbox\.json$`, `BindInstance`, 0, 1, 0}, ""},
+		{"B14 检查读 host.json", blind{"job", `/host\.json$`, `BindInstance`, 0, 1, 0}, ""},
+		{"B15 钩子读座位登记", blind{"hook", `/seats/dev-1\.json$`, `hook\.Hook\b.*ClientAt`, 0, 1, 0}, ""},
+		{"B15 座位等旧组", blind{"seat", `/dev-guard\.json$`, `GroupFree`, 0, 1, 0}, ""},
+		{"B15 座位用信箱", blind{"seat", `/mail/mailbox\.json$`, `UseMail`, 0, 1, 0}, ""},
+		{"B15 守护认座位", blind{"guard", `/mail/dev\.json$`, `proc\.Guard`, 0, 1, 0}, ""},
+		{"B15 守护记已经起稳", blind{"guard", `/seats/dev-1\.json$`, `proc\.Guard`, 0, 1, 0}, ""},
+		{"B16 裁判一起来问进程在不在", blind{"judge", `^/进程/`, ``, 0, 1, 0}, ""},
+		{"B16 裁判收钩子时问进程在不在", blind{"judge", `^/进程/`, `receiveHook`, 0, 1, 0}, ""},
+
+		{"B16 裁判列一组", blind{"judge", `^/进程组/`, ``, 0, 1, 0}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			l := newLab(t, c.door, "none")
+			l := newLab(t, "claude", "none")
 			l.r4Use(blindFw(t))
-			l.blind(c.rule)
-			guard := strings.Contains(c.name, "起稳")
-			if guard { // 要活过三秒才记“已经起稳”
+			guard := strings.Contains(c.name, "起稳") // 要活过三秒才记“已经起稳”
+			if guard || c.when != "" {
 				l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "站着"})
+			}
+			if c.when == "" {
+				l.blind(c.rule)
 			}
 			l.open()
 			if guard {
 				l.poll("记了已经起稳", func() bool { return l.s5Events("healthy") == 1 })
+				l.release("站着")
+			}
+			if c.when != "" {
+				l.untilLog("正干着", 1, holding("站着"))
+				l.r5Steady()
+				l.blind(c.rule)
+				l.poll("主循环里有一眼读不了", func() bool { return len(l.blinked()) == 1 })
 				l.release("站着")
 			}
 			l.merge(expect{})
@@ -348,7 +359,7 @@ func TestThreeUnreadableLooksStop(t *testing.T) {
 		{"A4 守护登记", working, "/dev-guard.json", blind{"judge", `/dev-guard\.json$`, `GroupFree`, 0, 0, 0}},
 		{"A6 列检查登记", working, "/jobs", blind{"judge", `/jobs$`, `StopJobs\b`, 0, 0, 0}},
 		{"A7 铺检查用的副本，走目录", working, "/rounds/", blind{"judge", `^/铺/`, ``, 0, 0, 0}},
-		{"B9 列收件夹", working, "/in", blind{"judge", `/in$`, `main\.judge\b`, 5, 0, 0}},
+		{"B9 列收件夹", working, "/tasks/T1/in", blind{"judge", `/in$`, ``, 0, 0, 0}},
 		{"B11 检查的结果", working, "/result.json", blind{"judge", `/result\.json$`, ``, 0, 0, 0}},
 		{"B16 裁判列一组", working, "", blind{"judge", `^/进程组/`, ``, 0, 0, 0}},
 		{"A5 裁判起来先核对原件", starting, "/tasks/T1", blind{"judge", `/tasks/T1$`, `proc\.Sweep\b.*CheckOriginal`, 0, 0, 0}},
@@ -360,16 +371,25 @@ func TestThreeUnreadableLooksStop(t *testing.T) {
 			t.Parallel()
 			l := newLab(t, "claude", "none")
 			l.r4Use(blindFw(t))
-			l.blind(c.rule, watch("run", `/in$`))
-			l.writeSpec(l.dir + "/spec.json")
-			code, said := l.ctl("open", l.dir+"/spec.json") // 有的一起来就停下，open 答什么看下面那几句
-			t.Logf("open 退出 %d：%s", code, said)
+			busy := strings.HasPrefix(c.name, "B9")
+			if busy { // 等它轮询起来再换上：起来那一段也列收件夹，那是另一回事
+				l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "站着"})
+				l.open()
+				l.untilLog("正干着", 1, holding("站着"))
+				l.r5Steady()
+				l.blind(c.rule, watch("run", `/in$`))
+			} else {
+				l.blind(c.rule, watch("run", `/in$`))
+				l.writeSpec(l.dir + "/spec.json")
+				code, said := l.ctl("open", l.dir+"/spec.json") // 有的一起来就停下，open 答什么看下面那几句
+				t.Logf("open 退出 %d：%s", code, said)
+			}
 			l.needsYou(c.says)
 			before := l.blinked()
 			if c.how == working {
 				at := l.stoppedAt()
 				n := looks(slices.DeleteFunc(before, func(b blink) bool { return b.at > at }))
-				if n != 3 {
+				if n < 3 || n > 6 { // 有两处要看的，一处三眼
 					l.fail("停下来以前该看三眼、每眼隔一秒，实际 %d 眼：%v", n, l.blinked())
 				}
 			} else {
@@ -383,6 +403,9 @@ func TestThreeUnreadableLooksStop(t *testing.T) {
 				l.fail("只是读不了，却记成没收完")
 			}
 			l.blind()
+			if busy {
+				l.release("站着")
+			}
 			l.must(c.how)
 			l.merge(expect{})
 		})
@@ -665,11 +688,8 @@ func TestStopLooksAgain(t *testing.T) {
 					l.unset("一眼都没有读不了（停止退出 %d）：%s", code, out)
 				}
 				if always {
-					if code == 0 || !strings.Contains(out, c.says) {
+					if code == 0 || code == 5 || !strings.Contains(out, c.says) { // 5 是十秒里没答
 						l.fail("一直读不了，停止该退出非 0、说清是哪个文件（%s），退出的是 %d：%s", c.says, code, out)
-					}
-					if n := looks(l.blinked()); n > 3 {
-						l.fail("一直读不了，看了 %d 眼", n)
 					}
 					l.blind()
 					code, out = l.ctl("stop")

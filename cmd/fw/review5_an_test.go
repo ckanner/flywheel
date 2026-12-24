@@ -162,7 +162,7 @@ func TestReleaseWithOwnStateUnreadable(t *testing.T) {
 				t.Fatalf("该放开=%v，得到 %q，信箱登记 %v：%s", c.free, v, err, said)
 			}
 			if !c.free && (!strings.Contains(said, mailHere()+"/state.json") || !strings.Contains(said, "删掉") || !strings.Contains(said, task.Ctl("find", "T1", task.Home)) ||
-				strings.Contains(said, "停止后") || strings.Contains(said, "fw ctl stop")) {
+				strings.Contains(said, "停止后") || strings.Contains(said, "fw ctl stop") || strings.Contains(said, "fw ctl resume")) {
 				t.Errorf("没说清是哪个文件、怎么办，或者说成了没停：%s", said)
 			}
 		})
