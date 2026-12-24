@@ -22,6 +22,12 @@ def page():
     """走到交付页：信办完，检查和评审都过。"""
     o = new(); o.post("start", 1, knock=kn(o), alive=True); o.code = 1; o.receipts.add(o.j.letter["id"]); o.post("stop", 1); o.settle()
     while o.j.check: o.j.check_done(o.j.check[0], dict(stage="pass", fails=set(), open=set())); o.settle()
+    return calm(o)
+
+
+def calm(o):
+    """早就安静满了。"""
+    if o.quieting(): o.tick(model.QUIET / 1000)
     return o
 
 
@@ -80,7 +86,9 @@ for wrote in (True, False):
     eq("6 不到一秒又看一眼，还留着", (o.j.done, len(kept(o))), (False, 1))
     if wrote: o.line("start", 5)
     o.tick()
-    eq("6 不用再按，隔一眼，记录里%s" % ("有这一轮，不合并" if wrote else "没有，合并"), o.j.done, not wrote)
+    if wrote: eq("6 不用再按，隔一眼，记录里有这一轮，不合并", (o.j.done, o.session()), (False, "busy")); continue
+    eq("6 隔一眼，记录里没有：说在等什么，还不问人", (o.j.done, o.asked, o.last_.lacks(o.ticks())), (False, False, "安静")); calm(o)
+    eq("6 安静满了，那一轮有没有不知道：不合并，问人", (o.j.done, o.asked, o.j.paused), (False, True, True)); o.press(); eq("6 你看过，按了继续，再按就办", (bool(o.page(lambda: o.j.merge(wait))), o.asked), (True, False))
 def fail_ready():
     """k1 没过一次；信办完，检查在跑；再没过就换启动号。"""
     o = new(); o.post("start", 1, knock=kn(o), alive=True); o.code = 1; o.receipts.add(o.j.letter["id"]); o.post("stop", 1); o.settle(); res(o, stage="checks", fails={"k1"})
@@ -88,7 +96,7 @@ def fail_ready():
 for sid in ("s1", "s2"):
     o = fail_ready(); o.phys = sid; o.post("start", 3, alive=False); res(o, stage="checks", fails={"k1"})
     eq("6 同一眼里检查没过（在 %s）：先不换启动号，也不问人" % sid, (o.j.launch, o.gen, o.asked), (1, 1, False)); o.line("start", 3); o.tick(); eq("6 记录写出来了：在忙", (o.session(), o.j.launch), ("busy", 1))
-o = fail_ready(); o.post("start", 3, alive=False); res(o, stage="checks", fails={"k1"}); o.tick(); o.settle(); eq("6 一直没写：隔一眼就换", o.j.launch, 2)
+o = fail_ready(); o.post("start", 3, alive=False); res(o, stage="checks", fails={"k1"}); o.tick(); o.settle(); eq("6 一直没写：隔一眼还不换", (o.j.launch, o.asked), (1, False)); calm(o); eq("6 安静满了：不换，问人", (o.j.launch, o.asked), (1, True)); o.press(); o.settle(); eq("6 你看过，按了继续：当场换", (o.j.launch, o.asked), (2, False))
 
 # 7 坏的开始来过，这时按合并、点头、返工：先问人。按了继续，再按才办。后来看着像停了，不算人看过
 for act in ("merge", "ack", "ask_rework"):
@@ -104,7 +112,7 @@ for act in ("merge", "ack", "ask_rework"):
         eq("7 %s：闸还落着，提醒还在" % how, (o.asked, o.j.paused, "start" in o.reminds()), (True, True, True))
         if how == "继续":
             o.press(); eq("7 你看过，按了继续：开", (o.asked, o.j.paused, o.doubt, o.reminds()), (False, False, [], []))
-            eq("7 再按 %s 就办" % act, bool(o.page(do)), True)
+            calm(o); eq("7 再按 %s 就办" % act, bool(o.page(do)), True)
 
 # 8 盘上搁着半份：收不了的时候看多少眼都不管；收得了，三眼停下；改好、挪走只解它自己的停，你按的暂停还在
 o = page(); o.put("question", None, True); [o.settle() for _ in range(5)]
@@ -156,7 +164,7 @@ for chat in (True, False):
     o = jia(True, chat); eq("12 甲，钩子都坏，记录%s：停下来问，没收客户端" % chat, (o.gen, o.j.launch, o.asked, o.j.paused), (1, 1, True, True))
     o.settle(); o.look(); eq("12 甲，不按时间放行", (o.gen, o.asked), (1, True))
     o.code = 4; o.post("stop", 1); o.settle(); eq("12 甲，它停了：还等你看一眼", (o.asked, o.gen), (True, 1)); o.press(); o.settle(); eq("12 甲，按了继续：按它留下的重查", (o.asked, o.j.paused, o.gen, bool(o.j.check)), (False, False, 1, True))
-    o = jia(True, chat); o.press(); o.settle(); eq("12 甲，你看过按了继续：照升", (o.j.launch, o.asked), (2, False))
+    o = jia(True, chat); o.press(); o.settle(); calm(o); eq("12 甲，你看过按了继续：照升", (o.j.launch, o.asked), (2, False))
 
 # 13 场面乙（评审 E5）：摆着交付页，/clear 后两条都坏，半截代码：不许成为新的一页，更不许合并
 for bad in (False, True):
@@ -255,7 +263,7 @@ o = page(); m = lambda op="start", **k: o.hook(op, 5, id="同一份", born=200, 
 o = page(); m("stop", sid="别处", quota=True); o.j.quota = False; m("stop", sid="别处", quota=True); eq("25 同一份陌生停下又收到：额度不重记", (o.j.quota, o.notes), (False, ["stop"]))
 
 o = page(); m("stop", sid="s1"); o.line("start", 5); o.settle(); eq("25 停下先到，记录后来写出开始：刚停下", o.session(), "grace"); m("stop", sid="s1"); o.settle(); eq("25 同一份停下又收到：不提前结轮", (o.session(), o.page(lambda: o.j.merge(o.j.wait[1]))), ("grace", False))
-o = page(); o.hook("start", 5, sid="s1", alive=False, born=9); o.blind = True; o.tick(); o.blind = False; eq("25 隔的那一眼没读成记录：不算等过", (o.page(lambda: o.j.merge(o.j.wait[1])), o.j.done), (None, False)); o.settle(); o.tick(); eq("25 读成了，还是没有：办", o.j.done, True)
+o = page(); o.hook("start", 5, sid="s1", alive=False, born=9); o.blind = True; o.tick(); o.blind = False; eq("25 隔的那一眼没读成记录：不算等过", (o.page(lambda: o.j.merge(o.j.wait[1])), o.j.done), (None, False)); o.settle(); o.tick(); eq("25 读成了，还是没有：等安静", (o.j.done, o.last_.lacks(o.ticks())), (False, "安静")); calm(o); eq("25 安静满了：问人", (o.j.done, o.asked), (False, True))
 
 # 26 GPT 找到的：切回来以后已经开过新的一轮，历史里那一轮的开始才迟到。不能拿它结掉正干着的
 for ended in (True, False):
@@ -314,13 +322,13 @@ def far(limit, lines, no=8, alive=False):
 long = [("start", 7)] + [("more", None)] * 9
 for limit, want in ((None, False), (10, False), (3, True)):
     o = far(limit, long); eq("31 前一轮没写结束、翻不到头，上限 %s：问不问人" % limit, bool(o.doubt), want)
-o = far(3, long); eq("31 看不清：合并不收，停下问人", (o.page(lambda: o.j.merge(o.j.wait[1])), o.asked, o.j.done), (False, True, False)); o.press(); eq("31 你看过，按了继续：收", (o.page(lambda: o.j.merge(o.j.wait[1])), o.asked), (True, False))
+o = far(3, long); eq("31 看不清：合并不收，停下问人", (o.page(lambda: o.j.merge(o.j.wait[1])), o.asked, o.j.done), (False, True, False)); o.press(); calm(o); eq("31 你看过，按了继续：收", (o.page(lambda: o.j.merge(o.j.wait[1])), o.asked), (True, False))
 o = far(3, long, alive=True); eq("31 看不清可是钩子还活着：在忙，不用问", (o.session(), o.turn["no"], o.doubt), ("busy", 8, []))
 o = far(3, [("start", 8)] + [("more", None)] * 2); eq("31 碰到了它自己的一行：在忙，不用翻到头", (o.session(), o.turn["no"], o.doubt), ("busy", 8, []))
 o = far(3, [(k, i, "done") for i in range(1, 6) for k in ("start", "end")]); eq("31 前面写着结束：没有它，等过一秒", (len(o.unheard), o.doubt), (1, [])); o.tick(); eq("31 放掉", (o.unheard, o.session()), ({}, "idle"))
 # 31 看不清以后又开了别的轮、又换了记录：不崩，问过一次就开
-o = far(1, long); o.post("start", 6, alive=True); o.line("start", 6); o.line("end", 6, "done"); o.post("stop", 6); o.settle(); eq("31 又开了一轮、停了：还问这一次", (o.page(lambda: 1), o.asked), (False, True)); o.press(); eq("31 问过就开", o.page(lambda: o.j.merge(o.j.wait[1])), True)
-o = far(1, long); o.files["s2"] = "s2'"; o.post("start", 9, alive=False); o.settle(); o.tick(); o.tick(); eq("31 又换了记录：不崩，还问这一次", (o.page(lambda: 1), o.asked), (False, True)); o.press(); eq("31 换了记录，问过就开", o.page(lambda: o.j.merge(o.j.wait[1])), True)
+o = far(1, long); o.post("start", 6, alive=True); o.line("start", 6); o.line("end", 6, "done"); o.post("stop", 6); o.settle(); eq("31 又开了一轮、停了：还问这一次", (o.page(lambda: 1), o.asked), (False, True)); o.press(); calm(o); eq("31 问过就开", o.page(lambda: o.j.merge(o.j.wait[1])), True)
+o = far(1, long); o.files["s2"] = "s2'"; o.post("start", 9, alive=False); o.settle(); o.tick(); o.tick(); eq("31 又换了记录：不崩，还问这一次", (o.page(lambda: 1), o.asked), (False, True)); o.press(); calm(o); eq("31 换了记录，问过就开", o.page(lambda: o.j.merge(o.j.wait[1])), True)
 # 32 缺会话号、可是报了记录路径的坏钩子：照它看见的长度截，和报了会话号的一样
 for lack in ("session", "prompt"):
     o = page(); o.add(("start", 6), dict(sid="s1", born=90, length=0, lack=lack, alive=True)); o.line("start", 6); o.add(("session",), dict(sid="s1", born=91, length=1, src="compact")); eq("32 缺 %s：读到它看见的地方" % lack, o.upto(), 0)
@@ -334,15 +342,17 @@ def do(o, what, rid=9):
 def waiting(how):
     o = page(); o.j.rework = {1: None, 2: None} if how == "欠两条点头" else {}
     if how == "查不出身份": o.blind = True
+    elif how != "没写进记录": o.post("start", 5, alive=True); o.line("start", 5); o.post("stop", 5); o.line("end", 5, "done"); o.settle()
     else: o.post("start", 5, alive=False)
     return o
-def through(o): o.blind = False; o.settle(); o.tick(); return o
-for how in ("没写进记录", "查不出身份"):
+def through(o): o.blind = False; o.settle(); o.tick(); return calm(o)
+for how in ("刚停下，还没安静满", "查不出身份"):
     for keys, want in ((("merge", "rework"), (False, [9], 1)), (("rework", "merge"), (True, [], 1)), (("merge", "rework", "merge"), (True, [], 2)), (("merge",), (True, [], 0))):
         o = waiting(how); got = [do(o, k) for k in keys]; through(o); eq("34 %s时按 %s：最后按的作数" % (how, "、".join(keys)), (o.j.done, list(o.j.rework), o.notes.count("replaced"), set(got), kept(o)), want + ({None}, []))
 o = waiting("欠两条点头"); [do(o, "ack", n) for n in (1, 2)]; do(o, "merge"); through(o); eq("34 两条点头、再合并：都办，合并收下", (o.j.done, None in o.j.rework.values(), o.notes), (True, False, []))
-o = waiting("没写进记录"); do(o, "merge"); o.pause(); through(o); eq("34 留着的时候你按了暂停：不合并", (o.j.done, kept(o)), (False, []))
-o = waiting("没写进记录"); do(o, "merge"); o.code = 9; through(o); eq("34 留着的时候那一页换了：不合并", (o.j.done, kept(o)), (False, []))
+o = waiting("没写进记录"); do(o, "merge"); through(o); eq("34 没写进记录时按 merge：安静满了还没写，不留了，停下问人", (o.j.done, kept(o), o.asked), (False, [], True))
+o = waiting("刚停下，还没安静满"); do(o, "merge"); o.pause(); through(o); eq("34 留着的时候你按了暂停：不合并", (o.j.done, kept(o)), (False, []))
+o = waiting("刚停下，还没安静满"); do(o, "merge"); o.code = 9; through(o); eq("34 留着的时候那一页换了：不合并", (o.j.done, kept(o)), (False, []))
 o = waiting("没写进记录"); do(o, "merge"); o.post("start", 6, lack="prompt", alive=True); o.settle(); eq("34 留着的时候又来一条坏开始：不留了，停下问人", (o.j.done, kept(o), o.asked), (False, [], True))
 # 35 答题选“先停下”：照答题排队，停算在按键那一刻，收下了才停
 def asked(): o = new(); q(o); o.settle(); return o

@@ -46,7 +46,8 @@ var sessionChecks = []struct {
 	{"乱走，记录换了内容", []string{"fuzz.py"}, "300", []string{"resume,rough,flip,swap"}},
 	{"乱走，查不出文件身份、记录换了内容", []string{"fuzz.py"}, "300", []string{"blind,ask,swap"}},
 	{"乱走，查不出文件身份、乱序", []string{"fuzz.py"}, "300", []string{"blind,expired,rough"}},
-	{"乱走，除了查不出身份全加上", []string{"fuzz.py"}, "300", []string{"resume,expired,rough,flip,ask,long,swap"}},
+	{"乱走，它干活时老在打字", []string{"fuzz.py"}, "300", []string{"chat"}},
+	{"乱走，除了查不出身份全加上", []string{"fuzz.py"}, "300", []string{"resume,expired,rough,flip,ask,long,swap,chat"}},
 }
 
 func sessionCheck(t *testing.T, i int, runs, broken string) (string, error) {
@@ -97,7 +98,7 @@ func TestSessionChecksCatchMistakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	var names []string
-	for _, m := range regexp.MustCompile(`BREAK [!=]= "([a-z]+)"`).FindAllStringSubmatch(string(src), -1) {
+	for _, m := range regexp.MustCompile(`BREAK [!=]= "([a-z-]+)"`).FindAllStringSubmatch(string(src), -1) {
 		names = append(names, m[1])
 	}
 	slices.Sort(names)
@@ -120,7 +121,27 @@ func TestSessionChecksCatchMistakes(t *testing.T) {
 					return
 				}
 			}
+			// 最后一道关（nolast 是把它整个去掉）把后果挡住了：去掉它，再看定好的几串比不改坏时多不多错
+			for i := range sessionChecks[:2] {
+				if more := wrongLines(t, i, "nolast,"+name, wrongLines(t, i, "nolast", nil)); len(more) > 0 {
+					t.Logf("被最后一道关挡着；去掉关，%s抓到：%.200s", sessionChecks[i].Name, more[0])
+					return
+				}
+			}
 			t.Error("改坏了，没有一样看得出来")
 		})
 	}
+}
+
+// wrongLines 是这样检验报出来的不对，不含 known 里已经有的。
+func wrongLines(t *testing.T, i int, broken string, known []string) (wrong []string) {
+	t.Helper()
+	out, _ := sessionCheck(t, i, sessionChecks[i].Runs, broken)
+	for line := range strings.Lines(out) {
+		line, _, _ = strings.Cut(strings.TrimSpace(line), "；最短的一串")
+		if !strings.HasPrefix(line, "种子") && !strings.HasPrefix(line, "对 ") && !strings.HasSuffix(line, " 对") && !slices.Contains(known, line) {
+			wrong = append(wrong, line)
+		}
+	}
+	return wrong
 }

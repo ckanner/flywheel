@@ -24,7 +24,7 @@ import (
 // 裁判换成管道这一头的。落盘、时钟、检查和评审这些的替身，和 outer_test.go 的对拍用同一套。
 // 每样串数：FW_FUZZ，默认三百；验收时每样至少几千，1,500 串以上还有哪一查一串都没查到，就算没过。
 
-var fuzzFlags = []string{"", "resume", "expired", "rough", "resume,expired,rough", "flip,expired", "resume,ask,rough", "long,expired,rough", "resume,rough,flip,swap", "resume,expired,rough,flip,ask,long,swap", "split", "cases"}
+var fuzzFlags = []string{"", "resume", "expired", "rough", "resume,expired,rough", "flip,expired", "resume,ask,rough", "long,expired,rough", "resume,rough,flip,swap", "chat", "resume,expired,rough,flip,ask,long,swap,chat", "split", "cases"}
 
 func TestSessionFuzzesTheProgram(t *testing.T) {
 	runs := 300
@@ -338,6 +338,10 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		f.look()
 		f.pass(int64(secs * 1100))
 		f.look()
+	case "passing": // 裁判不在，钟照走
+		var secs float64
+		task.Must(json.Unmarshal(a.X, &secs))
+		f.pass(int64(secs * 1000))
 	case "over":
 		f.pass(task.GraceWait().Milliseconds() + 1)
 		f.look()

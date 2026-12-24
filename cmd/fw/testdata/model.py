@@ -7,6 +7,7 @@
 import copy
 import json
 import os
+import pickle
 import sys
 
 sys.dont_write_bytecode = True
@@ -15,7 +16,12 @@ sys.path.insert(0, os.environ.get("OUTER", os.path.dirname(os.path.abspath(__fil
 import outer  # noqa: E402
 
 m = outer.m
-BREAK = os.environ.get("BREAK", "")
+class Breaks:
+    """改坏哪几处，逗号连。比相等就是问“这一处在不在里面”。"""
+    def __init__(s, names): s.names = frozenset(names.split(","))
+    def __eq__(s, x): return x in s.names
+    def __ne__(s, x): return x not in s.names
+BREAK = Breaks(os.environ.get("BREAK", ""))
 BOOT = 10 ** 9      # 一个时刻是（第几次开机，那次开机以后走了多久），写成一个数：先比开机，再比多久。以前那些开机谁先谁后，照流水
 
 
@@ -26,6 +32,64 @@ class Spec(outer.Quiet):
     def lost(s, L): v, s.x.missed = s.x.missed, False; return v
     def new_session(s): s.question = s.dispute = None
     def knock(s, L): s.x.write(L)
+
+
+QUIET = round(float(os.environ.get("QUIET", "5")) * 1000)      # 安静满几毫秒才放行。真客户端上量到最长的空当是 2.7 秒
+
+
+class Last:
+    """最后一道关。收不回来的事办之前，要有正面的证据：最后开的那一轮结束了，之后没有更晚的开始，又安静满了 QUIET。
+    自己记账：只吃这一代客户端的钩子和它写进记录的行，不看外层怎么推忙闲。分不清的一律当成还没结束。换一代客户端就是新的一本。"""
+    def __init__(g, awake=0):
+        g.stir = awake                                              # 客户端那边最后一次动静（钩子到、行落盘），醒着的钟
+        g.open = {}                                                 # 开了、还没有结束凭据的：轮 → when 最晚几时开的（钩子的出生；只见过行的，是读到它的那一刻）；heard 有没有钩子报过；at 那一行在哪儿；again 又来过一句
+        g.over = {}                                                 # 结束了的、人看过了的轮：几时以前出生的开始都算过去了
+        g.done = {}                                                 # 真有结束凭据的轮 → 开始那一行在哪儿：那一行再晚写，也不算又开了
+        g.end = g.moved = 0; g.sid = None                           # 最晚一条停下几时出生；最近一次换会话几时、换到哪个
+        g.got = set()                                               # 收过的原件：没删成又看见，不算动静
+    nil = dict(at=None)
+    def hook(g, op, k, id, born, path, length, src, lack, awake, known):
+        if id in g.got: return
+        g.got.add(id)
+        if BREAK != "g-hookstir": g.stir = awake
+        if lack: return                                             # 坏的：只算动静。坏开始另有问人那一套
+        seen = lambda x: x["at"] and x["at"][0] == path and x["at"][1] < length       # 这条钩子出生的时候，那一行已经写着
+        for q, x in g.open.items():
+            if seen(x) and not x["heard"] and q != k: x["when"] = min(x["when"], born - 1)
+        if op == "start":
+            if born <= max(g.end if BREAK != "g-late" else 0, g.over.get(k, 0), g.moved if k[1] != g.sid else 0) or BREAK == "g-hook": return
+            if k in g.done and any(at and at[0] == path and length <= at[1] for at in g.done.values()) and BREAK != "g-own": return      # 它起来以后才写下的一轮都结束了：就是那一轮的开始，或者就是答这一句的，迟到了
+            # 报的是停了的那一轮：是又来的一句，等客户端自己另开一轮。那一轮的行写在这之后，它结束了，这一句也就过去了
+            x = g.open.setdefault(k, dict(when=born, heard=False, at=(path, length) if k in g.done and path and BREAK != "g-phrase" else None, again=False))
+            x["again"] = x["again"] or x["heard"] and x["when"] != born or bool(seen(x)); x["when"] = max(born, x["when"]) if x["heard"] else born; x["heard"] = True
+        elif op == "stop":
+            g.over[k] = max(born, g.over.get(k, 0)); g.done[k] = g.open.get(k, g.nil)["at"] or g.done.get(k)
+            if known or BREAK == "g-stray": g.end = max(g.end, born)      # 没听说过的会话来的停下，说不准是谁的：只算它自己那一轮停了
+            g.open = {q: x for q, x in g.open.items() if not (x["when"] < born and (q == k or known or BREAK == "g-stray") or q == k and (not x["heard"] or BREAK == "g-again"))}      # 客户端一次只干一轮：它停的时候，比它早开的都过去了
+        elif src != "compact":                                      # 换了会话，别的会话里开着的都过去了。报的是同一个会话的不算凭据
+            if born > g.moved: g.moved, g.sid = born, k[1]
+            g.open = {q: x for q, x in g.open.items() if q[1] == k[1] and BREAK != "g-same" or x["when"] > born and BREAK != "g-switch"}
+        elif not known: g.open[k] = dict(when=born, heard=True, at=(path, length - 1), again=False)      # 自动压缩只在一轮中间响：没听说过的会话正干着
+    def line(g, kind, k, how, at, now, awake):
+        if BREAK != "g-linestir": g.stir = awake
+        if kind == "start" and k in g.done: g.done[k] = at
+        elif kind == "start" and BREAK != "g-line":
+            g.open.setdefault(k, dict(when=now, heard=False, at=None, again=False))["at"] = at
+        elif kind == "end" and (k not in g.done or BREAK == "g-tail"):      # 早有凭据的，结尾行只是拖后了：停了以后又来的那一句不跟着它勾销
+            x = g.open.get(k)
+            if x and x["again"] and how != "interrupted" and BREAK != "g-endline": return      # 又来过一句，只见到结尾行：那一句在它结束以前还是以后说的，分不清
+            if x and x["heard"]: g.over[k] = max(x["when"], g.over.get(k, 0))
+            g.open = {q: x for q, x in g.open.items() if q != k and not (x["at"] and x["at"][0] == at[0] and x["at"][1] < at[1])}
+            g.done[k] = x and x["at"]
+    def asks(g): return ["%s#%s@%s" % (k[1], k[2], x["when"]) for k, x in g.open.items()]
+    def looked(g, seen):
+        """人看过、按了继续：这几条不再问。以后又有新的开始，是另一回事。"""
+        for (k, x), name in zip(list(g.open.items()), g.asks()):
+            if name in seen: del g.open[k]; g.over[k] = max(x["when"] if x["heard"] and BREAK != "g-twice" else 0, g.over.get(k, 0))
+    def lacks(g, awake):
+        """还缺哪一样。"""
+        if awake - g.stir < QUIET and BREAK != "g-quiet": return "安静"
+        return "结束" if g.open and BREAK != "g-open" else ""
 
 
 class Outer:
@@ -54,6 +118,7 @@ class Outer:
         o.awake, o.since = 0, {}                                       # 醒着走了几毫秒；没着落的那几轮，各是几时开始等的
         o.exiting = False                                              # 客户端没了，可是这一眼查不出文件身份：还没收尾
         o.far = None                                                   # 往回找一轮，最多翻多少行（None 不限）。不是记着的东西，是个常数
+        o.last_ = Last(); o.slept, o.queue, o.waited = 0, None, None                                  # 最后一道关；合着盖子过了几毫秒
         o.handled = set()                                              # 办过的坏钩子、陌生停下、等过一秒放掉的开始：原件没删成，再收到也不重办
         o.text, o.mail, o.words, o.shown = {}, {}, [], ""              # 原话；每封信写了哪几句；裁定时带的话；摆出来的那一句
         # 场面
@@ -126,7 +191,10 @@ class Outer:
             if not o.stuck: o.stuck, o.oddat = True, o.now()
             o.j.pause(); return         # 读过的那一段变了：停下来，你按继续以前一行都不读
         p = o.here(); lines = o.log.get(p, []); end = len(lines) if to is None else min(to, len(lines))
-        while o.cur[p] < end: o.cur[p] += 1; o.line1(*lines[o.cur[p] - 1], (p, o.cur[p] - 1))
+        while o.cur[p] < end:
+            o.cur[p] += 1; at, l = (p, o.cur[p] - 1), lines[o.cur[p] - 1]
+            o.last_.line(l[0], (o.gen, o.sid, l[1]), l[2], at, o.clock + (o.boot if BREAK != "boots" else 0) * BOOT, o.ticks()); o.line1(*l, at)
+    def ticks(o): return o.awake + (o.slept if BREAK == "g-sleep" else 0)
     def here(o): return o.paths[o.sid]
     def changed(o): return o.here() in o.odd or o.cur[o.here()] > len(o.log.get(o.here(), []))      # 比读到的（或者消息说见过的）还短，也是变了
     def upto(o):
@@ -260,7 +328,9 @@ class Outer:
         dim = False
         edge = o.prior if o.first and o.prior is not None else o.base      # 换过来以后还没开过轮：两条钩子谁先起来说不准，比切换以前那条晚的就算新的
         if op == "start" and not lack and sid == o.sid and (path == o.here() or BREAK == "wrongfile") and (born >= o.base or born > edge): dim = o.own(no, length)      # 赶在后面写的那些前头
-        o.records(o.upto())
+        o.records(o.upto())                                         # 它起来以前写下的，先读
+        tail = [l[0] for l in o.log.get(path, [])[:length] if l[0] != "more"][-1:] if src == "compact" and path else []
+        o.last_.hook(op, (o.gen, sid, no), id, born, path, length, src, lack, o.ticks(), sid in o.paths or tail == ["end"])      # 压缩的时候最后一轮写着结束：是你闲着时自己压的
         if lack: return o.bad(op, id)
         k, t = (o.gen, sid, no), o.turn
         if sid == o.sid and path and born > o.pathat and op == "session" and src == "resume" and BREAK != "reopen" and (path != o.here() and BREAK != "samepath" or not (t and t["born"] is not None) and BREAK != "awol"):
@@ -307,15 +377,24 @@ class Outer:
         o.verify()
 
     # ---- 闸：收不回来的几件事（规格要换启动号、分段、摆出新的交付页，人按的合并、点头、返工）都走 held_back
-    def ask(o): o.asked = True; o.seen = list(o.doubt); o.j.pause()
+    def asks(o): return o.doubt + (o.last_.asks() if BREAK != "nolast" else [])      # 一次问全：人反正要去看那一格
+    def ask(o): o.asked = True; o.seen = o.asks(); o.j.pause()
     def held_back(o):
-        """该不该先别办。有坏的开始：停下问人；只是有一轮还没写进记录：等下一眼，不问。"""
+        """该不该先别办。有坏的开始：停下问人；只是有一轮还没写进记录：等下一眼，不问。都过了，还要过最后一道关：
+        没安静够就等着；安静够了、结束的凭据还是凑不齐，问人一次，不自己放。"""
         if o.doubt: o.ask(); return True
-        return bool(o.unheard) and BREAK != "unheard"
+        if o.unheard and BREAK != "unheard": return True
+        lack = o.last_.lacks(o.ticks()) if BREAK != "nolast" else ""
+        if lack == "安静" and o.queue is None: o.queue = o.awake       # 只差安静：从这一刻起多等的
+        if lack == "结束" and BREAK == "g-self": return False
+        if lack == "结束" and BREAK != "g-ask": o.ask()
+        return bool(lack)
+    def quieting(o): return BREAK != "nolast" and o.last_.lacks(o.ticks()) == "安静"
+    def shaky(o): return bool(o.doubt or o.unheard or BREAK != "nolast" and o.last_.lacks(o.ticks()))
     def risky(o):
         """规格下一步是不是要换启动号、摆出新的交付页。在副本上走一步就知道。"""
         j, o.j.w = o.j, None
-        try: t = copy.deepcopy(j)
+        try: t = pickle.loads(pickle.dumps(j))
         finally: j.w = o.w
         w = t.w = Spec(None); w.lost = lambda L: False
         for x in ("code", "table", "session", "question", "dispute"): setattr(w, x, getattr(o.w, x))
@@ -326,22 +405,24 @@ class Outer:
     def look(o):
         j, w = o.j, o.w
         if o.blind: return None
+        if o.session() != "idle" or o.asked: o.queue = None         # 又忙了、停着问人：往后等的不是安静
         if o.exiting: o.exited()
         o.receive(); o.just = False
         if o.serve(): return "page"
-        if o.asked: o.seen = list(o.doubt)                          # 停着问人的时候又来一条坏的，也写给人看
+        if o.asked: o.seen = o.asks()                               # 停着问人的时候又来一条，也写给人看
         if o.isolated:
             if o.late: o.leave(o.late); o.late = None
             if not j.paused:                                        # 旧组核空：拍下身份，再开新客户端
                 if BREAK != "boundary": o.used |= {f[0] for f in o.file.values()}
-                o.gen += 1; o.isolated = False; o.sid = o.phys = o.next; o.cur[o.sid] = 0; o.base = o.last = o.now(); o.prior = None; o.first = True; o.mind = []; o.unheard = {}; o.clear()
+                o.gen += 1; o.isolated = False; o.sid = o.phys = o.next; o.cur[o.sid] = 0; o.base = o.last = o.now(); o.prior = None; o.first = True; o.mind = []; o.unheard = {}; o.last_ = Last(o.ticks()); o.clear()
                 o.paths[o.sid], o.pathat, o.client = o.sid, o.base, (o.gen, j.launch)
-        if o.asked and not o.doubt:                                 # 客户端换了，要护的没了：只解开闸引起的停
+        if o.asked and not o.doubt and not (o.last_.open and BREAK != "nolast"):      # 客户端换了，要护的没了；或者结束的凭据后来到了：只解开闸引起的停
             o.asked = False
             if not (o.user or o.held or o.stuck): j.resume(); return "clear"
         if not o.turn or BREAK == "fresh": o.show(o.disk())
         if o.view is None: return None                              # 一轮正干着，它开头那一份取不到了：等它停了再看
         w.session, launch = o.session(), j.launch
+        if w.session != "idle" or j.paused: o.queue = None
         free = not (j.wait or j.paused or j.quota or o.isolated) and w.session == "idle"        # 规格这一眼收得了请求
         if o.held and all(f is None or f not in o.held or not f[2] for f in (o.pending("question"), o.pending("dispute"))) \
                 and not any(f and f[2] for f in (o.pending("question"), o.pending("dispute"))):
@@ -365,7 +446,8 @@ class Outer:
                 o.proof[i] = now, None if o.slow[r["Evidence"]] else o.proofs[r["Evidence"]]
                 return "verify" if o.proof[i][1] else None
             w.dispute = r["Issue"], o.proof.get(i, (0, ""))[1], r["Contract"]
-        if (o.doubt or o.unheard) and o.risky() and o.held_back(): return "wait" if o.doubt else None
+        if o.shaky() and o.risky() and o.held_back(): return "wait" if o.doubt else None
+        if o.queue is not None and not any("page" in x[1] for x in o.inbox): o.waited, o.queue = o.queue, None
         a = j.step()
         if q and a in ("ask", "drop") and w.question is None:
             o.used.add(q[0])
@@ -382,13 +464,15 @@ class Outer:
         o.exiting = False
         if BREAK != "exitlast": o.receive()
         o.records(); o.close()
-        o.gen += 1; o.base = o.last = o.pathat = o.now(); o.prior = None; o.first = True; o.mind = []; o.unheard = {}; o.clear(); o.cur[o.here()] = len(o.log.get(o.here(), [])); o.client = o.gen, o.j.launch
+        o.gen += 1; o.base = o.last = o.pathat = o.now(); o.prior = None; o.first = True; o.mind = []; o.unheard = {}; o.last_ = Last(o.ticks()); o.clear(); o.cur[o.here()] = len(o.log.get(o.here(), [])); o.client = o.gen, o.j.launch
     def reborn(o, kept=True):
         """裁判没了又起来。上一眼看过的代码、用例表、回执随流水恢复。取不到：一轮正干着，等它停了再看；没有，只能看现在的，那就先认信、再看。"""
         if not kept and o.turn and BREAK != "midway": o.view = None
         elif not kept or BREAK == "view": o.show(o.disk()); o.just = BREAK != "view"
         if BREAK == "forgetwait": o.unheard = {}                    # 随流水恢复的几样，丢了哪一样都不行
         o.since = {k: o.awake for k in o.unheard}                   # 从头等
+        if BREAK != "g-reborn": o.last_.stir = o.ticks()            # 关的账随流水恢复，安静从头等
+        if BREAK == "g-forget": o.last_ = Last(o.ticks())
         if BREAK == "forgethalts": o.halts = {}
         if BREAK == "forgetmore" and o.turn: o.turn["more"] = {}
         if BREAK == "forgetheard" and o.turn: o.turn["heard"] = set()
@@ -437,7 +521,7 @@ class Outer:
             if x[1]["page"] != o.j.wait or not x[1]["adds"] and x not in last and BREAK != "firstkey": asks.remove(x); answer(x, False); x[1]["page"] == o.j.wait and o.notes.append("replaced")
         if not asks: return
         no = o.session() != "idle" or o.held_back()
-        if no and o.session() == "idle" and not o.doubt and BREAK != "keepreq": return
+        if no and o.session() == "idle" and not o.asked and BREAK != "keepreq": return
         if not no and BREAK != "oldcode": o.show(o.disk())          # 收不收看此刻的代码，不看上一眼的：你自己、脱离出去的命令，闲着的时候也会改
         for x in asks:
             left = o.unread()
@@ -455,7 +539,9 @@ class Outer:
     def resume(o, seen=None, at=None):
         """seen：按下的时候眼前写着的是哪几条坏开始。没写给人看过的，不算看过。at：几时按的。消掉了哪几条，答复里说。"""
         was = list(o.doubt)
-        o.clear(o.doubt if BREAK == "blind" else seen if seen is not None else o.seen); o.seen = []
+        seen = o.seen if seen is None else seen
+        o.clear(o.doubt if BREAK == "blind" else seen); o.seen = []
+        if BREAK != "nolast": o.last_.looked(seen)
         o.told = [d for d in was if d not in o.doubt]; o.asked = False; o.held = None; o.bad_ = 0
         if o.stuck and (at is None or at > o.oddat or BREAK == "unseenodd"): o.adopt()      # 停下来以前按的，你没看过
         o.user = o.user and at is not None and o.keyat > at and BREAK != "lastkey"; o.keyat = max(o.keyat, at or 0)
@@ -602,7 +688,8 @@ def replay(ops, trace=False):
         elif e == "restart": j.restart()
         if j.launch != launch and not o.isolated: o.leaving()
         o.settle()
-        if o.unheard: o.tick()                                      # 收不回来的事先等一眼：规格里没有这一眼，走过去再比
+        if o.unheard or o.quieting(): o.tick(max(1, QUIET / 1000))  # 收不回来的事先等一阵：规格里没有这一阵，走过去再比
+        if o.asked and not o.doubt: o.press(); o.settle(); replay.asked += 1    # 结束的凭据凑不齐，关问了人：规格里没有这一问，当场答了继续，走过去再比
         if p.get("Race"): o.receipts.add(j.letter["id"]); o.code = p["Race"]; o.settle()
         d = view(o, p["Want"])
         if trace: print(n, e, {k: v for k, v in p.items() if k not in ("Op", "Want", "Acts") and v not in (None, "", False, [])}, "→", o.session(), o.turn, d)
@@ -610,6 +697,7 @@ def replay(ops, trace=False):
     return None
 
 
+replay.asked = 0
 if __name__ == "__main__":
     a, b = int(argv[1]), int(argv[2])
     bad, steps = {}, 0
@@ -620,6 +708,6 @@ if __name__ == "__main__":
         if r:
             p = ops[r[0]]; k = p["Op"], p.get("Start", ""), p.get("Lack", ""), p.get("Stop", ""), p.get("Late", ""), bool(p.get("New")), ",".join(sorted(r[1]))
             bad.setdefault(k, []).append((seed, r[0], r[1]))
-    print("种子 %d–%d，%d 步，不一样的 %d 串" % (a, a + b - 1, steps, sum(map(len, bad.values()))))
+    print("种子 %d–%d，%d 步，不一样的 %d 串；关问了人、当场答了继续的 %d 次" % (a, a + b - 1, steps, sum(map(len, bad.values())), replay.asked))
     for k, v in sorted(bad.items(), key=lambda x: -len(x[1]))[:14]: print(len(v), k, "例：", v[0])
     sys.exit(bool(bad))
