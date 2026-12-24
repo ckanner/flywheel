@@ -45,6 +45,7 @@ var sessionChecks = []struct {
 	{"乱走，一轮写得很长", []string{"fuzz.py"}, "300", []string{"long,expired,rough"}},
 	{"乱走，记录换了内容", []string{"fuzz.py"}, "300", []string{"resume,rough,flip,swap"}},
 	{"乱走，查不出文件身份、记录换了内容", []string{"fuzz.py"}, "300", []string{"blind,ask,swap"}},
+	{"乱走，查不出文件身份、乱序", []string{"fuzz.py"}, "300", []string{"blind,expired,rough"}},
 	{"乱走，除了查不出身份全加上", []string{"fuzz.py"}, "300", []string{"resume,expired,rough,flip,ask,long,swap"}},
 }
 

@@ -218,6 +218,32 @@ func TestYourChangesWaitBehindAHookLeftOver(t *testing.T) {
 	}
 }
 
+// 查不出文件身份的那一眼，客户端退了：它留下的停下还没收，不能先换代。查得出了，先收、再结、再换。
+func TestAClientLeavingWaitsForItsLastHook(t *testing.T) {
+	j := v5Seated(t)
+	r5Look(j)
+	v6Post(j, task.Message{Op: "start", Session: "s1", Turn: "t1", Prompt: hook.Note(j.Gate.Letter)}, j.Transcript, 0, true)
+	gen, me := j.Seats["dev"].Gen, proc.Self()
+	gone := proc.ClientAt("dev", 1)
+	gone.PID, gone.Born = 99999999, 1
+	task.Save(hook.Path("dev", 1), gone)
+	task.Must(os.Chmod(mailDir(), 0))
+	t.Cleanup(func() { os.Chmod(mailDir(), 0o700) })
+	saveIn(task.Dir+"in/1.json", task.Message{Op: "stop", Session: "s1", Turn: "t1", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: 99999999, HookBorn: me.Born + 9, Path: j.Transcript, Error: "quota"})
+	for range 2 { // 三眼都查不出是另一回事
+		if err := task.Try(func() { v5Looks(j, 1) }); err != nil {
+			t.Logf("这一眼没走完：%v", err)
+		}
+	}
+	if j.Seats["dev"].Gen != gen || j.Turn != "t1" || j.Gate.Quota || len(task.Files("in")) != 1 {
+		t.Fatalf("查不出的时候该等着：代 %s，额度用完=%v，剩 %v，%s", j.Seats["dev"].Gen, j.Gate.Quota, task.Files("in"), v5Show(j))
+	}
+	task.Must(os.Chmod(mailDir(), 0o700))
+	if !v6Until(j, func() bool { return len(task.Files("in")) == 0 }) || !j.Gate.Quota || j.Turn != "" {
+		t.Errorf("查得出了，该先收下它留的停下（额度用完），再结轮：额度用完=%v，剩 %v，%s", j.Gate.Quota, task.Files("in"), v5Show(j))
+	}
+}
+
 // 裁判这时判不了的键放着，不挡后面的：后来的钩子照收、照办，攒成一批办也一样。
 func TestAKeyHeldBackDoesNotHoldTheHooks(t *testing.T) {
 	for _, batch := range []bool{false, true} {

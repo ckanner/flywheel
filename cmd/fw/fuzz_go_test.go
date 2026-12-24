@@ -211,6 +211,9 @@ func (f *fuzzJudge) hook(op string, no int, sid, path string, seat []int, lack, 
 	if lack == "size" || lack == "path" {
 		delete(all, "ChatSize")
 	}
+	if key := map[string]string{"born": "Born", "boot": "Boot"}[lack]; key != "" {
+		delete(all, key)
+	}
 	if op == "session" {
 		all["source"] = src
 	}
@@ -326,9 +329,11 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		f.look()
 	case "receive":
 		f.receive()
-	case "tick": // 看一眼，隔一秒再看一眼
+	case "tick": // 看一眼，隔一秒（或者不到一秒）再看一眼
+		var secs float64
+		task.Must(json.Unmarshal(a.X, &secs))
 		f.look()
-		f.pass(1100)
+		f.pass(int64(secs * 1100))
 		f.look()
 	case "over":
 		f.pass(task.GraceWait().Milliseconds() + 1)
@@ -369,6 +374,8 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 			f.press("pause", f.when(a.Born))
 		case "freed":
 			f.press("quota", f.when(a.Born), "back")
+		case "out":
+			f.press("quota", f.when(a.Born), "out")
 		default:
 			f.press("contract", f.when(a.Born), task.Num(j.Gate.Contract+1), "新约定")
 		}
@@ -386,7 +393,7 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		f.glance()
 	case "dispute":
 		f.asks++
-		d := task.Request{ID: "d" + task.Num(f.asks), Contract: j.Gate.Contract, Issue: j.Gate.Open[0], Evidence: "证据" + task.Num(f.asks)}
+		d := task.Request{ID: "d" + task.Num(f.asks), Contract: j.Gate.Contract, Issue: append(slices.Clone(j.Gate.Open), "p1")[0], Evidence: "证据" + task.Num(f.asks)}
 		f.proofs[d.Evidence], f.slow[d.Evidence] = "成立", false
 		task.Save(f.box()+"dispute.json", d)
 	case "reply":
@@ -433,9 +440,9 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 	case "unstick":
 		f.press("decide", f.now(), wait, a.How)
 		f.glance()
-	case "freed":
-		f.press("quota", f.now(), "back")
-		f.look()
+	case "money": // 你说额度用完了、恢复了
+		f.press("quota", f.when(a.Born), map[bool]string{true: "out", false: "back"}[a.Now])
+		f.glance()
 	case "exited": // 客户端没了，裁判自己再开一格，接回原来的会话
 		f.exited()
 	case "next":
@@ -497,7 +504,7 @@ func (f *fuzzJudge) see() map[string]any {
 	j.publish()
 	var shown struct {
 		HookAsked []string
-		Unread    string // 交付页摆着时开发又写了一份，还没读：是哪一份
+		Unread    any // 交付页摆着时开发又写了、还没读的：是哪几份
 	}
 	task.Must(task.ReadJSON(task.Dir+"state.json", &shown))
 	if gen := j.Seats["dev"].Gen; !slices.Contains(f.gens, gen) {
@@ -526,7 +533,18 @@ func (f *fuzzJudge) see() map[string]any {
 	v["torn"] = read && (strings.Contains(j.Problem, "question.json") || strings.Contains(j.Problem, "dispute.json"))
 	v["odd"] = read && strings.Contains(j.Problem, "chat-")
 	v["reading"] = strings.TrimPrefix(cmp.Or(j.Transcript, chatFile(j.Thread)), chatFile(""))
-	v["unread"], v["skipped"] = shown.Unread != "", g.Done && fuzzLogged("unread")
+	unread, skipped := []string{}, []string{}
+	for _, name := range []string{"question", "dispute"} {
+		if strings.Contains(fmt.Sprint(shown.Unread), name+".json") {
+			unread = append(unread, name)
+		}
+		if g.Done && fuzzLogged("unread", name+".json") {
+			skipped = append(skipped, name)
+		}
+	}
+	state, err := os.ReadFile(task.Dir + "state.json")
+	task.Must(err)
+	v["unread"], v["skipped"], v["hint"] = unread, skipped, strings.Contains(string(state), "再说一句")
 	for path := range f.sids {
 		lens[path] = f.size(path)
 	}
@@ -548,11 +566,11 @@ func (f *fuzzJudge) see() map[string]any {
 	return v
 }
 
-// fuzzLogged 流水里有没有记过这一种。
-func fuzzLogged(kind string) bool {
+// fuzzLogged 流水里有没有记过这一种，说的是这一份。
+func fuzzLogged(kind, name string) bool {
 	for l := range bytes.Lines(task.Events(false)) {
 		var e event
-		if task.Must(json.Unmarshal(l, &e)); e.Kind == kind {
+		if task.Must(json.Unmarshal(l, &e)); e.Kind == kind && bytes.Contains(l, []byte(name)) {
 			return true
 		}
 	}

@@ -7,7 +7,8 @@
   最后按的 最后按的是暂停、先停下，就该停着；最后按的是继续，又没有别的原因，就不该停着；合并、返工都留着的，办的是最后按的那个
   归属    摆出来的题是现在这个启动号写的；这个启动号写了、没改写的题，一定摆出来过；交付页摆着时写的不读，可是现状里说着，合并了也记一笔
 
-每一查都数它在多少串里真的查到了那一步，和“不该有的”一起报：0 串不对，查到的也只有 7 串，等于没查。
+每一查都数它在多少串里真的查到了那一步，和“不该有的”一起报：0 串不对，查到的也只有 7 串，等于没查。“真忙着、没停着”那几样只数用得上的：
+在副本上抹掉忙闲、没着落、坏开始，同一下再办一次，会放行的才算（接真的程序时没有副本，不挑）。
 
   python3 fuzz.py <从第几个种子> <几串> [设置]      设置用逗号连：resume 你随时按暂停、继续；expired 等满走了的开始，记录可以晚一眼才写；
                                                   你按的键也会晚到；
@@ -19,6 +20,7 @@
 裁判是 Judge 那一个类；加第四个参数 pipe，换成管道那一头的（真的程序，见 fuzz_go_test.go）：一行一个 JSON 问，一行一个 JSON 答，结果写到标准错误。
 """
 import collections
+import copy
 import json
 import os
 import random
@@ -47,13 +49,24 @@ class Judge:
     def line(s, sid, *l): s.o.log.setdefault(sid, []).append(l)
     def length(s, sid): return len(s.o.log.get(sid, []))
     def look(s): s.o.settle()
-    def tick(s): s.o.settle(); s.o.tick()         # 看一眼，隔一秒再看一眼
+    def tick(s, secs=1): s.o.settle(); s.o.tick(secs)         # 看一眼，隔一秒（或者不到一秒）再看一眼
     def over(s): s.o.over(); s.o.settle()
     def code(s): s.o.code += 1
     def receipt(s): s.o.receipts.add(s.o.j.letter["id"])
     def check(s, fail, say=False):                    # say：检查过了，评审有意见
         s.o.j.check_done(s.o.j.check[0], dict(stage="checks" if fail else "review" if say else "pass", fails={"k1"} if fail else set(), open={"p1"} if say else set())); s.o.settle()
-    unread = property(lambda s: s.o.unread()); skipped = property(lambda s: "unasked" in s.o.notes)      # 交付页摆着时又写了一份没读；没读就合并了，记下了
+    unread = property(lambda s: s.o.unread()); skipped = property(lambda s: [n[8:] for n in s.o.notes if n.startswith("unasked ")])      # 交付页摆着时又写了哪几份没读；没读就合并了，记下了哪几份
+    hint = property(lambda s: "lost" in s.o.reminds())        # 提醒你：这一轮停没停看不出来了，再说一句话就好
+    def free(s, do):
+        """把它在忙、没着落、坏开始都抹掉，同一下再办一次：会不会放行。"""
+        c = copy.copy(s); held, s.o.inbox = s.o.inbox, []
+        try: c.o = o = copy.deepcopy(s.o)
+        finally: s.o.inbox = held
+        o.w = o.j.w = w = type(s.o.w)(o); [setattr(w, x, copy.copy(getattr(s.o.w, x))) for x in ("code", "table", "session", "question", "dispute", "receipts")]
+        o.turn, o.esc, o.unheard, o.doubt = None, False, {}, []; was = c.launch, c.wait, c.acts
+        try: do(c)
+        except SystemExit: return False
+        return c.launch != was[0] or c.acts != was[2] or bool(c.wait and c.wait[0] == "deliver" and c.wait != was[1])
     def act(s, what):
         """合并、返工、点头（欠的几条一起点）。答 None 是先留着。"""
         o = s.o; j = o.j; w = j.wait[1]; s.pressed = getattr(s, "pressed", 0) + 1; n = "r%d" % s.pressed
@@ -62,7 +75,7 @@ class Judge:
     def pause(s, at=None): s.o.pause(at)
     def resume(s, seen, at=None): at = at or s.o.now(); s.o.add(lambda: s.o.resume(seen, at), {}, at)
     def question(s, bad, text): s.asks = getattr(s, "asks", 0) + 1; s.o.put("question", dict(ID="q%d" % s.asks, Contract=s.o.j.contract, Question=text), bad)
-    def dispute(s): s.asks = getattr(s, "asks", 0) + 1; e = "证据%d" % s.asks; s.o.slow[e], s.o.proofs[e] = False, "成立"; s.o.put("dispute", dict(ID="d%d" % s.asks, Contract=s.o.j.contract, Issue=min(s.o.j.open), Evidence=e))
+    def dispute(s): s.asks = getattr(s, "asks", 0) + 1; e = "证据%d" % s.asks; s.o.slow[e], s.o.proofs[e] = False, "成立"; s.o.put("dispute", dict(ID="d%d" % s.asks, Contract=s.o.j.contract, Issue=min(s.o.j.open, default="p1"), Evidence=e))
     def reply(s, kept): s.o.j.appeal_reply(s.o.j.wait[1], kept); s.o.settle()
     def mend(s): s.o.file.pop("question", None); s.away or s.o.settle()
     def answer(s, how):
@@ -86,7 +99,7 @@ class Judge:
     launch = property(lambda s: s.o.j.launch); gen = property(lambda s: s.o.gen); wait = property(lambda s: s.o.j.wait); done = property(lambda s: s.o.j.done)
     checking = property(lambda s: bool(s.o.j.check)); asked = property(lambda s: s.o.asked); paused = property(lambda s: s.o.j.paused); quota = property(lambda s: s.o.j.quota)
     seen = property(lambda s: list(s.o.seen)); session = property(lambda s: s.o.session()); turn = property(lambda s: s.o.turn and s.o.turn["key"][1:])
-    def freed(s): s.o.j.quota = False; s.o.settle()
+    def money(s, on, at=None): at = at or s.o.now(); s.o.add(lambda: s.o.spent(on, at), {}, at); s.away or (s.o.receive(), s.o.settle())      # 你说额度用完了、恢复了
     acts = property(lambda s: s.o.j.done + len(s.o.j.rework) + sum(v is not None for v in s.o.j.rework.values())); reworks = property(lambda s: len(s.o.j.rework)); contract = property(lambda s: s.o.j.contract)
     shown = property(lambda s: s.o.shown if s.wait and s.wait[0] == "question" else ""); opens = property(lambda s: bool(s.o.j.open)); torn = property(lambda s: bool(s.o.held)); odd = property(lambda s: s.o.stuck); reading = property(lambda s: s.o.here())    # 摆着的题；还开着的意见；因为题读不懂、记录变了停着；正读着哪一份记录
     sid = property(lambda s: s.o.sid); mailed = property(lambda s: bool(s.o.j.letter))
@@ -97,11 +110,11 @@ class Judge:
     def put(s, op, no, k): s.o.add((op, no), k)
     def human(s, what, at):
         if what == "pause": return s.o.pause(at)
-        s.o.add(dict(press=lambda: s.o.resume([], at), contract=lambda: s.o.j.contract_changed([]), freed=lambda: setattr(s.o.j, "quota", False))[what], {}, at)
+        s.o.add(dict(press=lambda: s.o.resume([], at), contract=lambda: s.o.j.contract_changed([]), freed=lambda: s.o.spent(False, at), out=lambda: s.o.spent(True, at))[what], {}, at)
     def receive(s): s.o.receive()
     def state(s):
         o = s.o; L = o.j.letter
-        return dict(会话=o.sid, 轮=o.turn, 宽限=o.esc, 已结=sorted(map(str, o.closed)), 先到的停下=sorted(map(str, o.halts - o.closed)), 坏开始=o.doubt, 提醒=o.mind, 没着落=sorted(map(str, o.unheard)), 信=(L["id"], L["state"], L["tries"], L["lost"]),
+        return dict(会话=o.sid, 轮=o.turn, 宽限=o.esc, 已结=sorted(map(str, o.closed)), 先到的停下=sorted(map(str, set(o.halts) - o.closed)), 坏开始=o.doubt, 提醒=o.mind, 没着落=sorted(map(str, o.unheard)), 信=(L["id"], L["state"], L["tries"], L["lost"]),
                     暂停=o.j.paused, 启动号=o.j.launch, 留着=sum("page" in x[1] for x in o.inbox), 额度=o.j.quota, 约定=o.j.contract, 切换=(o.base, o.last, o.first), 光标=dict(o.cur), 收过的=sorted(o.handled))
 
 
@@ -118,6 +131,9 @@ class Pipe(Judge):
     def line(s, sid, *l): s.ask("line", sid=sid, kind=l[0], no=l[1], x=l[2])
     def length(s, sid): return s.v["lens"].get(sid, 0)
     def check(s, fail, say=False): s.ask("check", fail=fail, now=say)
+    def free(s, do): return True
+    def tick(s, secs=1): s.ask("tick", x=secs)
+    def money(s, on, at=None): s.ask("money", now=on, born=at or s.now())
     def act(s, what): return s.ask("act", what=what)
     def pause(s, at=None): s.ask("pause", born=at or s.now())
     def resume(s, seen, at=None): s.ask("resume", seen=seen, born=at or s.now())
@@ -138,8 +154,8 @@ class Pipe(Judge):
     def blind(s): sys.exit("真程序这一头排不出“查不出身份”")
     def state(s): return s.v["state"]
     wait = property(lambda s: tuple(s.v["wait"]) if s.v["wait"] else None); turn = property(lambda s: tuple(s.v["turn"]) if s.v["turn"] else None)
-for _n in ("look", "tick", "over", "code", "receipt", "exited", "reboot", "freed", "receive", "mend", "sleep", "dispute"): setattr(Pipe, _n, lambda s, _n=_n: s.ask(_n))
-for _n in ("launch", "gen", "done", "checking", "asked", "paused", "quota", "seen", "session", "sid", "mailed", "acts", "reworks", "contract", "shown", "opens", "torn", "odd", "reading", "unread", "skipped", "away"): setattr(Pipe, _n, property(lambda s, _n=_n: s.v[_n]))
+for _n in ("look", "over", "code", "receipt", "exited", "reboot", "receive", "mend", "sleep", "dispute"): setattr(Pipe, _n, lambda s, _n=_n: s.ask(_n))
+for _n in ("launch", "gen", "done", "checking", "asked", "paused", "quota", "seen", "session", "sid", "mailed", "acts", "reworks", "contract", "shown", "opens", "torn", "odd", "reading", "unread", "skipped", "hint", "away"): setattr(Pipe, _n, property(lambda s, _n=_n: s.v[_n]))
 
 
 class Hit(Exception): pass
@@ -152,6 +168,7 @@ class Client:
         w.ever = dict(w.ids)    # 每个会话数到过第几轮，换了一代也记着
         w.owed = {}         # 投到了、还没被人看过的坏开始：几时生的
         w.maybe = set()     # 等满走了的开始，它前面那一轮没写结束、又写得很长：翻够了也看不清，问一次是该的
+        w.waited = {}       # 等满走了的开始：几时生的 → 报的是哪一份记录
         w.untold = set()    # 停了可是谁也没说的轮：停下没来或者坏了，记录里也没写结束
         w.astray = set()    # 别处写的、没写结束的轮：接回来那条会话消息要是好的，裁判就知道是历史
         w.transit = []      # 投出去还在路上的
@@ -172,26 +189,35 @@ class Client:
         w.final = None; w.quest, w.saw, w.mid = None, set(), set()      # 最近写的那道题：(原话, 约定, 写的时候在等什么)；摆出来过的题；这一轮中间写的题
         w.hits = collections.Counter()      # 每一查真的查到了几回
         w.far = r.randint(1, 4) if "long" in flags else 0
+        w.typed = None                      # 它干活时你又打的那一句：几时按的回车，裁判收到没有。等这一轮停下，它自己另开一轮，那一轮没有开始的钩子
+        w.age = 0                           # 还没写的那一行，欠了几秒：满一秒一定写出来了
+        w.edits = w.paged = 0               # 代码改过几回；摆着的这一页上是第几回的
+        w.behind = False                    # 裁判离开过、查不出身份过，排着的那一批还没收：按暂停不收它们
+        w.odd = False; w.oddat = 0          # 裁判因为记录换了内容停着；几时停的
+        w.money = []                        # 额度用完、恢复：(几时说的, 谁说的)
     def file(w): return w.paths.get(w.sid, w.sid)
     def write(w, kind, no=None, x=None, file=None): file = file or w.file(); w.j.line(file, kind, no, x); w.wrote.setdefault(file, []).append(kind)
+    def edit(w): w.edits += 1; w.j.code()
     def flush(w):
+        w.age = 0
         if w.lag: (file, kind, no, x), w.lag = w.lag, None; w.write(kind, no, x, file)
     def renew(w):
         """裁判换了一代客户端（照规矩换的）：新的会话，闲着。"""
         if w.j.gen == w.gen: return
         w.gen = w.j.gen; w.most += 1; w.sid = "s%d" % w.most; w.ids = {w.sid: 0}; w.ever[w.sid] = 0; w.calm(); w.seat = w.j.gen, w.j.launch      # 旧客户端路上的消息还会到
         w.j.moved(w.sid)
-    def calm(w): w.busy = w.peek = False; w.scene = set(); w.lag = None; w.owed = {}; w.maybe = set(); w.untold = set(); w.astray = set(); w.told = True
+    def calm(w): w.busy = w.peek = False; w.scene = set(); w.lag = None; w.owed = {}; w.maybe = set(); w.waited = {}; w.untold = set(); w.astray = set(); w.told = True; w.typed = None
     def lastkey(w):
         """最后按的那一下叫不叫停。没收下的先停下不算；还没办到的，说不准（None）。"""
         for _, stop, said in sorted(w.keys, key=lambda k: k[0], reverse=True):
             if said is None or (did := said()): return stop
             if did is None: return None
         return False
-    def guard(w, f, what, mine=False):
-        """mine：人自己点的头要收掉它，不算误放。"""
+    def guard(w, f, what, mine=False, redo=None):
+        """mine：人自己点的头要收掉它，不算误放。redo：拿一份副本同一下再办一次，用来数分母。"""
         j = w.j; L, wait, acts, did_, shown = j.launch, j.wait, j.acts, (j.done, j.reworks, j.contract), j.shown; j.next("s%d" % (w.most + 1))
-        due = w.busy and w.told and not mine and not w.fresh and not (w.dark or w.away or j.paused or j.asked) and (what in ("merge", "rework", "check"))
+        due = w.busy and w.told and not mine and not w.fresh and not (w.dark or w.away or j.paused or j.asked) and redo and j.free(redo)
+        if redo and what != "check" and w.edits != w.paged and not (w.busy or w.away or w.dark): w.hits["闲着时代码又变了，没等裁判看就按"] += 1
         if what in ("tick", "over", "收场"): w.peek = False        # 过了一眼：只从记录里看见过的，不再作数
         did = f(); mine = mine or w.fresh; known = w.told or w.peek
         if not (w.dark or w.away): w.looked = j.now(); w.queued = set(); w.fresh = False      # 查不出身份的那一阵什么都没收，屏幕上也就没有新的
@@ -199,6 +225,15 @@ class Client:
         if due:
             for x in ["：按合并、返工" if what != "check" else "：检查出了结果"] + ["，" + x for x in w.scene] + ["，重启过电脑"] * w.booted + ["，记录换过内容"] * w.swapped: w.hits["真忙着、没停着" + x] += 1
         if j.done and not did_[0]: w.final = wait
+        if (j.done, j.reworks) != did_[:2] and w.edits != w.paged: raise Hit("收下的不是页上摆着的那份代码")
+        if page: w.paged = w.edits
+        if j.odd and not w.odd: w.oddat = j.now()
+        w.odd = j.odd
+        if w.dark or w.away: w.behind = True
+        elif what != "按键": w.behind = False
+        if w.money and not (w.behind or w.fog):
+            last = max(w.money)[1]; w.hits["额度最后是你说的"] += last != "停下"
+            if last != "停下" and j.quota != (last == "用完"): raise Hit("额度最后说的是%s，现在却不是" % last)
         if w.busy and known and not mine and (j.launch != L or page or asks and w.clean and j.shown in w.mid and not (w.fog or w.away) or j.acts > acts):
             raise Hit("误放：" + ("换启动号" if j.launch != L else "新交付页" if page else "写了一半的题" if asks else "收下了合并、返工"))
         if (j.done, j.reworks) != did_[:2] and w.asks:
@@ -215,12 +250,12 @@ class Client:
             if stop is False and j.paused and not (j.asked or j.torn or j.odd or w.fog): raise Hit("最后按的是继续、又没有别的原因，却停着" if w.keys else "没人按暂停，却停着")
         if w.quest and not (w.dark or w.away) and w.quest[0] not in w.saw and w.quest[1:] == (did_[2], w.final if j.done and not did_[0] else j.wait) and w.quest[0].endswith("@%d" % j.launch) and w.quest[2] and w.quest[2][0] == "deliver":
             w.hits["交付页摆着时写的题，还没读"] += 1
-            if not (j.skipped if j.done else j.unread): raise Hit("交付页摆着时写的题没读，也没说")
+            if "question" not in (j.skipped if j.done else j.unread): raise Hit("交付页摆着时写的题没读，也没说")
         w.renew(); w.peek = w.peek or w.busy and j.turn == (w.sid, w.turn); return did
     def post(w, op, n=None, **k):
         k = dict(dict(sid=w.sid, born=w.j.now(), length=w.j.length(w.file()), seat=w.seat, path=w.file()), **{a: b for a, b in k.items() if b is not None}); r = w.r
         if op == "start" and w.known != (w.seat, w.sid, n): w.told = w.clean = False
-        if op == "stop" and "rough" in w.flags and r.random() < .1: w.send("stop", r.randint(1, 9), dict(k, sid="x%d" % r.randint(1, 3), quota=r.random() < .3))     # 子客户端也停了
+        if op == "stop" and "rough" in w.flags and r.random() < .1: out = r.random() < .3; out and w.money.append((k["born"], "停下")); w.send("stop", r.randint(1, 9), dict(k, sid="x%d" % r.randint(1, 3), quota=out))     # 子客户端也停了
         if op == "session" and k.get("src") == "resume" and not k.get("lack"): w.astray = {x for x in w.astray if x[0] != w.sid}
         if op == "start" and k.get("lack"): w.owed[k["born"]] = 1
         if "rough" in w.flags and r.random() < .15: w.transit.append(((op, n), k)); return
@@ -232,8 +267,12 @@ class Client:
         if op == "start" and (not w.busy or (n, k["sid"], k["seat"]) != (w.turn, w.sid, w.seat)):
             k["alive"] = False
         w.send(op, n, k)
+    def unclear(w, file): return w.far and "more" * w.far in "".join(w.wrote.get(file, []))      # 里面有一段长到翻够了上限还碰不到哪一轮的
     def send(w, op, n, k):
-        if op == "start" and w.far and not k["alive"] and "more" * w.far in "".join(w.wrote.get(k["path"], [])): w.maybe.add(k["born"])
+        if op == "start" and not k["alive"] and not k.get("lack"): w.waited[k["born"]] = k["path"]
+        if op == "start" and not k["alive"] and w.unclear(k["path"]): w.maybe.add(k["born"])
+        if op == "start" and w.typed and k["born"] == w.typed["born"] and not k.get("lack"): w.typed["got"] = True; w.told = w.told or w.typed["left"]
+        if op == "stop" and k.get("quota"): w.money.append((k["born"], "停下"))
         if op == "start" and n == w.turn and k["sid"] == w.sid and k["seat"] == w.seat: w.told = True; w.known = w.seat, w.sid, n; w.clean = w.clean or not k.get("lack") and k["alive"]
         if w.away: w.j.post(op, n, now=False, **k); "id" in k or w.queued.add(k["born"])
         else: w.dark and "id" not in k and w.queued.add(k["born"]); w.guard(lambda: w.j.post(op, n, **k), "收钩子")
@@ -246,12 +285,13 @@ class Client:
             w.hits["真忙着，看它说不说在忙"] += 1
             for x in list(w.scene) + ["在别处写过的会话"] * (w.sid in w.roamed): w.hits["看它说不说在忙，" + x] += 1
             if w.j.session != "busy": raise Hit("真忙着，说成 " + w.j.session)
+            if w.j.turn != (w.sid, w.turn): raise Hit("在忙，认错了轮")
     def act(w):
         if w.slowkeys and w.r.random() < .5: w.knock()
         j, r, F = w.j, w.r, w.flags; kind = j.wait and j.wait[0]
-        c = ["look"] * 2 + ["tick", "away"] + ["check"] * 5 * j.checking + ["merge", "merge", "rework", "ack"] * (5 if w.lag and w.late else 1) * (kind == "deliver") + ["unstick"] * 3 * (kind in ("stuck", "dispute")) + ["reply"] * 3 * (kind == "appeal") + ["freed"] * 5 * j.quota
+        c = ["look"] * 2 + ["tick", "away"] + ["check"] * 5 * j.checking + ["merge", "merge", "rework", "ack"] * (5 if w.lag and w.late else 1) * (kind == "deliver") + ["unstick"] * 3 * (kind in ("stuck", "dispute")) + ["reply"] * 3 * (kind == "appeal") + ["freed"] * 5 * j.quota + ["out"] * ("resume" in F and r.random() < .2)
         if w.busy: c += ["end"] * 5 + ["esc", "again", "code", "code", "compact", "over", "jot"]     # 宽限到不到期，不看它忙不忙
-        else: c += ["begin"] * 6 + ["clear", "back"] + ["back"] * 3 * bool(w.far) + ["over"] * 2
+        else: c += ["begin"] * 6 + ["clear", "back"] + ["back"] * 3 * bool(w.far) + ["over"] * 2 + ["drift"]
         if "resume" in F: c += ["pause", "resume"]
         elif j.paused: c += ["resume"] * 3
         if "rough" in F: c += ["strange"] + ["crash"] * (r.random() < .4) + ["reborn"] * (r.random() < .5) + ["reboot"] * (r.random() < .25 and not w.dark) + ["undo"] * (not w.busy)
@@ -264,7 +304,12 @@ class Client:
         if w.lag and r.random() < (.3 if w.late else .6): w.flush(); w.late = False
         here = not w.away
         if e == "look": here and w.guard(j.look, e); w.fog = w.dark
-        elif e == "tick": w.flush(); here and w.guard(j.tick, e)
+        elif e == "tick":
+            secs = r.choice([1, 1, .6]); w.age += secs
+            if w.age >= 1: w.flush()
+            else: note(secs)
+            here and w.guard(lambda: j.tick(secs), e if secs == 1 else "look")
+        elif e == "drift": w.edit()                     # 闲着的时候代码变了：你自己改的，或者它留在后台的命令写的
         elif e == "away":
             w.away = here; j.gone(here)
             if not w.away: w.guard(j.look, "回来")
@@ -272,8 +317,8 @@ class Client:
             w.flush(); first = r.random() < .2          # 换了会话，要等说了第一句，会话消息才来：两条钩子几乎同时起来，那一行可能落在它们前面、中间、后面
             if first: src = w.move(r.random() < .5)
             w.ids[w.sid] += 1; w.turn = n = w.ids[w.sid]; w.ever[w.sid] = max(n, w.ever.get(w.sid, 0))
-            lack = r.choice(["", "", "", "", "prompt", "turn", "session", "path", "size"]); alive = r.random() < (.3 if w.away or w.far else .8)
-            w.lag = w.file(), "start", n, j.letter() if r.random() < .7 else None; kn = w.lag[3]
+            lack = r.choice(["", "", "", "", "", "prompt", "turn", "session", "path", "size", "born", "boot"]); alive = r.random() < (.3 if w.away or w.far else .8)
+            w.lag = w.file(), "start", n, j.letter() if r.random() < .7 else None; kn = w.lag[3]; w.age = 0; w.typed = None
             w.late = not alive and not lack              # 等满走了，记录又还没写：你这时按的合并、返工会先留着
             note(w.sid, "#", n, "缺" + lack if lack else "", "" if alive else "已退"); w.busy, w.mid, w.told, w.clean, w.peek = True, set(), False, False, False
             w.scene = {"开始等满走了"} if w.late else set(); born, gen, seat, sid, path = {}, w.gen, w.seat, w.sid, w.file()
@@ -300,35 +345,45 @@ class Client:
             def ans():
                 at = j.now(); said = j.answer(how); how == "hold" and w.keys.append((at, True, said))
             w.guard(ans, e)
-        elif e == "again": lack = r.choice(["", "prompt", "turn"]); note(lack); w.post("start", w.turn, lack=lack, alive=True)
+        elif e == "again":                              # 你又打了一句：并进这一轮，或者等这一轮停下再单开一轮
+            lack = r.choice(["", "", "prompt", "turn"]); note(lack); born = j.now()
+            if r.random() < .5: w.flush(); w.typed = dict(born=born, got=False, left=False); note("等停下再说")
+            w.post("start", w.turn, lack=lack, alive=True, born=born)
         elif e == "code":
-            j.code()
+            w.edit()
             if w.far: w.flush(); [w.write("more") for _ in range(r.randint(0, 4))]
         elif e == "jot": w.jot(note)
         elif e == "compact": w.post("session", src="compact", lack=r.choice(["", "path"]))
         elif e in ("end", "esc"):
             w.flush(); n, file, gen = w.turn, w.file(), w.gen; how = r.choice(["good"] * 3 + ["bad", "lost"]) if e == "end" else "lost"; wrote = r.random() < .8
-            j.code()
+            w.edit()
             if j.mailed and r.random() < .7: j.receipt()
-            w.busy = False; note(w.sid, "#", n, how, "" if wrote else "记录没写结束")
+            w.busy = False; note(w.sid, "#", n, how, "" if wrote else "记录没写结束"); after = False
+            if e == "esc" or w.typed and w.typed["left"]: w.typed = None      # 按 Esc：打了还没送进去的那一句退回输入框
+            elif not w.typed and how == "good" and r.random() < .15: after = True; w.typed = dict(born=0, got=False, left=False)
+            if w.typed and not after: w.alone(note)
             if how != "lost": w.post("stop", n, lack="turn" if how == "bad" else "", quota=r.random() < .05)
+            if after and w.gen == gen and w.typed:       # 停下的钩子还没退你又打了一句：开始的钩子马上响，报的还是刚停的这一轮
+                w.typed["born"] = at = j.now(); w.alone(note); w.post("start", n, alive=True, born=at)
             if "ask" in F and r.random() < .3: w.jot(note)
             if wrote: w.write("end", n, "done" if e == "end" else "interrupted", file)       # 停下那条一到就可能换一代：结束还是写在它自己那份里
             if how != "good" and (not wrote or file in w.dirty) and w.gen == gen: w.untold.add((w.sid, n))
+            if w.busy and w.gen == gen: w.lag, w.age = (file, "start", w.turn, None), 0; w.late = True
         elif e in ("clear", "back"):
             src = w.move(e == "back"); lack = r.choice(["", "", "path"]); note(w.sid, lack); w.post("session", src=src, lack=lack)
         elif e == "over" and here: w.flush(); w.guard(j.look, e); w.guard(j.over, e)
-        elif e == "check" and here: how = r.choice(["fail", "fail", "pass", "pass"] + ["say"] * 2 * ("ask" in F)); note(how); w.guard(lambda: j.check(how == "fail", how == "say"), e)
+        elif e == "check" and here: how = r.choice(["fail", "fail", "pass", "pass"] + ["say"] * 2 * ("ask" in F)); note(how); go = lambda j: j.check(how == "fail", how == "say"); w.guard(lambda: go(j), e, redo=go)
         elif e in ("merge", "rework", "ack") and j.wait: w.page(e)
         elif e == "unstick" and here: how = r.choice(["dev", "review"] if kind == "dispute" else ["keep", "fresh"]); w.fresh = w.fresh or w.dark and how == "fresh"; note(how); w.guard(lambda: j.unstick(how), e, True)
         elif e == "reply" and here: w.guard(lambda: j.reply(r.random() < .6), e)
-        elif e == "freed" and here: w.guard(j.freed, e)
+        elif e in ("freed", "out"): w.cash(e == "out")
         elif e == "pause": at = j.now(); w.key(at, True, lambda: j.pause(at))
         elif e == "swap" and not w.away: w.swap(note)
         elif e == "resume":
             if j.asked and w.busy: return               # 话里写着：在忙就等它停
             w.press()
-        elif e == "strange": w.guard(lambda: j.post("stop", r.randint(1, 9), now=here, sid="x%d" % r.randint(1, 3), born=j.now(), length=0, quota=r.random() < .2), e) if here else None
+        elif e == "strange" and here:
+            at, out = j.now(), r.random() < .2; out and w.money.append((at, "停下")); w.guard(lambda: j.post("stop", r.randint(1, 9), sid="x%d" % r.randint(1, 3), born=at, length=0, quota=out), e)
         elif e == "reboot":                             # 电脑重启：钟从头走，等着的钩子、客户端、裁判都没了；收件夹里的还在
             w.flush(); w.transit = [(a, dict(k, alive=False)) for a, k in w.transit]
             if w.away: w.away = False; j.gone(False)
@@ -341,6 +396,16 @@ class Client:
             j, r = w.j, w.r; w.calm(); w.gen = j.gen; w.seat = j.gen, j.launch
             w.sid = j.sid; w.known = None; w.ids = {w.sid: max(0, w.ever.get(w.sid, 0) - r.choice([0, 0, 1, 2]))}; j.moved(w.sid)     # 新的一代可能从头数，用上一代用过的号
             if r.random() < .5: note("报续接"); w.post("session", src="resume")
+    def alone(w, note):
+        """排着的那一句自己另开了一轮：没有开始的钩子，那一行过一会儿才写。"""
+        w.ids[w.sid] += 1; w.turn = n = w.ids[w.sid]; w.ever[w.sid] = max(n, w.ever.get(w.sid, 0)); note("又一句，自己开了#", n)
+        w.busy, w.mid, w.clean, w.peek, w.scene, w.told = True, set(), False, False, {"没有自己的开始"}, w.typed["got"]; w.typed["left"] = True
+    def cash(w, on):
+        """你说额度用完了、恢复了。这一下也会晚到。"""
+        at = w.j.now()
+        def go(): w.hits["额度：后说的先到，早说的后到"] += any(x[0] > at for x in w.money); w.money.append((at, "用完" if on else "恢复")); w.j.money(on, at)
+        w.slowkeys.append((at, go))
+        if not ("resume" in w.flags and w.r.random() < .2): w.knock(-1)
     def key(w, at, stop, f):
         """按一下暂停、继续。命令也会被卡住，晚一阵才送到。"""
         def go(): late = any(k[0] > at for k in w.keys); w.hits["后按的先到，早按的后到"] += late; w.keys.append((at, stop, None)); f()
@@ -354,6 +419,7 @@ class Client:
         for n in range(1, r.randint(1, 4)): lines.append(["start", n + 20, None]); r.random() < .6 and lines.append(["end", n + 20, "done"])
         if wrote and r.random() < .7: lines.append(["start", w.turn, None])
         w.wrote[file] = [l[0] for l in lines]; w.swapped = True; w.dirty.add(file); note(len(lines), "行")
+        if "没有自己的开始" in w.scene: w.told = False          # 换过的记录里只认钩子报过的
         w.guard(lambda: w.j.rewrite(file, lines), "swap"); w.guard(w.j.look, "swap")
     def jot(w, note):
         """干活中间（或者刚停下）写下的：回执、问题、申诉。"""
@@ -366,7 +432,7 @@ class Client:
         """在交付页上按一下。裁判不在、这一眼看不清、有一轮还没写进记录，就先留着。"""
         if e == "ack" and not w.j.reworks: return
         if e != "ack": w.asks = dict(last=e, n=w.asks.get("n", 0) + 1)
-        return w.j.act(e) if w.away else w.guard(lambda: w.j.act(e), e)
+        return w.j.act(e) if w.away else w.guard(lambda: w.j.act(e), e, redo=lambda j: j.act(e))
     def move(w, back):
         old = [s for s in w.ids if s != w.sid]
         if back and old:
@@ -384,14 +450,19 @@ class Client:
             fresh = lambda b: b > w.looked or b in w.queued or b in [k["born"] for _, k in w.transit if "id" not in k]       # 裁判还没看过的，你也没看过
             gone = {b for b in w.owed if not fresh(b)}, {b for b in w.maybe if not fresh(b)}
         def go():
+            early = w.odd and at < w.oddat
             w.owed = {b: 1 for b in w.owed if b not in gone[0]}; w.maybe -= gone[1]; j.resume(seen, at)
-            if not (w.away or w.dark): j.look(); w.dirty.discard(j.reading)
+            if not (w.away or w.dark):
+                if w.odd and not early and w.unclear(j.reading): w.maybe |= {b for b, file in w.waited.items() if file == j.reading}      # 改从末尾读：还没着落的那几条，这时才往回翻
+                j.look(); w.hits["停在记录换了内容上，早按的继续才到"] += early
+                if early and not j.odd: raise Hit("没看过记录换了内容，早按的继续就当你看过了")
+                if not j.odd: w.dirty.discard(j.reading)         # 还停着：这一眼才看见记录变了，或者按得太早，都不算你看过
         w.key(at, False, go)
 
     def speak(w, knock=None):
         """规规矩矩的一轮：钩子、记录都好，写回执，停下。"""
-        w.ids[w.sid] += 1; w.turn = n = w.ids[w.sid]; w.write("start", n, knock); w.busy = True; w.mid = set()
-        w.post("start", n, alive=True, knock=knock); w.j.code()
+        w.ids[w.sid] += 1; w.turn = n = w.ids[w.sid]; w.write("start", n, knock); w.busy = True; w.mid = set(); w.typed = None; w.scene = set()
+        w.post("start", n, alive=True, knock=knock); w.edit()
         if knock: w.j.receipt()
         w.close(n)
     def close(w, n): file = w.file(); w.busy = False; w.post("stop", n); w.write("end", n, "done", file); w.untold.discard((w.sid, n))
@@ -416,7 +487,7 @@ class Client:
                 why.append("坏开始来过，问了一次" if w.owed else "记录太长，看不清那一轮在不在，问了一次"); w.hits["停下来问：看不清那一轮在不在"] += not w.owed; w.press()
                 if j.asked: raise Hit("拦着：问过了、按了继续，还停着问人")
             elif j.paused: w.press(); w.guard(j.tick, "收场")
-            elif j.quota: w.guard(j.freed, "freed")
+            elif j.quota: w.cash(False)
             elif j.session == "grace":
                 w.guard(j.over, "收场")
                 if j.session == "grace": raise Hit("拦着：等够了，还说刚停下")
@@ -694,9 +765,9 @@ def _rewrite(model):
 def _resumepath(model):
     j = _begin(model); _say(j, "start", 5, now=True); j.line("s1'", "start", 6, None); _say(j, "session", src="resume", path="s1'", now=True); yield "停下没来，又接回同一个会话、换了一份记录：里面没写结束的是历史", _busy(j), ("idle", None)
 def _unread(model):
-    j = _begin(model); yield "没写过题", j.unread, False
-    j.question(False, "题1@1"); j.look(); yield "交付页摆着时写了一道：说一句，不摆", (j.unread, j.shown), (True, ""); yield "照样可以合并，记一笔", (j.act("merge"), j.skipped), (True, True)
-    j = _begin(model); j.act("merge"); yield "没写过题的合并：不记", (j.done, j.skipped), (True, False)
+    j = _begin(model); yield "没写过题", j.unread, []
+    j.question(False, "题1@1"); j.look(); yield "交付页摆着时写了一道：说一句，不摆", (j.unread, j.shown), (["question"], ""); yield "照样可以合并，记一笔", (j.act("merge"), j.skipped), (True, ["question"])
+    j = _begin(model); j.act("merge"); yield "没写过题的合并：不记", (j.done, j.skipped), (True, [])
 def _halfline(model):
     for far, want in ((2.5, "idle"), (3.5, "busy"), (.5, "idle")):
         j = _begin(model); j.line("s2", "start", 8, None); [j.line("s2", "more", None, None) for _ in range(2)]; j.limit("s2", far); _say(j, "session", sid="s2", src="resume", now=True); _say(j, "start", 8, sid="s2", alive=False, now=True)
@@ -722,15 +793,65 @@ def _gap(model):
     for n in (1, 2): k = j.letter(); _say(j, "start", n, knock=k, now=True); _say(j, "stop", n, now=True); j.look(); j.over()
     j.next("s2"); j.gone(True); j.unstick("fresh"); _say(j, "stop", 2, seat=old, quota=True); _say(j, "start", 3, seat=old); j.gone(False); _all(j)
     yield "裁判回来一批办，换启动号以后那几条还是旧启动号的：额度不记，不算在忙", (j.launch, j.quota, _busy(j)), (2, False, ("idle", None))
-CASES = {"合并、返工最后按的作数": _asks, "先停下": _hold, "别处写过的": _elsewhere, "往回翻到头": _far, "没带长度": _nosize, "两条点头都留着": _acks, "换了启动号还没换代": _gap, "自己换启动号": _autolaunch, "坏开始以后别的一轮停了": _doubt, "行夹在两条钩子中间": _between, "行先读到、开始还没到": _peek, "电脑重启": _reboot, "按键迟到": _latekey, "裁判重起该留下的": _restart, "记录换了内容": _rewrite, "接回来换了记录、停下没来": _resumepath, "交付页摆着时写的题": _unread, "上限落在一行中间": _halfline,
+def _reclosed(model):
+    for alive in (True, False):
+        j = _begin(model); _say(j, "start", 6, now=True); j.line("s1", "start", 6, None); j.look(); _say(j, "stop", 6, now=True); _say(j, "start", 6, alive=alive, now=True); j.act("merge")
+        yield "停了以后同一个号又来一条，钩子还等着=%s：合并先留着" % alive, (j.done, j.session), (False, "idle")
+        j.line("s1", "start", 7, None); j.tick(); yield "记录里写出了下一轮：在忙，不收", (j.done, _busy(j)), (False, ("busy", ("s1", 7)))
+    j = _begin(model); _say(j, "start", 6, now=True); _say(j, "stop", 6, now=True); _say(j, "start", 6, now=True); j.act("merge"); j.tick(); yield "等过了没有下一轮：办，不问人", (j.done, j.asked), (True, False)
+def _queued(model):
+    j = _begin(model, "fail"); _say(j, "start", 3, now=True); j.line("s1", "start", 3, None); j.look(); _say(j, "start", 3, now=True); j.check(True); _say(j, "stop", 3, now=True)
+    yield "忙时又打一句，检查没过，停下一到：不当场换启动号", j.launch, 1; j.line("s1", "start", 4, None); j.tick(); yield "那一句自己开了一轮：在忙，还是不换", (j.launch, _busy(j)), (1, ("busy", ("s1", 4)))
+    _say(j, "start", 4, now=True); _say(j, "stop", 4, now=True); yield "没有自己的开始的那一轮里又打一句，停了：还是不当场换", j.launch, 1
+    j.tick(); yield "等过了没有下一轮：照规矩换", j.launch, 2
+    j = _begin(model); _say(j, "start", 6, now=True); j.line("s1", "start", 6, None); j.look(); _say(j, "stop", 6, now=True); yield "平常的一轮停下：不用等，按了就收", j.act("merge"), True
+def _codeidle(model):
+    for what in ("merge", "rework"): j = _begin(model); j.code(); j.act(what); yield "闲着时代码变了，裁判还没看就按 %s：不收" % what, (j.done, j.reworks), (False, 0)
+def _moneylate(model):
+    j = _begin(model); a, b = j.now(), j.now(); _say(j, "stop", 9, born=b, quota=True, now=True); j.money(False, a); yield "早说的恢复，比更晚的额度用完后到：照旧等额度", j.quota, True
+    j = _begin(model); a, b = j.now(), j.now(); j.money(False, b); j.money(True, a); yield "早说的用完后到：不改", j.quota, False; j.money(True); yield "现在说用完：等额度", j.quota, True
+def _unseen(model):
+    j = _begin(model); at = j.now(); j.rewrite("s1", [["start", 21, None]]); j.look(); j.resume([], at); j.look(); yield "记录换内容以前按的继续，换了以后才到：你没看过，照旧停着", (j.paused, j.odd), (True, True)
+    j.resume([]); j.look(); yield "看过再按：接着走", (j.paused, j.odd), (False, False)
+def _hint(model):
+    j = _begin(model); _say(j, "start", 8, now=True); j.line("s1", "start", 8, None); j.look(); j.rewrite("s1", [["start", 8, None], ["end", 8, "interrupted"]]); yield "停着的时候还没有这句提醒", j.hint, False
+    j.resume([]); j.look(); yield "按了继续，它停没停看不出来了：还算在忙，说一句怎么办", (_busy(j), j.hint), (("busy", ("s1", 8)), True)
+    _say(j, "start", 9, now=True); yield "又说了一句：提醒撤了", (_busy(j), j.hint), (("busy", ("s1", 9)), False)
+    j = _begin(model); j.rewrite("s1", [["start", 21, None]]); j.resume([]); j.look(); yield "没有开着的一轮：不说这一句", j.hint, False
+def _after(model):
+    j = _begin(model); j.exited(); born, seen = j.now(), j.length("s1"); j.line("s1", "start", 52, None); j.look(); _say(j, "session", src="resume", born=born, length=seen, now=True)
+    yield "接回来的会话消息晚到，那一轮的开始写在它看见的长度以后：不是历史，还在忙", _busy(j), ("busy", ("s1", 52)); j.tick(); yield "过一秒，合并还是不收", j.act("merge"), False
+    j = _begin(model); away, back, seen = j.now(), j.now(), j.length("s1"); j.line("s1", "start", 8, None); j.look(); _say(j, "session", sid="s2", src="clear", born=away, length=0, now=True); j.tick(); _say(j, "session", src="resume", born=back, length=seen, now=True)
+    yield "切走、切回两条都晚到，回来以后那一轮先读过了：还在忙", _busy(j), ("busy", ("s1", 8)); j.tick(); yield "过一秒，合并还是不收", j.act("merge"), False
+def _bybirth(model):
+    for heard in (True, False):
+        j = _begin(model)
+        if heard: _say(j, "start", 51, alive=False, now=True)
+        halt, born, seen = j.now(), j.now(), j.length("s1"); _say(j, "stop", 51, born=halt, now=True); j.line("s1", "start", 51, None); j.look(); _say(j, "start", 52, born=born, length=seen, now=True)
+        yield "上一轮停了，它开始那一行才写；下一轮的开始比那一行还早起来，上一轮的开始报过=%s：在忙下一轮" % heard, _busy(j), ("busy", ("s1", 52)); j.over(); yield "合并不收", j.act("merge"), False
+    j = _begin(model); _say(j, "start", 51, alive=False, now=True); born, seen = j.now(), j.length("s1"); j.line("s1", "start", 51, None); j.look(); _say(j, "start", 52, born=born, length=seen, now=True); yield "上一轮没停，几时开的钩子报过：按出生比，在忙下一轮", _busy(j), ("busy", ("s1", 52))
+def _each(model):
+    j = _begin(model); _say(j, "start", 5, alive=False, now=True); j.tick(.6); _say(j, "start", 6, alive=False, now=True); j.tick(.6); j.act("merge"); yield "第 6 轮的开始才等了大半秒：先留着，不跟着第 5 轮一起放", j.done, False
+    j.line("s1", "start", 6, None); j.tick(.6); yield "那一行写出来了：在忙，不收", (j.done, _busy(j)), (False, ("busy", ("s1", 6)))
+def _oldwrite(model):
+    j = _begin(model, "new")
+    for n in (1, 2): k = j.letter(); _say(j, "start", n, knock=k, now=True); _say(j, "stop", n, now=True); j.look(); j.over()
+    yield "摆成了：两次没回执", j.wait and j.wait[0], "stuck"; j.next("s2"); j.gone(True); j.unstick("fresh"); j.gone(False); j.receive(); j.line("s1", "start", 3, None); j.look(); yield "换了启动号、旧的还没收掉，它又往记录里写了一轮：不算在忙", (j.launch, _busy(j)), (2, ("idle", None))
+def _both(model):
+    j = _begin(model); j.dispute(); j.question(False, "题1@1"); j.look(); yield "交付页摆着时写了一道题、一份申诉：两份都说", j.unread, ["question", "dispute"]; yield "合并了：两份都记", (j.act("merge"), j.skipped), (True, ["question", "dispute"])
+def _nostamp(model):
+    for lack in ("born", "boot"): j = _begin(model); _say(j, "start", 6, lack=lack, now=True); yield "开始没写%s：是坏钩子，合并先问人" % ("几时出生" if lack == "born" else "哪一次开机"), (j.act("merge"), j.asked, j.session), (False, True, "idle")
+CASES = {"停了以后同一个号又来": _reclosed, "忙时又打一句": _queued, "闲着时代码变了": _codeidle, "额度迟到": _moneylate, "没看过就按的继续": _unseen, "换过内容以后停没停看不出来": _hint, "写在消息看见的长度以后": _after, "上一轮停了，那一行才写": _bybirth, "各等各的一秒": _each, "旧客户端还在写": _oldwrite, "题和申诉都写了": _both, "没写几时出生": _nostamp,
+         "合并、返工最后按的作数": _asks, "先停下": _hold, "别处写过的": _elsewhere, "往回翻到头": _far, "没带长度": _nosize, "两条点头都留着": _acks, "换了启动号还没换代": _gap, "自己换启动号": _autolaunch, "坏开始以后别的一轮停了": _doubt, "行夹在两条钩子中间": _between, "行先读到、开始还没到": _peek, "电脑重启": _reboot, "按键迟到": _latekey, "裁判重起该留下的": _restart, "记录换了内容": _rewrite, "接回来换了记录、停下没来": _resumepath, "交付页摆着时写的题": _unread, "上限落在一行中间": _halfline,
          "合着盖子": _sleep, "干到一半裁判重起": _midway, "早先的切换迟到": _latemove, "回来以后点名的一轮": _named, "分界那里正干着的": _ownone,
          "最后按的作数": _lastkey, "两条钩子倒了半拍": _flip, "旧启动号的话": _oldseat, "换了记录文件": _path, "接回来换了记录": _reopen, "旧记录里有同名的": _wrongfile, "两代同一个号": _reused, "切回来的都晚到": _missed, "头一句才知道换了记录": _stale, "只有记录的一轮": _lineat, "放掉也算办过": _released, "退出以前先收完": _exitlast,
          "合并先留着": _keepreq, "压缩": _compact, "早生的后到": _older, "额度也排队": _order, "只从记录看见的随切走结": _unborn, "重起以后的第一眼": _view}
 
 
-DUE = ["真忙着，看它说不说在忙", "真忙着、没停着：按合并、返工", "真忙着、没停着：检查出了结果", "真忙着、没停着，开始等满走了", "收场走到交付页，按了合并", "最后按的是继续", "留着不止一个合并、返工", "看它说不说在忙，在别处写过的会话"]
-DUEIF = {"resume": ["最后按的是暂停、先停下", "后按的先到，早按的后到"], "ask": ["摆出来的题", "收场时，这个启动号写过题", "交付页摆着时写的题，还没读"], "long": ["停下来问：看不清那一轮在不在"],
+DUE = ["真忙着，看它说不说在忙", "真忙着、没停着：按合并、返工", "真忙着、没停着：检查出了结果", "真忙着、没停着，开始等满走了", "真忙着、没停着，没有自己的开始", "闲着时代码又变了，没等裁判看就按", "收场走到交付页，按了合并", "最后按的是继续", "留着不止一个合并、返工", "看它说不说在忙，在别处写过的会话"]
+DUEIF = {"resume": ["最后按的是暂停、先停下", "后按的先到，早按的后到", "额度：后说的先到，早说的后到", "额度最后是你说的"], "ask": ["摆出来的题", "收场时，这个启动号写过题", "交付页摆着时写的题，还没读"], "long": ["停下来问：看不清那一轮在不在"],
          "flip": ["真忙着、没停着，开始那条先起来", "真忙着、没停着，行夹在中间"], "rough": ["真忙着、没停着，重启过电脑"], "swap": ["真忙着、没停着，记录换过内容"]}
+DUEALL = {("resume", "swap"): ["停在记录换了内容上，早按的继续才到"]}
 
 
 def main():
@@ -759,7 +880,7 @@ def main():
     out("种子 %d–%d，设置 %s：不该有的 %d 串" % (a, a + n - 1, ",".join(sorted(flags)) or "平常", sum(map(len, bad.values()))))
     for k, v in ends.most_common(): out("  %6d  %s" % (v, k))
     if n and "split" not in flags:
-        for k in DUE + [k for f, ks in DUEIF.items() if f in flags for k in ks]: hits[k] += 0
+        for k in DUE + [k for f, ks in DUEIF.items() if f in flags for k in ks] + [k for fs, ks in DUEALL.items() if set(fs) <= flags for k in ks]: hits[k] += 0
     for k, v in sorted(hits.items(), key=lambda x: -x[1]): out("  查到的串数 %6d  %s" % (v, k))
     if n >= 1500 and not all(hits.values()): bad["有一查一串都没查到，等于没查"].append((0, 0, "、".join(k for k, v in hits.items() if not v)))
     for k, v in sorted(bad.items(), key=lambda x: -len(x[1])): out("  %6d  %s；最短的一串：%s" % (len(v), k, min(v, key=lambda x: x[0])))
