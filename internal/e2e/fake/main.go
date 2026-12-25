@@ -523,7 +523,39 @@ func queue(args []string) {
 }
 
 // fire 叫钩子。平常的等它退出才往下走；挂着等的放到后台，以 2 退出就是被叫醒。
-func (s *session) fire(event string, more map[string]any, turn string) {
+// fireSlowly 叫起钩子，内容先扣着。前面垫的空白比管道装得下的多：写得完，就是它已经起来、在读了，出生的时刻早定了。
+// 返回的那个把内容给它，等它办完。挂着等的那种没有先后可摆，到那时再叫。
+func (s *session) fireSlowly(event string, more map[string]any, turn string) func() {
+	var wait []func()
+	for _, group := range s.hooks[event] {
+		for _, h := range group.Hooks {
+			if h.AsyncRewake {
+				wait = append(wait, func() { s.fireOne(h, event, s.body(event, more, turn)) })
+				continue
+			}
+			c := exec.Command("sh", "-c", h.Command)
+			in, err := c.StdinPipe()
+			check(err)
+			check(c.Start())
+			_, err = in.Write(bytes.Repeat([]byte(" "), 1<<20))
+			check(err)
+			wait = append(wait, func() {
+				in.Write(s.body(event, more, turn))
+				in.Close()
+				if err := c.Wait(); err != nil {
+					note("hook-failed", map[string]any{"event": event, "error": err.Error()})
+				}
+			})
+		}
+	}
+	return func() {
+		for _, f := range wait {
+			f()
+		}
+	}
+}
+
+func (s *session) body(event string, more map[string]any, turn string) []byte {
 	body := map[string]any{"hook_event_name": event, "session_id": s.id, "transcript_path": s.transcript, "cwd": func() string { d, _ := os.Getwd(); return d }()}
 	if turn != "" {
 		body[map[string]string{"claude": "prompt_id", "codex": "turn_id"}[s.door]] = turn
@@ -532,38 +564,46 @@ func (s *session) fire(event string, more map[string]any, turn string) {
 		body[k] = v
 	}
 	in, _ := json.Marshal(body)
+	return in
+}
+
+func (s *session) fire(event string, more map[string]any, turn string) {
 	for _, group := range s.hooks[event] {
 		for _, h := range group.Hooks {
-			c := exec.Command("sh", "-c", h.Command)
-			c.Stdin = bytes.NewReader(in)
-			var errs bytes.Buffer
-			c.Stderr = &errs
-			if !h.AsyncRewake {
-				start := time.Now()
-				if err := c.Run(); err != nil {
-					note("hook-failed", map[string]any{"event": event, "error": err.Error(), "stderr": errs.String()})
-				}
-				if d := time.Since(start); d > 5*time.Second {
-					note("hook-slow", map[string]any{"event": event, "ms": d.Milliseconds()})
-				}
-				continue
-			}
-			if s.door != "claude" {
-				note("hook-failed", map[string]any{"event": event, "error": "codex 没有挂着等的钩子"})
-				continue
-			}
-			check(c.Start())
-			pid := c.Process.Pid
-			note("waiter", map[string]any{"pid": pid, "born": born(pid)})
-			go func() {
-				c.Wait()
-				note("waiter-exit", map[string]any{"of": pid, "exit": c.ProcessState.ExitCode(), "stderr": errs.String()})
-				if c.ProcessState.ExitCode() == 2 {
-					s.knocked(strings.TrimSpace(errs.String()))
-				}
-			}()
+			s.fireOne(h, event, s.body(event, more, turn))
 		}
 	}
+}
+
+func (s *session) fireOne(h hook, event string, in []byte) {
+	c := exec.Command("sh", "-c", h.Command)
+	c.Stdin = bytes.NewReader(in)
+	var errs bytes.Buffer
+	c.Stderr = &errs
+	if !h.AsyncRewake {
+		start := time.Now()
+		if err := c.Run(); err != nil {
+			note("hook-failed", map[string]any{"event": event, "error": err.Error(), "stderr": errs.String()})
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			note("hook-slow", map[string]any{"event": event, "ms": d.Milliseconds()})
+		}
+		return
+	}
+	if s.door != "claude" {
+		note("hook-failed", map[string]any{"event": event, "error": "codex 没有挂着等的钩子"})
+		return
+	}
+	check(c.Start())
+	pid := c.Process.Pid
+	note("waiter", map[string]any{"pid": pid, "born": born(pid)})
+	go func() {
+		c.Wait()
+		note("waiter-exit", map[string]any{"of": pid, "exit": c.ProcessState.ExitCode(), "stderr": errs.String()})
+		if c.ProcessState.ExitCode() == 2 {
+			s.knocked(strings.TrimSpace(errs.String()))
+		}
+	}()
 }
 
 func (s *session) record(line map[string]any) {
@@ -595,20 +635,35 @@ func (s *session) turn(m say) {
 	}
 	mess := strings.Join(do.Hooks, " ")
 	hold(do.Before)
-	s.record(map[string]any{"type": "start", "turn": id, "prompt": m.Text})
-	hold(do.Began)
+	line := func() {
+		s.record(map[string]any{"type": "start", "turn": id, "prompt": m.Text})
+		hold(do.Began)
+	}
+	// 真的 Claude 等开始的钩子退了才写这一行，真的 Codex 先写这一行再叫钩子（docs/files.md“开始来了，对话记录里还没有”）。
+	after := s.door == "claude" && !strings.Contains(mess, "slow-start")
+	if !after {
+		line()
+	}
 	if strings.Contains(mess, "slow-start") { // 记录已经写了，钩子过一会儿才叫得起来：机器忙的时候就这样
 		time.Sleep(400 * time.Millisecond)
 	}
 	began := time.Now()
 	start := func() { s.fire("UserPromptSubmit", map[string]any{"prompt": m.Text}, id) }
-	if !strings.Contains(mess, "drop-start") && !strings.Contains(mess, "stop-first") {
+	late := func() {} // 开始的钩子早就起来了，信要等停下的先到了才投
+	switch {
+	case strings.Contains(mess, "stop-first"):
+		late = s.fireSlowly("UserPromptSubmit", map[string]any{"prompt": m.Text}, id)
+	case !strings.Contains(mess, "drop-start"):
 		start()
 	}
 	if strings.Contains(mess, "dup-start") {
 		start()
 	}
-	note("turn", map[string]any{"turn": id, "text": m.Text, "letter": letter, "ms": time.Since(began).Milliseconds()}) // 钩子挡了它多久
+	took := time.Since(began).Milliseconds() // 钩子挡了它多久
+	if after {
+		line()
+	}
+	note("turn", map[string]any{"turn": id, "text": m.Text, "letter": letter, "ms": took})
 	receipt := mail + "done/" + letter + ".json"
 	var items []string
 	texts := map[string]string{}
@@ -711,9 +766,8 @@ func (s *session) turn(m say) {
 	case !strings.Contains(mess, "drop-stop"):
 		end()
 	}
-	if strings.Contains(mess, "stop-first") {
-		start()
-	}
+	late()
+
 	if strings.Contains(mess, "dup-stop") {
 		end()
 	}

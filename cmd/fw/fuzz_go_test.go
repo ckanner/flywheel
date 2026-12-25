@@ -126,6 +126,8 @@ type fuzzJudge struct {
 }
 
 func fuzzNew(t *testing.T, begin string) *fuzzJudge {
+	os.Unsetenv("FW_OUTER_BACK") // 上一串改过的上限、拨过的钟都不留给这一串
+	os.Unsetenv("FW_OUTER_AWAKE")
 	j := outerJudge(t)
 	o := &outerWorld{j: j, next: "s1", proofs: map[string]string{}, slow: map[string]bool{}, ready: map[string]*result{}, rids: map[int]string{}, started: map[string]bool{}}
 	outer = o
@@ -138,10 +140,12 @@ func fuzzNew(t *testing.T, begin string) *fuzzJudge {
 			f.first(2)
 		} else {
 			for range 5 {
-				if f.j.Gate.Wait == nil {
+				if f.checking() {
 					f.check(false)
 				}
 			}
+			f.pass(task.QuietWait().Milliseconds()) // 早就安静满了，和 fuzz.py 的 calm 一样
+			f.look()
 		}
 	}
 	f.zero = f.now()
@@ -220,13 +224,12 @@ func (f *fuzzJudge) hook(op string, no int, sid, path string, seat []int, lack, 
 	if id == "" {
 		id = "own" + task.Num(no) + op
 	}
-	saveIn(task.Dir+"in/"+id+".json", all)
+	task.Save(task.Dir+"in/"+id+".json", all) // 不走 saveIn：它会把故意少写的那一样补上
 }
 
-func (f *fuzzJudge) pass(ms int64) {
-	f.awakePass(ms)
-	f.outerWorld.pass(ms)
-}
+func (f *fuzzJudge) checking() bool { return f.j.Stage == "check" || f.j.Stage == "review" }
+
+func (f *fuzzJudge) pass(ms int64) { f.awakePass(ms) }
 
 func (f *fuzzJudge) glance() {
 	if !f.away {
@@ -254,6 +257,29 @@ func (f *fuzzJudge) press(op string, born int64, a ...string) any {
 		f.receive()
 	}
 	return f.said(name)
+}
+
+// number 给攒着没办的约定编号：你按的时候看得见前面几份，号照按下的先后，不照放进收件夹的先后。
+func (f *fuzzJudge) number() {
+	type waiting struct {
+		path string
+		all  map[string]any
+		born int64
+	}
+	var list []waiting
+	for _, path := range task.Files("in") {
+		var m task.Message
+		w := waiting{path: path, all: map[string]any{}}
+		if task.Read(path, &m) && m.Op == "contract" && task.Read(path, &w.all) {
+			w.born = m.Born
+			list = append(list, w)
+		}
+	}
+	slices.SortFunc(list, func(a, b waiting) int { return cmp.Compare(a.born, b.born) })
+	for i, w := range list {
+		w.all["Args"] = []string{task.Num(f.j.Gate.Contract + 1 + i), "新约定"}
+		task.Save(w.path, w.all)
+	}
 }
 
 // now 是 fuzz.py 看见的钟，stampOf 把它拆回那时的钟和那次开机的编号。
@@ -330,13 +356,20 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		}
 	case "look":
 		f.look()
-	case "receive":
+	case "receive": // 只收，还没看：模型那头刚结过一轮这件事，到看一眼才翻篇
+		seq, only := j.Seq, len(task.Files("in")) > 0
 		f.receive()
+		if only { // 收件夹里只有暂停的那一眼不读记录，下一眼才读
+			f.receive()
+		}
+		if fuzzLooked(seq) {
+			f.j.Just = true
+		}
 	case "tick": // 看一眼，隔一秒（或者不到一秒）再看一眼
 		var secs float64
 		task.Must(json.Unmarshal(a.X, &secs))
 		f.look()
-		f.pass(int64(secs * 1100))
+		f.pass(int64(secs*1000) + 100) // 多出来的是走这一步自己花的
 		f.look()
 	case "passing": // 裁判不在，钟照走
 		var secs float64
@@ -384,7 +417,8 @@ func (f *fuzzJudge) do(a fuzzAsk) (did any) {
 		case "out":
 			f.press("quota", f.when(a.Born), "out")
 		default:
-			f.press("contract", f.when(a.Born), task.Num(j.Gate.Contract+1), "新约定")
+			f.press("contract", f.when(a.Born), "", "新约定")
+			f.number()
 		}
 		f.away = away
 	case "question":
@@ -483,7 +517,7 @@ func (f *fuzzJudge) row(kind string, no int, x json.RawMessage) string {
 		rest = map[string]string{"type": "more"}
 	}
 	text := strings.ReplaceAll(string(task.JSON(rest)), "\n", "")
-	rest["pad"] = strings.Repeat("_", max(0, fuzzLine-len(text)-9)) // 9：,"pad":"" 是 9 个字，换行另算在里面
+	rest["pad"] = strings.Repeat("_", max(0, fuzzLine-len(text)-10)) // 10：,"pad":"" 是 9 个字，加上换行
 	return strings.ReplaceAll(string(task.JSON(rest)), "\n", "") + "\n"
 }
 
@@ -496,12 +530,11 @@ func (f *fuzzJudge) reborn() {
 }
 
 func (f *fuzzJudge) exited() {
-	c, next := proc.ClientAt("dev", f.j.Gate.Launch), f.next
+	c := proc.ClientAt("dev", f.j.Gate.Launch)
 	c.PID, c.Born = 99999999, 1
 	task.Save(hook.Path("dev", f.j.Gate.Launch), c)
-	f.session, f.next = f.j.Thread, f.j.Thread
+	f.session = f.j.Thread
 	f.look()
-	f.next = next
 }
 
 // see 是裁判现在的样子，fuzz.py 只看这些。
@@ -517,7 +550,7 @@ func (f *fuzzJudge) see() map[string]any {
 	if gen := j.Seats["dev"].Gen; !slices.Contains(f.gens, gen) {
 		f.gens = append(f.gens, gen)
 	}
-	v := map[string]any{"launch": g.Launch, "gen": len(f.gens), "done": g.Done, "checking": j.Stage == "check" || j.Stage == "review", "asked": slices.Contains(j.Held, "hook"),
+	v := map[string]any{"launch": g.Launch, "gen": len(f.gens), "done": g.Done, "checking": f.checking(), "asked": slices.Contains(j.Held, "hook"),
 		"paused": g.Paused, "quota": g.Quota, "seen": append([]string{}, shown.HookAsked...), "session": j.Session, "sid": j.Thread, "mailed": g.Letter != nil}
 	acts, lens, said := len(g.Rework), map[string]int64{}, map[string]any{}
 	if g.Done {
@@ -571,6 +604,17 @@ func (f *fuzzJudge) see() map[string]any {
 	}
 	v["state"] = map[string]any{"会话": j.Thread, "轮": j.Turn, "忙闲": j.Session, "提醒": j.HookProblem, "停着": j.Held, "信": letter, "额度": g.Quota, "约定": g.Contract}
 	return v
+}
+
+// fuzzLooked 这一号以后，收的时候有没有翻过篇。
+func fuzzLooked(seq int) bool {
+	for l := range bytes.Lines(task.Events(false)) {
+		var e event
+		if task.Must(json.Unmarshal(l, &e)); e.Seq > seq && e.Data.Session != nil && e.Data.Session.Event.Kind == "look" {
+			return true
+		}
+	}
+	return false
 }
 
 // fuzzLogged 流水里有没有记过这一种，说的是这一份。

@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 
@@ -18,30 +20,33 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
-	Cursor     *task.Cursor     `json:",omitempty"`
-	Gen        task.Generation  `json:",omitempty"`
-	Letter     int              `json:",omitempty"`
-	Knock      int              `json:",omitempty"`
-	Items      []gate.Item      `json:",omitempty"`
-	Code       string           `json:",omitempty"`
-	Table      string           `json:",omitempty"`
-	Receipt    int              `json:",omitempty"`
-	Lost       bool             `json:",omitempty"`
-	ID         string           `json:",omitempty"`
-	Mail       *mailTrouble     `json:",omitempty"`
-	Problem    string           `json:",omitempty"`
-	BadReceipt string           `json:",omitempty"`
-	Broken     *badLine         `json:",omitempty"`
-	Refusal    string           `json:",omitempty"`
-	Message    *task.Message    `json:",omitempty"`
-	Result     *result          `json:",omitempty"`
-	Question   *task.Request    `json:",omitempty"`
-	Dispute    *task.Request    `json:",omitempty"`
-	Moment     *task.Moment     `json:",omitempty"`
-	Unread     string           `json:",omitempty"`
-	Source     string           `json:",omitempty"`
-	ChatSize   *int64           `json:",omitempty"`
-	Session    *sessionStepData `json:",omitempty"`
+	Cursor       *task.Cursor     `json:",omitempty"`
+	Gen          task.Generation  `json:",omitempty"`
+	Letter       int              `json:",omitempty"`
+	Knock        int              `json:",omitempty"`
+	Items        []gate.Item      `json:",omitempty"`
+	Code         string           `json:",omitempty"`
+	Table        string           `json:",omitempty"`
+	Receipt      int              `json:",omitempty"`
+	Lost         bool             `json:",omitempty"`
+	ID           string           `json:",omitempty"`
+	Mail         *mailTrouble     `json:",omitempty"`
+	Problem      string           `json:",omitempty"`
+	BadReceipt   string           `json:",omitempty"`
+	Broken       *badLine         `json:",omitempty"`
+	Refusal      string           `json:",omitempty"`
+	Message      *task.Message    `json:",omitempty"`
+	Result       *result          `json:",omitempty"`
+	Question     *task.Request    `json:",omitempty"`
+	Dispute      *task.Request    `json:",omitempty"`
+	QuestionFile *task.FileID     `json:",omitempty"`
+	DisputeFile  *task.FileID     `json:",omitempty"`
+	BadFile      *task.FileID     `json:",omitempty"`
+	Moment       *task.Moment     `json:",omitempty"`
+	Unread       string           `json:",omitempty"`
+	Source       string           `json:",omitempty"`
+	ChatSize     *int64           `json:",omitempty"`
+	Session      *sessionStepData `json:",omitempty"`
 }
 
 func mapChatLines(lines []chatLine, path func(string) string) []chatLine {
@@ -103,7 +108,7 @@ func (d facts) chatPaths(path func(string) string) facts {
 }
 
 func replay(repair bool) *runner {
-	j := &runner{State: task.New()}
+	j := &runner{State: task.New(), unheardSince: map[string]int64{}}
 	for b := range bytes.Lines(task.Events(repair)) {
 		var e event
 		task.Must(json.Unmarshal(b, &e))
@@ -114,36 +119,48 @@ func replay(repair bool) *runner {
 		j.apply(&e)
 		j.Seq = e.Seq
 	}
-	if j.View != nil {
-		j.view = *j.View
-	}
+	j.syncView()
 	j.retire = false
 	return j
 }
 
+func (j *runner) currentView() task.Snapshot {
+	if j.View != nil {
+		return *j.View
+	}
+	return task.Snapshot{}
+}
+
+func (j *runner) syncView() {
+	j.view = j.currentView()
+}
+
 // 先试算。只有状态改变才追加，确认落盘以后才更新信箱和对外的现状。
 func (j *runner) record(kind string, d facts) string {
-	// fresh 可以在两眼之间到达。把旧会话最后留下的两份原件一起记进换会话的决定。
-	if kind == "ctl.decide" && len(d.Message.Args) >= 2 && d.Message.Args[1] == "fresh" {
-		j.readFiles(&d)
-	}
 	e := event{j.Seq + 1, task.Now(), kind, d}
 	before := task.JSON(j.State)
 	j.liveAwake = task.Awake()
 	defer func() { j.liveAwake = 0 }()
-	if kind == "session.step" && e.Data.Session != nil {
+	if e.Data.Session != nil {
 		// 落盘前就把靠醒着的钟得出的结论定下来，活着和重放用同一份 obs。
 		sd := *e.Data.Session
+		if sd.Event.Since == nil && len(j.unheardSince) > 0 {
+			sd.Event.Since = maps.Clone(j.unheardSince)
+		}
 		observeClock(j.State, sd.Event, &sd.Obs, j.liveAwake)
 		e.Data.Session = &sd
 	}
 	action := j.apply(&e)
 	if kind == "restart" {
-		// 醒着的钟不随流水恢复，每次重起从头等 ms.quiet。
+		// 醒着的钟不随流水恢复，每次重起从头等 ms.quiet 和各轮一秒。
 		j.LastGate.Stir = j.liveAwake
+		j.unheardSince = map[string]int64{}
+		for k := range j.Unheard {
+			j.unheardSince[k] = j.liveAwake
+		}
 	}
-	// 丢信期限内可以重试多次，每次排队失败都有自己的诊断。
-	if kind == "unread" || kind == "hook.bad" || kind == "hook.unclear" || (kind == "missing" && d.Problem != "") || !bytes.Equal(before, task.JSON(j.State)) {
+	always := kind == "unread" || kind == "hook.bad" || kind == "readable" || kind == "dispute.replaced" || kind == "boundary" || (kind == "missing" && d.Problem != "")
+	if always || !bytes.Equal(before, task.JSON(j.State)) {
 		if kind == "step" && action != "" {
 			e.Kind = "gate." + action
 		}
@@ -158,6 +175,83 @@ func (j *runner) record(kind string, d facts) string {
 	}
 	return action
 }
+
+// execActions 在 apply 里统一执行 sessionStep 产出的规格动作，活着和重放完全一致。
+func (j *runner) execActions(actions []sessionAction, d facts, w gate.Seen, at int64) {
+	s, g := j.State, j.Gate
+	for _, a := range actions {
+		switch a.Kind {
+		case "knock":
+			if l := g.Letter; l != nil && l.Launch == g.Launch {
+				s.PendingKnocks = append(s.PendingKnocks, task.PendingKnock{Letter: l.ID, Knock: a.Knock})
+			}
+		case "V":
+			for _, pk := range s.PendingKnocks {
+				g.TurnStarted(a.Turn, pk.Letter, pk.Knock)
+			}
+			s.PendingKnocks = nil
+		case "F":
+			if g.Wait != nil && g.Wait.Kind == "deliver" && g.Wait.Key == nil {
+				continue
+			}
+			wf := w
+			v := j.currentView()
+			wf.Code, wf.Table = cmp.Or(v.Code, w.Code), cmp.Or(v.Table, w.Table)
+			wf.Session = "grace"
+			g.Step(wf)
+		case "K":
+			wk := w
+			v := j.currentView()
+			wk.Code, wk.Table = cmp.Or(v.Code, w.Code), cmp.Or(v.Table, w.Table)
+			g.TurnStopped(a.Turn, a.Excused, wk)
+			s.PendingKnocks = nil
+			if hook.Pending(s) {
+				s.Sent = at
+			}
+		case "quota":
+			if a.How == "out" {
+				g.QuotaOut()
+			} else {
+				g.QuotaBack()
+			}
+		case "pause":
+			g.Pause()
+		case "resume", "clear":
+			if len(s.Held) == 0 {
+				g.Resume()
+			}
+		}
+	}
+}
+
+func (j *runner) runSessionStep(sd *sessionStepData, d facts, w gate.Seen, at int64) sessionOutput {
+	s := j.State
+	ev := sd.Event
+	if ev.Since == nil && len(j.unheardSince) > 0 {
+		ev.Since = maps.Clone(j.unheardSince)
+	}
+	obs := sd.Obs
+	obs.Awake = j.liveAwake
+	if obs.GraceMS == 0 {
+		obs.GraceMS = task.GraceWait().Milliseconds()
+	}
+	out := sessionStep(sessionInput{State: s, Event: ev, Obs: obs})
+	// 保持 s.Gate 为同一个指针，避免 apply 手里拿着旧的 g/Letter 副本。
+	oldGate := s.Gate
+	*s = *out.State
+	if oldGate != nil && s.Gate != nil {
+		*oldGate = *s.Gate
+		s.Gate = oldGate
+	}
+	j.syncView()
+	if j.liveAwake > 0 && out.Since != nil {
+		j.unheardSince = out.Since
+	}
+	j.execActions(out.Actions, d, w, at)
+	s.Session = sessionProjection(s)
+	return out
+}
+
 func (j *runner) apply(e *event) string {
 	s, g, d := j.State, j.Gate, e.Data
 	w := gate.Seen{Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
@@ -173,7 +267,7 @@ func (j *runner) apply(e *event) string {
 		if d.Mail != nil {
 			s.Mailbox, s.MailProof = d.Mail.Error(), task.JSON(d.Mail)
 		}
-		s.Hold("mailbox", s.Mailbox != "")
+		holdAt(s, "mailbox", s.Mailbox != "", zeroIfNil(d.Moment))
 	case "launch":
 		if d.ID == "dev" && j.betweenSessions() {
 			j.retireRequests(d)
@@ -189,7 +283,7 @@ func (j *runner) apply(e *event) string {
 			} else {
 				seat.Early++
 				if seat.Early >= 3 {
-					s.Hold("startup", true)
+					holdAt(s, "startup", true, zeroIfNil(d.Moment))
 				}
 			}
 		}
@@ -207,36 +301,78 @@ func (j *runner) apply(e *event) string {
 		}
 	case "unread":
 		// 交付页摆着合并时，每份未读问题或申诉只留一条事实流水。
-	case "session.step":
+	case "readable":
+		delete(s.BadFiles, d.ID)
+		if len(s.BadFiles) == 0 && !s.Cleanup && j.badReceipt == "" && j.broken == nil && !s.Stuck {
+			s.Problem = ""
+			holdAt(s, "read", false, task.Moment{})
+		} else if len(s.BadFiles) > 0 {
+			for p := range s.BadFiles {
+				s.Problem = p + "：仍无法读取"
+				break
+			}
+		}
+	case "dispute.replaced":
+		s.Dispute, s.DisputeFile, s.DisputeKey, s.Proof = task.Request{}, nil, nil, ""
+		if s.Stage == "verify" {
+			s.Stage = ""
+		}
+	case "boundary":
+		if s.UsedFiles == nil {
+			s.UsedFiles = map[string]bool{}
+		}
+		if d.QuestionFile != nil {
+			s.UsedFiles[d.QuestionFile.String()] = true
+		}
+		if d.DisputeFile != nil {
+			s.UsedFiles[d.DisputeFile.String()] = true
+		}
+		s.Boundary = d.Letter
+		s.Question, s.QuestionFile = task.Request{}, nil
+		s.Dispute, s.DisputeFile, s.DisputeKey, s.Proof = task.Request{}, nil, nil, ""
+		if s.Stage == "verify" {
+			s.Stage = ""
+		}
+		for p := range s.BadFiles {
+			delete(s.BadFiles, p)
+		}
+		if len(s.BadFiles) == 0 && !s.Cleanup && j.badReceipt == "" && j.broken == nil && !s.Stuck && slices.Contains(s.Held, "read") {
+			s.Problem = ""
+			holdAt(s, "read", false, task.Moment{})
+		}
+	case "session.step", "hook.start", "hook.stop", "hook.session", "transcript.start", "end", "interrupted", "grace.done", "timeout", "chat.odd", "chat.adopt", "leaving", "exited":
 		if d.Session != nil {
-			obs := d.Session.Obs
-			obs.Awake = j.liveAwake
-			out := sessionStep(sessionInput{State: s, Event: d.Session.Event, Obs: obs})
-			*s = *out.State
-			if out.View != nil {
-				j.view = *out.View
+			j.runSessionStep(d.Session, d, w, e.At)
+		}
+	case "hook.plan":
+		if m := d.Message; m != nil {
+			if m.InputError != "" {
+				j.PlanWarning = "plan 钩子：" + m.InputError
+			} else {
+				j.PlanThread = m.Session
+				j.PlanWarning = ""
 			}
 		}
 	case "hook.bad":
-		if d.Message != nil {
+		if d.Session != nil {
+			j.runSessionStep(d.Session, d, w, e.At)
+		} else if d.Message != nil {
 			var born task.Moment
 			if d.Moment != nil {
 				born = *d.Moment
 			}
-			lack := d.Problem
-			if lack == "" {
-				lack = "bad"
-			}
+			lack := cmp.Or(d.Problem, "bad")
 			ev := sessionEvent{
 				Kind: "hook", ID: d.ID, Op: d.Message.Op, SID: d.Message.Session, Turn: d.Message.Turn,
 				Path: d.Message.Path, Source: d.Source, ChatSize: d.ChatSize, Lack: lack,
-				Born: born, SeatGen: d.Message.SeatGen, Launch: d.Message.Launch, KnownLast: d.Lost,
+				Reminder: badHookReminder(d.Message.Op, lack, d.Message.Error, d.Message.Session),
+				ErrVal:   d.Message.Error, Born: born, SeatGen: d.Message.SeatGen, Launch: d.Message.Launch, KnownLast: d.Lost,
 			}
 			obs := sessionObs{Gen: d.Message.SeatGen, Launch: d.Message.Launch, Awake: j.liveAwake}
-			*s = *sessionStep(sessionInput{State: s, Event: ev, Obs: obs}).State
+			j.runSessionStep(&sessionStepData{Event: ev, Obs: obs}, d, w, e.At)
 		}
 	case "hold", "resume":
-		s.Hold(d.ID, e.Kind == "hold")
+		holdAt(s, d.ID, e.Kind == "hold", zeroIfNil(d.Moment))
 	case "receipt.retry":
 		for _, role := range []string{"run", "dev", "plan"} {
 			j.retryReceipt(role)
@@ -253,24 +389,30 @@ func (j *runner) apply(e *event) string {
 		}
 		s.Mailbox = ""
 		s.Held = slices.DeleteFunc(s.Held, func(h string) bool { return h == "mailbox" })
-		j.stopped(false, e.At, d, w)
+		delete(s.HeldAt, "mailbox")
+		j.closeTurnOnStop(false, e.At, d, w)
 		s.StopComplete = true
 	case "cleanup.retry":
 		s.RetryCleanup()
 	case "cleanup":
-		s.Hold(d.ID, true)
+		holdAt(s, d.ID, true, zeroIfNil(d.Moment))
 		s.Problem, s.Cleanup = d.Problem, true
 	case "unreadable":
 		if !s.Cleanup {
-			j.hookHold = j.unclear != nil && d.Gen.Matches(j.unclear.SeatGen)
 			s.Problem = d.ID
 			j.badReceipt = d.BadReceipt
 			j.broken = d.Broken
 			if d.Broken != nil {
 				s.Transcript = d.Broken.Path
 			}
+			if d.BadFile != nil && d.Source != "" {
+				if s.BadFiles == nil {
+					s.BadFiles = map[string]task.FileID{}
+				}
+				s.BadFiles[d.Source] = *d.BadFile
+			}
 		}
-		s.Hold("read", true)
+		holdAt(s, "read", true, zeroIfNil(d.Moment))
 	case "cancel":
 		// 等候属于规格。只换后台评审所看的版本，仍答同一次申诉。
 		if s.Stage == "appeal" && g.Wait != nil && g.Wait.Kind == "appeal" {
@@ -291,50 +433,9 @@ func (j *runner) apply(e *event) string {
 		}
 	case "idle":
 		s.Sent = e.At
-	case "hook.unclear":
-		m := d.Message
-		// 缺字段的停止也可能属于上一轮，不能拿它替换尚未查清的开始。
-		if m.Op == "stop" && j.unclear != nil && j.unclear.Op == "start" {
-			break
-		}
-		j.unclear, s.HookProblem = m, d.Problem
-		// 问题出现以前已经开始的那一轮，迟到的结束不能证明下一轮也结束了。
-		j.unclearBefore = ""
-		if m.Op == "start" && j.Turn != "" && !j.sameHookTurn(*m) {
-			j.unclearBefore = j.currentTurn()
-		}
-		if m.Path != "" {
-			s.Transcript = m.Path
-		}
-		if m.Op == "stop" && j.End != 0 && j.TurnGen.Matches(m.SeatGen) {
-			// 对话记录已经确认这一轮结束，仍按原来的宽限等停止。
-			j.clearHook(m.SeatGen)
-		} else if s.Session == "idle" {
-			s.Session = "unknown"
-		}
-	case "hook.closed":
-		j.clearHook(d.Gen)
 	case "transcript.read":
-	case "end", "interrupted":
-		if !j.sameTurn(d.Gen, d.ID) {
-			break
-		}
-		j.confirmStart()
-		if j.currentTurn() != j.unclearBefore {
-			j.clearHook(d.Gen)
-		}
-		s.End, s.Session = e.At, "grace"
-		if e.Kind == "interrupted" {
-			s.GraceUntil = e.At + task.GraceWait().Milliseconds()
-		}
-	case "grace.done":
-		s.GraceUntil, s.Session = 0, "idle"
-	case "timeout":
-		if j.sameTurn(d.Gen, d.ID) {
-			j.stopped(false, e.At, d, w)
-		}
 	case "check.result", "review.result", "verify.result", "appeal.result":
-		j.finish(d.Result, w)
+		j.finish(d.Result, w, zeroIfNil(d.Moment))
 		s.JobWarning = d.Problem
 		if s.Failures >= 2 && d.Problem != "" {
 			s.Problem = d.Problem
@@ -342,24 +443,22 @@ func (j *runner) apply(e *event) string {
 	default:
 		if m := d.Message; m == nil {
 			action = j.step(d, w, e.At)
-		} else if m.Launch != 0 {
-			j.accept(*m, e.At, d, w)
 		} else if !j.applyControl(&e.Data, w) {
 			return "reject"
 		}
 	}
-	if m := j.unclear; m != nil {
-		replaced := e.Kind == "launch" && d.ID == "dev" && d.Gen != m.SeatGen
-		if replaced || launch != g.Launch {
-			j.clearHook(m.SeatGen)
-		}
-	}
 	if launch != g.Launch {
 		j.retireRequests(d)
-		j.stopped(false, e.At, d, w)
+		// 换启动号：通过 sessionStep 结掉旧轮并进入隔离，不直接改 session 字段。
+		var now task.Moment
+		if d.Moment != nil {
+			now = *d.Moment
+		}
+		j.runSessionStep(&sessionStepData{
+			Event: sessionEvent{Kind: "leaving"},
+			Obs:   sessionObs{Gen: s.Seats["dev"].Gen, Launch: launch, Awake: j.liveAwake, Now: now, HasDisk: d.Code != "", Disk: task.Snapshot{Code: d.Code, Table: d.Table}},
+		}, d, w, e.At)
 		s.Seats["dev"] = &task.SeatStart{}
-		s.Thread, s.Transcript, s.Session = "", "", "idle"
-		s.End, s.GraceUntil = 0, 0
 	}
 	// 意见撤销后编号可以复用，未送出的裁定原话只留作记录。
 	for i := range s.Rulings {
@@ -377,22 +476,23 @@ func (j *runner) apply(e *event) string {
 
 func (j *runner) step(d facts, w gate.Seen, at int64) string {
 	s, g := j.State, j.Gate
-	j.view = task.Snapshot{Code: d.Code, Table: d.Table}
+	view := task.Snapshot{Code: d.Code, Table: d.Table}
+	s.View = &view
+	j.syncView()
 	q, r := d.Question, d.Dispute
-	if q != nil && !s.UsedQuestions[q.Key()] {
+	if q != nil && d.QuestionFile != nil && !s.UsedFiles[d.QuestionFile.String()] {
 		w.Question = &gate.Question{Contract: q.Contract}
-	} else if r != nil && !s.UsedDisputes[r.Key()] && g.Wait == nil &&
+	} else if r != nil && d.DisputeFile != nil && !s.UsedFiles[d.DisputeFile.String()] && g.Wait == nil &&
 		!g.Done && !g.Paused && !g.Quota && s.Session == "idle" {
-		if r.Key() != s.Dispute.Key() || !j.sameEvidence(j.view) {
-			key := j.version(j.view)
+		if s.DisputeFile == nil || *d.DisputeFile != *s.DisputeFile || !j.sameEvidence(view) {
+			key := j.version(view)
 			key.Contract = r.Contract
-			s.Dispute, s.DisputeKey, s.Proof = *r, &key, ""
+			s.Dispute, s.DisputeFile, s.DisputeKey, s.Proof = *r, d.DisputeFile, &key, ""
 		}
 		if r.Contract == g.Contract && slices.Contains(g.Open, r.Issue) && !slices.Contains(g.Ruled, r.Issue) && s.Proof == "" {
 			// 核对期间先让规格收回执、撤旧信，不能越过申诉先敲门。
 			w.Session = "grace"
 			g.Step(w)
-			j.remember("dispute", *r)
 			g.Check, s.Stage = nil, "verify"
 			return "verify"
 		}
@@ -403,13 +503,17 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 	}
 	action := g.Step(w)
 	if w.Question != nil && (action == "ask" || action == "drop") {
-		s.Question = *q
-		j.remember("question", *q)
-		s.UsedQuestions[q.Key()] = true
+		s.Question, s.QuestionFile = *q, d.QuestionFile
+		if s.UsedFiles == nil {
+			s.UsedFiles = map[string]bool{}
+		}
+		s.UsedFiles[d.QuestionFile.String()] = true
 	}
 	if w.Dispute != nil && (action == "ask" || action == "appeal" || action == "reject") {
-		j.remember("dispute", *r)
-		s.UsedDisputes[r.Key()] = true
+		if s.UsedFiles == nil {
+			s.UsedFiles = map[string]bool{}
+		}
+		s.UsedFiles[d.DisputeFile.String()] = true
 	}
 	switch action {
 	case "check":

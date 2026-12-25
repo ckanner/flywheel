@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -18,44 +18,45 @@ import (
 // P03（就是 1a）：旧一代 dev1 写下“开始”就崩，没人读到；裁判换了座位，dev2 登记时带着分界接手。
 // 裁判回来读对话记录：分界之前的开始归 dev1，当场了结；不能挂在 man3 名下一直忙。（评审写的复现，原样收进来）
 func TestHandoverSettlesOldTurn(t *testing.T) {
-	j := newJudge(t)
-	j.record("restart", facts{})
-	j.record("step", facts{Code: "A"})
-	j.record("launch", facts{ID: "dev", Gen: "dev1"})
-	chat := task.Dir + "chat"
-	j.Transcript = chat
-	old := `{"type":"start","turn":"t1","prompt":"旧一代"}` + "\n"
-	task.Put(chat, []byte(old), 0600)
-	r := proc.Self()
-	j.record("launch", facts{ID: "dev", Gen: "dev2"})
-	r.SeatGen = "dev2"
-	task.Save(proc.SeatPath("dev", 1), proc.Client{Record: r, Launch: 1,
-		History: []task.Cursor{{Path: chat, Gen: "dev1", Offset: int64(len(old))}}})
-	j.transcript(j.view)
+	j := handover(t, `{"type":"start","turn":"t1","prompt":"旧一代"}`+"\n")
 	if j.Turn != "" || j.Session == "busy" {
 		t.Fatalf("旧一代的开始挂到了新一代名下：%s/%s，会话 %s", j.TurnGen, j.Turn, j.Session)
 	}
+	t3Chat(j, `{"type":"start","turn":"t1","prompt":"新一代从头数，用了同一个号"}`)
+	if j.transcript(j.view); j.Turn != "t1" || j.TurnGen != "dev2" {
+		t.Fatalf("新一代自己开的那一轮没认出来：%s/%s，会话 %s", j.TurnGen, j.Turn, j.Session)
+	}
+}
+
+// handover 旧一代客户端写下 left、裁判还没读，它就没了；新一代接回同一个会话，它起来的时候那些已经写着了。
+func handover(t *testing.T, left string) *runner {
+	t.Helper()
+	j := newJudge(t)
+	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+	j.record("restart", facts{})
+	j.record("step", facts{Code: j.snapshot().Code})
+	seen := int64(0)
+	for _, gen := range []task.Generation{"dev1", "dev2"} {
+		s11Seat(j, gen)
+		me := proc.Self()
+		saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: "session", Source: "resume", Launch: 1, SeatGen: gen, Session: "s", Path: task.Dir + "chat",
+			ChatSize: &seen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
+		j.soon()
+		if j.input(task.Files("in")); j.Thread != "s" || j.Transcript != task.Dir+"chat" {
+			t.Fatalf("没摆成要验的样子：%s 的会话没认下：%s", gen, v5Show(j))
+		}
+		if gen == "dev1" {
+			task.Put(j.Transcript, []byte(left), 0o600)
+			seen = int64(len(left))
+		}
+	}
+	return j
 }
 
 // P03：换代处旧一代留下半行，新一代接着写。两截拼起来恰好是一句完整的“开始”，也不能算成谁的一轮。
 func TestHalfLineAcrossSeatChange(t *testing.T) {
-	j := newJudge(t)
-	j.record("restart", facts{})
-	j.record("step", facts{Code: "A"})
-	j.record("launch", facts{ID: "dev", Gen: "dev1"})
-	chat := task.Dir + "chat"
-	j.Transcript = chat
-	half := `{"type":"start","turn":"t9",`
-	task.Put(chat, []byte(half), 0600)
-	r := proc.Self()
-	j.record("launch", facts{ID: "dev", Gen: "dev2"})
-	r.SeatGen = "dev2"
-	task.Save(proc.SeatPath("dev", 1), proc.Client{Record: r, Launch: 1,
-		History: []task.Cursor{{Path: chat, Gen: "dev1", Offset: int64(len(half))}}})
-	f, err := os.OpenFile(chat, os.O_APPEND|os.O_WRONLY, 0)
-	task.Must(err)
-	f.WriteString(`"prompt":"两代拼出来的"}` + "\n")
-	f.Close()
+	j := handover(t, `{"type":"start","turn":"t9",`)
+	t3Chat(j, `"prompt":"两代拼出来的"}`)
 	task.Try(func() { j.transcript(j.view) })
 	if j.Turn == "t9" {
 		t.Fatalf("旧一代的半行和新一代的后半截拼成了一轮：%s/%s", j.TurnGen, j.Turn)

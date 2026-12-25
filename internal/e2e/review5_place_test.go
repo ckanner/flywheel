@@ -61,6 +61,14 @@ func TestStoppedThenMovedNamesTheNewPlace(t *testing.T) {
 	})
 }
 
+// 飞轮还在跑的时候整份拷一份：它随时在写，拷到一半临时文件会被换走，cp 就报没这个文件。拷到完整的一份为止。
+func (l *lab) r5CopyLive(from, to string) {
+	l.Helper()
+	l.poll("拷出完整的一份", func() bool {
+		return os.RemoveAll(to) == nil && exec.Command("cp", "-Rp", from, to).Run() == nil
+	})
+}
+
 // AJ03 在同一个数据目录里整份拷了一份：不管原来那件停没停，对拷的这份说它是谁的复制品，一样不动。
 // 真的只是改了名（原来的位置没有它了），才叫人改回原名；已经停妥的，说已停止。
 func TestCopyBesideTheOriginalIsNamedAsACopy(t *testing.T) {
@@ -70,10 +78,7 @@ func TestCopyBesideTheOriginalIsNamedAsACopy(t *testing.T) {
 		beside := l.home + "/tasks/T1bak"
 		copied := func() {
 			l.Helper()
-			l.poll("清掉上一份", func() bool { return os.RemoveAll(beside) == nil })
-			if out, err := exec.Command("cp", "-Rp", first, beside).CombinedOutput(); err != nil {
-				l.fail("拷不出来：%v %s", err, out)
-			}
+			l.r5CopyLive(first, beside)
 			before, own := r5Files(l, beside), r5Files(l, first)
 			for _, op := range []string{"find", "resume", "pause", "release", "stop"} {
 				code, out := l.at(nil, "ctl", op, "T1bak")
@@ -185,6 +190,11 @@ func TestMailboxTroubleEndsWithACommand(t *testing.T) {
 				}
 				c.fix(l)
 				l.r5Follows(said, "fw ctl resume T1")
+				if what == "编号文件没了" && l.door == "codex" {
+					// 停下的钩子跑起来时看见编号没了，认不出这件事，没投成；Codex 只有结尾行说不准，摆页以前再请你看一眼（docs/files.md“最后一道关”）
+					l.until("请你看一眼开发那一格", func(s status) bool { return slices.Equal(s.Held, []string{"hook"}) })
+					l.must("resume")
+				}
 				l.untilWait("deliver")
 				l.settled()
 			})

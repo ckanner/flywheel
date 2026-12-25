@@ -27,6 +27,8 @@ type wake struct {
 	Gen   task.Generation
 	Find  bool
 	Phase string
+	Born  int64  `json:",omitempty"`
+	Boot  string `json:",omitempty"`
 	Exit
 }
 
@@ -95,7 +97,7 @@ func wakeCrash(reason string) Exit {
 
 // 锁随子进程走，投信者退出也不会放开。自动叫醒只搭已有的这一趟，
 // 明确的找回还要办退场和重试，必须等上一趟交还现场。
-func startWake(find bool, previous task.Generation) wake {
+func startWake(find bool, previous task.Generation, born int64, boot string) wake {
 	var end time.Time
 	if find {
 		end = time.Now().Add(task.WakeWait())
@@ -122,7 +124,7 @@ func startWake(find bool, previous task.Generation) wake {
 	if !find && proc.Registration().Alive() {
 		return wake{}
 	}
-	w := wake{Find: find}
+	w := wake{Find: find, Born: born, Boot: boot}
 	w.Gen.Next(nil, func(gen task.Generation) {
 		w.Gen = gen
 		w.Phase = "starting"
@@ -168,9 +170,9 @@ func startWake(find bool, previous task.Generation) wake {
 	return result
 }
 
-func Find() {
+func Find(born int64, boot string) {
 	start := task.Now()
-	w := startWake(true, "")
+	w := startWake(true, "", born, boot)
 	if why := proc.StopStatus(start); why != "" {
 		panic(Exit{4, why})
 	}
@@ -182,7 +184,7 @@ func Find() {
 	}
 }
 
-func RunWake(gen task.Generation, find func() string) {
+func RunWake(gen task.Generation, find func(born int64, boot string) string) {
 	lock := os.NewFile(3, "wake.lock")
 	defer lock.Close()
 	unix.CloseOnExec(3)
@@ -211,7 +213,7 @@ func RunWake(gen task.Generation, find func() string) {
 	}
 }
 
-func (w wake) run(find func() string) (out wake) {
+func (w wake) run(find func(born int64, boot string) string) (out wake) {
 	defer func() {
 		if e := recover(); e != nil {
 			out.Phase = "failed"
@@ -230,7 +232,7 @@ func (w wake) run(find func() string) (out wake) {
 	if w.Find {
 		task.Check(task.CheckInstance(false))
 		task.LoadSpec()
-		out.Reason = find()
+		out.Reason = find(w.Born, w.Boot)
 		return out
 	}
 	if !(&host.Host{}).Wake(false) {
@@ -292,7 +294,7 @@ func (d *Delivery) Check() (string, error) {
 			d.last = nil
 			return
 		}
-		w := startWake(false, d.gen)
+		w := startWake(false, d.gen, 0, "")
 		d.gen = w.Gen
 		switch w.Phase {
 		case "ready":

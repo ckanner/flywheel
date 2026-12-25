@@ -71,11 +71,7 @@ func TestQuestionComesFirstWhenPageExpires(t *testing.T) {
 	task.Put(task.Config.Tree+"/code", []byte("B"), 0o600)
 	task.Save(mailDir()+"question.json", task.Request{ID: "q", Contract: 1, Question: "B 对不对？"})
 	v := j.snapshot()
-	d := j.observe(v)
-	if d.Question == nil {
-		t.Fatal("没摆成要验的样子：问题该读到")
-	}
-	j.advance(d, v)
+	j.advance(j.observe(v), v) // 等你的时候不读后写的；页撤了，接着就该读
 	if w := j.Gate.Wait; w == nil || w.Kind != "question" || j.Rounds != rounds {
 		t.Errorf("旧页撤了该先问你，实际等的是 %+v，查的次数从 %d 变成 %d、阶段 %q", w, rounds, j.Rounds, j.Stage)
 	}
@@ -97,7 +93,7 @@ func TestQuestionSeenAgainAfterRejectedDispute(t *testing.T) {
 	}
 	letters := j.Gate.Letter.ID
 	d := at
-	d.Dispute = &task.Request{ID: "d", Contract: 1, Issue: "没有这一条", Evidence: "见测试"} // 这一眼先读到的
+	d.Dispute, d.DisputeFile = &task.Request{ID: "d", Contract: 1, Issue: "没有这一条", Evidence: "见测试"}, &task.FileID{Ino: 1} // 这一眼先读到的
 	task.Save(mailDir()+"question.json", task.Request{ID: "q", Contract: 1, Question: "先问一句"})
 	j.advance(d, v)
 	if w := j.Gate.Wait; w == nil || w.Kind != "question" || j.Gate.Letter.ID != letters {
@@ -105,15 +101,15 @@ func TestQuestionSeenAgainAfterRejectedDispute(t *testing.T) {
 	}
 }
 
-// 编号用过了，内容却换了：递的人以为又问了一次。不能一声不响地当没有，要说出是哪个文件、哪个编号。
-// 原样留着的旧文件不是新问题，不用说。
-func TestReusedRequestIDIsReported(t *testing.T) {
-	for what, second := range map[string]string{"换了内容": "这回问别的", "原样没动（对照）": "留哪一份？"} {
+// 编号用过了又写一份：认的是文件，不是编号，就是新的一件，照样摆给你。原样留着的旧文件不是新问题，不再问。
+func TestReusedRequestIDIsAskedAgain(t *testing.T) {
+	for what, second := range map[string]string{"换了内容": "这回问别的", "一字不差又写一份": "留哪一份？", "原样没动（对照）": ""} {
 		t.Run(what, func(t *testing.T) {
 			j := s4Judge(t)
 			j.record("step", facts{Code: j.snapshot().Code})
-			path := mailDir() + "question.json"
-			put := func(text string) { task.Save(path, task.Request{ID: "q1", Contract: 1, Question: text}) }
+			put := func(text string) {
+				task.Save(mailDir()+"question.json", task.Request{ID: "q1", Contract: j.Gate.Contract, Question: text})
+			}
 			put("留哪一份？")
 			j.tick()
 			if w := j.Gate.Wait; w == nil || w.Kind != "question" {
@@ -122,13 +118,15 @@ func TestReusedRequestIDIsReported(t *testing.T) {
 			if why := ask(t, j, "a.json", task.Message{Op: "answer", Args: []string{task.Num(j.Gate.Wait.ID), "留新的"}}); why != "" {
 				t.Fatalf("没摆成要验的样子：答不上：%s", why)
 			}
-			put(second)
+			if second != "" {
+				put(second)
+			}
 			for range 4 {
 				j.tick()
 			}
-			said := j.Warning + j.Problem
-			if reused := second != "留哪一份？"; strings.Contains(said, "q1") != reused {
-				t.Errorf("提到编号=%v，该是 %v；现状里说的是 %q", !reused, reused, said)
+			w := j.Gate.Wait
+			if asked := w != nil && w.Kind == "question"; asked != (second != "") || asked && j.Question.Question != second {
+				t.Errorf("又问你=%v，该是 %v；摆的是 %q", asked, second != "", j.Question.Question)
 			}
 		})
 	}
@@ -313,7 +311,7 @@ func TestQuestionIsAskedDuringVerification(t *testing.T) {
 				t.Fatalf("旧申诉退掉以后，意见 x 该再送给开发，信里是：\n%s（%v）", b, err)
 			}
 			v := j.snapshot() // 办完这封信，照新的一版再申诉，照样有人核对
-			done := facts{Code: v.Code, Table: v.Table, Receipt: j.Gate.Letter.ID, Dispute: &task.Request{ID: "d2", Contract: 2, Issue: "x", Evidence: "还是不服"}}
+			done := facts{Code: v.Code, Table: v.Table, Receipt: j.Gate.Letter.ID, Dispute: &task.Request{ID: "d2", Contract: 2, Issue: "x", Evidence: "还是不服"}, DisputeFile: &task.FileID{Ino: 2}}
 			j.advance(done, v)
 			if j.Stage != "verify" || j.Dispute.ID != "d2" {
 				t.Errorf("照新的一版再申诉，该去核对；实际阶段 %q，申诉 %+v", j.Stage, j.Dispute)
@@ -379,7 +377,7 @@ func TestDecisionSentenceIsDelivered(t *testing.T) {
 }
 
 // 这一代客户端的钩子消息缺了轮号：不能当成没来过。对话记录里看得出在忙，就是在忙；
-// 两头都看不出来，就是不确定，不能放行，现状里说清是哪一种钩子缺了什么。下一轮好好开始、好好停下，就清楚了。
+// 两头都看不出来，就是不确定，不能放行，现状里说清是哪一种钩子缺了什么。后来看着像停了不算，要你看过、按了继续。
 func TestIncompleteHookIsNotTakenAsIdle(t *testing.T) {
 	merge := func(t *testing.T, j *runner, name string) bool {
 		if j.Gate.Wait != nil {
@@ -432,8 +430,12 @@ func TestIncompleteHookIsNotTakenAsIdle(t *testing.T) {
 		for range 4 {
 			j.tick()
 		}
-		if !merge(t, j, "m2.json") {
-			t.Errorf("后来一轮好好开始、好好停下了，还是不能合并：会话 %s，%q", j.Session, j.Warning+j.Problem)
+		if merge(t, j, "m2.json") {
+			t.Errorf("你还没看过那一格，后来的一轮停了就收下了合并")
+			return
+		}
+		if g5Resume(t, j); !t3Merge(j) {
+			t.Errorf("你看过、按了继续，还是不能合并：会话 %s，%q", j.Session, j.Warning+j.Problem)
 		}
 	})
 	// 那份缺轮号的钩子收下就删了：裁判这时候换人，接班的只能从流水里知道还有这件事没弄清。
@@ -450,8 +452,12 @@ func TestIncompleteHookIsNotTakenAsIdle(t *testing.T) {
 		for range 4 {
 			j.tick()
 		}
-		if !merge(t, j, "m2.json") {
-			t.Errorf("后来一轮好好开始、好好停下了，接班的还是不让合并：会话 %s，%q", j.Session, j.Warning+j.Problem)
+		if merge(t, j, "m2.json") {
+			t.Errorf("你还没看过那一格，后来的一轮停了就收下了合并")
+			return
+		}
+		if g5Resume(t, j); !t3Merge(j) {
+			t.Errorf("你看过、按了继续，接班的还是不让合并：会话 %s，%q", j.Session, j.Warning+j.Problem)
 		}
 	})
 	t.Run("停下的缺轮号", func(t *testing.T) {

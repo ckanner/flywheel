@@ -32,8 +32,8 @@ var runtimeMutants = []mutant{
 		[2]string{"if !j.look(\"对话记录\", readChat) || s.Turn != \"\" {\n\t\t\treturn\n\t\t}", "if !j.look(\"对话记录\", readChat) {\n\t\t\treturn\n\t\t}"}, "会话还忙着（回执写好了）"},
 	{"会话正忙就读半截代码", "cmd/fw/judge.go", `if s.Turn == "" {`, `if true {`, "TestLateKnockWhileWriting",
 		[2]string{"if !j.look(\"对话记录\", readChat) || s.Turn != \"\" {\n\t\t\treturn\n\t\t}", "if !j.look(\"对话记录\", readChat) {\n\t\t\treturn\n\t\t}"}, "忙时读了半截代码或作废信件"},
-	{"一轮开始时不先核对信过没过期", "cmd/fw/turn.go", `if m.PID != 0 {`, `if false {`, "Test04QueuedKnockRightAfterEdit", [2]string{}, "还是有效的"},
-	{"停下的钩子不看是哪一轮的", "cmd/fw/turn.go", `if m.Op == "stop" && !j.sameTurn(m.SeatGen, m.Turn) {`, `if false {`, "Test06LateStopDuringNextTurn", [2]string{}, "一共该办两封信"},
+	{"一轮开始时不先核对信过没过期", "cmd/fw/judge.go", `if closing || opening {`, `if (closing || opening) && false {`, "Test04QueuedKnockRightAfterEdit", [2]string{}, "还是有效的"},
+	{"停下的钩子不看是哪一轮的", "cmd/fw/session.go", "\t\t\tif s.Turn != \"\" && curKey() == k {\n\t\t\t\tvar q", "\t\t\tif s.Turn != \"\" {\n\t\t\t\tvar q", "Test06LateStopDuringNextTurn", [2]string{"\t\t\tif s.Closed[k] {\n\t\t\t\tbreak\n", "\t\t\tif false {\n\t\t\t\tbreak\n"}, "一共该办两封信"},
 	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env, j.jobKey()...)`, `proc.Start(s.Stage, cmd, c.Tree, out, env, j.jobKey()...)`, "Test07CodeChangesWhileChecking", [2]string{}, "查到一半，副本被改了"},
 	{"写不出合格的结果也收", "cmd/fw/jobs.go", "func (r result) valid(stage string) bool {\n", "func (r result) valid(stage string) bool {\n\tif stage != \"\" {\n\t\treturn true\n\t}\n", "Test36BrokenCheck", [2]string{}, "等不到：停下来找你"},
 	{"换会话时不关旧的", "cmd/fw/judge.go", `r.Terminate(end); err != nil`, `error(nil); err != nil`, "Test32NoProgress", [2]string{}, "等不到：在等 "},
@@ -55,7 +55,7 @@ var runtimeMutants = []mutant{
 	{"组长死了，组里剩下的就不收了", "internal/task/proc.go", "\tif group {\n", "\tif group && !r.Alive() {\n\t\treturn nil\n\t}\n\tif group {\n", "TestBusyClientKilled", [2]string{}, "结束以后组里还有活着的"},
 	{"裁判没了，检查没人管", "internal/proc/job.go", "\t\tos.Stdin.Read(make([]byte, 1))\n\t\tclose(disconnected)\n", "", "TestBusyBothKilled", [2]string{}, "结束以后组里还有活着的"},
 	{"“起不来”不看活了多久", "internal/proc/guard.go", `const startupWindow = 3 * time.Second`, `const startupWindow = time.Hour`, "TestHealthyClientReopened", [2]string{}, "被停成了 [startup]"},
-	{"没登记就退的不算起不来", "cmd/fw/judge.go", "\t\tif exited {\n\t\t\tj.record(\"early.exit\"", "\t\tif exited && c.SeatGen.Matches(seat.Gen) {\n\t\t\tj.record(\"early.exit\"", "TestP02SeatCannotRegister", [2]string{}, "等不到：停下来找你"},
+	{"没登记就退的不算起不来", "cmd/fw/judge.go", "\t\tif exited {\n\t\t\tm := nowMoment()\n\t\t\tj.record(\"early.exit\"", "\t\tif exited && c.SeatGen.Matches(seat.Gen) {\n\t\t\tm := nowMoment()\n\t\t\tj.record(\"early.exit\"", "TestP02SeatCannotRegister", [2]string{}, "等不到：停下来找你"},
 	{"三种进程的输出丢掉", "internal/proc/output.go", "\tcmd.Stdout, cmd.Stderr = f, f\n", "", "TestCrashOutputKept", [2]string{}, "它自己的那份输出里找不到报错"},
 	{"检查命令的输出没有上限", "internal/proc/output.go", `const logLimit = 1 << 20`, `const logLimit = 1 << 24`, "TestCommandOutputKept", [2]string{}, "没有截住"},
 	{"检查命令的输出留了开头、丢了最后", "internal/proc/output.go", `buf = append(buf[n:], buf[:n]...)`, `_ = n`, "TestCommandOutputKept", [2]string{}, "最后一行没留住"},
@@ -67,10 +67,10 @@ var runtimeMutants = []mutant{
 	// 第三轮返工改的
 	// 换代之前结旧的一轮，只该有 replaceSeat 这一处守着“两眼之间”。clients() 里另有一块也会结（C-F10，等写程序的删），
 	// 它在的时候单去掉这一处看不出来，一起去掉；它删了，twice 就是空的，这一处照样对得上
-	{"死在两眼之间，旧的那一轮不结", "cmd/fw/judge.go", "\t\tj.transcript(j.view)\n\t\tj.timeout()\n\t}\n\tj.checkHealth(role, c)\n", "\t}\n\tj.checkHealth(role, c)\n", "TestR1ClientDiesBetweenTwoLooks",
-		ifThere("cmd/fw/judge.go", "\t\t\tif role == \"dev\" && s.Turn != \"\" {\n\t\t\t\tj.timeout()\n\t\t\t\treturn\n\t\t\t}\n", ""), "旧的那一轮还挂着，就起了新的客户端"},
-	{"报了开始就算启动成功", "cmd/fw/turn.go", "\tj.Redelivery = false\n", "\tj.Redelivery = false\n\tif s := j.Seats[\"dev\"]; s != nil {\n\t\ts.Early = 0\n\t}\n", "TestR2DiesRightAfterStart/dev", [2]string{}, "还没停"},
-	{"规划报了开始就算启动成功", "cmd/fw/turn.go", "\t\tj.PlanThread = m.Session\n", "\t\tj.PlanThread = m.Session\n\t\tif s := j.Seats[\"plan\"]; s != nil && m.Turn != \"\" {\n\t\t\ts.Early = 0\n\t\t}\n", "TestR2DiesRightAfterStart/plan", [2]string{}, "还没停"},
+	{"死在两眼之间，旧的那一轮不结", "cmd/fw/judge.go", "\t\tj.transcript(j.currentView())\n\t\tj.timeout()\n\t\t// 启动号变了时", "\t\t// 启动号变了时", "TestR1ClientDiesBetweenTwoLooks",
+		[2]string{"\t\t\tif role == \"dev\" && s.Turn != \"\" {\n\t\t\t\tif j.mailBlind() {", "\t\t\tif false {\n\t\t\t\tif j.mailBlind() {"}, "旧的那一轮还挂着，就起了新的客户端"},
+	{"报了开始就算启动成功", "cmd/fw/session.go", "\t\thad := s.Turn != \"\"\n", "\t\thad := s.Turn != \"\"\n\t\tif d := s.Seats[\"dev\"]; d != nil {\n\t\t\td.Early = 0\n\t\t}\n", "TestR2DiesRightAfterStart/dev", [2]string{}, "还没停"},
+	{"规划报了开始就算启动成功", "cmd/fw/events.go", "\t\t\t\tj.PlanThread = m.Session\n", "\t\t\t\tj.PlanThread = m.Session\n\t\tif s := j.Seats[\"plan\"]; s != nil && m.Turn != \"\" {\n\t\t\ts.Early = 0\n\t\t}\n", "TestR2DiesRightAfterStart/plan", [2]string{}, "还没停"},
 	{"迟到的敲门不看现在的代码", "cmd/fw/judge.go", `l.State != "done" && l.State != "void"`, `l.State == "knocked"`, "TestLateKnockAfterCodeChanged", [2]string{}, "照旧代码写的那封信却是"},
 	{"组长不在就当是自己的组", "internal/task/proc.go", `err == nil && sid != r.PID`, `err == nil && sid < 0`, "TestSweepSparesLeaderlessStrangers", [2]string{}, "被当成自己的杀了"},
 	{"组长不在就当是别人的组", "internal/task/proc.go", `err == nil && sid != r.PID`, `err == nil && sid > 0`, "TestR4LeftoversAfterEverythingKilled", [2]string{}, "剩下的那一组收干净"},
@@ -142,7 +142,7 @@ var runtimeMutants = []mutant{
 	// 下面这几处改坏的是测试自己：守着放过名单的、凭什么算整轮看过、怎么叫停卡住的。放松了，要有一条会响
 	{"放过的名单多一处", "internal/e2e/arranged_test.go", "var unreached = []unreachedPlace{\n", "var unreached = []unreachedPlace{\n\t{\"event\", \"func judge(\", `status.Enter(\"收件\")`, \"hook.stop\", []string{\"TestKillWhileStopHookReadsEnd\"}},\n", "TestOnlyTheListIsSpared", [2]string{}, "名单上有 3 处，最多 2 处"},
 	{"不在名单上的，摆出来的用例杀过也放过", "internal/e2e/arranged_test.go", "\tif i < 0 {\n\t\treturn \"\"\n\t}\n", "\tif i < 0 {\n\t\tfor _, a := range arranged {\n\t\t\tref := arrangedReference(t, door, host(), a.name, a.setup, a.targets)\n\t\t\tfor _, p := range a.targets(ref.all) {\n\t\t\t\tif at := byInstance(ref.all)[p.inst][p.n-1].place; codeOf(p.inst, at) == codeOf(inst, place) {\n\t\t\t\t\treturn a.name\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\treturn \"\"\n\t}\n", "TestOnlyTheListIsSpared", [2]string{}, "不在名单上，只是摆出来的用例"},
-	{"名单写成了总入口", "internal/e2e/arranged_test.go", "{\"write\", \"func judge(\", `status.Enter(\"收件\")`, \"hook.stop\"", "{\"write\", \"func judge(\", `j.tick()`, \"gate.check\"", "TestOnlyTheListIsSpared", [2]string{}, "处代码，只许一处"},
+	{"名单写成了总入口", "internal/e2e/arranged_test.go", "{\"write\", \"func judge(\", `status.Enter(\"收件\")`, \"session.step\"", "{\"write\", \"func judge(\", `j.tick()`, \"gate.check\"", "TestOnlyTheListIsSpared", [2]string{}, "处代码，只许一处"},
 	{"杀在别的局面上也算杀到了那一处", "internal/e2e/arranged_test.go", "case k.Inst != inst || k.Place != place:", "case k.Inst != inst || codeOf(k.Inst, k.Place) != codeOf(inst, place):", "TestKillMustHitTheListedSpot", [2]string{}, "同上，没说是头一次"},
 	{"要后面的轮次，挑落点却不分轮次", "internal/e2e/arranged_test.go", `"<review.result"); seen != later {`, `"<review.result"); false {`, "TestKillWhileLaterStopHookReadsEnd", [2]string{}, "还是没在要的那一轮杀到"},
 	{"看见锁开着就算整轮看过", "internal/e2e/chaos_test.go", `return out >= at`, `return out >= at || true`, "TestFullLookWaitsForTheLookToEnd", [2]string{}, "一轮也没走完，就算整轮看过了"},
@@ -151,16 +151,8 @@ var runtimeMutants = []mutant{
 	{"起稳也算早退，办完了信也停", "cmd/fw/events.go", `if e.Kind == "healthy" {`, `if false {`, "TestClientReopensWithProgressKeepGoing", [2]string{}, "每次之间都办完了一封信"},
 	{"等信的钩子写不进去，不说是哪个文件", "internal/hook/hook.go", "\t\ttask.Save(p, w)\n", "\t\tif proc.Protect(func() { task.Save(p, w) }) != nil {\n\t\t\tfmt.Fprintln(os.Stderr, \"等信的登记写不进去\")\n\t\t\tos.Exit(1)\n\t\t}\n", "TestHookSaysWhichFileItCannotWrite", [2]string{}, "没说是哪个文件、为什么"},
 	{"输的那一格早没了，还是每眼都全量列格", "internal/host/pane.go", "\t\tif winner != nil {\n\t\t\ttask.Remove(p.Gen.Lost())\n\t\t}\n\t\treturn\n", "\t\treturn\n", "TestLoserThatIsGoneCostsNoFullListing", [2]string{}, "不相干的会话列不出，却报成这件事的错"},
-	{"你关掉的那一格，看不见了也不记、不停", "cmd/fw/judge.go", "\t\t\tj.record(kind, facts{ID: role})\n", "\t\t\tif v[id] {\n\t\t\t\tj.record(kind, facts{ID: role})\n\t\t\t}\n", "TestClosingMeansPauseWhateverTheUndo/dev，能撤销2秒",
+	{"你关掉的那一格，看不见了也不记、不停", "cmd/fw/judge.go", "\t\t\tj.record(kind, facts{ID: role, Moment: &m})\n", "\t\t\tif v[id] {\n\t\t\t\tj.record(kind, facts{ID: role, Moment: &m})\n\t\t\t}\n", "TestClosingMeansPauseWhateverTheUndo/dev，能撤销2秒",
 		[2]string{"if id := j.h.Blocks[role]; !reopen && id != \"\" && !j.h.HasBlock(id) {", "if id := j.h.Blocks[role]; false && id != \"\" {"}, "等不到：停在那儿等你"},
-}
-
-// ifThere 是“这一段要是还在，就一起换掉”：等写程序的人删掉的那几行，删了以后不用再来改表。
-func ifThere(file, old, new string) [2]string {
-	if !strings.Contains(read("../../"+file), old) {
-		return [2]string{}
-	}
-	return [2]string{file + "\n" + old, new}
 }
 
 // second 是另一处在哪个文件、原文是什么。

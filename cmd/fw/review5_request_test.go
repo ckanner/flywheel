@@ -132,7 +132,7 @@ func TestSessionChangeKeepsRequests(t *testing.T) {
 
 // 办过一份以后，编号一样的又来：另写的就是新的一件，不管内容变没变、换没换会话；原来那份还在原处，不再办一次。
 func TestRequestIsTheFileNotItsID(t *testing.T) {
-	for what, next := range map[string]string{"原样留着（对照）": "", "同号不同文": "第二份", "同号同文，重写了一遍": "头一份"} {
+	for what, next := range map[string]string{"原样留着（对照）": "", "同号不同文": "第二份", "同号同文，重写了一遍": "头一份", "同号同文、时间也一样，换了一份文件": "头一份"} {
 		for how, move := range v5Moves {
 			for _, kind := range []string{"question", "dispute"} {
 				t.Run(what+"/"+how+"/"+kind, func(t *testing.T) {
@@ -145,7 +145,12 @@ func TestRequestIsTheFileNotItsID(t *testing.T) {
 					v5Finish(t, j, kind)
 					move(t, j)
 					if next != "" {
+						path := mailDir() + kind + ".json"
+						was, _ := os.Stat(path)
 						v5Write(j, kind, "q1", next)
+						if strings.Contains(what, "时间也一样") && was != nil { // 大小、时间都认不出，只有文件号不同
+							task.Must(os.Chtimes(path, was.ModTime(), was.ModTime()))
+						}
 					}
 					err := task.Try(func() { r5Look(j) })
 					if got := v5Taken(j, kind, next); err != nil || got != (next != "") || next == "" && (j.Gate.Wait != nil || j.Stage != "") {
@@ -365,5 +370,24 @@ func TestTurnWithPendingRequestIsAccounted(t *testing.T) {
 				t.Errorf("没回执的次数该是 %d：%v，信 %s，%s", c.tries, err, fmt.Sprintf("%+v", l), v5Show(j))
 			}
 		})
+	}
+}
+
+// 读不懂的那一份停下来以后，又被写成另一份读不懂的：认的是哪一份、话里说的是什么，都要随流水恢复，重放出来和活着时一样。
+func TestStillBrokenIsWrittenDown(t *testing.T) {
+	j := v5Seated(t)
+	path := mailDir() + "question.json"
+	task.Put(path, []byte(`{"id":"半份`), 0o600)
+	if !r7Until(j, func() bool { return slices.Contains(j.Held, "read") }) {
+		t.Fatalf("没摆成：读不懂该停下来：%s", v5Show(j))
+	}
+	task.Put(path, []byte(`{"id":"另写了一份，还是没写完`), 0o600)
+	v5Looks(j, 2)
+	if again := replay(false); again.Problem != j.Problem || string(task.JSON(again.BadFiles)) != string(task.JSON(j.BadFiles)) {
+		t.Errorf("重放出来的不一样：\n活着 %s %s\n重放 %s %s", j.Problem, task.JSON(j.BadFiles), again.Problem, task.JSON(again.BadFiles))
+	}
+	task.Put(path, []byte(`{"id":"q9","contract":1,"question":"写好了？"}`), 0o600)
+	if !r7Until(j, func() bool { return j.Gate.Wait != nil && j.Gate.Wait.Kind == "question" }) {
+		t.Errorf("写好了该自己接着走、摆给你：%s", v5Show(j))
 	}
 }

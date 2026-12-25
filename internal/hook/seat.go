@@ -88,23 +88,6 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 		return
 	}
 	r := proc.Client{Record: proc.Self(), Home: task.Home, Launch: n}
-	// 旧组已收完，新客户端还没写过。裁判重启后仍要认得未消费的分界。
-	if role == "dev" && s.Transcript != "" && prior.SeatGen != "" {
-		path := s.Transcript
-		offset := s.Chats[path].Offset
-		for _, cut := range prior.Cuts(s.Chats[path]) {
-			if cut.Path == path && cut.Offset > offset {
-				r.History = append(r.History, cut)
-				offset = cut.Offset
-			}
-		}
-		if size := task.ChatSize(path); size > offset {
-			r.History = append(r.History, task.Cursor{Path: path, Gen: prior.SeatGen, Offset: size})
-		}
-	}
-	for i := range r.History {
-		r.History[i].Path = task.StoreChatPath(r.History[i].Path)
-	}
 	r.SeatGen = gen
 	func() {
 		lock, err := proc.UseMail()

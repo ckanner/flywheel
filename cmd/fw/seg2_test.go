@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -84,16 +83,7 @@ func TestSeatLockFreedClearsWait(t *testing.T) {
 
 // 你按了重开，可座位锁被别人拿着：这一眼等不到，就什么都别做。重开的请求留着，正在跑的那一轮不提前结掉。
 func TestReopenWaitsForSeatLock(t *testing.T) {
-	j := newJudge(t)
-	j.h = &host.Host{Mode: "none"}
-	j.record("restart", facts{})
-	j.record("step", facts{Code: "A"})
-	j.record("hook.start", facts{Code: "A", Message: &task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, Turn: "a", PID: 1, Prompt: hook.Note(j.Gate.Letter)}})
-	j.record("hold", facts{ID: "dev"})
-	j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}}})
-	if j.Reopen != "dev" {
-		t.Fatalf("没摆成要验的样子：重开请求没收下（%q）", j.Reopen)
-	}
+	j := reopenWhileBusy(t)
 	seatLockHeld(t)
 	if j.sweep(false, time.Now().Add(200*time.Millisecond)) {
 		t.Fatal("座位锁被别人拿着，这一眼却说收完了")

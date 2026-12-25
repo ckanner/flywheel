@@ -222,7 +222,8 @@ func TestFindMissingPanes(t *testing.T) {
 			if !slices.Equal(j.Held, []string{"dev"}) || !j.Gate.Paused {
 				t.Fatal("应当只等用户重开开发格", j.Held)
 			}
-			j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}}})
+			born, boot := task.Stamp()
+			j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}, Born: born, Boot: boot}})
 			j.tick()
 			if host.Load().Blocks["dev"] != "reopened" || j.Gate.Paused {
 				t.Fatal("重开后仍在等旧格")

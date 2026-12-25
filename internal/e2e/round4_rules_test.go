@@ -203,17 +203,18 @@ func TestStartWrittenByDeadClientEnds(t *testing.T) {
 					n.Pid, s.Session, s.wait(), code, strings.TrimSpace(out))
 			}
 		}
-		// 不只看最后空闲：这一轮真的读到了，记在死了的那一代名下，只结一次
+		// 不只看最后空闲：这一轮真的读到了，记在死了的那一代名下，结掉了
 		var gens []string
-		starts, ends := 0, 0
+		starts, seq := 0, 0
 		for _, line := range strings.Split(read(l.home+"/tasks/"+l.task+"/events.jsonl"), "\n") {
 			var e struct {
 				Kind string
+				Seq  int
 				Data struct {
 					ID, Gen string
-					Message struct {
-						Turn    string `json:"turn_id"`
-						SeatGen string
+					Session struct {
+						Event struct{ Turn string }
+						Obs   struct{ Gen string }
 					}
 				}
 			}
@@ -223,16 +224,26 @@ func TestStartWrittenByDeadClientEnds(t *testing.T) {
 			switch {
 			case e.Kind == "launch" && e.Data.ID == "dev":
 				gens = append(gens, e.Data.Gen)
-			case e.Kind == "transcript.start" && e.Data.Message.Turn == "stale-1":
-				if starts++; len(gens) == 0 || e.Data.Message.SeatGen != gens[0] {
-					l.fail("旧客户端写的那一轮记在 %q 名下，开过的几代是 %v", e.Data.Message.SeatGen, gens)
+			case e.Kind == "transcript.start" && e.Data.Session.Event.Turn == "stale-1":
+				if starts++; len(gens) != 1 || e.Data.Session.Obs.Gen != gens[0] {
+					l.fail("旧客户端写的那一轮记在 %q 名下，那时开过的几代是 %v", e.Data.Session.Obs.Gen, gens)
 				}
-			case (e.Kind == "timeout" || e.Kind == "end" || e.Kind == "interrupted") && e.Data.ID == "stale-1":
-				ends++
+				seq = e.Seq
 			}
 		}
-		if starts != 1 || ends != 1 {
-			l.fail("旧客户端写的那一轮该读到一次、结一次：读到 %d 次，结了 %d 次", starts, ends)
+		var now struct {
+			Turn   string
+			Closed map[string]bool
+		}
+		l.ok(json.Unmarshal([]byte(read(l.home+"/tasks/"+l.task+"/state.json")), &now))
+		ended := 0
+		for key := range now.Closed {
+			if strings.Contains(key, `"stale-1"`) && strings.Contains(key, gens[0]) {
+				ended++
+			}
+		}
+		if starts != 1 || ended != 1 || now.Turn != "" {
+			l.fail("旧客户端写的那一轮该读到一次、结掉：读到 %d 次（第 %d 条），记着结了的 %d 份，现在这一轮 %q", starts, seq, ended, now.Turn)
 		}
 		l.merge(expect{})
 	})

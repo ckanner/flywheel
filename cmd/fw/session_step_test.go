@@ -101,6 +101,19 @@ func TestAdoptedUnclearTurnIsAskedOnce(t *testing.T) {
 	}
 }
 
+// 你看过变了的记录、按了继续：写着的都是历史，从现在的末尾接着读。挪位置是走这一步的事，不留给叫它的人（模型 adopt 的头一行）。
+func TestAdoptedTranscriptIsReadFromItsEnd(t *testing.T) {
+	s := stepState()
+	s.Stuck, s.Odd = true, map[string]bool{stepPath: true}
+	s.Chats = map[string]task.Cursor{stepPath: {Path: stepPath, Offset: 999}}
+	o := stepObs()
+	o.ChatExists, o.ChatSize = true, 321
+	got := stepDo(s, sessionEvent{Kind: "adopt"}, o).State
+	if c := got.Chats[stepPath]; c.Offset != 321 || got.Stuck || got.Odd[stepPath] {
+		t.Errorf("该从 321 接着读，实际读到 %d；还停着=%v，还算变了=%v", c.Offset, got.Stuck, got.Odd[stepPath])
+	}
+}
+
 // 隔离的那一代收干净、起了新客户端：不再隔离，新客户端的话才算数（模型 look 里“旧组核空”那一段）。
 func TestIsolationEndsWithTheNewClient(t *testing.T) {
 	s := stepState()

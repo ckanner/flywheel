@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/ckanner/flywheel/internal/gate"
@@ -101,5 +102,18 @@ func TestResumeLiftsTheStopForAChangedTranscript(t *testing.T) {
 	s = stepDo(s, sessionEvent{Kind: "resume", Born: stepMoment(2000)}, stepObs()).State
 	if s.Stuck || s.Gate.Paused || len(s.Held) != 0 {
 		t.Errorf("按了继续，还停着 %v，Stuck=%v，Paused=%v", s.Held, s.Stuck, s.Gate.Paused)
+	}
+}
+
+// 认下变了的记录，只解开因为它停的那一样：你自己按的暂停还在，等你自己按继续（BL12）。
+func TestAdoptingATranscriptKeepsYourPause(t *testing.T) {
+	s := stepDo(stepState(), sessionEvent{Kind: "pause", Born: stepMoment(900)}, stepObs()).State
+	s = stepDo(s, sessionEvent{Kind: "rewrite", RewritePath: stepPath}, stepObs()).State
+	if !slices.Contains(s.Held, "user") || !slices.Contains(s.Held, "read") {
+		t.Fatalf("没摆成：停着 %v", s.Held)
+	}
+	s = stepDo(s, sessionEvent{Kind: "adopt"}, stepObs()).State
+	if !slices.Equal(s.Held, []string{"user"}) || !s.Gate.Paused {
+		t.Errorf("该只剩你按的暂停，实际停着 %v，Paused=%v", s.Held, s.Gate.Paused)
 	}
 }

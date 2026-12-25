@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
@@ -110,6 +111,7 @@ func (p *LinePos) Before(path string, size int64) bool {
 type MindItem struct {
 	Kind string
 	ID   string `json:",omitempty"`
+	Text string `json:",omitempty"`
 }
 
 // LastOpen 是最后一道关里开了、还没有结束凭据的一轮。
@@ -503,6 +505,34 @@ type Message struct {
 	Error    string   `json:",omitempty"`
 	Turn     string   `json:"turn_id,omitempty"`
 }
+
+// FileID 是盘上某一份文件的身份（设备号、文件号、大小、修改时间）。
+type FileID struct {
+	Dev     uint64
+	Ino     uint64
+	Size    int64
+	ModNano int64
+}
+
+func (f FileID) String() string {
+	return fmt.Sprintf("%d:%d:%d:%d", f.Dev, f.Ino, f.Size, f.ModNano)
+}
+
+func FileIDOf(info os.FileInfo) FileID {
+	st, _ := info.Sys().(*syscall.Stat_t)
+	var dev, ino uint64
+	if st != nil {
+		dev, ino = uint64(st.Dev), uint64(st.Ino)
+	}
+	return FileID{Dev: dev, Ino: ino, Size: info.Size(), ModNano: info.ModTime().UnixNano()}
+}
+
+// PendingKnock 是这一轮里见过、还没验完的一声敲门。
+type PendingKnock struct {
+	Letter int
+	Knock  int
+}
+
 type Request struct {
 	Session                       string     `json:",omitempty"`
 	Gen                           Generation `json:",omitempty"`
@@ -512,11 +542,7 @@ type Request struct {
 	Why, Recommend                string
 }
 
-func (q Request) Key() string {
-	return SourceKey(q.Gen, q.Session, q.ID)
-}
-
-// 旧流水没有会话号，仍能按原来的键认出已办的输入。
+// SourceKey 为轮键（座位代、会话号、轮号）提供统一字符串格式。
 func SourceKey(gen Generation, session, id string) string {
 	if session == "" {
 		return string(gen) + "/" + id
@@ -592,8 +618,13 @@ type State struct {
 	Needs      bool              `json:"needs_you"`
 
 	// 即使状态没变也要记住决定。空串表示收下，非空是当时的拒绝原因。
-	Decisions                   map[string]string
-	UsedQuestions, UsedDisputes map[string]bool
+	Decisions    map[string]string
+	UsedFiles    map[string]bool   `json:",omitempty"`
+	QuestionFile *FileID           `json:",omitempty"`
+	DisputeFile  *FileID           `json:",omitempty"`
+	BadFiles     map[string]FileID `json:",omitempty"`
+	Boundary     int               `json:",omitempty"`
+	HeldAt       map[string]Moment `json:",omitempty"`
 
 	Mail                                 map[int]string
 	Turns                                map[string]bool
@@ -614,37 +645,37 @@ type State struct {
 	Redelivery                           bool
 
 	// 会话状态机（第十一版）与最后一道关的恢复字段；零值不写入旧现状 JSON。
-	Boots     []string                     `json:",omitempty"`
-	Base      Moment                       `json:",omitempty"`
-	Last      Moment                       `json:",omitempty"`
-	Prior     *Moment                      `json:",omitempty"`
-	PathAt    Moment                       `json:",omitempty"`
-	Paths     map[string]string            `json:",omitempty"`
-	First     bool                         `json:",omitempty"`
-	Esc       bool                         `json:",omitempty"`
-	Just      bool                         `json:",omitempty"`
-	TurnSrc   string                       `json:",omitempty"`
-	TurnBorn  *Moment                      `json:",omitempty"`
-	TurnAt    *LinePos                     `json:",omitempty"`
-	TurnHeard map[string]bool              `json:",omitempty"`
-	TurnMore  map[string]Moment            `json:",omitempty"`
-	Closed    map[string]bool              `json:",omitempty"`
-	Halts     map[string]Moment            `json:",omitempty"`
-	Unheard   map[string]map[string]Moment `json:",omitempty"`
-	Handled   map[string]bool              `json:",omitempty"`
-	Doubt     []string                     `json:",omitempty"`
-	Asked     bool                         `json:",omitempty"`
-	Mind      []MindItem                   `json:",omitempty"`
-	Odd       map[string]bool              `json:",omitempty"`
-	Stuck     bool                         `json:",omitempty"`
-	OddAt     Moment                       `json:",omitempty"`
-	KeyAt     Moment                       `json:",omitempty"`
-	QuotaAt   Moment                       `json:",omitempty"`
-	PageAt    Moment                       `json:",omitempty"`
-	Isolated  bool                         `json:",omitempty"`
-	Exiting   bool                         `json:",omitempty"`
-	View      *Snapshot                    `json:",omitempty"`
-	LastGate  LastState                    `json:",omitempty"`
+	Boots         []string                     `json:",omitempty"`
+	Base          Moment                       `json:",omitempty"`
+	Last          Moment                       `json:",omitempty"`
+	Prior         *Moment                      `json:",omitempty"`
+	PathAt        Moment                       `json:",omitempty"`
+	Paths         map[string]string            `json:",omitempty"`
+	First         bool                         `json:",omitempty"`
+	Esc           bool                         `json:",omitempty"`
+	Just          bool                         `json:",omitempty"`
+	TurnSrc       string                       `json:",omitempty"`
+	TurnBorn      *Moment                      `json:",omitempty"`
+	TurnAt        *LinePos                     `json:",omitempty"`
+	TurnHeard     map[string]bool              `json:",omitempty"`
+	TurnMore      map[string]Moment            `json:",omitempty"`
+	Closed        map[string]bool              `json:",omitempty"`
+	Halts         map[string]Moment            `json:",omitempty"`
+	Unheard       map[string]map[string]Moment `json:",omitempty"`
+	Handled       map[string]bool              `json:",omitempty"`
+	Doubt         []string                     `json:",omitempty"`
+	Asked         bool                         `json:",omitempty"`
+	Mind          []MindItem                   `json:",omitempty"`
+	Odd           map[string]bool              `json:",omitempty"`
+	Stuck         bool                         `json:",omitempty"`
+	OddAt         Moment                       `json:",omitempty"`
+	KeyAt         Moment                       `json:",omitempty"`
+	QuotaAt       Moment                       `json:",omitempty"`
+	PageAt        Moment                       `json:",omitempty"`
+	Isolated      bool                         `json:",omitempty"`
+	View          *Snapshot                    `json:",omitempty"`
+	PendingKnocks []PendingKnock               `json:",omitempty"`
+	LastGate      LastState                    `json:",omitempty"`
 }
 
 func (s *State) RetryCleanup() {
@@ -697,17 +728,16 @@ func New() *State {
 		segments = 0
 	}
 	return &State{
-		Seats:         map[string]*SeatStart{"dev": {}, "plan": {}},
-		Gate:          gate.New(segments),
-		Session:       "idle",
-		Held:          []string{},
-		Texts:         map[string]string{},
-		Mail:          map[int]string{},
-		Decisions:     map[string]string{},
-		UsedQuestions: map[string]bool{},
-		UsedDisputes:  map[string]bool{},
-		Turns:         map[string]bool{},
-		Chats:         map[string]Cursor{},
+		Seats:     map[string]*SeatStart{"dev": {}, "plan": {}},
+		Gate:      gate.New(segments),
+		Session:   "idle",
+		Held:      []string{},
+		Texts:     map[string]string{},
+		Mail:      map[int]string{},
+		Decisions: map[string]string{},
+		UsedFiles: map[string]bool{},
+		Turns:     map[string]bool{},
+		Chats:     map[string]Cursor{},
 	}
 }
 func Append(data []byte) {

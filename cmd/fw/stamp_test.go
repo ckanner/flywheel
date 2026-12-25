@@ -68,9 +68,9 @@ func saveIn(path string, m any) {
 	task.Save(path, all)
 }
 
-// bornAt 写明一条是哪一刻出生的。
+// bornAt 写明一条是这次开机的哪一刻出生的。
 func bornAt(m task.Message, at int64) map[string]any {
-	return fields(m, map[string]any{"Born": at})
+	return fields(m, map[string]any{"Born": at, "Boot": stampBoot()})
 }
 
 // fields 把一条拆成一项一项，盖在 on 上面。数照原样留着：出生时刻有十九位，转成小数会丢掉末几位。
@@ -148,7 +148,8 @@ func stampClock() int64 {
 // 出生时刻和开机编号全程序只有 Stamp 一处读：两处各读各的，早晚就比不成。proc.go 估开机时间另用同一个钟，不算。
 func TestOnlyStampReadsTheClock(t *testing.T) {
 	const home = "../../internal/task/task.go"
-	for word, also := range map[string]string{"unix.CLOCK_MONOTONIC,": "../../internal/task/proc.go", "kern.bootsessionuuid": ""} {
+	// 认钟的名字本身，不认写法：先存进一个变量再读，也算读了。收组那一处拿它核对开机时间，不给事情定先后。
+	for word, also := range map[string]string{"CLOCK_MONOTONIC": "../../internal/task/proc.go", "CLOCK_UPTIME_RAW": "", "kern.bootsessionuuid": ""} {
 		found := map[string]int{}
 		for _, dir := range []string{".", "../../internal"} {
 			task.Must(filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
@@ -163,7 +164,7 @@ func TestOnlyStampReadsTheClock(t *testing.T) {
 			}))
 		}
 		if len(found) != 1 || found[home] != 1 {
-			t.Errorf("%s 该只在 Stamp 里出现一次，实际 %v", word, found)
+			t.Errorf("%s 该只在 internal/task/task.go 里出现一次，实际 %v", word, found)
 		}
 	}
 }
@@ -182,7 +183,7 @@ func TestAKeyOnlyLiftsWhatYouHadSeen(t *testing.T) {
 		}},
 		{"检查收不掉", "jobs", task.Message{Op: "resume"}, func(j *runner) { j.report("jobs", deny) }},
 		{"旧会话收不掉", "seat", task.Message{Op: "resume"}, func(j *runner) { j.report("seat", deny) }},
-		{"开发那一格被你关了", "dev", task.Message{Op: "reopen", Args: []string{"dev"}}, func(j *runner) { j.record("hold", facts{ID: "dev"}) }},
+		{"开发那一格被你关了", "dev", task.Message{Op: "reopen", Args: []string{"dev"}}, func(j *runner) { at := nowMoment(); j.record("hold", facts{ID: "dev", Moment: &at}) }},
 	} {
 		for _, late := range []bool{true, false} {
 			t.Run(c.What+map[bool]string{true: "，停以前按的才送到", false: "，停了以后按的"}[late], func(t *testing.T) {
@@ -192,6 +193,7 @@ func TestAKeyOnlyLiftsWhatYouHadSeen(t *testing.T) {
 				j.Transcript = task.Dir + "chat"
 				task.Put(j.Transcript, nil, 0o600)
 				at := stampNow()
+				time.Sleep(time.Millisecond) // 停得一定比这一下晚
 				if c.Stop(j); !slices.Contains(j.Held, c.Held) || !j.Gate.Paused {
 					t.Fatalf("没摆成要验的样子：%v，%q", j.Held, j.Problem)
 				}

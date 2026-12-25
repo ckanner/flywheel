@@ -142,7 +142,7 @@ func TestCallingYouCarriesTheHookReminder(t *testing.T) {
 	}
 }
 
-// 开始的钩子字段齐全，可是等满走了，记录里还没有这一轮：这一眼的合并先放着，重读过记录再办。
+// 开始的钩子字段齐全，可是等满走了，记录里还没有这一轮：这一眼的合并先放着，重读过记录再办。一直没有，说不准它开了没有：问你一次，你看过了再按才办。
 func TestMergeWaitsForAStartNobodyHeard(t *testing.T) {
 	for what, wrote := range map[string]bool{"记录里真有这一轮": true, "一直没有": false} {
 		t.Run(what, func(t *testing.T) {
@@ -158,9 +158,16 @@ func TestMergeWaitsForAStartNobodyHeard(t *testing.T) {
 			if wrote {
 				t3Chat(j, `{"type":"start","turn":"t1","prompt":"聊一句"}`)
 			}
+			v5Looks(j, 1)
+			time.Sleep(1100 * time.Millisecond) // 等它一秒还没写进记录，才放掉
 			v5Looks(j, 3)
-			if j.Gate.Done == wrote {
-				t.Errorf("重读过记录以后，合并收下了=%v：%s", j.Gate.Done, v5Show(j))
+			if j.Gate.Done || slices.Contains(j.Held, "hook") == wrote {
+				t.Errorf("重读过记录以后，合并收下了=%v、停下来问你=%v：%s", j.Gate.Done, slices.Contains(j.Held, "hook"), v5Show(j))
+			}
+			if !wrote {
+				if g5Resume(t, j); !t3Merge(j) {
+					t.Errorf("你看过、按了继续，再按合并该收下：%s", v5Show(j))
+				}
 			}
 		})
 	}
@@ -209,7 +216,7 @@ func g5Held(t *testing.T, j *runner, when string) {
 func g5Free(t *testing.T, j *runner, when string) {
 	t.Helper()
 	j.publish()
-	if len(j.Held) != 0 || j.Gate.Paused || j.HookProblem != "" || strings.Contains(j.Warning, "缺少 prompt") {
+	if len(j.Held) != 0 || j.Gate.Paused || strings.Contains(j.HookProblem, "start 钩子") || strings.Contains(j.Warning, "缺少 prompt") {
 		t.Errorf("%s：该接着走，提醒也撤掉，停着 %v，提醒 %q", when, j.Held, j.Warning)
 	}
 }
@@ -275,7 +282,9 @@ func TestBadStartAsksBeforeYouAct(t *testing.T) {
 				case "早就结了的那一轮又停一次":
 					t3Hook(j, task.Message{Op: "stop", Turn: "t0"})
 				case "换了裁判":
-					j = r5Next(j)
+					if j = r5Next(j); op == "ack" { // 返工这一条是直接摆上的，流水里没有
+						j.Gate.Rework["7"] = nil
+					}
 				}
 				v5Looks(j, 2)
 				g5Held(t, j, how)

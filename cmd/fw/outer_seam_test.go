@@ -29,6 +29,7 @@ type outerWorld struct {
 	slow        map[string]bool   // 要等“核对完”那一步才有结论
 	ready       map[string]*result
 	late        *outerOld // 决定换会话以后，旧客户端才写下的
+	lateAt      int       // 旧客户端是哪个启动号的
 	race        int       // 正要再看一眼的时候落盘的回执和代码
 	asked       int
 	skew, awake int64
@@ -38,11 +39,15 @@ type outerWorld struct {
 	born        int64           // 迟到的钩子是早先出生的
 	start       int64           // 这一串从哪一刻开始
 	src         string
+	gated       int    // 最后一道关单独停下来问了几回
+	before      *int64 // 这一轮的开始还没写进记录的时候，它有多长
 }
 
 var outer *outerWorld
 
 func outerJudge(t *testing.T) *runner {
+	task.Must(os.Unsetenv("FW_OUTER_AWAKE")) // 上一串走到几点，和这一串无关
+	task.Must(os.Unsetenv("FW_OUTER_SKEW"))
 	home, tree := t.TempDir(), t.TempDir()
 	task.Must(os.Setenv("FW_HOME", home))
 	task.Must(os.Setenv("FW_HOST", "none"))
@@ -90,23 +95,26 @@ func outerClients(j *runner) {
 		j.knock(r)
 		return
 	}
-	if outer.late != nil {
+	if outer.late != nil && n != outer.lateAt { // 等安静的时候同一个启动号还可能重开一格，那不算换
 		outer.leave(outer.late)
 		outer.late = nil
 	}
+	was, again := j.Seats["dev"].Gen, proc.ClientAt("dev", n).SeatGen != ""
 	j.replaceSeat("dev", n, false, soon())
 	gen := j.Seats["dev"].Gen
-	if gen == "" {
+	if gen == "" || again && gen == was { // 停着的时候不重开：那一格里没有客户端，不能替它登记
 		return
 	}
 	r := proc.Self()
 	r.SeatGen = gen
 	task.Save(hook.Path("dev", n), proc.Client{Record: r, Launch: n, Healthy: true})
 	src := "resume"
-	if outer.session != outer.next {
+	if outer.session != outer.next && !again { // 同一个启动号再开一格，接回的是原来的会话
 		src = "startup"
 	}
-	outer.session = outer.next
+	if !again {
+		outer.session = outer.next
+	}
 	outer.source(src)
 }
 
@@ -169,6 +177,9 @@ func (o *outerWorld) post(m task.Message, gone ...bool) {
 	if i, err := os.Stat(o.chat()); err == nil {
 		all["ChatSize"] = i.Size()
 	}
+	if o.before != nil && m.Op == "start" { // 送到得比记录晚，起来得比记录早
+		all["ChatSize"] = *o.before
+	}
 	saveIn(fmt.Sprintf("%sin/h%06d.json", task.Dir, o.asked), all)
 }
 
@@ -202,13 +213,24 @@ func (o *outerWorld) line(kind string, turn int, rest map[string]string) {
 	task.Must(f.Close())
 }
 
-func (o *outerWorld) receive() { o.j.soon(); o.j.input(task.Files("in")) }
+// receive 先把记录读到头再收：收件夹空着的那一眼，裁判也照样读。有东西要收的时候，读到哪儿由收的那一段自己定。
+func (o *outerWorld) receive() {
+	o.j.soon()
+	files := task.Files("in")
+	if len(files) == 0 && !o.j.blind && !o.j.Isolated {
+		o.j.look("对话记录", func() { o.j.transcript(o.j.view) })
+	}
+	o.j.input(files)
+}
 
 // look 裁判一直看到没有动静为止。
 func (o *outerWorld) look() bool {
 	for range 60 {
 		seq, job := o.j.Seq, o.j.job
 		o.receive()
+		if o.j.blocking.PID != 0 { // 钩子答完就退了
+			o.j.blocking.PID = 99999999
+		}
 		o.j.tick()
 		if o.j.Seq == seq && o.j.job == job && len(task.Files("in")) == 0 {
 			return true
@@ -217,8 +239,9 @@ func (o *outerWorld) look() bool {
 	return false
 }
 
-// awakePass 拨醒着的钟。sleep 只拨别的钟，不拨它。
+// awakePass 醒着过了一阵。合着盖子的那一阵只叫 pass。
 func (o *outerWorld) awakePass(ms int64) {
+	o.pass(ms) // 醒着的时候，别的钟也在走
 	o.awake += ms
 	task.Must(os.Setenv("FW_OUTER_AWAKE", strconv.FormatInt(o.awake, 10)))
 }
@@ -253,6 +276,14 @@ func (o *outerWorld) begin(p *outerOp) {
 		o.source(p.Src)
 	}
 	seen := !p.New || p.First && p.Src == "clear" // 裁判先从记录里看到了它
+	if strings.HasPrefix(p.Start, "chat") && seen && !p.First {
+		size := int64(0)
+		if i, err := os.Stat(o.chat()); err == nil {
+			size = i.Size()
+		}
+		o.before = &size
+		defer func() { o.before = nil }()
+	}
 	switch p.Start {
 	case "hook", "bad":
 		o.post(m)
@@ -287,7 +318,7 @@ func (o *outerWorld) begin(p *outerOp) {
 		if o.look(); !p.NoEnd {
 			o.finish(p, "chat")
 		} else {
-			o.pass(task.GraceWait().Milliseconds() + 1)
+			o.awakePass(task.GraceWait().Milliseconds() + 1)
 		}
 	}
 }
@@ -310,7 +341,7 @@ func outerLack(m task.Message, lack string) task.Message {
 // dwell 隔着一秒看好几眼：要是在数三眼，早该数满了。
 func (o *outerWorld) dwell() {
 	for range readLimit + 1 {
-		o.pass(1100)
+		o.awakePass(1100)
 		o.look()
 	}
 }
@@ -360,7 +391,7 @@ func (o *outerWorld) finish(p *outerOp, how string) {
 	}
 	if strings.HasSuffix(how, "chat") || how == "chatbad" { // 停下的钩子没来，等够了自己结掉
 		o.look()
-		o.pass(task.GraceWait().Milliseconds() + 1)
+		o.awakePass(task.GraceWait().Milliseconds() + 1)
 	}
 }
 
@@ -407,7 +438,7 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 					o.dwell()
 				}
 			} else if p.Op != "stuck" {
-				o.late = old
+				o.late, o.lateAt = old, o.j.Gate.Launch
 			}
 		}
 		if o.next = p.Session; p.To != "" {
@@ -485,12 +516,13 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			o.post(m)
 		case "broken":
 			task.Put(o.box()+p.Name+".json", []byte(`{"id":"半份`), 0o600)
+			o.dwell() // 看够几眼还读不懂才停
 		case "turn", "talk":
 			o.begin(&p)
 		case "stop", "esc":
 			o.finish(&p, p.Stop)
 		case "wait":
-			o.pass(task.GraceWait().Milliseconds() + 1)
+			o.awakePass(task.GraceWait().Milliseconds() + 1)
 		case "lost":
 			o.pass(task.LostWait().Milliseconds())
 		case "switch":
@@ -570,8 +602,10 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			ok = o.ask("pause")
 		case "resume": // 照 fw ctl resume 那样，带上现状里写给你看过的是哪几条坏开始
 			ok = o.ask("resume", g5Asked(o.j)...)
+			o.dwell() // 还有读不懂的那份：看够几眼才又停下
 		case "out", "back":
 			ok = o.ask("quota", p.Op)
+			o.dwell()
 		case "restart":
 			was, h := string(task.JSON(o.j.State)), o.j.h
 			if o.j = replay(true); string(task.JSON(o.j.State)) != was {
@@ -583,8 +617,14 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			t.Fatalf("不认得的操作 %q", p.Op)
 		}
 		settled := o.look()
-		o.awakePass(1100) // 收不回来的事先等一眼：规格里没有这一眼，走过去再比
+		o.awakePass(task.QuietWait().Milliseconds()) // 收不回来的事要先安静满：规格里没有这一段，走过去再比
 		settled = o.look() && settled
+		if j := o.j; j.Asked && !p.Want.Asked && len(j.Doubt) == 0 && len(j.LastGate.Open) > 0 {
+			// 规格里没有最后一道关。它单独停下来问的，照话里说的看一眼、按继续，再接着比
+			ok = o.ask("resume", g5Asked(j)...) && ok
+			settled = o.look() && settled
+			o.gated++
+		}
 		j := o.j
 		want := string(task.JSON(p.Want))
 		trail = append(trail, outerBrief(p))

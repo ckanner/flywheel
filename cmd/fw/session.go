@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/task"
@@ -61,7 +62,7 @@ const (
 
 func chatIdentity(path string, chats map[string]task.Cursor, exists bool, size, seenLen int64) chatKind {
 	c, ok := chats[path]
-	if !ok {
+	if !ok || (c.Offset == 0 && c.Line == 0 && !c.NoLF && !c.Partial) {
 		if seenLen > 0 && !exists {
 			return chatChanged
 		}
@@ -190,6 +191,86 @@ func heldBack(s *task.State, quiet bool) (blocked, ask bool, lack string) {
 	return false, false, ""
 }
 
+// badHookReminder 生成一条坏钩子或陌生停下的提醒文本，全程序只此一处。
+func badHookReminder(op, lack, errVal, sid string) string {
+	msg := op + " 钩子：" + lack
+	if errVal != "" {
+		msg += "（error: " + errVal + "）"
+	}
+	if sid != "" {
+		msg += "（session: " + sid + "）"
+	}
+	if op == "stop" {
+		msg += "；这一轮要是其实已经停了，在开发那一格里再说一句话"
+	}
+	return msg
+}
+
+func hookProblemFromMind(mind []task.MindItem) string {
+	var lines []string
+	for _, m := range mind {
+		if m.Text == "" {
+			continue
+		}
+		if !slices.Contains(lines, m.Text) {
+			lines = append(lines, m.Text)
+		}
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
+func syncHookProblem(s *task.State) {
+	s.HookProblem = hookProblemFromMind(s.Mind)
+}
+
+func hookAskText(s *task.State) string {
+	var lines []string
+	if s.HookProblem != "" {
+		lines = append(lines, s.HookProblem)
+	}
+	for _, a := range lastAsks(&s.LastGate) {
+		lines = append(lines, "看不出这一轮结束没有："+a)
+	}
+	lines = append(lines, "请看一眼开发那一格：在忙就等它停，空着就按继续")
+	return strings.Join(slices.Compact(lines), "\n")
+}
+
+// holdAt 统一维护停下的理由和停下来的时刻；按键早于 HeldAt[why] 的不放开。
+func holdAt(s *task.State, why string, on bool, at task.Moment) {
+	if on {
+		if !slices.Contains(s.Held, why) {
+			if !at.Zero() {
+				recordBoot(&s.Boots, at.Boot)
+				if s.HeldAt == nil {
+					s.HeldAt = map[string]task.Moment{}
+				}
+				s.HeldAt[why] = at
+			}
+		}
+		s.Hold(why, true)
+		return
+	}
+	s.Hold(why, false)
+	if !slices.Contains(s.Held, why) {
+		delete(s.HeldAt, why)
+	}
+}
+
+func canLiftHold(s *task.State, why string, at task.Moment) bool {
+	if !slices.Contains(s.Held, why) {
+		return true
+	}
+	held, ok := s.HeldAt[why]
+	if !ok || held.Zero() {
+		return true
+	}
+	if at.Zero() {
+		return false
+	}
+	return compareMoment(at, held, s.Boots) >= 0
+}
+
 // Unread 每一眼现算：交付页摆着、未隔离、且那份文件在盘上还没办过。
 func unreadFiles(wait *gate.Wait, isolated, hasQuestion, hasDispute bool) []string {
 	if wait == nil || wait.Kind != "deliver" || isolated {
@@ -232,6 +313,8 @@ type sessionEvent struct {
 	Path      string          `json:",omitempty"`
 	Source    string          `json:",omitempty"`
 	Lack      string          `json:",omitempty"`
+	Reminder  string          `json:",omitempty"`
+	ErrVal    string          `json:",omitempty"`
 	ChatSize  *int64          `json:",omitempty"`
 	Knock     int             `json:",omitempty"`
 	HookAlive bool            `json:",omitempty"`
@@ -266,13 +349,13 @@ type sessionEvent struct {
 	Accepted bool       `json:",omitempty"`
 	QuotaOn  bool       `json:",omitempty"`
 	Adds     bool       `json:",omitempty"` // ack 一条一条攒
+	IsMerge  bool       `json:",omitempty"`
 	PageWait *gate.Wait `json:",omitempty"`
 
-	// rewrite / adopt / tick / reborn
+	// rewrite / adopt / tick
 	RewritePath string           `json:",omitempty"`
 	UnheardIDs  []string         `json:",omitempty"`
 	Since       map[string]int64 `json:",omitempty"`
-	KeptView    bool             `json:",omitempty"`
 	HasQuestion bool             `json:",omitempty"`
 	HasDispute  bool             `json:",omitempty"`
 }
@@ -285,6 +368,7 @@ type sessionObs struct {
 	Expired        []string        `json:",omitempty"` // tick 时等满一秒要放掉的轮键
 	EndAt          int64           `json:",omitempty"` // 看见结束的时刻（醒着的毫秒）
 	QuietMS        int64           `json:",omitempty"`
+	GraceMS        int64           `json:",omitempty"`
 	Now            task.Moment     `json:",omitempty"`
 	Blind          bool            `json:",omitempty"`
 	PendingRequest bool            `json:",omitempty"` // 结轮时有没有未办的题或申诉（通知规格 excused）
@@ -306,7 +390,6 @@ type sessionAction struct {
 	How     string
 	Quota   task.Moment
 	Excused bool
-	Away    bool
 }
 
 type sessionInput struct {
@@ -323,7 +406,6 @@ type sessionOutput struct {
 	Notes   []string
 	Lack    string
 	Ask     bool
-	Told    []string
 	Unread  []string
 	Since   map[string]int64
 	Blocked bool
@@ -333,6 +415,11 @@ func cloneState(s *task.State) *task.State {
 	var out task.State
 	task.Must(json.Unmarshal(task.JSON(s), &out))
 	out.LastGate.Stir = s.LastGate.Stir
+	for role, seat := range s.Seats {
+		if seat != nil && out.Seats[role] != nil {
+			out.Seats[role].Since = seat.Since
+		}
+	}
 	return &out
 }
 
@@ -355,7 +442,7 @@ func observeClock(s *task.State, ev sessionEvent, obs *sessionObs, awake int64) 
 		}
 		slices.Sort(obs.Expired)
 	}
-	if obs.EndAt == 0 && (ev.Kind == "line" && ev.LineKind == "end" || ev.Kind == "hook") {
+	if obs.EndAt == 0 {
 		obs.EndAt = awake
 	}
 }
@@ -408,8 +495,8 @@ func sessionStep(in sessionInput) sessionOutput {
 		}
 		maps.Copy(cur, ids)
 	}
-	clearDoubt := func(ids []string) {
-		if ids == nil {
+	clearDoubt := func(ids []string, all bool) {
+		if all {
 			s.Doubt = nil
 		} else {
 			s.Doubt = slices.DeleteFunc(s.Doubt, func(id string) bool { return slices.Contains(ids, id) })
@@ -417,14 +504,20 @@ func sessionStep(in sessionInput) sessionOutput {
 		s.Mind = slices.DeleteFunc(s.Mind, func(m task.MindItem) bool {
 			return m.Kind == "start" && !slices.Contains(s.Doubt, m.ID)
 		})
+		syncHookProblem(s)
 	}
-	bad := func(op, id string) {
+	bad := func(op, id, text string) {
 		if s.Handled == nil {
 			s.Handled = map[string]bool{}
 		}
 		s.Handled[id] = true
 		note(op)
-		s.Mind = append(s.Mind, task.MindItem{Kind: op, ID: id})
+		if text == "" {
+			reason := cmp.Or(ev.Lack, "往回翻够上限仍看不清这一轮在不在")
+			text = badHookReminder(op, reason, ev.ErrVal, ev.SID)
+		}
+		s.Mind = append(s.Mind, task.MindItem{Kind: op, ID: id, Text: text})
+		syncHookProblem(s)
 		if op == "start" {
 			s.Doubt = append(s.Doubt, id)
 		}
@@ -433,15 +526,15 @@ func sessionStep(in sessionInput) sessionOutput {
 	ask := func() {
 		s.Asked = true
 		s.HookAsked = sessionAsks(s)
-		s.Hold("hook", true)
+		holdAt(s, "hook", true, obs.Now)
 		act(sessionAction{Kind: "ask"})
 	}
 	markStuck := func() {
+		recordBoot(&s.Boots, obs.Now.Boot)
 		if !s.Stuck {
-			recordBoot(&s.Boots, obs.Now.Boot)
 			s.Stuck, s.OddAt = true, obs.Now
 		}
-		s.Hold("read", true)
+		holdAt(s, "read", true, obs.Now)
 		act(sessionAction{Kind: "pause"})
 	}
 	spent := func(on bool, at task.Moment) {
@@ -458,13 +551,13 @@ func sessionStep(in sessionInput) sessionOutput {
 			return
 		}
 		k := curKey()
-		act(sessionAction{Kind: "V"})
+		act(sessionAction{Kind: "V", Turn: k})
 		if obs.HasDisk {
 			d := obs.Disk
 			s.View = &d
 		}
 		s.Just = true
-		act(sessionAction{Kind: "K", Turn: k, Quota: quota, Excused: !quota.Zero() || obs.PendingRequest, Away: away})
+		act(sessionAction{Kind: "K", Turn: k, Quota: quota, Excused: !quota.Zero() || obs.PendingRequest})
 		if !quota.Zero() {
 			spent(true, quota)
 		}
@@ -477,6 +570,7 @@ func sessionStep(in sessionInput) sessionOutput {
 		s.Turn, s.TurnGen, s.TurnSrc, s.TurnBorn, s.TurnAt, s.End = "", "", "", nil, nil, 0
 		s.TurnHeard, s.TurnMore = nil, nil
 		s.Mind = slices.DeleteFunc(s.Mind, func(m task.MindItem) bool { return m.Kind != "start" })
+		syncHookProblem(s)
 	}
 	leaveBehind := func() {
 		k := curKey()
@@ -493,10 +587,13 @@ func sessionStep(in sessionInput) sessionOutput {
 		if s.End == 0 {
 			s.End = obs.EndAt
 		}
-		act(sessionAction{Kind: "V"})
+		act(sessionAction{Kind: "V", Turn: curKey()})
 		act(sessionAction{Kind: "finish", Turn: curKey(), How: how})
 		if how == "interrupted" {
 			s.Esc = true
+			if obs.GraceMS > 0 && obs.EndAt > 0 {
+				s.GraceUntil = obs.EndAt + obs.GraceMS
+			}
 		}
 	}
 	openTurn := func(no, src string, knock int, born task.Moment, id string) {
@@ -533,11 +630,11 @@ func sessionStep(in sessionInput) sessionOutput {
 			act(sessionAction{Kind: "knock", Turn: k, Knock: knock})
 		}
 		if src == "T" && s.Just {
-			act(sessionAction{Kind: "V"})
+			act(sessionAction{Kind: "V", Turn: k})
 		}
 		act(sessionAction{Kind: "F"})
 		if src == "H" {
-			act(sessionAction{Kind: "V"})
+			act(sessionAction{Kind: "V", Turn: k})
 		}
 		act(sessionAction{Kind: src, Turn: k})
 		if _, halted := s.Halts[k]; halted {
@@ -599,6 +696,9 @@ func sessionStep(in sessionInput) sessionOutput {
 	}
 	// ownLines 只走 applyLine，不进最后一道关的账；recordLines 走 records，先喂最后一道关再走 applyLine。
 	ownLines := func(lines []chatLine) {
+		if !s.First || obs.ChatChanged {
+			return
+		}
 		for _, l := range lines {
 			applyLine(l)
 		}
@@ -622,7 +722,7 @@ func sessionStep(in sessionInput) sessionOutput {
 			return
 		}
 		if ev.Dim {
-			bad("start", id)
+			bad("start", id, ev.Reminder)
 			return
 		}
 		if ev.TailKind == "start" {
@@ -656,16 +756,22 @@ func sessionStep(in sessionInput) sessionOutput {
 			return
 		}
 		if obs.LowCutShort {
-			bad("start", id)
+			bad("start", id, ev.Reminder)
 		}
 		ownLines(obs.RewatchLines)
 	}
 	adopt := func(dim bool) {
 		s.Stuck = false
-		s.Hold("read", false)
+		holdAt(s, "read", false, task.Moment{})
 		delete(s.Odd, here())
+		if p := here(); p != "" && obs.ChatExists {
+			c := s.Chats[p]
+			c.Path, c.Offset = p, obs.ChatSize
+			s.Chats[p] = c
+		}
 		if s.Turn != "" {
-			s.Mind = append(s.Mind, task.MindItem{Kind: "lost"})
+			s.Mind = append(s.Mind, task.MindItem{Kind: "lost", Text: "记录换过内容，这一轮停没停已经看不出来，要是它早停了，去那一格再说一句话就接上了"})
+			syncHookProblem(s)
 			return
 		}
 		s.First = true
@@ -685,7 +791,7 @@ func sessionStep(in sessionInput) sessionOutput {
 				delete(out.Since, k)
 				for _, id := range ev.UnheardIDs {
 					if _, ok := ids[id]; ok {
-						bad("start", id)
+						bad("start", id, "往回翻够上限仍看不清这一轮")
 					}
 				}
 			}
@@ -695,43 +801,25 @@ func sessionStep(in sessionInput) sessionOutput {
 			act(sessionAction{Kind: "adopt"})
 		}
 	}
-	reborn := func() {
-		if !ev.KeptView {
-			if s.Turn != "" {
-				s.View = nil
-			} else if obs.HasDisk {
-				d := obs.Disk
-				s.View = &d
-				s.Just = true
-			}
-		}
-		for k := range s.Unheard {
-			out.Since[k] = obs.Awake
-		}
-		s.LastGate.Stir = obs.Awake
-	}
 	exited := func() {
 		if obs.Blind {
-			s.Exiting = true
 			return
 		}
-		s.Exiting = false
 		closeTurn(task.Moment{}, false)
-		// 隔离结束后换新启动号；同一启动号重开则接回原会话、原记录，从末尾接着读。
+		// 隔离结束后换新启动号，等新客户端自己报新会话号；同一启动号重开则接回原会话、原记录，从末尾接着读。
 		newLaunch := s.Isolated && !s.Gate.Paused
+		p := here()
 		if newLaunch {
 			s.Isolated = false
-			nextSID := cmp.Or(obs.NextSID, s.Thread)
-			s.Thread = nextSID
-			if obs.NextSID != "" && obs.NextSID != here() {
+			s.Thread, s.Transcript = obs.NextSID, obs.NextSID
+			p = obs.NextSID
+			if obs.NextSID != "" {
 				if s.Paths == nil {
 					s.Paths = map[string]string{}
 				}
-				s.Paths[nextSID] = nextSID
-				s.Transcript = nextSID
+				s.Paths[obs.NextSID] = obs.NextSID
 			}
 		}
-		p := here()
 		if p != "" {
 			if s.Paths == nil {
 				s.Paths = map[string]string{}
@@ -754,9 +842,10 @@ func sessionStep(in sessionInput) sessionOutput {
 		s.Unheard = nil
 		clear(out.Since)
 		s.LastGate = lastReset(obs.Awake)
-		clearDoubt(nil)
+		clearDoubt(nil, true)
 		s.Asked, s.HookAsked = false, nil
 		dropHookHold()
+		syncHookProblem(s)
 		act(sessionAction{Kind: "D"})
 	}
 
@@ -796,7 +885,8 @@ func sessionStep(in sessionInput) sessionOutput {
 		known := knownSID || ev.KnownLast
 		lastHook(&s.LastGate, s.Boots, ev.Op, k, ev.SID, ev.Turn, ev.ID, ev.Born, ev.Path, size, ev.Source, lack != "", obs.Awake, known)
 		if lack != "" {
-			bad(ev.Op, ev.ID)
+			ev.Lack = lack
+			bad(ev.Op, ev.ID, ev.Reminder)
 			break
 		}
 		switched := false
@@ -857,6 +947,10 @@ func sessionStep(in sessionInput) sessionOutput {
 			}
 			s.Handled[ev.ID] = true
 			note("stop")
+			if ev.Reminder != "" {
+				s.Mind = append(s.Mind, task.MindItem{Kind: "stop", ID: ev.ID, Text: ev.Reminder})
+				syncHookProblem(s)
+			}
 			if s.Halts == nil {
 				s.Halts = map[string]task.Moment{}
 			}
@@ -912,7 +1006,7 @@ func sessionStep(in sessionInput) sessionOutput {
 		}
 		if !ev.HookAlive {
 			if ev.Dim {
-				bad(ev.Op, ev.ID)
+				bad(ev.Op, ev.ID, ev.Reminder)
 				break
 			}
 			if s.Turn != "" && curKey() == k {
@@ -934,7 +1028,7 @@ func sessionStep(in sessionInput) sessionOutput {
 		if ev.Knock > 0 {
 			act(sessionAction{Kind: "knock", Turn: k, Knock: ev.Knock})
 		}
-		act(sessionAction{Kind: "V"})
+		act(sessionAction{Kind: "V", Turn: k})
 		act(sessionAction{Kind: "J", Turn: k})
 
 	case "line":
@@ -949,6 +1043,10 @@ func sessionStep(in sessionInput) sessionOutput {
 			if s.Stuck {
 				recordBoot(&s.Boots, obs.Now.Boot)
 				s.OddAt = obs.Now
+				if s.HeldAt == nil {
+					s.HeldAt = map[string]task.Moment{}
+				}
+				s.HeldAt["read"] = obs.Now
 			} else {
 				markStuck()
 			}
@@ -963,34 +1061,50 @@ func sessionStep(in sessionInput) sessionOutput {
 	case "pause":
 		recordBoot(&s.Boots, ev.Born.Boot)
 		if compareMoment(ev.Born, s.KeyAt, s.Boots) < 0 {
+			if slices.Contains(s.Held, "user") {
+				break // 已经因为暂停停着，先按的暂停后到也算收下。
+			}
 			note("older")
 			break
 		}
 		s.KeyAt = ev.Born
-		s.Hold("user", true)
+		holdAt(s, "user", true, ev.Born)
 		act(sessionAction{Kind: "pause"})
 
 	case "resume":
 		recordBoot(&s.Boots, ev.Born.Boot)
-		was := slices.Clone(s.Doubt)
-		clearDoubt(ev.Seen)
+		clearDoubt(ev.Seen, false)
 		lastLooked(&s.LastGate, s.Boots, ev.Seen)
-		for _, id := range was {
-			if !slices.Contains(s.Doubt, id) {
-				out.Told = append(out.Told, id)
-			}
-		}
 		s.Asked, s.HookAsked = false, nil
 		dropHookHold()
 		if s.Stuck && (ev.Born.Zero() || compareMoment(ev.Born, s.OddAt, s.Boots) > 0) {
 			adopt(ev.Dim)
 		}
+		for _, why := range []string{"read", "jobs", "seat", "startup"} {
+			if why == "read" && s.Stuck {
+				continue
+			}
+			if canLiftHold(s, why, ev.Born) {
+				holdAt(s, why, false, ev.Born)
+			}
+		}
 		keepUser := slices.Contains(s.Held, "user") && !ev.Born.Zero() && compareMoment(s.KeyAt, ev.Born, s.Boots) > 0
 		s.KeyAt = laterMoment(s.KeyAt, ev.Born, s.Boots)
 		if !keepUser && !s.Stuck {
-			s.Hold("user", false)
-			act(sessionAction{Kind: "resume"})
+			holdAt(s, "user", false, ev.Born)
+			if len(s.Held) == 0 {
+				act(sessionAction{Kind: "resume"})
+			}
 		}
+
+	case "reopen":
+		if ev.ID != "" && canLiftHold(s, ev.ID, ev.Born) {
+			holdAt(s, ev.ID, false, ev.Born)
+			act(sessionAction{Kind: "resume", ID: ev.ID})
+		}
+
+	case "ask":
+		ask()
 
 	case "hold":
 		if ev.Accepted {
@@ -999,13 +1113,19 @@ func sessionStep(in sessionInput) sessionOutput {
 				note("older")
 			} else {
 				s.KeyAt = ev.Born
-				s.Hold("user", true)
+				holdAt(s, "user", true, ev.Born)
 				act(sessionAction{Kind: "pause"})
 			}
 		}
 
 	case "quota":
 		spent(ev.QuotaOn, ev.Born)
+
+	case "page.at":
+		recordBoot(&s.Boots, ev.Born.Boot)
+		if compareMoment(ev.Born, s.PageAt, s.Boots) > 0 {
+			s.PageAt = ev.Born
+		}
 
 	case "page":
 		if !ev.Adds {
@@ -1032,8 +1152,10 @@ func sessionStep(in sessionInput) sessionOutput {
 			ask()
 			break
 		}
-		for _, f := range out.Unread {
-			act(sessionAction{Kind: "unread", ID: f})
+		if ev.IsMerge {
+			for _, f := range out.Unread {
+				act(sessionAction{Kind: "unread", ID: f})
+			}
 		}
 
 	case "tick":
@@ -1067,17 +1189,10 @@ func sessionStep(in sessionInput) sessionOutput {
 		exited()
 
 	case "grace.done":
-		s.Esc = false
+		s.Esc, s.GraceUntil = false, 0
 		if s.Turn != "" && s.End != 0 {
 			closeTurn(task.Moment{}, false)
 		}
-
-	case "reborn":
-		reborn()
-
-	case "reboot":
-		reborn()
-		exited()
 	}
 
 	if s.Asked && len(s.Doubt) == 0 && len(s.LastGate.Open) == 0 {

@@ -26,7 +26,7 @@ func TestStartHookDoesNotBurnRetries(t *testing.T) {
 	task.Put(bin+"/git", []byte("#!/bin/sh\ntest -e "+bin+"/broken && { echo 'fatal: Unable to process path x' >&2; exit 128; }\nexec "+real+" \"$@\"\n"), 0o700)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	task.Put(bin+"/broken", nil, 0o600)
-	saveIn(task.Dir+"in/h.json", task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: "t1", Prompt: hook.Note(j.Gate.Letter)})
+	saveIn(task.Dir+"in/h.json", task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: task.Dir + "chat", Turn: "t1", Prompt: hook.Note(j.Gate.Letter)})
 	j.nextRetry = task.Now() + 60000
 	for range 10 { // 主循环十五毫秒一圈
 		j.input(task.Files("in"))

@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/proc"
@@ -87,10 +88,16 @@ func t3Merge(j *runner) bool {
 	if j.Gate.Wait == nil {
 		return false
 	}
-	saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
-	j.soon()
-	j.input(task.Files("in"))
-	return j.Gate.Done
+	path := task.Dir + "in/" + task.Token() + ".json"
+	saveIn(path, task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) { // 还不能答的先留着，看几眼再办
+		j.soon()
+		j.input(task.Files("in"))
+		if done, _ := task.Replied(path); done || j.Gate.Done || time.Now().After(end) {
+			return j.Gate.Done
+		}
+		j.tick()
+	}
 }
 
 // T01：你裁定时带的话，开发交了回执才算送到。信没办完就作废，换的那封里要还有；办完了，下一封不再说。
@@ -103,18 +110,14 @@ func TestDecisionSentenceSurvivesVoidLetter(t *testing.T) {
 	}
 	edit := func(t *testing.T, j *runner) { t3Edit("Z") }
 	read := func(t *testing.T, j *runner) { // 读了，这一轮停下时没写回执，你又改了代码
-		j.record("launch", facts{ID: "dev", Gen: s10Gen})
-		v := j.snapshot()
-		m := &task.Message{Op: "start", Launch: 1, SeatGen: j.Seats["dev"].Gen, Turn: "t", PID: os.Getpid(), Prompt: hook.Note(j.Gate.Letter)}
-		d := facts{Code: v.Code, Table: v.Table, Message: m}
-		j.record("hook.start", d)
+		s10Seat(j, proc.Self())
+		j.Transcript = task.Dir + "chat"
+		task.Put(j.Transcript, nil, 0o600)
+		t3Hook(j, task.Message{Op: "start", Turn: "t", Prompt: hook.Note(j.Gate.Letter)})
 		if j.Gate.Letter.State != "received" {
 			t.Fatalf("没摆成要验的样子：信该被读到，实际 %+v", j.Gate.Letter)
 		}
-		stop := *m
-		stop.Op = "stop"
-		d.Message = &stop
-		j.record("hook.stop", d)
+		t3Hook(j, task.Message{Op: "stop", Turn: "t"})
 		t3Edit("Z")
 		if j.Session != "idle" || j.Gate.Letter.State != "new" {
 			t.Fatalf("没摆成要验的样子：这一轮该停下了、信没办完，实际会话 %s，信 %+v", j.Session, j.Gate.Letter)

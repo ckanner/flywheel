@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -329,9 +328,7 @@ func TestCopyWithoutItsNumberIsStillACopy(t *testing.T) {
 			r4Doors(t, "none", func(t *testing.T, l *lab) {
 				client := l.r5One()
 				first, beside := l.taskDir(), l.home+"/tasks/T1bak"
-				if out, err := exec.Command("cp", "-Rp", first, beside).CombinedOutput(); err != nil {
-					l.fail("拷不出来：%v %s", err, out)
-				}
+				l.r5CopyLive(first, beside)
 				good := read(first + "/mailbox.json")
 				spoil := func(dir string) {
 					if how == "没了" {

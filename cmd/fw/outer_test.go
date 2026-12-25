@@ -192,20 +192,25 @@ var outerSeams = [][3]string{
 // outerMutants 每一处故意改坏，对拍都该抓到。
 var outerMutants = map[string][][3]string{
 	"申诉排到问题前面": {
-		{"events.go", "if q != nil && !s.UsedQuestions[q.Key()] {", "if q != nil && !s.UsedQuestions[q.Key()] && (r == nil || s.UsedDisputes[r.Key()]) {"},
+		{"events.go", "if q != nil && d.QuestionFile != nil && !s.UsedFiles[d.QuestionFile.String()] {", "if q != nil && d.QuestionFile != nil && !s.UsedFiles[d.QuestionFile.String()] && (r == nil || d.DisputeFile == nil || s.UsedFiles[d.DisputeFile.String()]) {"},
 	},
 	"还在等的时候就把编号记成用过": {
 		{"events.go", `if w.Question != nil && (action == "ask" || action == "drop") {`, "if w.Question != nil {"},
+		// 等着你的时候本来连文件都不读，两道一起拆才改得坏
+		{"requests.go", "canDecode := j.Gate.Wait == nil && !j.Gate.Paused", "canDecode := !j.Gate.Paused"},
 	},
 	// 下面九处是评审时改坏的，那时的对拍只抓到两处。
 	"换启动号不退旧请求": {
 		{"events.go", "	if launch != g.Launch {\n\t\tj.retireRequests(d)\n", "	if launch != g.Launch {\n"},
+		// 起新客户端以前还会把盘上的两份再记一次作废，两道一起拆才改得坏
+		{"events.go", "		if d.QuestionFile != nil {\n\t\t\ts.UsedFiles[", "		if false {\n\t\t\ts.UsedFiles["},
+		{"events.go", "		if d.DisputeFile != nil {\n\t\t\ts.UsedFiles[", "		if false {\n\t\t\ts.UsedFiles["},
 	},
 	"关格再开、接回同一个会话也退旧请求": {
 		{"judge.go", "		d.Gen = gen\n		j.record(\"launch\", d)", "		d.Gen = gen\n		if role == \"dev\" {\n			j.readFiles(&d)\n			j.retireRequests(d)\n		}\n		j.record(\"launch\", d)"},
 	},
 	"旧客户端还没退就读它的文件": {
-		{"turn.go", "	if j.betweenSessions() {\n\t\treturn\n\t}\n\tj.readFiles(d)", "	j.readFiles(d)"},
+		{"requests.go", "	if j.betweenSessions() {\n\t\treturn\n\t}\n\t// 先核对", "	// 先核对"},
 	},
 	"代码变了就撤掉正在等的申诉": {
 		{"events.go", "			s.DisputeKey = &key\n\t\t\tbreak\n", "			s.DisputeKey = &key\n\t\t\tg.Wait = nil\n\t\t\tbreak\n"},
@@ -220,7 +225,7 @@ var outerMutants = map[string][][3]string{
 		{"turn.go", "	return task.SourceKey(gen, cmp.Or(session...), turn)", "	_ = cmp.Or(session...)\n\treturn task.SourceKey(gen, \"\", turn)"},
 	},
 	"摆出来的题没有正文": {
-		{"events.go", "		s.Question = *q\n", "		s.Question = task.Request{ID: q.ID}\n"},
+		{"events.go", "		s.Question, s.QuestionFile = *q, d.QuestionFile\n", "		s.Question, s.QuestionFile = task.Request{ID: q.ID}, d.QuestionFile\n"},
 	},
 	"轮询不管核对、申诉的版本变没变": {
 		{"judge.go", "	if s.Stage != \"\" && !j.active(t) {\n\t\tj.cancel()", "	if false {\n\t\tj.cancel()"},
@@ -229,7 +234,7 @@ var outerMutants = map[string][][3]string{
 		{"control.go", "} else if len(a) == 3 {", "} else if len(a) == 9 {"},
 	},
 	"Esc 留的那一分钟被后来的对话缩短": {
-		{"turn.go", "	if at < j.GraceUntil {", "	if false {"},
+		{"session.go", "\t\ts.Just = true\n\t\tact(sessionAction{Kind: \"K\"", "\t\ts.Just, s.Esc = true, false\n\t\tact(sessionAction{Kind: \"K\""},
 	},
 }
 

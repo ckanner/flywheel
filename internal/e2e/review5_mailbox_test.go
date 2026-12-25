@@ -646,7 +646,11 @@ func TestWorkTreeIsFixed(t *testing.T) {
 				if edited == spec {
 					l.fail("没摆成：规格里找不到 %s", l.tree)
 				}
-				change(l, func() { l.write(path, edited) })
+				put := func(text string) { // 整份换上去：就地写，会被读到写了一半的
+					l.write(l.dir+"/换上去的规格", text)
+					l.ok(os.Rename(l.dir+"/换上去的规格", path))
+				}
+				change(l, func() { put(edited) })
 				l.poll("停下来，两棵树都说到", func() bool {
 					if _, err := os.Lstat(other + "/.fw"); err == nil {
 						l.fail("有人已经用上另一棵了：%s/.fw", other)
@@ -654,7 +658,7 @@ func TestWorkTreeIsFixed(t *testing.T) {
 					_, all := l.ctl("state")
 					return l.state().NeedsYou && strings.Contains(all, other) && strings.Contains(strings.ReplaceAll(all, other, ""), l.tree)
 				})
-				l.write(path, spec)
+				put(spec)
 				l.release("一干着")
 				l.ctl("find")
 				l.must("resume")
@@ -678,9 +682,7 @@ func TestWholeCopyOfHomeIsNotTheTask(t *testing.T) {
 				l.untilLog("在干", 1, holding("干着"))
 				_, _, client := l.r5Old()
 				first := l.home
-				if out, err := exec.Command("cp", "-Rp", first, first+"-备份").CombinedOutput(); err != nil {
-					l.fail("拷不出来：%v\n%s", err, out)
-				}
+				l.r5CopyLive(first, first+"-备份")
 				l.killBoth()
 				if running {
 					l.must("find")

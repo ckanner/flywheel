@@ -178,6 +178,7 @@ for _n in ("launch", "gen", "done", "checking", "asked", "paused", "quota", "see
 
 
 class Hit(Exception): pass
+class Halt(Exception): pass      # 走不下去了，不是毛病
 def model_firm(): import model; return model.BREAK != "nolast"
 def model_quiet(): return float(os.environ.get("QUIET", "5"))
 
@@ -466,13 +467,18 @@ class Client:
         elif e == "reboot":                             # 电脑重启：钟从头走，等着的钩子、客户端、裁判都没了；收件夹里的还在
             w.flush(); w.transit = [(a, dict(k, alive=False)) for a, k in w.transit]
             if w.away: w.away = False; j.gone(False)
-            w.guard(j.reboot, e, True); w.back(note); w.booted = True
+            w.last = j.gen, j.launch; w.guard(j.reboot, e, True); w.back(note); w.booted = True
         elif e == "crash" and here:                     # 客户端没了，裁判核实以后再开一格，接回它记得的那个会话
-            w.flush(); w.guard(j.exited, e, True)
+            w.flush(); w.last = j.gen, j.launch; w.guard(j.exited, e, True)
             if w.dark: w.busy = w.dark = False; j.blind(); w.guard(j.look, e, True); note("查得出了")      # 查不出文件身份的那一眼不换代
             w.back(note)
     def back(w, note):
-            j, r = w.j, w.r; w.calm(); w.gen = j.gen; w.seat = j.gen, j.launch
+            j, r, old = w.j, w.r, w.last
+            for _ in range(5):                          # 停着的时候程序不重开：等你按了继续才开。模型那头当场就换代
+                if (j.gen, j.launch) != old or j.done: break
+                w.busy = False; note("没重开，按继续"); w.torn and w.mend(); w.press(); w.guard(j.tick, "tick", True)
+            else: raise Halt("客户端没了，一直停着没重开")
+            w.calm(); w.gen = j.gen; w.seat = j.gen, j.launch
             w.sid = j.sid; w.known = None; w.ids = {w.sid: max(0, w.ever.get(w.sid, 0) - r.choice([0, 0, 1, 2]))}; j.moved(w.sid)     # 新的一代可能从头数，用上一代用过的号
             if r.random() < .5: note("报续接"); w.post("session", src="resume")
     def alone(w, note):
@@ -613,6 +619,7 @@ def play(model, seed, flags):
             w.step()
         return w, w.settle(), None
     except Hit as x: return w, None, str(x)
+    except Halt as x: return w, str(x), None
 
 
 def split(model, seed):
@@ -653,7 +660,7 @@ def split(model, seed):
             for f, a in batch: f(*a)
             batch.clear(); j.receive()
         for n, x in enumerate(ev, 1):
-            if x[0] == "post": batch.append((j.put, (x[1], x[2], dict(x[3], **({"knock": kn if x[3]["knock"] else None} if "knock" in x[3] else {})))))
+            if x[0] == "post": batch.append((j.put, (x[1], x[2], dict(x[3], length=j.length(x[3]["sid"]), **({"knock": kn if x[3]["knock"] else None} if "knock" in x[3] else {})))))
             elif x[0] == "line": j.line(x[1], x[2], x[3], (kn if x[4] else None) if x[2] == "start" else x[4])
             else: batch.append((j.human, x))
             if n not in glued and cut(): flush()
@@ -820,8 +827,8 @@ def _between(model):
             j = _begin(model); sid = "s1"
             if what == "崩了接回": j.exited()
             else: sid = "s2"; j.line("s2", "start", 7, None); j.line("s2", "end", 7, "done")
-            seen, start = j.length(sid), j.now(); j.line(sid, "start", 8, None); after = j.now(); k = dict(sid=sid, now=not batch)
-            _say(j, "start", 8, born=start, length=seen, alive=False, **k); _say(j, "session", src="resume", born=after, length=seen + 1, **k); _all(j)
+            seen, start = j.length(sid), j.now(); j.line(sid, "start", 8, None); after, more = j.now(), j.length(sid); k = dict(sid=sid, now=not batch)
+            _say(j, "start", 8, born=start, length=seen, alive=False, **k); _say(j, "session", src="resume", born=after, length=more, **k); _all(j)
             yield "%s：开始等满走了、那一行后写、会话消息最后到，一批办=%s：在忙" % (what, batch), _busy(j), ("busy", (sid, 8)); yield "合并不收", j.act("merge"), False
 def _peek(model):
     j = _begin(model); j.exited(); j.line("s1", "start", 8, None); j.look(); yield "接回来，行先读到：在忙", _busy(j), ("busy", ("s1", 8))

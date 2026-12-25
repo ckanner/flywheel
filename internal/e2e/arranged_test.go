@@ -26,8 +26,8 @@ import (
 // 名单认的是一句源码，这一句在产品源码里必须正好出现一次（listProblems），每一条也只许管到一处代码（listWidth）：
 // 别处又写了同样的一句、或者写成了什么都要经过的总入口，名单就不声不响地变宽了。
 var unreached = []unreachedPlace{
-	{"write", "func judge(", `status.Enter("收件")`, "hook.stop", []string{"TestKillWhileStopHookReadsEnd", "TestKillWhileLaterStopHookReadsEnd"}},
-	{"rename", "func judge(", `status.Enter("收件")`, "hook.stop", []string{"TestKillWhileStopHookReadsEnd", "TestKillWhileLaterStopHookReadsEnd"}},
+	{"write", "func judge(", `status.Enter("收件")`, "session.step", []string{"TestKillWhileStopHookReadsEnd", "TestKillWhileLaterStopHookReadsEnd"}},
+	{"rename", "func judge(", `status.Enter("收件")`, "session.step", []string{"TestKillWhileStopHookReadsEnd", "TestKillWhileLaterStopHookReadsEnd"}},
 }
 
 type unreachedPlace struct {
@@ -420,16 +420,23 @@ func stopTargets(all []point, later bool) []target {
 			all[i].place = "不算"
 		}
 	}
-	out := through(all, lineOf("cmd/fw/judge.go", "func (j *runner) receiveHook(", "j.transcript(t)"),
-		lineOf("cmd/fw/turn.go", "func (j *runner) lines(", "j.record(kind, facts{ID: e.Turn, Gen: gen, Cursor: pos})"))
-	var after []point
-	for _, p := range all {
-		if !strings.HasSuffix(p.place, "<hook.stop") {
-			p.place += "<不算" // 只要“停下”刚记完的那一次；号还得照原来的数，不能把别的拿掉
+	// 停下的钩子和它带进来的那几行一起记成一笔：记的时候前一笔是这一轮的开始，记完就是 hook.stop。
+	record := lineOf("cmd/fw/judge.go", "func (j *runner) receiveHookItem(", "j.record(kind, d)")
+	var before, after []point
+	for _, p := range all { // 号还得照原来的数，不能把别的拿掉
+		b, a := p, p
+		if !strings.HasSuffix(p.place, "<hook.start") && !strings.HasSuffix(p.place, "<transcript.start") {
+			b.place += "<不算"
 		}
-		after = append(after, p)
+		if !strings.HasSuffix(p.place, "<hook.stop") {
+			a.place += "<不算"
+		}
+		before, after = append(before, b), append(after, a)
 	}
-	rare := through(after, lineOf("cmd/fw/judge.go", "func judge(", `status.Enter("收件")`), []string{"<hook.stop"})
+	out := through(before, record, lineOf("cmd/fw/events.go", "func (j *runner) record(", "task.Append(task.JSON(e))"))
+	out = append(out, through(after, record)...)
+	// 结了一轮，收完这一批再记一笔“看过一眼”，才回到“收件”。
+	rare := through(all, lineOf(listFile, unreached[0].fn, unreached[0].text), []string{"<" + unreached[0].last})
 	if len(rare) < len(unreached) { // 名单上的没走全，就是没摆成，再摆一遍
 		return nil
 	}
@@ -472,7 +479,7 @@ exec '%[2]s' "$@"
 
 func startInScanTargets(all []point) []target {
 	return through(all, lineOf("cmd/fw/judge.go", "func (j *runner) poll(", `if !j.look("对话记录", readChat) || s.Turn != "" {`),
-		lineOf("cmd/fw/turn.go", "func (j *runner) lines(", `j.record("transcript.start", d)`))
+		lineOf("cmd/fw/turn.go", "func (j *runner) applyChatLines(", "j.record(kind, d)"))
 }
 
 // lineOf 从现在的源码里找这一句在第几行，位置里就是这样写的；找不到返回空。

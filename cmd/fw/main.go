@@ -172,7 +172,9 @@ func main() {
 		}
 		proc.Run(task.Generation(a[2]))
 	case "wake":
-		hook.RunWake(task.Generation(a[2]), func() string { return ctl("find", nil) })
+		hook.RunWake(task.Generation(a[2]), func(born int64, boot string) string {
+			return find(host.Load(), wakeHeld(), born, boot)
+		})
 	case "ctl":
 		var retryingStop bool
 		if op == "find" || op == "resume" {
@@ -215,14 +217,24 @@ func main() {
 		if op == "stop" || op == "resume" {
 			end := time.Now().Add(stopWait)
 			task.Config.MS = task.OptionalSpec().MS
+			var seen []string
+			if op == "resume" {
+				var st task.State
+				if task.ReadJSON(task.Dir+"state.json", &st) == nil {
+					seen = st.HookAsked
+				}
+			}
 			if !stopped {
 				warning := errors.Join(task.CheckInstance(false), task.Try(func() { proc.Registration() }))
 				if warning != nil {
 					defer fmt.Fprintln(os.Stderr, warning)
 				}
-				await(task.Message{Op: op}, nil)
+				await(task.Message{Op: op, Args: seen}, nil)
 			}
 			if op == "resume" {
+				for _, id := range seen {
+					fmt.Fprintln(os.Stderr, id)
+				}
 				reportPending()
 				return
 			}
@@ -252,7 +264,7 @@ func main() {
 		}
 		if op == "find" {
 			task.Config.MS = task.OptionalSpec().MS
-			hook.Find()
+			hook.Find(startBorn, startBoot)
 			return
 		}
 		ctl(op, a[3:])
@@ -372,6 +384,11 @@ func create(path string) {
 	task.Must(h.Open("run", 0))
 	proc.RequireParent()
 }
+func wakeHeld() bool {
+	var failure proc.Failure
+	return (task.Read(task.Dir+"failure.json", &failure) && failure.Held) || proc.Registration().Held.At != 0
+}
+
 func ctl(op string, args []string) string {
 	if !task.Current() {
 		panic("原任务目录已不存在或已换：" + task.Dir)
@@ -379,7 +396,7 @@ func ctl(op string, args []string) string {
 	var failure proc.Failure
 	held := task.Read(task.Dir+"failure.json", &failure) && failure.Held
 	if op == "find" {
-		return find(host.Load(), held || proc.Registration().Held.At != 0)
+		return find(host.Load(), held || proc.Registration().Held.At != 0, startBorn, startBoot)
 	}
 	if held {
 		panic(failure.String() + "，修复后执行 " + task.Ctl("find", task.ID, task.Home))
@@ -414,12 +431,12 @@ func readyNote(a proc.Answer) string {
 	return ""
 }
 
-func find(h *host.Host, held bool) string {
+func find(h *host.Host, held bool, born int64, boot string) string {
 	if !held && h.Mode != "none" {
 		// 格子恢复时 Blocks 可能还是旧位置。只问父进程自己登记的格号。
 		r := proc.Registration()
 		if !r.StopOnly && r.Alive() && r.JudgeGen != "" && !h.HasBlock(r.Block) && r == proc.Registration() && r.Alive() {
-			await(task.Message{Op: "retire", JudgeGen: r.JudgeGen}, nil)
+			await(task.Message{Op: "retire", JudgeGen: r.JudgeGen, Born: born, Boot: boot}, nil)
 			r.WaitExit()
 		}
 	}
@@ -436,11 +453,11 @@ func find(h *host.Host, held bool) string {
 	current := host.Load()
 	retried := held || h.Unsettled() || current.Unsettled() || current.Notice != ""
 	if retried {
-		await(task.Message{Op: "find"}, restart)
+		await(task.Message{Op: "find", Born: born, Boot: boot}, restart)
 	}
 	a := proc.WaitReady(restart)
 	if !retried && (a.Cleanup || a.Mailbox) {
-		await(task.Message{Op: "find"}, restart)
+		await(task.Message{Op: "find", Born: born, Boot: boot}, restart)
 		a = proc.WaitReady(restart)
 	}
 	if a.Cleanup {

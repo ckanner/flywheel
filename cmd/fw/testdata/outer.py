@@ -230,7 +230,7 @@ def view(w):
         Shown=w.shown if j.wait and j.wait[0] in ("question", "dispute", "appeal") else "",
         Todo=["%s:%s" % (k, v if k in ("fix", "ruled", "start", "contract") else "") for k, v in j.todo],
         Open=sorted(j.open), Ruled=sorted(j.ruled), Contract=j.contract, Launch=j.launch, Paused=j.paused, Quota=j.quota,
-        Letter=L["state"] if L else "", Tries=L["tries"] if L else 0, Lost=L["lost"] if L else 0, Check=bool(j.check), Upgraded=j.upgraded,
+        Letter=L["state"] if L else "", Tries=L["tries"] if L else 0, Lost=L["lost"] if L else 0, Check=bool(j.check and (w.session == "idle" or j.check[1] == j.key())), Upgraded=j.upgraded,
         Session=w.session, Doubt=bool(w.doubt), Asked=w.asked, Says=sorted(set(w.mail[L["id"]])) if living else [],
         Sent=sorted(x["text"] for x in w.words if x["letter"] and w.letters[x["letter"]]["state"] == "done"), Done=j.done)
 
@@ -276,7 +276,8 @@ def run(seed):
         alter = ["rewrite"] * 2 + ["remove"] if not quiet and "over" not in SKIP else []
         waits = [] if not j.wait or j.paused else dict(question=["answer"] * 5 + ["hold"], appeal=["reply"] * 5 * (not j.quota) + ["restart"] * 3, dispute=["decide"] * 5, stuck=["stuck"] * 5,
                                                        deliver=["rework"] * 3 + ["merge"] + ["ack"] * 3 * bool(j.rework))[j.wait[0]]
-        if w.session != "idle" and "waits" not in SKIP: c += waits + ["check"] * 2 * bool(j.check)      # 它忙着，你照样答题；检查也照样出结果
+        if w.session != "idle" and "waits" not in SKIP:     # 它忙着，你照样答题；检查、评审的结果要等它停下、再看过代码才收，不在这时候排
+            c += [x for x in waits if x != "reply"]
         if w.session == "busy":
             c += ["stop"] * 8 + ["esc", "switch", "reseat", "talk"] + ["work"] * 2
             if L and L["state"] == "knocked": c += ["join"] * 3 + ["turn"] * 2 * ("early" not in SKIP)

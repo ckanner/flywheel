@@ -359,6 +359,12 @@ func Test06Hooks(t *testing.T) {
 					l.merge(expect{stuck: []string{"nodoor"}})
 					return
 				}
+				if l.door == "codex" && slices.Contains([]string{"晚到", "停下的不来"}, name) {
+					// Codex 先写开始那一行再叫钩子，和“同一轮又来了一句”长得一样，停下的钩子没来，单凭结尾行说不准是不是真停了：
+					// 摆交付页以前问你一次，看过、按了继续就接着走（docs/files.md“最后一道关”，模型 Last）
+					l.until("停下来请你看一眼开发那一格", func(s status) bool { return slices.Equal(s.Held, []string{"hook"}) && s.wait() == "" })
+					l.do("resume")
+				}
 				if name == "晚到" {
 					l.untilWait("deliver")
 					l.release("late-stop") // 全都办完了，停下的钩子这时才到

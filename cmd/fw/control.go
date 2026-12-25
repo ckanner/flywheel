@@ -10,7 +10,7 @@ import (
 )
 
 func noArgs(op string) bool {
-	return slices.Contains([]string{"find", "release", "state", "pause", "resume", "stop", "retire"}, op)
+	return slices.Contains([]string{"find", "release", "state", "pause", "stop", "retire"}, op)
 }
 
 const noMailbox = "继续未能领到信箱"
@@ -23,8 +23,10 @@ func (j *runner) applyControl(d *facts, w gate.Seen) bool {
 		d.Refusal = "未收下，" + m.Op + " 不接受额外参数"
 	}
 	// 交付页当时可能不可用。重放时若再验一次，本来拒绝的命令就可能生效。
-	if d.Refusal == "" && !j.control(*d.Message, w) {
-		d.Refusal = "未收下，当前状态、编号或版本不符"
+	if d.Refusal == "" && !j.control(d, *d.Message, w) {
+		if d.Refusal == "" {
+			d.Refusal = "未收下，当前状态、编号或版本不符"
+		}
 	}
 	j.Decisions[d.ID] = d.Refusal
 	if d.Message.Op == "resume" && j.Gate.Done && len(d.Message.Args) == 0 {
@@ -33,7 +35,11 @@ func (j *runner) applyControl(d *facts, w gate.Seen) bool {
 	return d.Refusal == ""
 }
 
-func (j *runner) control(m task.Message, w gate.Seen) bool {
+func keyMoment(m task.Message) task.Moment {
+	return task.Moment{Boot: m.Boot, Born: m.Born}
+}
+
+func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 	s, g, a := j.State, j.Gate, m.Args
 	if s.Stopped {
 		return m.Op == "stop"
@@ -45,6 +51,16 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	if len(a) > 0 {
 		id = number(a[0])
 	}
+	at := keyMoment(m)
+	obs := sessionObs{
+		Gen: s.Seats["dev"].Gen, Launch: g.Launch,
+		Awake: j.liveAwake, QuietMS: task.QuietWait().Milliseconds(), GraceMS: task.GraceWait().Milliseconds(),
+		Now: at, HasDisk: d.Code != "", Disk: task.Snapshot{Code: d.Code, Table: d.Table},
+	}
+	if d.Session != nil {
+		obs = d.Session.Obs
+		obs.Awake = j.liveAwake
+	}
 	switch m.Op {
 	case "stop":
 		s.Stopped = true
@@ -55,54 +71,91 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 	case "retire":
 		j.retire = true
 	case "pause":
-		s.Hold("user", true)
+		out := j.runSessionStep(&sessionStepData{
+			Event: sessionEvent{Kind: "pause", Born: at},
+			Obs:   obs,
+		}, *d, w, task.Now())
+		if slices.Contains(out.Notes, "older") {
+			d.Refusal = "早就按过继续了"
+			return false
+		}
 	case "resume":
-		for _, seat := range s.Seats {
-			seat.Early = 0
-			seat.Since = time.Time{}
+		j.runSessionStep(&sessionStepData{
+			Event: sessionEvent{Kind: "resume", Born: at, Seen: a},
+			Obs:   obs,
+		}, *d, w, task.Now())
+		if !slices.Contains(s.Held, "startup") {
+			for _, seat := range s.Seats {
+				seat.Early = 0
+				seat.Since = time.Time{}
+			}
+			s.Redelivery = false
 		}
-		s.Redelivery = false
-		for _, why := range []string{"user", "read", "jobs", "seat", "startup"} {
-			s.Hold(why, false)
+		if !slices.Contains(s.Held, "jobs") {
+			s.Failures = 0
+			s.JobWarning = ""
 		}
-		s.Failures = 0
-		s.Problem, s.JobWarning, s.Cleanup = "", "", false
-		j.badReceipt = ""
-		j.hookHold = false
-		clear(j.issues)
-		j.failed, j.nextRetry = 0, 0
-		if b := j.broken; b != nil && b.ResetGen != "" {
-			s.Chats[b.Path] = task.Cursor{Path: b.Path, ResetGen: b.ResetGen}
-			for line := range j.skipped {
-				if line.Path == b.Path {
-					delete(j.skipped, line)
+		if !slices.Contains(s.Held, "jobs") && !slices.Contains(s.Held, "seat") {
+			s.Cleanup = false
+		}
+		if !s.Stuck && !slices.Contains(s.Held, "read") {
+			if !s.Cleanup {
+				s.Problem = ""
+			}
+			j.badReceipt = ""
+			for source, r := range j.issues {
+				if source == mailSource || (slices.Contains(s.Held, "seat") && strings.HasPrefix(source, "清理座位 ")) ||
+					(slices.Contains(s.Held, "jobs") && r.receipt == "") {
+					continue
 				}
+				delete(j.issues, source)
 			}
-		} else if b != nil {
-			if j.skipped == nil {
-				j.skipped = make(map[badLine]bool)
+			j.failed = len(j.issues)
+			if j.failed == 0 {
+				j.nextRetry = 0
 			}
-			j.skipped[*b] = true
+			if b := j.broken; b != nil && b.ResetGen != "" {
+				s.Chats[b.Path] = task.Cursor{Path: b.Path, ResetGen: b.ResetGen}
+				for line := range j.skipped {
+					if line.Path == b.Path {
+						delete(j.skipped, line)
+					}
+				}
+			} else if b != nil {
+				if j.skipped == nil {
+					j.skipped = make(map[badLine]bool)
+				}
+				j.skipped[*b] = true
+			}
+			j.broken = nil
 		}
-		j.broken = nil
 	case "quota":
-		switch {
-		case len(a) == 1 && a[0] == "out":
-			g.QuotaOut()
-		case len(a) == 1 && a[0] == "back":
-			g.QuotaBack()
-		default:
+		if len(a) != 1 || (a[0] != "out" && a[0] != "back") {
+			return false
+		}
+		out := j.runSessionStep(&sessionStepData{
+			Event: sessionEvent{Kind: "quota", QuotaOn: a[0] == "out", Born: at},
+			Obs:   obs,
+		}, *d, w, task.Now())
+		if slices.Contains(out.Notes, "older") {
+			d.Refusal = "已经记过更新的额度状态"
 			return false
 		}
 	case "reopen":
 		if len(a) != 1 || !slices.Contains([]string{"dev", "plan"}, a[0]) {
 			return false
 		}
+		if !canLiftHold(s, a[0], at) {
+			return false
+		}
 		j.retryReceipt(a[0])
-		s.Hold(a[0], false)
+		j.runSessionStep(&sessionStepData{
+			Event: sessionEvent{Kind: "reopen", ID: a[0], Born: at},
+			Obs:   obs,
+		}, *d, w, task.Now())
 		s.Reopen = a[0]
 	case "merge":
-		if len(a) != 1 || s.Session != "idle" || !g.Merge(id, w) {
+		if len(a) != 1 || sessionProjection(s) != "idle" || !g.Merge(id, w) {
 			return false
 		}
 		s.LaunchOpen = false
@@ -132,7 +185,10 @@ func (j *runner) control(m task.Message, w gate.Seen) bool {
 			return false
 		}
 		if how == "hold" {
-			s.Hold("user", true)
+			j.runSessionStep(&sessionStepData{
+				Event: sessionEvent{Kind: "hold", Accepted: true, Born: at},
+				Obs:   obs,
+			}, *d, w, task.Now())
 		} else {
 			s.Texts["answer "+task.Num(id)] = text
 		}
@@ -192,6 +248,6 @@ func (j *runner) retryReceipt(role string) {
 	if !j.Cleanup && j.badReceipt == role {
 		j.badReceipt = ""
 		j.Problem = ""
-		j.Hold("read", false)
+		holdAt(j.State, "read", false, task.Moment{})
 	}
 }

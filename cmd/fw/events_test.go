@@ -21,6 +21,7 @@ func newJudge(t *testing.T) *runner {
 	t.Setenv("FW_HOME", t.TempDir())
 	task.Init("judge", "T1")
 	task.Config.Tree = t.TempDir()
+	task.Config.MS.Quiet = 1 // 最后一道关要的安静另有查法（TestSessionFuzzesTheProgram、TestOuterLayerFollowsSpec、last_test.go），别的测试不陪它等
 	attach()
 	return &runner{State: task.New()}
 }
@@ -134,7 +135,7 @@ func TestJudgeIgnoresMailboxAndConsumesHook(t *testing.T) {
 		t.Fatal(string(out))
 	}
 	s10Seat(j, proc.Self())
-	m := task.Message{Op: "session", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Session: "abc"}
+	m := task.Message{Op: "session", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Session: "abc", Path: task.Dir + "chat"}
 	saveIn(task.Dir+"in/hook.json", m)
 	j.input(task.Files("in"))
 	if j.Thread != "abc" || len(task.Files("in")) != 0 || len(task.Files("out")) != 0 {
@@ -174,8 +175,13 @@ func TestLateKnockWhileWriting(t *testing.T) {
 		t.Fatal("没有重敲")
 	}
 	d.Lost = false
-	d.Message = &task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Turn: "late", Prompt: old}
-	j.record("hook.start", d)
+	s10Seat(j, proc.Self())
+	hooked := func(op, prompt string) {
+		me := proc.Self()
+		saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: task.Dir + "chat", Turn: "late", Prompt: prompt})
+		j.input(task.Files("in"))
+	}
+	hooked("start", old)
 	task.Put(path, []byte("half"), 0600)
 	task.Put(task.Config.Tree+"/.fw/cases.json", []byte("{"), 0600)
 	j = replay(true)
@@ -188,8 +194,7 @@ func TestLateKnockWhileWriting(t *testing.T) {
 	task.Put(path, []byte("after"), 0600)
 	task.Put(task.Config.Tree+"/.fw/cases.json", []byte("{}"), 0600)
 	task.Save(mailDir()+"done/"+task.Num(letter)+".json", map[string]any{"letter": letter, "how": "changed"})
-	saveIn(task.Dir+"in/stop.json", task.Message{Op: "stop", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), Turn: "late"})
-	j.input(task.Files("in"))
+	hooked("stop", "")
 	after := j.snapshot()
 	if after.Code == start.Code || j.record("step", j.observe(after)) != "check" || j.Gate.Letter.ID != letter || j.Gate.Letter.State != "done" {
 		t.Fatal("停下后没有一起收代码、表和回执")
@@ -226,8 +231,14 @@ func TestTranscriptBeforeHook(t *testing.T) {
 			switch first {
 			case "start":
 				post("start")
-				if j.Gate.Letter.State != "void" || !strings.Contains(j.Mail[j.Gate.Letter.ID], "作废") {
-					t.Fatal("放行前没有作废旧信")
+				// 记录里先看见它开了，代码是在那以后变的，可能就是它干的：这一轮只看开头那一份，信照收；停下再看，信才作废
+				if j.Gate.Letter.State != "received" || j.view != snap {
+					t.Fatalf("一轮开着，不该拿它中途写下的去判：信 %+v，看的是 %+v", j.Gate.Letter, j.view)
+				}
+				post("stop")
+				j.h = &host.Host{Mode: "none"}
+				if j.tick(); j.Session != "idle" || j.view == snap || !strings.Contains(j.Mail[1], "作废") {
+					t.Fatalf("停下以后该看见新代码、旧信写上作废：会话 %s，看的是 %+v，信 %+v", j.Session, j.view, j.Gate.Letter)
 				}
 				return
 			case "end":
@@ -265,13 +276,7 @@ func TestKnockMustMatchWholeNote(t *testing.T) {
 }
 
 func TestReopenEndsOldTurn(t *testing.T) {
-	j := newJudge(t)
-	j.h = &host.Host{Mode: "none"}
-	j.record("restart", facts{})
-	j.record("step", facts{Code: "A"})
-	j.record("hook.start", facts{Code: "A", Message: &task.Message{Op: "start", Launch: 1, SeatGen: s10Gen, Turn: "a", PID: 1, Prompt: hook.Note(j.Gate.Letter)}})
-	j.record("hold", facts{ID: "dev"})
-	j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}}})
+	j := reopenWhileBusy(t)
 	if !j.sweep(false, soon()) {
 		t.Fatal("座位锁空着，平常的一眼却没收完")
 	}
@@ -281,19 +286,43 @@ func TestReopenEndsOldTurn(t *testing.T) {
 	}
 }
 
-func TestGraceSurvivesChat(t *testing.T) {
-	j := newJudge(t)
-	start := func(turn string) {
-		j.record("hook.start", facts{Message: &task.Message{Op: "start", Turn: turn, Launch: 1, SeatGen: s10Gen, PID: 1}})
+// reopenWhileBusy 一轮正开着，你关了开发那一格，又按了重开。
+func reopenWhileBusy(t *testing.T) *runner {
+	t.Helper()
+	j := s4Judge(t)
+	j.record("step", facts{Code: j.snapshot().Code})
+	s10Seat(j, proc.Self())
+	j.Transcript = task.Dir + "chat"
+	t3Hook(j, task.Message{Op: "start", Turn: "a", Prompt: hook.Note(j.Gate.Letter)})
+	if j.Turn != "a" || j.Gate.Letter.State != "received" {
+		t.Fatalf("没摆成要验的样子：%s", v5Show(j))
 	}
-	start("first")
-	j.record("interrupted", facts{ID: "first", Gen: s10Gen})
+	task.Remove(hook.Path("dev", 1)) // 客户端没了
+	at := nowMoment()
+	j.record("hold", facts{ID: "dev", Moment: &at})
+	j.record("ctl.reopen", facts{Message: &task.Message{Op: "reopen", Args: []string{"dev"}, Born: stampNow(), Boot: at.Boot}})
+	if j.Reopen != "dev" {
+		t.Fatalf("没摆成要验的样子：重开请求没收下（%q）", j.Reopen)
+	}
+	return j
+}
+
+func TestGraceSurvivesChat(t *testing.T) {
+	j := s4Judge(t)
+	j.record("step", facts{Code: j.snapshot().Code})
+	s10Seat(j, proc.Self())
+	j.Transcript = task.Dir + "chat"
+	task.Put(j.Transcript, nil, 0o600)
+	t3Hook(j, task.Message{Op: "start", Turn: "first", Prompt: "早先聊的"})
+	t3Chat(j, `{"type":"start","turn":"first","prompt":"早先聊的"}`)
+	t3Chat(j, `{"type":"end","turn":"first","how":"interrupted"}`)
+	j.transcript(j.view)
 	until := j.GraceUntil
-	start("second")
-	j.record("hook.stop", facts{Message: &task.Message{Op: "stop", Turn: "second", Launch: 1, SeatGen: s10Gen}})
+	t3Hook(j, task.Message{Op: "start", Turn: "second", Prompt: "又聊一句"})
+	t3Hook(j, task.Message{Op: "stop", Turn: "second"})
 	got := replay(true)
 	if got.Session != "grace" || got.Turn != "" || got.GraceUntil != until || until == 0 {
-		t.Fatal("聊天结束提前解除了等待")
+		t.Fatalf("聊天结束提前解除了等待：会话 %s，轮 %q，等到 %d，原来 %d", got.Session, got.Turn, got.GraceUntil, until)
 	}
 }
 
@@ -316,7 +345,7 @@ func TestLateKnockAfterCodeChanged(t *testing.T) {
 		me := proc.Self()
 		me = s10Seat(j, me)
 		fire := func(op, turn, note string) {
-			saveIn(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
+			saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: task.Dir + "chat", Turn: turn, Prompt: note})
 			j.input(task.Files("in"))
 		}
 		fire("start", "second", second)

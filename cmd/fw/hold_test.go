@@ -13,7 +13,7 @@ func TestHoldIsNotAnAnswer(t *testing.T) {
 	j.record("restart", facts{})
 	q := &task.Request{ID: "q1", Contract: 1, Question: "旧的重复怎么处理？", Options: []struct{ Key, Kind, Text, Effect string }{
 		{Key: "1", Kind: "choice", Text: "删掉"}, {Key: "2", Kind: "hold", Text: "先停下"}}}
-	j.record("step", facts{Code: "c1", Question: q})
+	j.record("step", facts{Code: "c1", Question: q, QuestionFile: &task.FileID{Ino: 1}})
 	if j.Gate.Wait == nil || j.Gate.Wait.Kind != "question" {
 		t.Fatalf("题没摆出来：%+v", j.Gate.Wait)
 	}

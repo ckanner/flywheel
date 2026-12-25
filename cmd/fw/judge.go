@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
@@ -43,18 +44,13 @@ type runner struct {
 	cache task.Cache
 	// 一轮内只用开头的版本。开始事件也记这份，重启时从事件还原。
 	view task.Snapshot
-	// 先看到记录就算忙，但等钩子验信才记入 Turns。没等到就用记录里的提示补。
-	prompt        string
-	unclear       *task.Message
-	unclearBefore string
-	hookHold      bool
 	// blocking 是还挡着客户端的钩子。Sent 记本次敲门后的空闲起点，
 	// 钩子退出或上一轮结束时重置，避免把客户端忙碌的时间算成丢信。
+	prompt               string
 	blocking             proc.Record
 	display              func(string)
 	shown                string
 	issues               map[string]observation
-	requests             map[string]task.Request
 	Warning, WaitingLock string
 	requestWait          string
 	pageError            error
@@ -68,6 +64,49 @@ type runner struct {
 
 	mailOp, lockTimeout string
 	liveAwake           int64
+	unheardSince        map[string]int64
+	blind               bool
+}
+
+type inboxItem struct {
+	path   string
+	msg    task.Message
+	moment task.Moment
+}
+
+func nowMoment() task.Moment {
+	born, boot := task.Stamp()
+	return task.Moment{Boot: boot, Born: born}
+}
+
+func hookLack(m task.Message) string {
+	if m.InputError != "" {
+		return m.InputError
+	}
+	if m.Born == 0 || m.Boot == "" {
+		return "缺少 Born 或 Boot"
+	}
+	if m.ChatSize == nil {
+		return "缺少 ChatSize"
+	}
+	if (m.Op == "start" || m.Op == "stop") && strings.TrimSpace(m.Turn) == "" {
+		return "缺少 turn_id 或 prompt_id"
+	}
+	if (m.Op == "session" || m.Op == "start") && strings.TrimSpace(m.Session) == "" {
+		return "缺少 session_id"
+	}
+	if (m.Op == "session" || m.Op == "start") && strings.TrimSpace(m.Path) == "" {
+		return "缺少 transcript_path"
+	}
+	return ""
+}
+
+func isImmediateOp(op string) bool {
+	return op == "stop" || op == "pause" || op == "find" || op == "release" || op == "retire"
+}
+
+func isPageOp(op string) bool {
+	return isIrreversibleOp(op)
 }
 
 func judge(parent int, status *proc.Judge) {
@@ -220,6 +259,8 @@ func (j *runner) publish() {
 	if !j.Stopped && !j.Gate.Done && j.Mailbox == "" && j.mailOp != "stop" && len(j.Mail) != 0 && j.issues[mailSource].count == 0 {
 		j.mail("复核", nil)
 	}
+	syncHookProblem(j.State)
+	j.Unread = j.computeUnread()
 	j.Warning = j.warnings()
 	task.Save(task.Dir+"state.json", published{j.State, j.Warning})
 	j.draw()
@@ -232,6 +273,7 @@ func (j *runner) input(paths []string) {
 			j.result(p, nil)
 		}
 	}
+	var immediate, timeline, pages []inboxItem
 	for _, p := range paths {
 		if task.Orphaned() {
 			return
@@ -239,31 +281,126 @@ func (j *runner) input(paths []string) {
 		if j.issues[p].count > 0 && task.Now() < j.nextRetry {
 			continue
 		}
-		j.result(p, task.Try(func() { j.receive(p) }))
-		if j.retire {
-			break
+		var m task.Message
+		err := task.Try(func() {
+			if !task.Read(p, &m) {
+				p = ""
+			}
+		})
+		if err != nil {
+			j.result(p, err)
+			continue
 		}
+		if p == "" {
+			continue
+		}
+		if j.Mailbox != "" && (m.Op != "stop" || m.Launch != 0) && task.CheckInstance(false) != nil {
+			continue
+		}
+		it := inboxItem{path: p, msg: m, moment: task.Moment{Boot: m.Boot, Born: m.Born}}
+		switch {
+		case m.Launch != 0:
+			timeline = append(timeline, it)
+		case isImmediateOp(m.Op):
+			immediate = append(immediate, it)
+		case isPageOp(m.Op):
+			pages = append(pages, it)
+		default:
+			timeline = append(timeline, it)
+		}
+	}
+	sortItems := func(list []inboxItem) {
+		slices.SortStableFunc(list, func(a, b inboxItem) int {
+			if c := compareMoment(a.moment, b.moment, j.Boots); c != 0 {
+				return c
+			}
+			return cmp.Compare(filepath.Base(a.path), filepath.Base(b.path))
+		})
+	}
+	for _, it := range immediate {
+		if task.Orphaned() {
+			return
+		}
+		j.result(it.path, task.Try(func() { j.receiveCtl(it) }))
+		if j.retire {
+			return
+		}
+	}
+	if len(timeline) > 0 {
+		sortItems(timeline)
+		j.blind = false
+		hasHooks := slices.ContainsFunc(timeline, func(it inboxItem) bool { return it.msg.Launch != 0 && it.msg.Op != "plan" })
+		if hasHooks && !j.Stopped && j.mailBlind() {
+			// 查不出文件身份时，钩子和排在它后面的变更都先留着，不插队。
+			j.blind = true
+			return
+		}
+		for i, it := range timeline {
+			if task.Orphaned() {
+				return
+			}
+			if it.msg.Launch != 0 {
+				j.result(it.path, task.Try(func() {
+					if !j.Stopped {
+						j.receiveHookItem(it, timeline[i:])
+					}
+					task.Remove(it.path)
+				}))
+				continue
+			}
+			if it.msg.Born == 0 || it.msg.Boot == "" {
+				j.result(it.path, task.Try(func() {
+					task.Reply(it.path, "缺少出生时刻或开机编号，请再按一次")
+				}))
+				continue
+			}
+			// 办人按的键之前先把当前记录读到下一条提到它的消息所见的长度。
+			if !j.Stopped && !j.blind && j.Mailbox == "" {
+				j.look("对话记录", func() {
+					j.readTranscriptTo(j.currentView(), j.herePath(), j.uptoOffset(timeline[i+1:]))
+				})
+			}
+			launch := j.Gate.Launch
+			j.result(it.path, task.Try(func() { j.receiveCtl(it) }))
+			if j.retire {
+				return
+			}
+			if j.Gate.Launch != launch {
+				// 换启动号以后，同一批后面的旧客户端消息留待 ours 过滤。
+				continue
+			}
+		}
+		if !j.Stopped && !j.blind && j.Mailbox == "" && !j.Isolated {
+			j.look("对话记录", func() { j.transcript(j.currentView()) })
+		}
+	}
+	if j.Just && !j.Stopped {
+		j.record("session.step", facts{
+			Session: &sessionStepData{
+				Event: sessionEvent{Kind: "look"},
+				Obs:   sessionObs{Gen: j.Seats["dev"].Gen, Launch: j.Gate.Launch, Now: nowMoment()},
+			},
+		})
+	}
+	if len(pages) > 0 {
+		sortItems(pages)
+		j.servePages(pages)
 	}
 }
 
 func (j *runner) receive(p string) {
-	var m task.Message
-	if !task.Read(p, &m) {
-		return
-	}
-	if j.Mailbox != "" && (m.Op != "stop" || m.Launch != 0) && task.CheckInstance(false) != nil {
-		return
-	}
-	if m.Launch != 0 {
-		if !j.Stopped {
-			j.receiveHook(m)
-		}
-		task.Remove(p)
-		return
-	}
+	j.input([]string{p})
+}
+
+func (j *runner) receiveCtl(it inboxItem) {
+	p, m := it.path, it.msg
 	replied, err := task.Replied(p)
 	task.Check(err)
 	if replied {
+		return
+	}
+	if m.Op != "stop" && m.Op != "retire" && m.Op != "find" && m.Op != "release" && (m.Born == 0 || m.Boot == "") {
+		task.Reply(p, "缺少出生时刻或开机编号，请再按一次")
 		return
 	}
 	var reply string
@@ -305,24 +442,33 @@ func (j *runner) receive(p string) {
 }
 
 func (j *runner) receiveHook(m task.Message) {
+	t := j.currentView()
+	j.transcript(t)
+	j.receiveHookItem(inboxItem{path: task.Dir + "in/" + task.Token() + ".json", msg: m, moment: task.Moment{Boot: m.Boot, Born: m.Born}}, nil)
+}
+
+func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) {
+	m := it.msg
+	id := strings.TrimSuffix(filepath.Base(it.path), ".json")
 	task.PausedPoll = j.Gate.Paused
 	defer func() { task.PausedPoll = false }()
-	t := j.view
 	role, launch := "dev", j.Gate.Launch
 	if m.Op == "plan" {
 		role, launch = "plan", 1
 	}
 	r := proc.Record{PID: m.HookPID, Born: m.HookBorn, SeatGen: m.SeatGen}
-	if (m.Op == "start" || m.Op == "stop") && strings.TrimSpace(m.Turn) == "" && m.InputError == "" {
-		m.InputError = "缺少 turn_id 或 prompt_id"
-	}
-	// 开始钩子已退出时，客户端可能写到一半，交给对话记录补。缺字段的消息仍要报告。
+	lack := hookLack(m)
+	mailOff := j.Mailbox != ""
 	current := func() bool {
-		if j.Mailbox != "" || m.Launch != launch {
+		if m.Launch != launch {
 			return false
 		}
 		client := j.seat(role, launch)
-		return m.PID == client.PID && client.SeatGen.Matches(m.SeatGen) && client.Alive() && (m.Op != "start" || m.InputError != "" || r.Alive())
+		if !client.SeatGen.Matches(m.SeatGen) && !j.Seats[role].Gen.Matches(m.SeatGen) {
+			return false
+		}
+		// 客户端活着时核对进程号；已经退出时照样收完它留下的最后一条消息。
+		return !client.Alive() || m.PID == client.PID
 	}
 	if !current() {
 		return
@@ -332,33 +478,308 @@ func (j *runner) receiveHook(m task.Message) {
 		j.record("hook.plan", facts{Message: &m})
 		return
 	}
-	j.transcript(t)
-	if m.InputError != "" && m.Path != "" && m.Path != j.Transcript {
-		j.readTranscript(t, m.Path)
+	if j.Handled[id] {
+		return
 	}
+	hookAlive := m.Op != "start" || lack != "" || r.Alive()
+	size := int64(0)
+	if m.ChatSize != nil {
+		size = *m.ChatSize
+	}
+	born := task.Moment{Boot: m.Boot, Born: m.Born}
+	here := j.herePath()
+	// 信箱不可用时也收钩子记进最后一道关的账，只是不查 mail/、不验信、不收回执。
+	hasPend := false
+	if !mailOff {
+		hasPend = j.hasPendingRequest()
+	}
+	ev := sessionEvent{
+		Kind: "hook", ID: id, Op: m.Op, SID: m.Session, Turn: m.Turn, Path: m.Path,
+		Source: m.Source, Lack: lack, ErrVal: m.Error, ChatSize: m.ChatSize,
+		HookAlive: hookAlive, Quota: m.Error == "quota", Born: born,
+		SeatGen: m.SeatGen, Launch: m.Launch,
+	}
+	if lack != "" {
+		ev.Reminder = badHookReminder(m.Op, lack, m.Error, m.Session)
+	} else if m.Op == "start" && !mailOff {
+		ev.Knock = j.matchKnockByPrompt(m.Prompt)
+	}
+	curV := j.currentView()
+	obs := sessionObs{
+		Gen: j.Seats["dev"].Gen, Launch: launch,
+		QuietMS: task.QuietWait().Milliseconds(), GraceMS: task.GraceWait().Milliseconds(),
+		Now: nowMoment(), PendingRequest: hasPend,
+		HasDisk: !mailOff && curV.Code != "", Disk: curV,
+	}
+	// 1) 一进来：坏钩子也先读它起来以前写下的行（PreLines），避免坏停下先办、行后读。
+	upto := j.uptoOffset(remaining)
+	if here != "" && !j.Isolated {
+		lines, _, changed, _, _ := j.scanChat(here, j.Chats[here], upto, false)
+		if changed {
+			obs.ChatChanged = true
+		} else {
+			ev.PreLines = lines
+		}
+	}
+	if lack == "" {
+		edge := j.Base
+		if j.First && j.Prior != nil {
+			edge = *j.Prior
+		}
+		if j.First && m.Op == "start" && m.Session == j.Thread && m.Path == here &&
+			(compareMoment(born, j.Base, j.Boots) >= 0 || compareMoment(born, edge, j.Boots) > 0) {
+			curOff := j.Chats[m.Path].Offset
+			own, dim := ownLinesBack(m.Path, m.Turn, curOff, max(curOff, size), j.matchKnockByPrompt)
+			ev.PreOwn = own
+			ev.Dim = ev.Dim || dim
+		}
+		// 2) 同会话换了一份记录。
+		if m.Session == j.Thread && m.Path != "" && m.Path != here && compareMoment(born, j.PathAt, j.Boots) > 0 && !(m.Op == "session" && m.Source == "resume") {
+			_, existed := j.Chats[m.Path]
+			startOff := int64(0)
+			if !existed && j.First {
+				startOff = size
+				if m.Op == "start" {
+					own, dim := ownLinesBack(m.Path, m.Turn, size, size, j.matchKnockByPrompt)
+					ev.PathOwn = own
+					ev.Dim = ev.Dim || dim
+				}
+			} else if existed {
+				startOff = j.Chats[m.Path].Offset
+			}
+			cur := task.Cursor{Path: m.Path, Offset: startOff}
+			lines, _, changed, _, _ := j.scanChat(m.Path, cur, size, false)
+			if !changed {
+				ev.PathLines = lines
+			}
+		}
+		// 3) 换会话，或同会话 resume。
+		sameResume := m.Session == j.Thread && m.Path != "" && compareMoment(born, j.PathAt, j.Boots) > 0 && m.Op == "session" && m.Source == "resume" &&
+			(m.Path != here || !(j.Turn != "" && j.TurnBorn != nil))
+		diffSID := m.Op != "stop" && m.Session != j.Thread
+		if sameResume || diffSID {
+			startLen := size
+			if m.Source == "startup" || m.Source == "clear" {
+				startLen = 0
+			}
+			seen := j.Chats[m.Path].Offset
+			if m.Source != "startup" && m.Source != "clear" && m.Source != "compact" && seen > startLen {
+				obs.RewatchLines, obs.LowCutShort = rewatchChat(m.Path, startLen, seen, j.matchKnockByPrompt)
+			}
+			if m.Op == "start" {
+				endOff := max(seen, startLen)
+				own, dim := ownLinesBack(m.Path, m.Turn, endOff, endOff, j.matchKnockByPrompt)
+				ev.SwitchOwn = own
+				ev.Dim = ev.Dim || dim
+			}
+			cur := task.Cursor{Path: m.Path, Offset: max(seen, startLen)}
+			if !obs.ChatChanged {
+				lines, _, changed, _, _ := j.scanChat(m.Path, cur, size, false)
+				if !changed {
+					ev.SwitchLines = lines
+				}
+			}
+		}
+		// compact 尾行（压缩凭据）。
+		if m.Op == "session" && m.Source == "compact" && m.Path != "" {
+			endOff := size
+			if m.Session == j.Thread && j.Chats[m.Path].Offset > 0 {
+				endOff = j.Chats[m.Path].Offset
+			}
+			tk, tt, tp, dim, knownLast := compactTail(m.Path, endOff)
+			ev.TailKind, ev.TailTurn, ev.TailPos = tk, tt, tp
+			ev.Dim = ev.Dim || dim
+			ev.KnownLast = knownLast
+		}
+		if m.Op == "stop" && m.Session != j.Thread {
+			if _, seen := j.Paths[m.Session]; !seen || compareMoment(born, j.Base, j.Boots) >= 0 {
+				ev.Reminder = badHookReminder("stop", "没见过的轮号 "+m.Turn, m.Error, m.Session)
+			}
+		}
+	}
+	t := curV
+	closing := false
+	if lack == "" && !mailOff && current() {
+		closing = j.Turn != "" && ((m.Op == "stop" && j.sameTurn(m.SeatGen, m.Turn)) ||
+			(m.Op == "start" && m.Turn != j.Turn) ||
+			(m.Op != "stop" && m.Session != j.Thread) ||
+			(m.Op == "session" && m.Source != "compact" && m.Session == j.Thread))
+		opening := m.Op == "start" && j.Turn == "" &&
+			!j.Turns[turnKey(m.SeatGen, m.Turn, cmp.Or(m.Session, j.Thread))] &&
+			j.Gate.Letter != nil && j.Gate.Letter.Launch == launch && j.Gate.Letter.State != "done" && j.Gate.Letter.State != "void"
+		if closing || opening {
+			t = j.tree()
+			obs.HasDisk, obs.Disk = true, t
+		}
+	}
+	d := facts{Code: t.Code, Table: t.Table}
+	if !mailOff {
+		if m.Op == "stop" || j.Turn != "" {
+			// 一轮没结不看回执；停下或新轮/换会话顶掉旧轮时看回执，不解码可能写了一半的问题/申诉。
+			if l := j.Gate.Letter; (m.Op == "stop" || closing) && l != nil && l.State != "done" && l.State != "void" {
+				j.withMail(func() {
+					if task.Receipt(l.ID) {
+						d.Receipt = l.ID
+					}
+				})
+			}
+		} else {
+			_ = task.Try(func() { d = j.observe(t) })
+		}
+	}
+	d.Message = &m
+	d.Session = &sessionStepData{Event: ev, Obs: obs}
 	if !current() {
 		return
 	}
-	if j.Turn != "" && !j.TurnGen.Matches(m.SeatGen) {
-		j.timeout()
+	if lack == "" && (j.Opening || (m.Op == "stop" && j.sameTurn(m.SeatGen, m.Turn))) {
+		j.blocking = r
 	}
-	if m.InputError != "" {
-		j.record("hook.unclear", facts{Problem: m.Op + " 钩子：" + m.InputError, Message: &m})
+	kind := "hook." + m.Op
+	if lack != "" {
+		kind = "hook.bad"
+		d.ID = id
+		d.Problem = lack
+	}
+	j.record(kind, d)
+}
+
+func (j *runner) servePages(pages []inboxItem) {
+	if j.Stopped || j.Gate.Done {
+		for _, it := range pages {
+			j.result(it.path, task.Try(func() { j.receiveCtl(it) }))
+		}
 		return
 	}
-
-	// 上一轮的停止钩子可能还在路上。先补记录，等到最后再验信。
-	if l := j.Gate.Letter; m.Op == "start" && j.HookProblem == "" && !j.seenStart(m) &&
-		l != nil && l.Launch == launch && l.State != "done" && l.State != "void" && current() {
-		t = j.tree()
-	}
-	d := j.observe(t)
-	if current() {
-		if j.Opening || (m.Op == "stop" && j.sameHookTurn(m)) {
-			j.blocking = r
+	var valid []inboxItem
+	for _, it := range pages {
+		replied, err := task.Replied(it.path)
+		if err != nil {
+			j.result(it.path, err)
+			continue
 		}
-		d.Message = &m
-		j.record("hook."+m.Op, d)
+		if replied {
+			continue
+		}
+		if it.msg.Born == 0 || it.msg.Boot == "" {
+			j.result(it.path, task.Try(func() {
+				task.Reply(it.path, "缺少出生时刻或开机编号，请再按一次")
+			}))
+			continue
+		}
+		valid = append(valid, it)
+	}
+	if len(valid) == 0 {
+		return
+	}
+	var lastNonAck *inboxItem
+	for i := range valid {
+		if valid[i].msg.Op != "ack" {
+			lastNonAck = &valid[i]
+		}
+	}
+	if lastNonAck != nil && compareMoment(lastNonAck.moment, j.PageAt, j.Boots) < 0 {
+		// 后按的早就答过了：先按的晚到不办。
+		kept := valid[:0]
+		for _, it := range valid {
+			if it.msg.Op != "ack" {
+				j.result(it.path, task.Try(func() { task.Reply(it.path, "已经被后按的顶掉了") }))
+				continue
+			}
+			kept = append(kept, it)
+		}
+		valid = kept
+		lastNonAck = nil
+	}
+	if lastNonAck != nil {
+		// 同一页只办最后按的那个合并或返工。
+		kept := valid[:0]
+		for _, it := range valid {
+			if it.msg.Op != "ack" && it.path != lastNonAck.path {
+				j.result(it.path, task.Try(func() { task.Reply(it.path, "被后按的顶掉了") }))
+				continue
+			}
+			kept = append(kept, it)
+		}
+		valid = kept
+	}
+	if len(valid) == 0 {
+		return
+	}
+	if j.Mailbox != "" || j.Reopen != "" {
+		for _, it := range valid {
+			j.result(it.path, task.Try(func() { j.receiveCtl(it) }))
+		}
+		return
+	}
+	if j.blind {
+		return
+	}
+	if why := j.pageWait(); why != "" {
+		j.requestWait = why
+		return
+	}
+	if j.h.Unsettled() {
+		j.requestWait = "等待确认开关窗格的结果"
+		return
+	}
+	if lastNonAck != nil && compareMoment(lastNonAck.moment, j.PageAt, j.Boots) > 0 {
+		j.record("session.step", facts{
+			Session: &sessionStepData{
+				Event: sessionEvent{Kind: "page.at", Born: lastNonAck.moment},
+				Obs:   sessionObs{Gen: j.Seats["dev"].Gen, Launch: j.Gate.Launch, Now: nowMoment()},
+			},
+		})
+	}
+	// 先重读记录，再重看盘上代码。
+	if err := task.Try(func() { j.transcript(j.currentView()) }); err != nil {
+		j.result("对话记录", err)
+		j.requestWait = "等待对话记录：" + err.Error()
+		return
+	}
+	if sessionProjection(j.State) != "idle" {
+		const busyMsg = "交付页暂不可用，开发那一格看着还在忙；看不出这一轮结束没有，在开发那一格再说一句，或者在那一格里换个新会话"
+		for _, it := range valid {
+			j.result(it.path, task.Try(func() { task.Reply(it.path, busyMsg) }))
+		}
+		return
+	}
+	if j.Gate.Paused || j.Problem != "" {
+		for _, it := range valid {
+			j.result(it.path, task.Try(func() { j.receiveCtl(it) }))
+		}
+		return
+	}
+	quiet := lastLacks(&j.LastGate, task.Awake(), task.QuietWait().Milliseconds()) != "安静"
+	blocked, needAsk, _ := heldBack(j.State, quiet)
+	if blocked && !needAsk {
+		// 只差安静或有没着落的一轮：留在收件夹，下一眼自己办。
+		return
+	}
+	if needAsk {
+		j.record("session.step", facts{
+			Session: &sessionStepData{
+				Event: sessionEvent{Kind: "ask"},
+				Obs:   sessionObs{Gen: j.Seats["dev"].Gen, Launch: j.Gate.Launch, Now: nowMoment(), QuietMS: task.QuietWait().Milliseconds(), Quiet: &quiet},
+			},
+		})
+		msg := hookAskText(j.State)
+		for _, it := range valid {
+			j.result(it.path, task.Try(func() { task.Reply(it.path, msg) }))
+		}
+		return
+	}
+	for _, it := range valid {
+		var left []string
+		if it.msg.Op == "merge" {
+			left = j.computeUnread()
+		}
+		j.result(it.path, task.Try(func() { j.receiveCtl(it) }))
+		if it.msg.Op == "merge" && j.Gate.Done {
+			for _, f := range left {
+				j.record("unread", facts{Unread: f})
+			}
+		}
 	}
 }
 
@@ -461,9 +882,10 @@ func (j *runner) retryCleanup() {
 // 继续会解除暂停。先核实上次没办完的清理和信箱，失败时保留原来的暂停原因。
 func (j *runner) prepareResume(d *facts) bool {
 	j.clearNotice()
-	if j.Cleanup {
+	at := keyMoment(*d.Message)
+	if j.Cleanup && (canLiftHold(j.State, "jobs", at) || canLiftHold(j.State, "seat", at)) {
 		j.retryCleanup()
-	} else if j.Problem != "" && j.Mailbox == "" && slices.Contains(j.Held, "seat") {
+	} else if !j.Cleanup && j.Problem != "" && j.Mailbox == "" && slices.Contains(j.Held, "seat") && canLiftHold(j.State, "seat", at) {
 		j.sweepRoles(false, time.Now().Add(proc.ExitWait))
 	}
 	if task.Orphaned() {
@@ -491,9 +913,6 @@ func (j *runner) prepareResume(d *facts) bool {
 		return false
 	}
 	if b := j.broken; b != nil && b.ResetGen != "" {
-		if j.Transcript == b.Path {
-			j.timeout()
-		}
 		d.Problem = fmt.Sprintf("%s 已变短，放弃原位置 %d，从头读", b.Path, b.Offset)
 	} else if b != nil {
 		d.Problem = fmt.Sprintf("跳过 %s 第 %d 行，原文见读取失败记录", j.broken.Path, j.broken.Number)
@@ -534,13 +953,13 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	if m.Op == "retire" && (j.status == nil || !j.status.Gen.Matches(m.JudgeGen)) {
 		d.Refusal = "退场请求不属于这一代裁判"
 	}
-	if m.Op == "resume" && len(m.Args) == 0 && !j.Stopped && !j.Gate.Done && !j.prepareResume(&d) {
+	if m.Op == "resume" && !j.Stopped && !j.Gate.Done && !j.prepareResume(&d) {
 		return "", false
 	}
 	if !j.Gate.Done && m.Op == "reopen" && len(m.Args) == 1 && !j.prepareReopen(m.Args[0], &d) {
 		return "", false
 	}
-	if !j.Gate.Done && slices.Contains([]string{"merge", "ack", "rework"}, m.Op) {
+	if !j.Gate.Done && isPageOp(m.Op) {
 		ready, wait := j.checkPage(&d)
 		if wait != "" {
 			j.requestWait = wait
@@ -615,9 +1034,6 @@ func (j *runner) pageWait() string {
 }
 
 func (j *runner) checkPage(d *facts) (ready bool, wait string) {
-	if j.HookProblem != "" && j.Problem == "" && !j.Gate.Paused && !j.Stopped {
-		return false, j.HookProblem
-	}
 	if j.Session != "idle" || j.Gate.Paused || j.Gate.Done || j.Stopped ||
 		j.Mailbox != "" || j.Problem != "" || j.Reopen != "" {
 		return false, ""
@@ -643,12 +1059,12 @@ func (j *runner) page(d *facts) bool {
 		return false
 	}
 	// 列格期间编辑器也能改代码。Git 运行期间又可能开始新一轮。
-	j.transcript(j.view)
+	j.transcript(j.currentView())
 	if j.Session != "idle" {
 		return false
 	}
 	t := j.tree()
-	j.transcript(j.view)
+	j.transcript(j.currentView())
 	d.Code, d.Table = t.Code, t.Table
 	// 是否放行由 gate.onPage 判断。这里只为版本过期给出具体的拒绝原因。
 	if page := j.Gate.Wait; page != nil && page.Kind == "deliver" && *page.Key != j.version(t) {
@@ -667,7 +1083,8 @@ func (j *runner) panes() map[string]bool {
 			if v[id] {
 				kind = "resume"
 			}
-			j.record(kind, facts{ID: role})
+			m := nowMoment()
+			j.record(kind, facts{ID: role, Moment: &m})
 		}
 	}
 	return v
@@ -754,9 +1171,14 @@ func (j *runner) result(source string, err error) {
 			j.record("mailbox", trouble.facts())
 			j.cancel()
 		} else if !pending && r.count >= readLimit && j.Problem == "" {
-			d := facts{ID: fmt.Sprintf("连续 %d 次失败，最近一次：%s", r.count, r.reason), BadReceipt: role, Broken: broken}
-			if source == "钩子" && j.unclear != nil {
-				d.Gen = j.unclear.SeatGen
+			m := nowMoment()
+			d := facts{ID: fmt.Sprintf("连续 %d 次失败，最近一次：%s", r.count, r.reason), BadReceipt: role, Broken: broken, Moment: &m}
+			// 坏了的问题/申诉文件单独记下身份，修好或挪走时能自动解开它自己那一项停。
+			if strings.HasPrefix(path, task.Mail("")) && (strings.HasSuffix(path, "/question.json") || strings.HasSuffix(path, "/dispute.json")) {
+				if info, statErr := task.Stat(path); statErr == nil {
+					fid := task.FileIDOf(info)
+					d.BadFile, d.Source = &fid, path
+				}
 			}
 			j.record("unreadable", d)
 			j.cancel()
@@ -783,6 +1205,9 @@ func (j *runner) warnings() string {
 	}
 	if j.HookProblem != "" {
 		reasons = append(reasons, j.HookProblem)
+	}
+	if slices.Contains(j.Held, "hook") {
+		reasons = append(reasons, hookAskText(j.State))
 	}
 	if j.PlanWarning != "" {
 		reasons = append(reasons, j.PlanWarning)
@@ -838,36 +1263,64 @@ func (j *runner) poll(v map[string]bool) {
 	if g.Done || s.Cleanup {
 		return
 	}
-	if s.Turn != "" || j.unclear != nil {
+	// 先查坏文件是否已修好或挪走（只解开它自己引起的停）。
+	j.checkBadFiles()
+	if s.Turn != "" {
 		j.withMail(func() {})
 	}
-	readChat := func() { j.transcript(j.view) }
+	readChat := func() { j.transcript(j.currentView()) }
 	if !j.look("对话记录", readChat) {
 		return
 	}
-	if m := j.unclear; m != nil {
-		client := j.seat("dev", g.Launch)
-		if client.SeatGen.Matches(m.SeatGen) && client.Alive() {
-			// 记录已经写下开始时，长时间没写结束是正常的忙，不能按轮询次数判错。
-			chatStarted := s.Turn != "" && s.TurnGen.Matches(m.SeatGen) && !s.Turns[j.currentTurn()]
-			if m.Op != "start" || !chatStarted {
-				j.result("钩子", errors.New(s.HookProblem))
-			}
-			return
-		}
-		j.record("hook.closed", facts{Gen: m.SeatGen})
+	// 没着落的轮各等各的一秒（醒着的钟）。
+	if len(s.Unheard) > 0 {
+		j.record("session.step", facts{
+			Session: &sessionStepData{
+				Event: sessionEvent{Kind: "tick", Since: j.unheardSince},
+				Obs:   sessionObs{Gen: j.Seats["dev"].Gen, Launch: g.Launch, Blind: j.blind, Now: nowMoment()},
+			},
+		})
 	}
 	if s.Turn != "" {
 		client := j.seat("dev", g.Launch)
-		if !s.TurnGen.Matches(client.SeatGen) || !client.Alive() || (s.End != 0 && task.Now()-s.End >= task.GraceWait().Milliseconds()) {
-			j.timeout()
+		if !s.TurnGen.Matches(client.SeatGen) || !client.Alive() {
+			if j.mailBlind() {
+				j.blind = true
+			} else {
+				j.blind = false
+				j.timeout()
+			}
+		} else if s.End != 0 && task.Awake()-s.End >= task.GraceWait().Milliseconds() {
+			if j.mailBlind() {
+				j.blind = true
+			} else {
+				j.blind = false
+				hasPend := j.hasPendingRequest()
+				snap := j.tree()
+				j.record("grace.done", facts{
+					Code: snap.Code, Table: snap.Table,
+					Session: &sessionStepData{
+						Event: sessionEvent{Kind: "grace.done"},
+						Obs:   sessionObs{Gen: j.Seats["dev"].Gen, Launch: g.Launch, Now: nowMoment(), PendingRequest: hasPend, HasDisk: snap.Code != "", Disk: snap},
+					},
+				})
+			}
 		}
 	}
-	if s.Session == "grace" && s.Turn == "" && task.Now() >= s.GraceUntil {
-		j.record("grace.done", facts{})
+	if s.Session == "grace" && s.Turn == "" && task.Awake() >= s.GraceUntil {
+		j.record("grace.done", facts{
+			Session: &sessionStepData{
+				Event: sessionEvent{Kind: "grace.done"},
+				Obs:   sessionObs{Gen: j.Seats["dev"].Gen, Launch: g.Launch, Now: nowMoment()},
+			},
+		})
+	}
+	// 正在核对或挂着的申诉，随时看它那一份文件有没有换。
+	if j.pendingDispute() {
+		j.checkDisputeFile(g.Wait == nil && !g.Paused && !g.Quota && s.Session == "idle")
 	}
 	result := j.completed()
-	t := j.view
+	t := j.currentView()
 	d := facts{Code: t.Code, Table: t.Table}
 	if s.Turn == "" {
 		// 先取回执，再扫代码。扫描中若有一轮开始，整批观察都留到停下再取。
@@ -924,6 +1377,8 @@ func (j *runner) poll(v map[string]bool) {
 		}
 		defer removeTree(tree)
 		result.Code, result.Table = t.Code, t.Table
+		m := nowMoment()
+		result.Moment = &m
 		j.record(kind+".result", *result)
 	}
 	if task.Orphaned() {
@@ -962,18 +1417,45 @@ func (j *runner) advance(d facts, t task.Snapshot) {
 	s, g := j.State, j.Gate
 	for {
 		d.Lost = j.blocking.PID == 0 && !s.Opening && hook.Pending(s) && g.Letter.Knock == s.Knock && task.Now()-s.Sent >= task.LostWait().Milliseconds()
+		// 换启动号、摆新交付页之前，先过最后一道关和坏开始闸。
+		w := gate.Seen{Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
+		if d.Question != nil && d.QuestionFile != nil && !s.UsedFiles[d.QuestionFile.String()] {
+			w.Question = &gate.Question{Contract: d.Question.Contract}
+		} else if d.Dispute != nil && d.DisputeFile != nil && !s.UsedFiles[d.DisputeFile.String()] && g.Wait == nil &&
+			!g.Done && !g.Paused && !g.Quota && s.Session == "idle" {
+			w.Dispute = &gate.Dispute{Issue: d.Dispute.Issue, Proof: s.Proof, Contract: d.Dispute.Contract}
+		}
+		if riskyGate(g, w) {
+			quiet := lastLacks(&s.LastGate, task.Awake(), task.QuietWait().Milliseconds()) != "安静"
+			blocked, needAsk, _ := heldBack(s, quiet)
+			if needAsk {
+				j.record("session.step", facts{
+					Session: &sessionStepData{
+						Event: sessionEvent{Kind: "ask"},
+						Obs:   sessionObs{Gen: s.Seats["dev"].Gen, Launch: g.Launch, Now: nowMoment(), QuietMS: task.QuietWait().Milliseconds(), Quiet: &quiet},
+					},
+				})
+				return
+			}
+			if blocked {
+				return
+			}
+		}
 		switch j.record("step", d) {
 		case "reject", "drop":
 			// 只移走规格已经处理的输入。重新读两种来源，新来的问题仍排在申诉前。
 			// 回执只能与这一眼同时取得的代码配对。
 			next := d
 			j.readRequests(&next)
-			if d.Dispute != nil && !s.UsedDisputes[d.Dispute.Key()] {
-				next.Dispute = d.Dispute
+			if d.Dispute != nil && d.DisputeFile != nil && !s.UsedFiles[d.DisputeFile.String()] {
+				next.Dispute, next.DisputeFile = d.Dispute, d.DisputeFile
 			}
 			d = next
 			continue
-		case "return", "upgrade", "segment", "unpage":
+		case "unpage":
+			j.readRequests(&d)
+			continue
+		case "return", "upgrade", "segment":
 			continue
 		}
 		break
@@ -1067,7 +1549,7 @@ func (j *runner) sweep(all bool, end time.Time) bool {
 	}
 	if !all && j.Reopen != "" {
 		if j.Reopen == "dev" {
-			j.transcript(j.view)
+			j.transcript(j.currentView())
 			j.timeout()
 		}
 		role := j.Reopen
@@ -1111,6 +1593,9 @@ func (j *runner) clients(visible map[string]bool) {
 		r := j.seat(role, n)
 		if !r.Alive() {
 			if role == "dev" && s.Turn != "" {
+				if j.mailBlind() {
+					return
+				}
 				j.timeout()
 				return
 			}
@@ -1207,8 +1692,18 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 	c = proc.ClientAt(role, n)
 	if role == "dev" {
 		// 旧客户端可能在裁判等座位锁期间才写下开始，换代之前读完最后这段。
-		j.transcript(j.view)
+		j.transcript(j.currentView())
 		j.timeout()
+		// 启动号变了时，用 changeSource 确认是否提交分界再起新客户端。
+		if j.Gate.Launch > 1 && j.Boundary < j.Gate.Launch {
+			act := changeSource(changeInput{
+				Launch: j.Boundary, Target: j.Gate.Launch, Boundary: j.Boundary,
+				OldGroupOff: true, HasProof: true, Blind: false, NewSeatUp: false, Paused: j.Gate.Paused,
+			})
+			if act == changeCommit && !j.commitBoundary() {
+				return
+			}
+		}
 	}
 	j.checkHealth(role, c)
 	if j.Gate.Paused && !(reopen && slices.Equal(j.Held, []string{"run"})) {
@@ -1216,7 +1711,8 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 	}
 	p := j.h.Panes[role]
 	if id := j.h.Blocks[role]; !reopen && id != "" && !j.h.HasBlock(id) {
-		j.record("hold", facts{ID: role})
+		m := nowMoment()
+		j.record("hold", facts{ID: role, Moment: &m})
 		return
 	}
 	if !reopen && p.Gen.Matches(seat.Gen) && seat.Phase == "starting" {
@@ -1234,7 +1730,8 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 			}
 		}
 		if exited {
-			j.record("early.exit", facts{ID: role, Gen: seat.Gen})
+			m := nowMoment()
+			j.record("early.exit", facts{ID: role, Gen: seat.Gen, Moment: &m})
 			if j.Gate.Paused {
 				return
 			}
@@ -1246,12 +1743,26 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 		task.Point("knock-open")
 	}
 	d := facts{ID: role}
-	if role == "dev" && j.betweenSessions() {
-		// 已收完旧组并持有座位锁，补记旧客户端在换会话决定之后才留下的文件。
-		j.readFiles(&d)
-	}
 	task.Check(j.h.OpenWith(role, n, func(gen task.Generation) {
 		d.Gen = gen
 		j.record("launch", d)
+		if role == "dev" {
+			// 新座位登记以后才解除隔离、重置会话界线和最后一道关。
+			exists, size := false, int64(0)
+			if p := j.herePath(); p != "" {
+				if info, err := task.Stat(p); err == nil {
+					exists, size = true, info.Size()
+				}
+			}
+			j.record("exited", facts{
+				Session: &sessionStepData{
+					Event: sessionEvent{Kind: "exited"},
+					Obs: sessionObs{
+						Gen: gen, Launch: n, Now: nowMoment(),
+						ChatExists: exists, ChatSize: size,
+					},
+				},
+			})
+		}
 	}))
 }

@@ -17,7 +17,7 @@ var reasons = map[string]string{
 	"dispute":  "评审和开发意见不一，请裁定",
 	"appeal":   "等评审答复申诉",
 	"user":     "已暂停，等你继续", "run": "飞轮关了，请找回", "dev": "开发窗格关了，请重开",
-	"plan": "规划窗格关了，请重开", "seat": "会话状态不明，请核对", "jobs": "检查跑不通，请查看",
+	"plan": "规划窗格关了，请重开", "seat": "会话状态不明，请核对", "jobs": "检查跑不通，请查看", "hook": "需要看一眼开发那一格",
 	"nodoor": "信没送到，请帮忙", "noreceipt": "没收到回执，请帮忙", "noprogress": "改了几轮没进展，请定方向",
 }
 
@@ -40,6 +40,9 @@ func (j *runner) panel() {
 		s.Line, s.Needs = reasons["read"], true
 	case len(s.Held) > 0:
 		s.Line, s.Needs = reasons[s.Held[0]], true
+		if s.Held[0] == "hook" {
+			s.Line = hookAskText(s)
+		}
 	case g.Quota:
 		s.Line = "额度用完了，等恢复"
 	case a != nil:
@@ -58,7 +61,7 @@ func (j *runner) draw() {
 	g, id, home := j.Gate, task.ID, task.Home
 	a := g.Wait
 	rex := j.h != nil && j.h.Mode != "none"
-	key := fmt.Sprint(rex, j.Line, j.Held, g.Quota, a, g.Rework, j.Problem, j.Warning)
+	key := fmt.Sprint(rex, j.Line, j.Held, g.Quota, a, g.Rework, j.Problem, j.Warning, j.Unread, j.Session)
 	if key == j.shown || j.Line == "" || j.display == nil {
 		return
 	}
@@ -84,8 +87,8 @@ func (j *runner) draw() {
 			line(reasons[why])
 			continue
 		}
-		if why == "read" && j.hookHold {
-			line("请去开发那格说一句话，等这一轮结束，或关掉再重开开发格")
+		if why == "hook" {
+			line(hookAskText(j.State), "·", task.Ctl("resume", id, home))
 			continue
 		}
 		cmd := task.Ctl("resume", id, home)
@@ -121,6 +124,16 @@ func (j *runner) draw() {
 		line("接着做 ·", task.Ctl("decide", id, home, page, "keep"), "[一句话]")
 		line("换会话 ·", task.Ctl("decide", id, home, page, "fresh"), "[一句话]")
 	case "deliver":
+		if j.Session != "idle" {
+			line("看不出这一轮结束没有，在开发那一格再说一句，或者在那一格里换个新会话")
+		}
+		for _, f := range j.Unread {
+			if f == "question.json" {
+				line("开发另写了一道题，还没读")
+			} else if f == "dispute.json" {
+				line("开发另写了一条申诉，还没读")
+			}
+		}
 		ready := true
 		for _, n := range slices.Sorted(maps.Keys(g.Rework)) {
 			if k := g.Rework[n]; k == nil || *k != *a.Key {

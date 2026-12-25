@@ -598,7 +598,7 @@ def view(o, want):
              Wait=[j.wait[0], str(j.wait[2] or "") if j.wait[0] != "deliver" else ""] if j.wait else None,
              Todo=["%s:%s" % (k, v if k in ("fix", "ruled", "start", "contract") else "") for k, v in j.todo], Open=sorted(j.open), Ruled=sorted(j.ruled),
              Contract=j.contract, Launch=j.launch, Paused=j.paused, Quota=j.quota, Letter=L["state"] if L else "", Tries=L["tries"] if L else 0,
-             Lost=L["lost"] if L else 0, Check=bool(j.check), Upgraded=j.upgraded, Session=o.session(), Done=j.done)
+             Lost=L["lost"] if L else 0, Check=bool(j.check and (o.session() == "idle" or j.check[1] == j.key())), Upgraded=j.upgraded, Session=o.session(), Done=j.done)
     return {k: (a, want[k]) for k, a in v.items() if a != want[k]}
 
 

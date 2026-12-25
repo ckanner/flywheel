@@ -38,8 +38,9 @@ func TestLateStopReceivedLetterUsesCurrentCode(t *testing.T) {
 		second := hook.Note(j.Gate.Letter)
 		me := proc.Self()
 		me = s10Seat(j, me)
-		fire := func(op, turn, note string) {
-			saveIn(task.Dir+"in/hook.json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Turn: turn, Prompt: note})
+		fire := func(op, turn, note string, size int) { // size：钩子起来的那一刻，记录有多长
+			seen := int64(size)
+			saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: j.Transcript, Turn: turn, Prompt: note, ChatSize: &seen})
 			j.input(task.Files("in"))
 		}
 		j.Transcript = task.Dir + "chat"
@@ -47,7 +48,7 @@ func TestLateStopReceivedLetterUsesCurrentCode(t *testing.T) {
 			return string(task.JSON(map[string]string{"type": "start", "turn": turn, "prompt": note})) + "\n"
 		}
 		task.Put(j.Transcript, []byte(start("second", second)), 0600)
-		fire("start", "second", second)
+		fire("start", "second", second, 0)
 		if changed {
 			task.Put(path, []byte("after"), 0600)
 		}
@@ -55,8 +56,9 @@ func TestLateStopReceivedLetterUsesCurrentCode(t *testing.T) {
 			t.Fatalf("没摆成要验的样子：%+v", j.Gate.Letter)
 		}
 		// 第二轮写了结束，停下的钩子还没到；第一声敲门的那一轮这时开始
-		task.Put(j.Transcript, []byte(start("second", second)+`{"type":"end","turn":"second","how":"done"}`+"\n"+start("first", first)), 0600)
-		fire("start", "first", first)
+		was := start("second", second) + `{"type":"end","turn":"second","how":"done"}` + "\n"
+		task.Put(j.Transcript, []byte(was+start("first", first)), 0600)
+		fire("start", "first", first, len(was))
 		b, err := os.ReadFile(mailDir() + "inbox/" + task.Num(id) + ".md")
 		task.Must(err)
 		if valid := strings.Contains(string(b), "状态：有效"); valid == changed {

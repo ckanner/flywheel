@@ -181,6 +181,9 @@ func TestSameIDQuestionAndDispute(t *testing.T) {
 		t.Fatal("没摆成要验的样子：问题该读到")
 	}
 	j.record("step", d)
+	if why := ask(t, j, "a.json", task.Message{Op: "answer", Args: []string{task.Num(j.Gate.Wait.ID), "好"}}); why != "" { // 摆着题的时候不读后写的，等你答完
+		t.Fatalf("没摆成要验的样子：没收下答案：%s", why)
+	}
 	task.Save(mailDir()+"dispute.json", task.Request{ID: "same", Issue: "p", Contract: 1, Evidence: "见测试"})
 	if d = j.observe(task.Snapshot{Code: "c"}); d.Dispute == nil {
 		t.Fatal("问题用过编号 same，同号的申诉就被当成办过了：问题和申诉该各自去重")

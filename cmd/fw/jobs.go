@@ -67,7 +67,11 @@ func (j *runner) jobKey() []string {
 	case "check", "review":
 		key, id = g.Check.Key, task.Num(g.Check.N)
 	case "verify":
-		key, id = *j.DisputeKey, j.Dispute.Key()
+		id = j.Dispute.ID
+		if j.DisputeFile != nil {
+			id = j.DisputeFile.String()
+		}
+		key = *j.DisputeKey
 	case "appeal":
 		key, id = *j.DisputeKey, task.Num(g.Wait.ID)
 	}
@@ -91,7 +95,8 @@ func (j *runner) start(t task.Snapshot) {
 	tree, out := dir+"/tree", dir+"/out"
 	if err := t.Freeze(tree); err != nil {
 		removeTree(tree)
-		j.record("unreadable", facts{ID: err.Error()})
+		m := nowMoment()
+		j.record("unreadable", facts{ID: err.Error(), Moment: &m})
 		return
 	}
 	task.Mk(out)
@@ -165,7 +170,7 @@ func (j *runner) knocked(ok bool) {
 	}
 }
 
-func (j *runner) finish(r *result, w gate.Seen) {
+func (j *runner) finish(r *result, w gate.Seen, at task.Moment) {
 	s, g := j.State, j.Gate
 	if r == nil {
 		if s.Stage == "verify" {
@@ -175,7 +180,7 @@ func (j *runner) finish(r *result, w gate.Seen) {
 		}
 		s.Failures++
 		if s.Failures >= 2 {
-			s.Hold("jobs", true)
+			holdAt(s, "jobs", true, at)
 		}
 		return
 	}
@@ -257,7 +262,8 @@ func (j *runner) report(kind string, err error) {
 		if j.Cleanup {
 			msg = j.Problem + "\n" + msg
 		}
-		j.record("cleanup", facts{ID: kind, Problem: msg})
+		m := nowMoment()
+		j.record("cleanup", facts{ID: kind, Problem: msg, Moment: &m})
 	}
 }
 

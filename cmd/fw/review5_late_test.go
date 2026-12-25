@@ -184,6 +184,12 @@ func TestABatchIsHandledInItsOwnTime(t *testing.T) {
 				j.soon()
 				j.input(task.Files("in"))
 				v5Looks(j, 2)
+				if bad != "" && early { // 开始坏了，回来那条又说见过第 8 轮：分不出是离开以前还是回来以后的，闸拦着、问人
+					if t3Merge(j) || !slices.Contains(j.Held, "hook") {
+						t.Errorf("第 8 轮的开始坏了，没问你就办，合并收下了=%v：%s", j.Gate.Done, v5Show(j))
+					}
+					return
+				}
 				if j.Session != "busy" || j.Turn != "t8" || t3Merge(j) {
 					t.Errorf("第 8 轮正干着，合并收下了=%v：%s", j.Gate.Done, v5Show(j))
 				}
@@ -309,10 +315,14 @@ func TestRewindIntoANewTranscriptDoesNotMerge(t *testing.T) {
 				chat = task.Dir + "chat-after-rewind"
 			}
 			v6Post(j, task.Message{Op: "session", Session: "s"}, j.Transcript, 0, true)
+			seen := int64(0) // 第 5 轮的开始起来的时候，那份记录有多长
+			if i, err := os.Stat(chat); err == nil {
+				seen = i.Size()
+			}
 			for _, line := range []string{`{"type":"start","turn":"t5","prompt":"换个说法"}`, `{"type":"end","turn":"t5","how":"done"}`, `{"type":"start","turn":"t6","prompt":"接着改"}`} {
 				v6Line(t, chat, line)
 			}
-			v6Post(j, task.Message{Op: "start", Session: "s", Turn: "t5", Prompt: "换个说法"}, chat, 1, false)
+			v6Post(j, task.Message{Op: "start", Session: "s", Turn: "t5", Prompt: "换个说法", ChatSize: &seen}, chat, 1, false)
 			v5Looks(j, 2)
 			if t3Merge(j) || j.Session != "busy" || j.Turn != "t6" {
 				t.Fatalf("第 6 轮正干着，合并收下了=%v：%s", j.Gate.Done, v5Show(j))
