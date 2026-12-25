@@ -773,6 +773,7 @@ func TestWaitingHookLooksAgain(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			l := newLab(t, "claude", "none")
+			l.spec["ms"].(map[string]int)["lost"] = 5000 // 读不了要隔一秒再看：判“没送到”的期限得比这长，不然是场面自己打架
 			l.r4Use(blindFw(t))
 			l.book("turn", rule{"when": "start 1", "code": "甲"}, rule{"when": "fix build", "code": "乙"})
 			l.book("check", rule{"when": "甲|", "hold": "查着", "fails": []string{"build"}, "texts": map[string]string{"build": "缺文件"}})

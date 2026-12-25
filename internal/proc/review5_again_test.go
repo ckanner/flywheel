@@ -237,3 +237,28 @@ func TestHeldNoteGoesWithTheParentThatWroteIt(t *testing.T) {
 		})
 	}
 }
+
+// 父进程因为现状读不明停住等人；你照话修好、按了找回，才看出来早就停妥了：说一声，自己也退，不留着。
+func TestHeldParentLeavesOnceItSeesTheStop(t *testing.T) {
+	for _, op := range []string{"find", "resume"} {
+		t.Run(op, func(t *testing.T) {
+			s3Home(t, "s3-take", "s3-spoil")
+			task.Put(task.Dir+"s3-spoil", nil, 0o600)
+			parent := s3Run(t)
+			waitFor(t, func() bool { return r5Parked().At != 0 || !parent.Alive() })
+			if h := r5Parked(); !parent.Alive() || h.At == 0 {
+				t.Fatalf("没摆成：父进程没有停住等人：在=%v，%+v", parent.Alive(), h)
+			}
+			task.Put(task.Dir+"state.json", []byte(`{"gate":{"Launch":1},"StopComplete":true}`), 0o600)
+			task.Save(task.Dir+"in/f.json", task.Message{Op: op})
+			for end := time.Now().Add(10 * time.Second); parent.Alive(); time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("已经停妥了，父进程还留着：起过 %d 次裁判，登记是 %+v", s3Starts(), r5Parked())
+				}
+			}
+			if s3Starts() != 1 {
+				t.Errorf("已经停妥了，又起了裁判：一共 %d 次", s3Starts())
+			}
+		})
+	}
+}

@@ -220,37 +220,55 @@ func TestLeftoverCopyThatIsNotFinished(t *testing.T) {
 	}
 }
 
+// r5Broken 摆成：裁判死了，现状那份文件是坏的，父进程停住等人。
+func (l *lab) r5Broken() (parent int, state string) {
+	l.Helper()
+	l.r4Use(blindFw(l.T))
+	l.r5One()
+	l.blind(watch("run", `/in$`))
+	parent, judge := l.runs()
+	state, before := l.taskDir()+"/state.json", born(parent)
+	l.ok(exec.Command("kill", "-STOP", fmt.Sprint(parent)).Run())
+	l.Cleanup(func() {
+		if born(parent) == before {
+			exec.Command("kill", "-CONT", fmt.Sprint(parent)).Run()
+		}
+	})
+	l.kill(judge, born(judge))
+	l.write(state, "")
+	l.ok(exec.Command("kill", "-CONT", fmt.Sprint(parent)).Run())
+	held := func() bool {
+		line, needs := l.r5Line()
+		return needs && strings.Contains(line, "state.json") && strings.Contains(line, "删掉")
+	}
+	l.poll("停住等人，说得出是哪个文件、怎么办", func() bool { // 记下裁判死了以前、重启前的等待里，也可能碰巧有这一句
+		if !held() {
+			return false
+		}
+		l.idles(15)
+		return held()
+	})
+	if p, j := l.runs(); p != parent || j != 0 {
+		l.fail("现状读不明：该是父进程 %d 停住等人，现在飞轮 %d、裁判 %d", parent, p, j)
+	}
+	return parent, state
+}
+
+// 停止是最后的手段：现状坏着、父进程停住等人的时候按停止，不用先去修那份文件，照样停得妥。现状由流水重算，停妥以后就是好的。
+func TestStopWorksWhileStateIsBroken(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r5Broken()
+		if code, out := l.halt(); code != 0 {
+			l.fail("现状坏着的时候按停止，退出 %d：%s", code, out)
+		}
+		l.r5Over()
+	})
+}
+
 // AM10 裁判死的时候现状那份文件是坏的：父进程不走，停住等人；按什么都说清哪个文件、怎么办。照话删掉、按找回，接着干活。
 func TestBrokenStateWaitsForYou(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
-		l.r4Use(blindFw(t))
-		l.r5One()
-		l.blind(watch("run", `/in$`))
-		parent, judge := l.runs()
-		state, before := l.taskDir()+"/state.json", born(parent)
-		l.ok(exec.Command("kill", "-STOP", fmt.Sprint(parent)).Run())
-		l.Cleanup(func() {
-			if born(parent) == before {
-				exec.Command("kill", "-CONT", fmt.Sprint(parent)).Run()
-			}
-		})
-		l.kill(judge, born(judge))
-		l.write(state, "")
-		l.ok(exec.Command("kill", "-CONT", fmt.Sprint(parent)).Run())
-		held := func() bool {
-			line, needs := l.r5Line()
-			return needs && strings.Contains(line, "state.json") && strings.Contains(line, "删掉")
-		}
-		l.poll("停住等人，说得出是哪个文件、怎么办", func() bool { // 记下裁判死了以前、重启前的等待里，也可能碰巧有这一句
-			if !held() {
-				return false
-			}
-			l.idles(15)
-			return held()
-		})
-		if p, j := l.runs(); p != parent || j != 0 {
-			l.fail("现状读不明：该是父进程 %d 停住等人，现在飞轮 %d、裁判 %d", parent, p, j)
-		}
+		parent, state := l.r5Broken()
 		tells := func(what, said string) {
 			l.Helper()
 			if !strings.Contains(said, "state.json") || !strings.Contains(said, "删掉") {
