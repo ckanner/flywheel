@@ -163,8 +163,9 @@ func TestMailboxTroubleEndsWithACommand(t *testing.T) {
 			func(l *lab) { l.ok(os.Rename(l.dir+"/挪走的编号", l.taskDir()+"/mailbox.json")) }, "tasks/T1/mailbox.json"},
 		"规格换了工作树": {func(l *lab) {
 			l.write(l.dir+"/好的规格", read(l.taskDir()+"/spec.json"))
-			l.write(l.taskDir()+"/spec.json", strings.Replace(read(l.taskDir()+"/spec.json"), l.tree+`"`, l.dir+`/别的树"`, 1))
-		}, func(l *lab) { l.write(l.taskDir()+"/spec.json", read(l.dir+"/好的规格")) }, "规格里的工作树"},
+			l.write(l.dir+"/别的规格", strings.Replace(read(l.taskDir()+"/spec.json"), l.tree+`"`, l.dir+`/别的树"`, 1))
+			l.ok(os.Rename(l.dir+"/别的规格", l.taskDir()+"/spec.json")) // 一下换好：直接写，裁判会碰巧读到半份
+		}, func(l *lab) { l.ok(os.Rename(l.dir+"/好的规格", l.taskDir()+"/spec.json")) }, "规格里的工作树"},
 		"信箱登记不让读": mode("/.fw/mail/mailbox.json"),
 		"信箱锁打不开":  mode("/.fw/mailbox.lock"),
 	} {
