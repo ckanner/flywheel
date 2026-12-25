@@ -163,7 +163,7 @@ func TestOneBadReadDuringHookDoesNotPause(t *testing.T) {
 	j.input(task.Files("in"))
 	j.tick()
 	if _, err := os.Stat(task.Dir + "in/h.json"); !os.IsNotExist(err) || j.Thread != "abc" || j.Warning != "" || !bytes.Contains(task.Events(false), []byte(`"kind":"hook.session"`)) {
-		t.Error("文件好了，钩子的话没补办")
+		t.Errorf("文件好了，钩子的话没补办，或者提醒没撤：会话号 %q，提醒 %q，收件 %v", j.Thread, j.Warning, task.Files("in"))
 	}
 }
 

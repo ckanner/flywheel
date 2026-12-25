@@ -19,6 +19,8 @@ import (
 func newJudge(t *testing.T) *runner {
 	t.Helper()
 	t.Setenv("FW_HOME", t.TempDir())
+	was := task.Config // 设置是全局的：上一条留下的客户端、期限，会让后面的裁判真去开座位
+	t.Cleanup(func() { task.Config = was })
 	task.Init("judge", "T1")
 	task.Config.Tree = t.TempDir()
 	task.Config.MS.Quiet = 1 // 最后一道关要的安静另有查法（TestSessionFuzzesTheProgram、TestOuterLayerFollowsSpec、last_test.go），别的测试不陪它等
