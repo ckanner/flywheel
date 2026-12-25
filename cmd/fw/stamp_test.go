@@ -148,7 +148,7 @@ func stampClock() int64 {
 // 出生时刻和开机编号全程序只有 Stamp 一处读：两处各读各的，早晚就比不成。proc.go 估开机时间另用同一个钟，不算。
 func TestOnlyStampReadsTheClock(t *testing.T) {
 	const home = "../../internal/task/task.go"
-	for word, also := range map[string]string{"unix.CLOCK_MONOTONIC,": "../../internal/proc/proc.go", "kern.bootsessionuuid": ""} {
+	for word, also := range map[string]string{"unix.CLOCK_MONOTONIC,": "../../internal/task/proc.go", "kern.bootsessionuuid": ""} {
 		found := map[string]int{}
 		for _, dir := range []string{".", "../../internal"} {
 			task.Must(filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {

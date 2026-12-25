@@ -313,7 +313,17 @@ func (r JobRecord) revokeStart() error {
 	return nil
 }
 
-func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
+func cleanJob(path string, expected *JobRecord, end time.Time, note func(error)) (bool, error) {
+	var reported error
+	report := func(e error) {
+		if e == nil {
+			return
+		}
+		reported = errors.Join(reported, e)
+		if note != nil {
+			note(e)
+		}
+	}
 	// 卡住的持锁者可能正是要收的进程。先试锁，收完再等锁核对、撤登记。
 	lockPath := task.Dir + "jobs.lock"
 	lock, lockErr := Lock(lockPath, time.Time{})
@@ -328,37 +338,52 @@ func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
 		r, err = readJob(path)
 	}
 	if err != nil {
+		if !os.IsNotExist(err) {
+			report(lockErr)
+			report(err)
+		}
 		// 登记已丢时只认自己手里的身份。清理可以成功，执行结果不能采信。
 		if expected != nil && expected.Leader.PID != 0 && !errors.Is(err, errJobChanged) {
 			if lock != nil {
 				lock.Close()
 			}
 			if stopErr := expected.stopProcesses(end); stopErr != nil {
-				return false, errors.Join(lockErr, err, stopErr)
+				if os.IsNotExist(err) {
+					report(lockErr)
+					report(err)
+				}
+				report(stopErr)
+				return false, reported
 			}
 		}
 		if os.IsNotExist(err) {
 			return false, nil
 		}
-		return false, errors.Join(lockErr, err)
+		return false, reported
 	}
 	// 没拿到锁时可能还看不到组长或 worker。只在补齐身份时再收一遍。
 	for lock == nil || r.Leader.PID != 0 {
 		if lock != nil {
 			// 未撤掉放行资格就不能放锁，否则迟到的 worker 仍能起命令。
 			if err := r.revokeStart(); err != nil {
-				return false, fmt.Errorf("%s：%w", path, errors.Join(err, r.stopProcesses(end)))
+				report(fmt.Errorf("%s：%w", path, err))
+				if stopErr := r.stopProcesses(end); stopErr != nil {
+					report(fmt.Errorf("%s：%w", path, stopErr))
+				}
+				return false, reported
 			}
 			lock.Close()
 		}
 		if r.Leader.PID != 0 {
 			if err := r.stopProcesses(end); err != nil {
-				return false, fmt.Errorf("%s：%w", path, errors.Join(lockErr, err))
+				report(fmt.Errorf("%s：%w", path, errors.Join(lockErr, err)))
+				return false, reported
 			}
 		}
 		lock, lockErr = Lock(lockPath, end)
 		if lockErr != nil {
-			return false, lockErr
+			report(lockErr)
+			return false, reported
 		}
 		defer lock.Close()
 		current, err := r.current()
@@ -366,7 +391,8 @@ func cleanJob(path string, expected *JobRecord, end time.Time) (bool, error) {
 			if os.IsNotExist(err) {
 				return false, nil
 			}
-			return false, err
+			report(err)
+			return false, reported
 		}
 		if current.Leader == r.Leader && current.Worker == r.Worker {
 			break
@@ -397,7 +423,7 @@ func StopJobs(active *JobRun, end time.Time) error {
 			continue
 		}
 		var err error
-		fault := Protect(func() { _, err = cleanJob(path, nil, end) })
+		fault := Protect(func() { _, err = cleanJob(path, nil, end, nil) })
 		jobs = errors.Join(jobs, err, fault)
 	}
 	return errors.Join(failed, jobs)

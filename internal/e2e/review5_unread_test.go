@@ -32,7 +32,7 @@ type blind struct {
 // blindFw 是会听 unreadable.json 的那一版程序。产品代码里没有这几句，编的时候才加进去。
 func blindFw(t *testing.T) string {
 	t.Helper()
-	const dir, proc = "../task/dir.go", "../proc/proc.go"
+	const dir, proc = "../task/dir.go", "../task/proc.go"
 	at := func(file, head, fail string) edit {
 		return edit{file, head, head + " if err := Reading(path); err != nil { " + fail + " };"}
 	}
@@ -44,9 +44,9 @@ func blindFw(t *testing.T) string {
 		{dir, "func RemoveAll(path string) error {", `func RemoveAll(path string) error { if err := Reading("/删/"+path); err != nil { return err };`},
 		{"../task/tree.go", "tree := FS(dir)", `tree := FS(dir); if e := Reading("/铺/"+dir); e != nil { return e }`},
 		{"../proc/mailbox.go", "info, err := os.Lstat(m.Path)", "info, err := os.Lstat(m.Path); if e := task.Reading(m.Path); e != nil { err = e }"},
-		{proc, `k, e := unix.SysctlKinfoProc("kern.proc.pid", pid)`, `k, e := unix.SysctlKinfoProc("kern.proc.pid", pid); if task.Reading("/进程/"+task.Num(pid)) != nil { e = unix.ENOMEM }`},
-		{proc, `group, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", r.PID)`, `group, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", r.PID); if task.Reading("/进程组/"+task.Num(r.PID)) != nil { err = unix.ENOMEM }`},
-		{proc, "id, err := getsid(pid)", `id, err := getsid(pid); if task.Reading("/会话/"+task.Num(pid)) != nil { err = unix.ENOMEM }`},
+		{proc, `k, e := unix.SysctlKinfoProc("kern.proc.pid", pid)`, `k, e := unix.SysctlKinfoProc("kern.proc.pid", pid); if Reading("/进程/"+Num(pid)) != nil { e = unix.ENOMEM }`},
+		{proc, `group, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", r.PID)`, `group, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", r.PID); if Reading("/进程组/"+Num(r.PID)) != nil { err = unix.ENOMEM }`},
+		{proc, "id, err := getsid(pid)", `id, err := getsid(pid); if Reading("/会话/"+Num(pid)) != nil { err = unix.ENOMEM }`},
 	})
 }
 

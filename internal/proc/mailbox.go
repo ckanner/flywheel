@@ -241,7 +241,7 @@ func (m *MailEvidence) owner() {
 	m.location()
 }
 
-func (r Record) CheckAlive() (alive bool, err error) {
+func checkAlive(r Record) (alive bool, err error) {
 	err = Protect(func() { alive = r.Alive() })
 	return
 }
@@ -260,7 +260,7 @@ func (m *MailEvidence) clients() {
 		}
 		var alive bool
 		if err == nil {
-			alive, err = c.CheckAlive()
+			alive, err = checkAlive(c.Record)
 		} else if !MailIO(err) {
 			m.Broken = append(m.Broken, file)
 		}

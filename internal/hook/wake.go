@@ -193,13 +193,20 @@ func RunWake(gen task.Generation, find func() string) {
 	spec := task.OptionalSpec()
 	task.Config.Name, task.Config.MS = spec.Name, spec.MS
 	limit := task.WakeWait()
+	stop := make(chan struct{})
+	task.SetParentGone((<-chan struct{})(stop))
 	done := make(chan wake, 1)
 	go func(work wake) { done <- work.run(find) }(w)
 	select {
 	case result := <-done:
 		w.finish(lock, result.Phase, result.Exit)
 	case <-time.After(limit):
-		// 只让这个短命进程退出。开关格命令仍持回执锁，不能杀，也不能判作没开。
+		// 通知只读查询收完组再走；开关格命令不受取消影响，也不陪它等。
+		close(stop)
+		select {
+		case <-done:
+		case <-time.After(task.ExitWait):
+		}
 		w.finish(lock, "failed", Exit{1, fmt.Sprintf("叫醒等了 %s，尚未确认结果", limit)})
 	}
 }

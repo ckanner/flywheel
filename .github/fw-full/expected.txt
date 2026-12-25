@@ -104,12 +104,10 @@ unit red TestBadStartDoesNotStopTheRest
 unit red TestCallingYouCarriesTheHookReminder
 unit red TestContentRefreshEveryMinuteByDefault
 unit red TestEditAfterFinalReadDeliversTheFrozenOne
-unit red TestEmptyIsNotSeenThreeTimesAtOnce
 unit red TestEveryBadStartAsksOnce
 unit red TestFailedCheckSaysHowItFailed
 unit red TestFailedContentRefreshOnlyWarns
 unit red TestFindAfterWinnerOfMovedLoserExits
-unit red TestFirstErrorSurvivesASlowSecondStep
 unit red TestFixingOneFileLiftsOnlyItsOwnPause
 unit red TestFreshDoesNotReadOldFiles
 unit red TestFrozenCopyIsWhatWasSeen
@@ -129,16 +127,11 @@ unit red TestMissedEditIsFoundByContentRefresh
 unit red TestNextWinnerClosesTheLoser
 unit red TestOldPositionWithoutDigestIsAccepted
 unit red TestOneDecisionReadsContentOnce
-unit red TestOneEmptyLookIsNotEmpty
 unit red TestOuterLayerFollowsSpec
-unit red TestOwnGitStartsNothingInTheBackground
 unit red TestPageNeverStandsOnStaleContent
 unit red TestPaneIssuedButNeverSavedIsCollected
 unit red TestPendingRequestFollowsTheFile
 unit red TestPipeInPlaceOfAFileIsNotWaitedFor
-unit red TestQueryKeepsWhyItFailedWhenCancelledToo
-unit red TestQueryLeavesNobodyBehind
-unit red TestQuerySaysWhichGroupWillNotDie
 unit red TestQuotaAfterBadStart
 unit red TestRefIsDroppedOnlyIfStillTheOldOne
 unit red TestRemindersAreLiftedForTheirOwnReason
@@ -149,7 +142,6 @@ unit red TestRequestIsTheFileNotItsID
 unit red TestResumeCountsOnlyWhatYouWereShown
 unit red TestResumeFromBeforeTheStopDoesNotCount
 unit red TestReturningToChangedTranscriptIsNoticed
-unit red TestReusedMemberNumberDoesNotEndTheGroup
 unit red TestRewindIntoANewTranscriptDoesNotMerge
 unit red TestSameWordsFromNewSessionCount
 unit red TestSessionFuzzesTheProgram
@@ -164,7 +156,6 @@ unit red TestUnconfirmedPaneWaitsForYou
 unit red TestUnreadableRequestHasTwoWaysOut
 unit red TestUserGitSettingsDoNotHideEdits
 unit red TestWaitsDoNotReadTheWallClock
-unit red TestWakeDeadlineEndsWithReason
 unit red TestWinnerClosesLoserThatMoved
 unit red TestWinnerClosesOnlyConfirmedLoser
 unit red TestYourChangesWaitBehindAHookLeftOver

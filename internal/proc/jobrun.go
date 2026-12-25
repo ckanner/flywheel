@@ -79,8 +79,7 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 		if end.IsZero() {
 			end = time.Now().Add(ExitWait)
 		}
-		ok, err := cleanJob(r.path(), &r, end)
-		j.noteCleanup(err)
+		ok, _ := cleanJob(r.path(), &r, end, j.noteCleanup)
 		if c.Done != nil {
 			select {
 			case <-c.Done:

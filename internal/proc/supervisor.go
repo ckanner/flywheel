@@ -93,7 +93,7 @@ func StopStatus(start int64) string {
 }
 
 func WaitStopped(end time.Time) error {
-	return Protect(func() { task.Must(waitForExit(end, Registration().Alive)) })
+	return Protect(func() { task.Must(task.WaitForExit(end, Registration().Alive)) })
 }
 
 type Failure struct {

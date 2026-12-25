@@ -236,9 +236,10 @@ func buildStubborn(name string, edit map[string][2]string) (string, error) {
 		}
 		replace[abs] = out
 	}
-	files, _ := filepath.Glob("../proc/*.go")
-	changed := 0
-	for i, path := range files {
+	files, _ := filepath.Glob("../proc/*.go") // 收组的那几句挪过家：两个包都看
+	more, _ := filepath.Glob("../task/*.go")
+	placed := map[string]bool{}
+	for i, path := range append(files, more...) {
 		abs, _ := filepath.Abs(path)
 		text := read(path)
 		if over := replace[abs]; over != "" {
@@ -247,12 +248,12 @@ func buildStubborn(name string, edit map[string][2]string) (string, error) {
 		if strings.HasSuffix(path, "_test.go") || !strings.Contains(text, "unix.Kill(") {
 			continue
 		}
-		changed += strings.Count(text, "unix.Kill(")
 		text = strings.ReplaceAll(text, "unix.Kill(", "stubborn(")
-		if changed == strings.Count(text, "stubborn(") { // 第一个文件里放那一个函数
+		if pkg := filepath.Dir(path); !placed[pkg] { // 每个包头一个文件里放那一个函数
+			placed[pkg] = true
 			text += `
 func stubborn(pid int, sig unix.Signal) error {
-	b, _ := os.ReadFile(task.Home + "/unkillable")
+	b, _ := os.ReadFile(os.Getenv("FW_HOME") + "/unkillable")
 	var how string
 	var group int
 	fmt.Sscan(string(b), &how, &group)
@@ -262,7 +263,7 @@ func stubborn(pid int, sig unix.Signal) error {
 			return unix.EPERM
 		}
 		if how == "late" {
-			f, _ := os.OpenFile(task.Home+"/missed", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0600)
+			f, _ := os.OpenFile(os.Getenv("FW_HOME")+"/missed", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0600)
 			n, _ := f.Seek(0, 2)
 			f.Write([]byte("x"))
 			f.Close()
@@ -285,8 +286,8 @@ func stubborn(pid int, sig unix.Signal) error {
 		}
 		replace[abs] = out
 	}
-	if changed == 0 {
-		return "", fmt.Errorf("internal/proc 里找不到发信号的地方")
+	if len(placed) == 0 {
+		return "", fmt.Errorf("internal/proc、internal/task 里找不到发信号的地方")
 	}
 	b, _ := json.Marshal(map[string]any{"Replace": replace})
 	if err := os.WriteFile(dir+".json", b, 0o600); err != nil {

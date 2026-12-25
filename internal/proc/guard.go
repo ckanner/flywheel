@@ -107,7 +107,7 @@ func Guard(role string) {
 	for leader.Alive() {
 		time.Sleep(20 * time.Millisecond)
 	}
-	task.Check(leader.clean(path, time.Now().Add(ExitWait)))
+	task.Check(cleanRecord(leader, path, time.Now().Add(ExitWait)))
 }
 
 // guard 在清组中途退出，下一位持锁者先接手它的登记。
@@ -143,7 +143,7 @@ func groupLock(role string, wait bool, end time.Time) (*os.File, error) {
 		}
 		return nil, nil
 	}
-	if err := g.Leader.clean(path, end); err != nil {
+	if err := cleanRecord(g.Leader, path, end); err != nil {
 		lock.Close()
 		return nil, err
 	}

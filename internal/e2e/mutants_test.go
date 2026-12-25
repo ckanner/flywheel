@@ -47,12 +47,12 @@ var runtimeMutants = []mutant{
 	{"环境不清就交给检查和客户端", "internal/hook/seat.go", `if strings.HasPrefix(k, "FW_") ||`, `if true ||`, "TestP06JobEnvironment", [2]string{}, "拿到了"},
 	// 第二轮返工改的
 	// 停止现在自己就会说“没停成：组长仍在运行”（退出 4），走不到数漏了几组那一步：在更早的地方不过，不是漏了
-	{"整组只杀一次，不看收没收干净", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestBusyStop", [2]string{}, "仍在运行"},
-	{"整组只杀一次，暂停时", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/暂停", [2]string{}, "没赶上就不收了"},
-	{"整组只杀一次，正常跑完时", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/正常跑完", [2]string{}, "没赶上就不收了"},
-	{"整组只杀一次，改代码时", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/改代码", [2]string{}, "没赶上就不收了"},
-	{"整组只杀一次，额度用完时", "internal/proc/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/额度用完", [2]string{}, "没赶上就不收了"},
-	{"组长死了，组里剩下的就不收了", "internal/proc/proc.go", "\tif group {\n", "\tif group && !r.Alive() {\n\t\treturn nil\n\t}\n\tif group {\n", "TestBusyClientKilled", [2]string{}, "结束以后组里还有活着的"},
+	{"整组只杀一次，不看收没收干净", "internal/task/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestBusyStop", [2]string{}, "仍在运行"},
+	{"整组只杀一次，暂停时", "internal/task/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/暂停", [2]string{}, "没赶上就不收了"},
+	{"整组只杀一次，正常跑完时", "internal/task/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/正常跑完", [2]string{}, "没赶上就不收了"},
+	{"整组只杀一次，改代码时", "internal/task/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/改代码", [2]string{}, "没赶上就不收了"},
+	{"整组只杀一次，额度用完时", "internal/task/proc.go", "\t\tcause = err\n", "\t\treturn err\n", "TestSignalsThatComeTooLate/额度用完", [2]string{}, "没赶上就不收了"},
+	{"组长死了，组里剩下的就不收了", "internal/task/proc.go", "\tif group {\n", "\tif group && !r.Alive() {\n\t\treturn nil\n\t}\n\tif group {\n", "TestBusyClientKilled", [2]string{}, "结束以后组里还有活着的"},
 	{"裁判没了，检查没人管", "internal/proc/job.go", "\t\tos.Stdin.Read(make([]byte, 1))\n\t\tclose(disconnected)\n", "", "TestBusyBothKilled", [2]string{}, "结束以后组里还有活着的"},
 	{"“起不来”不看活了多久", "internal/proc/guard.go", `const startupWindow = 3 * time.Second`, `const startupWindow = time.Hour`, "TestHealthyClientReopened", [2]string{}, "被停成了 [startup]"},
 	{"没登记就退的不算起不来", "cmd/fw/judge.go", "\t\tif exited {\n\t\t\tj.record(\"early.exit\"", "\t\tif exited && c.SeatGen.Matches(seat.Gen) {\n\t\t\tj.record(\"early.exit\"", "TestP02SeatCannotRegister", [2]string{}, "等不到：停下来找你"},
@@ -62,8 +62,8 @@ var runtimeMutants = []mutant{
 	{"检查命令写文件也受那个上限管", "internal/proc/output.go", "\ttask.Must(unix.Setrlimit(unix.RLIMIT_FSIZE, &old))\n\tdefer", "\tdefer", "TestCommandWritesBigFiles", [2]string{}, "等不到：文件写全了"},
 	{"活过启动期的凭据不留", "internal/proc/guard.go", "\t\t\t\t\t\ttask.Save(SeatPath(role, owner.Launch), c)\n", "", "TestHealthyWhileJudgeAway", [2]string{}, "被停成了 [startup]"},
 	{"叫醒到一半被杀，当成你自己关的", "internal/host/open.go", `!force && !p.Unsettled() && `, `!force && `, "TestKilledWhileWaking", [2]string{}, "等不到：裁判又起来了"},
-	{"组号给别人用了也照杀", "internal/proc/proc.go", `now.Born != 0 && now.Born != r.Born`, `now.Born < 0`, "TestSweepSparesStrangers", [2]string{}, "杀了别人的进程"},
-	{"开机之前的登记也照杀", "internal/proc/proc.go", `r.Born <= bootTime()+int64(time.Second)`, `false`, "TestSweepSparesGroupsAfterReboot", [2]string{}, "杀了现在别人的进程"},
+	{"组号给别人用了也照杀", "internal/task/proc.go", `now.Born != 0 && now.Born != r.Born`, `now.Born < 0`, "TestSweepSparesStrangers", [2]string{}, "杀了别人的进程"},
+	{"开机之前的登记也照杀", "internal/task/proc.go", `r.Born <= bootTime()+int64(time.Second)`, `false`, "TestSweepSparesGroupsAfterReboot", [2]string{}, "杀了现在别人的进程"},
 	// 第三轮返工改的
 	// 换代之前结旧的一轮，只该有 replaceSeat 这一处守着“两眼之间”。clients() 里另有一块也会结（C-F10，等写程序的删），
 	// 它在的时候单去掉这一处看不出来，一起去掉；它删了，twice 就是空的，这一处照样对得上
@@ -72,14 +72,14 @@ var runtimeMutants = []mutant{
 	{"报了开始就算启动成功", "cmd/fw/turn.go", "\tj.Redelivery = false\n", "\tj.Redelivery = false\n\tif s := j.Seats[\"dev\"]; s != nil {\n\t\ts.Early = 0\n\t}\n", "TestR2DiesRightAfterStart/dev", [2]string{}, "还没停"},
 	{"规划报了开始就算启动成功", "cmd/fw/turn.go", "\t\tj.PlanThread = m.Session\n", "\t\tj.PlanThread = m.Session\n\t\tif s := j.Seats[\"plan\"]; s != nil && m.Turn != \"\" {\n\t\t\ts.Early = 0\n\t\t}\n", "TestR2DiesRightAfterStart/plan", [2]string{}, "还没停"},
 	{"迟到的敲门不看现在的代码", "cmd/fw/judge.go", `l.State != "done" && l.State != "void"`, `l.State == "knocked"`, "TestLateKnockAfterCodeChanged", [2]string{}, "照旧代码写的那封信却是"},
-	{"组长不在就当是自己的组", "internal/proc/proc.go", `err == nil && sid != r.PID`, `err == nil && sid < 0`, "TestSweepSparesLeaderlessStrangers", [2]string{}, "被当成自己的杀了"},
-	{"组长不在就当是别人的组", "internal/proc/proc.go", `err == nil && sid != r.PID`, `err == nil && sid > 0`, "TestR4LeftoversAfterEverythingKilled", [2]string{}, "剩下的那一组收干净"},
+	{"组长不在就当是自己的组", "internal/task/proc.go", `err == nil && sid != r.PID`, `err == nil && sid < 0`, "TestSweepSparesLeaderlessStrangers", [2]string{}, "被当成自己的杀了"},
+	{"组长不在就当是别人的组", "internal/task/proc.go", `err == nil && sid != r.PID`, `err == nil && sid > 0`, "TestR4LeftoversAfterEverythingKilled", [2]string{}, "剩下的那一组收干净"},
 	{"没放行过的登记留着", "internal/proc/job.go", "\ttask.Remove(path)\n", "\tif r.Phase != \"ready\" {\n\t\ttask.Remove(path)\n\t}\n", "TestUnreleasedJobLeavesNoRecord", [2]string{}, "没放行过的登记还留着"},
-	{"收不动也一直收", "internal/proc/proc.go", `if (attempted || err != nil) && time.Now().After(end) {
+	{"收不动也一直收", "internal/task/proc.go", `if (attempted || err != nil) && time.Now().After(end) {
 			return fmt.Errorf("组`, `if end.IsZero() {
 			return fmt.Errorf("组`, "TestR5GroupThatWillNotDie", [2]string{}, "暂停：二十秒了还没停下来重新说"},
 	{"收不动，照样删了登记", "internal/proc/proc.go", "\tif err := r.Kill(true, end); err != nil {\n\t\treturn err\n\t}\n\ttask.Remove(path)\n\treturn nil\n", "\terr := r.Kill(true, end)\n\ttask.Remove(path)\n\treturn err\n", "TestR5GroupThatWillNotDie", [2]string{}, "客户端退了：二十秒了还没停下来重新说"},
-	{"检查收不动，照样删了登记", "internal/proc/job.go", "\t\t\t\treturn false, fmt.Errorf(\"%s：%w\", path, errors.Join(lockErr, err))\n", "\t\t\t\ttask.Remove(path)\n\t\t\t\treturn false, fmt.Errorf(\"%s：%w\", path, errors.Join(lockErr, err))\n", "TestR5GroupThatWillNotDie", [2]string{}, "没收干净，登记却有 0 份"},
+	{"检查收不动，照样删了登记", "internal/proc/job.go", "\t\t\t\treport(fmt.Errorf(\"%s：%w\", path, errors.Join(lockErr, err)))\n", "\t\t\t\ttask.Remove(path)\n\t\t\t\treport(fmt.Errorf(\"%s：%w\", path, errors.Join(lockErr, err)))\n", "TestR5GroupThatWillNotDie", [2]string{}, "没收干净，登记却有 0 份"},
 	{"停妥了没有，不等收完就答", "cmd/fw/jobs.go", "\t\tj.report(\"jobs\", proc.StopJobs(j.job, end))\n", "\t\tj.record(\"stopped\", facts{})\n\t\tj.report(\"jobs\", proc.StopJobs(j.job, end))\n", "TestR5GroupThatWillNotDie", [2]string{}, "停的时候收不动，停止答的是退出"},
 	{"父进程重起裁判以前不按登记收", "internal/proc/supervisor.go", "\t\t\tjobs, seats := Sweep(time.Now().Add(ExitWait))\n\t\t\ttask.Must(errors.Join(jobs, seats))\n", "", "TestStopWhileHeldDoesNothingElse", [2]string{}, "等不到：连着失败三次"},
 	{"等组锁没有期限", "internal/proc/guard.go", `min(ExitWait, time.Until(end))`, `time.Hour`, "TestPauseAnsweredWhileGroupLockHeld", [2]string{}, "裁判卡在等组锁上"},

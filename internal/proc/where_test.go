@@ -11,7 +11,7 @@ import (
 )
 
 // 收组的那几句放在哪个文件、哪个包，测试不管，只有这一行要认：查会话号的那个变量。挪了就改这一行。
-var sidOf = &getsid
+var sidOf = &task.Getsid
 
 // swapKill 做一份编译时的替换：给整组发信号那一句，在 proc、task 两个包里找，换成 body 里的 swapped。
 func swapKill(t *testing.T, body string) (overlay string) {

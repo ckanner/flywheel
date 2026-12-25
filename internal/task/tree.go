@@ -21,7 +21,7 @@ type Cache struct {
 
 // 只用用户的索引列出跟踪的路径。更新、写树、铺副本都用自己的索引。
 func git(index, input string, args ...string) string {
-	flags := []string{"--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.filemode=true", "-c", "core.trustctime=true", "-c", "core.splitIndex=false"}
+	flags := []string{"--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.filemode=true", "-c", "core.trustctime=true", "-c", "core.splitIndex=false"}
 	prepare := func(c *exec.Cmd) {
 		c.Dir, c.Stdin = Config.Tree, strings.NewReader(input)
 		// 启动飞轮时继承的 Git 环境可能指向别的仓库或索引。

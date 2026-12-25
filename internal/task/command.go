@@ -12,7 +12,10 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -154,6 +157,15 @@ func waiting(ctx context.Context, wait time.Duration, name string) (context.Cont
 			command.Store("")
 		}
 	}
+	if gone := ParentGone(); gone != nil {
+		go func() {
+			select {
+			case <-ctx.Done():
+			case <-gone:
+				cancel()
+			}
+		}()
+	}
 	return ctx, cancel
 }
 
@@ -244,27 +256,105 @@ func Launch(ctx context.Context, name string, args []string, setup func(*exec.Cm
 	return Command{cmd.Process.Pid, done}, nil
 }
 
-// 子进程退出后，后代仍可能握着管道的写端。
+// 子进程退出后，后代仍可能握着管道的写端。不再等它时把同组后代一起收掉。
 func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
+	callerCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	out, diag := boundedOutput{left: 32 << 20, cancel: cancel}, boundedOutput{left: 64 << 10, cancel: cancel}
+	var leader Record
 	cmd, err := Launch(ctx, name, args, func(c *exec.Cmd) {
 		c.Stdout, c.Stderr = &out, &diag
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if setup != nil {
 			setup(c)
 		}
-	}, (*exec.Cmd).Start)
-	if err == nil {
-		err = <-cmd.Done
+	}, func(c *exec.Cmd) error {
+		if err := c.Start(); err != nil {
+			return err
+		}
+		// 此时还没开始 Wait，即便命令已经退出成僵尸，号也一定还是它的。
+		var lerr error
+		leader, lerr = lookup(c.Process.Pid, true)
+		if lerr != nil || leader.Born == 0 {
+			killErr := unix.Kill(-c.Process.Pid, unix.SIGKILL)
+			if killErr == unix.ESRCH {
+				killErr = nil
+			}
+			if killErr == nil {
+				_ = c.Wait()
+			} else {
+				killErr = fmt.Errorf("组 %d：%w", c.Process.Pid, killErr)
+			}
+			if lerr == nil {
+				lerr = fmt.Errorf("无法核对进程 %d", c.Process.Pid)
+			}
+			return errors.Join(lerr, killErr)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s：%w", name, err)
 	}
-	switch {
-	case out.left < 0 || diag.left < 0:
-		err = errors.New("命令输出超限")
-	case ctx.Err() != nil:
-		err = ctx.Err()
+	var drainErr error
+	waited := false
+	select {
+	case err = <-cmd.Done:
+		waited = true
+		end := time.Now().Add(ExitWait)
+		if err != nil || out.left < 0 || diag.left < 0 || ctx.Err() != nil {
+			drainErr = leader.drain(end)
+		} else if unix.Kill(-leader.PID, 0) != unix.ESRCH {
+			// 自己正常退出、没发过信号：对整组问一次，避免漏掉刚生的孩子。
+			drainErr = leader.drain(end)
+		}
+	case <-ctx.Done():
+		// 不等 Wait 永远卡住（如发信号被拒），从不再等这一刻起有期限地收组。
+		end := time.Now().Add(ExitWait)
+		drainErr = leader.drain(end)
+		if drainErr == nil {
+			select {
+			case err = <-cmd.Done:
+				waited = true
+			case <-time.After(max(0, time.Until(end))):
+			}
+		} else {
+			select {
+			case err = <-cmd.Done:
+				waited = true
+			default:
+			}
+		}
+	}
+	if !waited {
+		// Wait 没回来时复制输出的协程可能还在写，不碰缓冲和 left。
+		if err = errors.Join(callerCtx.Err(), drainErr); err == nil {
+			err = fmt.Errorf("等待组长 %d 退出超时", leader.PID)
+		}
+		return nil, fmt.Errorf("%s：%w", name, err)
+	}
+	var parts []error
+	if out.left < 0 || diag.left < 0 {
+		parts = append(parts, errors.New("命令输出超限"))
 	}
 	if err != nil {
+		var exit *exec.ExitError
+		ws, isWait := syscall.WaitStatus(0), false
+		if ctx.Err() != nil && errors.As(err, &exit) {
+			ws, isWait = exit.Sys().(syscall.WaitStatus)
+		}
+		// 自己发 SIGKILL 收掉的，不当成命令本身失败的原因。
+		if !(isWait && ws.Signaled() && ws.Signal() == unix.SIGKILL) {
+			parts = append(parts, err)
+		}
+	}
+	if callerCtx.Err() != nil && !errors.Is(err, callerCtx.Err()) {
+		parts = append(parts, callerCtx.Err())
+	}
+	if drainErr != nil {
+		parts = append(parts, drainErr)
+	}
+	if err = errors.Join(parts...); err != nil {
 		return nil, fmt.Errorf("%s：%w %s", name, err, strings.TrimSpace(diag.buf.String()))
 	}
 	return out.buf.Bytes(), nil

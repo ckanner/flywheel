@@ -124,6 +124,32 @@ func TestQueryLeavesNobodyBehind(t *testing.T) {
 	}
 }
 
+// 收的期限从“不再等它”那一刻数起，不从起命令那一刻：跑得比期限还久的，收干净了就是收干净了，不能说没收完。
+// 我们自己杀的那一下（signal: killed）也不是原因，别说给人听。
+func TestLongQueryIsCollectedInItsOwnTime(t *testing.T) {
+	for what, then := range map[string]string{"自己失败": "sleep 3.3; echo 坏了 >&2; exit 3", "取消": "exec sleep 50"} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			args, child := queryScript(t, then)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if what == "取消" {
+				time.AfterFunc(3300*time.Millisecond, cancel)
+			}
+			_, err := Run(ctx, "sh", args, nil)
+			if child() == 0 || err == nil {
+				t.Fatalf("没摆成：后代 %d，说的是 %v", child(), err)
+			}
+			if asleep(child()) || strings.Contains(err.Error(), "清理") || strings.Contains(err.Error(), "超时") {
+				t.Errorf("后代还在=%v，说的是 %q：跑了三秒多，收的期限该从这时候数起", asleep(child()), err)
+			}
+			if strings.Contains(err.Error(), "signal: killed") {
+				t.Errorf("我们自己杀的，不是它坏的原因：%q", err)
+			}
+		})
+	}
+}
+
 // 命令自己已经失败退出了，这时又来了取消：失败的原因不能被“取消”盖掉，两样都要说得出。
 // 说不出取消，你按的暂停就会被记成一次出错。取消一定落在它退出以后、Run 回来以前：后代收不动，又握着标准错误，Run 正等着。
 func TestQueryKeepsWhyItFailedWhenCancelledToo(t *testing.T) {
