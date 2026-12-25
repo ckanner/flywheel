@@ -584,7 +584,8 @@ func (f *fuzzJudge) see() map[string]any {
 	}
 	state, err := os.ReadFile(task.Dir + "state.json")
 	task.Must(err)
-	v["unread"], v["skipped"], v["hint"] = unread, skipped, strings.Contains(string(state), "再说一句")
+	// 认整句：现状里别的话也会叫人“再说一句”
+	v["unread"], v["skipped"], v["hint"] = unread, skipped, strings.Contains(string(state), "这一轮停没停已经看不出来")
 	for path := range f.sids {
 		lens[path] = f.size(path)
 	}

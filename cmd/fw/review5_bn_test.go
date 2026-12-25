@@ -149,3 +149,80 @@ func TestFindLiftsTheLeftoverStopOnlyWhenItIsGone(t *testing.T) {
 		}
 	}
 }
+
+func bnHook(j *runner) string {
+	me := proc.Self()
+	p := task.Dir + "in/a.json"
+	saveIn(p, task.Message{Op: "start", Turn: "t9", Prompt: "正干着", Session: "s", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Path: j.Transcript})
+	time.Sleep(time.Millisecond)
+	return p
+}
+
+func bnMB(j *runner, mb int) {
+	f, _ := os.OpenFile(j.Transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+	line := slices.Concat([]byte(`{"type":"say","text":"`), bytes.Repeat([]byte("x"), 1<<20), []byte("\"}\n"))
+	for range mb {
+		f.Write(line)
+	}
+	f.Close()
+}
+
+// 开始的钩子还没办完：对话记录没读到位、问题写了半份、记录变短又回来。
+// 排在它后面的合并、返工、评审结果都不许抢先，它报的那一轮正干着。
+func TestNothingIsReleasedPastAHookNotYetHandled(t *testing.T) {
+	words := map[string][]string{"rework": {"再改改"}}
+	for _, op := range []string{"merge", "rework", "review"} {
+		for _, why := range []string{"没读到位", "半份的题", "变短又回来"} {
+			t.Run(op+"/"+why, func(t *testing.T) {
+				open := t3Page
+				if op == "review" {
+					open = bnReview
+				}
+				j := open(t)
+				gone := func() bool {
+					return j.Gate.Done || len(j.Gate.Rework) > 0 || op == "review" && j.Gate.Wait != nil && j.Gate.Wait.Kind == "deliver"
+				}
+				if gone() {
+					t.Fatal("没摆成")
+				}
+				q := mailDir() + "question.json"
+				var old []byte
+				if why == "变短又回来" {
+					bnMB(j, 1)
+					j.transcript(j.currentView())
+					old, _ = os.ReadFile(j.Transcript)
+					os.Truncate(j.Transcript, 0)
+				} else if why == "没读到位" {
+					bnMB(j, 100)
+				} else {
+					task.Put(q, []byte("{"), 0o600)
+				}
+				hook := bnHook(j)
+				if op != "review" {
+					bnPress(j, op, words[op]...)
+				}
+				for n := range 8 {
+					if n == 2 {
+						os.Remove(q)
+					}
+					if n == 1 && old != nil { // 原来那份回来了，还没到再试的时候
+						task.Put(j.Transcript, old, 0o600)
+						j.nextRetry = task.Now() + 60000
+						j.input(task.Files("in"))
+						j.tick()
+					} else {
+						v5Looks(j, 1)
+					}
+					_, e := os.Stat(hook)
+					if gone() {
+						t.Fatalf("第 %d 眼：t9 正干着，先放行了；钩子还在=%v：%s", n+1, e == nil, v5Show(j))
+					}
+					if j.Turn == "t9" {
+						return
+					}
+				}
+				t.Errorf("钩子一直没办：%s", v5Show(j))
+			})
+		}
+	}
+}
