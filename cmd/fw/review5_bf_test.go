@@ -203,3 +203,33 @@ func TestStopPressedBeforeTheFirstAnswersStillHears(t *testing.T) {
 		})
 	}
 }
+
+// BH03 话没送出去的，不能算说过：它写不出去（写了报错，或者一写就被管道收走），后面再按的照样要说。
+func TestWordsThatNeverGotOutDoNotCount(t *testing.T) {
+	const note = "dev 格号未确认"
+	for name, out := range map[string]func() *os.File{
+		"写了报错": func() *os.File { f, err := os.Open(os.DevNull); task.Must(err); return f }, // 只读打开的，写不进去
+		"没人在听": func() *os.File { r, w, err := os.Pipe(); task.Must(err); r.Close(); return w },
+	} {
+		t.Run(name, func(t *testing.T) {
+			j, fw := r5Real(t, r5StateFile(r5Stopped), `  "block ls") echo '{"blocks":[]}' ;;`)
+			j.h.Session, j.h.Panes = "s", map[string]host.Pane{"dev": {Gen: "d1", Phase: "unknown"}}
+			j.h.Save()
+			c := fw("ctl", "stop", "T1")
+			f := out()
+			c.Stderr = f
+			err := c.Run()
+			f.Close()
+			if _, ran := err.(*exec.ExitError); err != nil && !ran {
+				t.Fatalf("没摆成：%v", err)
+			}
+			second, _ := fw("ctl", "stop", "T1").CombinedOutput()
+			if !strings.Contains(string(second), note) {
+				t.Errorf("头一条的话没送出去，再按还该说 %s：%s", note, second)
+			}
+			if third, _ := fw("ctl", "stop", "T1").CombinedOutput(); strings.Contains(string(third), note) {
+				t.Errorf("说出来过了，再按就不提：%s", third)
+			}
+		})
+	}
+}
