@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -142,6 +144,60 @@ func TestUnreadableStateSaysWhatToDo(t *testing.T) {
 				t.Errorf("没停妥，现状文件是 %q，没说清怎么办：%s", broken, all)
 			}
 		}
+	}
+}
+
+// AM10 父进程停住等人记在 run.json 的 Held 里，failure.json 没有事：按找回得把信投给它，它才知道再看一次；看明白了就等裁判起来，还不明白就照它答的说。
+func TestFindReachesAParentThatIsHolding(t *testing.T) {
+	for name, why := range map[string]string{"看明白了": "", "还是看不明白": "不知道停没停妥：state.json"} {
+		t.Run(name, func(t *testing.T) {
+			newJudge(t)
+			t.Setenv("FW_HOST", "none")
+			host.FromEnv().Save()
+			run := map[string]any{}
+			task.Must(json.Unmarshal(task.JSON(proc.RunRecord{Record: proc.Self(), Gen: "p0", JudgeGen: "j0", Since: 1}), &run))
+			run["Held"] = map[string]any{"Reason": "不知道停没停妥：state.json", "At": 10}
+			task.Save(task.Dir+"run.json", run)
+			asked, done, gone := false, make(chan struct{}), make(chan struct{})
+			go func() { // 停住的父进程：只听找回
+				defer close(gone)
+				for ; ; time.Sleep(5 * time.Millisecond) {
+					select {
+					case <-done:
+						return
+					default:
+					}
+					for _, p := range task.Files("in") {
+						var m task.Message
+						if task.Read(p, &m) && m.Op == "find" {
+							if asked = true; why == "" {
+								stop := fakeReady("")
+								defer func() { <-done; stop() }()
+							}
+							task.Reply(p, why)
+							return
+						}
+					}
+				}
+			}()
+			said := func() (said string) { // 照它答的退出，也算说了
+				defer func() {
+					if e := recover(); e != nil {
+						said = fmt.Sprint(e)
+					}
+				}()
+				ctl("find", nil)
+				return ""
+			}()
+			close(done)
+			<-gone
+			if !asked {
+				t.Fatalf("父进程停着，没把找回投给它：%s", said)
+			}
+			if (said != "") != (why != "") || !strings.Contains(said, why) {
+				t.Fatalf("它答的是 %q，找回说的是：%s", why, said)
+			}
+		})
 	}
 }
 
