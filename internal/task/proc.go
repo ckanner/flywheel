@@ -99,7 +99,10 @@ func (r Record) signal(sig unix.Signal, end time.Time) error {
 
 func (r Record) Terminate(end time.Time) error {
 	Point("term")
-	grace := time.Now().Add(min(ExitWait, time.Until(end)))
+	// 给强杀和 drain 的三次核空留出时间（3×10ms 间隔加进程回收余量），免得宽限把期限用光。
+	const killReserve = 200 * time.Millisecond
+	now := time.Now()
+	grace := now.Add(min(ExitWait, max(0, end.Sub(now)-killReserve)))
 	if err := r.signal(unix.SIGTERM, grace); err != nil {
 		if killErr := r.Kill(true, end); killErr != nil {
 			return errors.Join(err, killErr)
