@@ -17,8 +17,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var startBorn, startBoot = int64(0), ""
+
 func number(s string) int { n, _ := strconv.Atoi(s); return n }
 func main() {
+	startBorn, startBoot = task.Stamp()
 	defer func() {
 		if e := recover(); e != nil {
 			if exit, ok := e.(hook.Exit); ok {
@@ -447,6 +450,9 @@ func find(h *host.Host, held bool) string {
 }
 
 func await(m task.Message, restart func()) {
+	if m.Born == 0 && m.Boot == "" {
+		m.Born, m.Boot = startBorn, startBoot
+	}
 	start := task.Now()
 	path := hook.Post(m)
 	in := task.Dir + "in/" + filepath.Base(path)

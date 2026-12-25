@@ -140,6 +140,7 @@ func readHook(m *task.Message, kind string) string {
 	var in struct {
 		Session  string `json:"session_id"`
 		Path     string `json:"transcript_path"`
+		Source   string `json:"source"`
 		Turn     string `json:"turn_id"`
 		PromptID string `json:"prompt_id"`
 		Prompt   *string
@@ -149,7 +150,10 @@ func readHook(m *task.Message, kind string) string {
 	if err := json.NewDecoder(io.LimitReader(os.Stdin, 16<<20)).Decode(&in); err != nil {
 		return err.Error()
 	}
-	m.Session, m.Path, m.Error, m.Turn = in.Session, in.Path, in.Error, in.Turn
+	m.Session, m.Path, m.Source, m.Error, m.Turn = in.Session, in.Path, in.Source, in.Error, in.Turn
+	if strings.TrimSpace(m.Path) != "" {
+		m.ChatSize = task.ChatSizePtr(m.Path)
+	}
 	if m.Turn == "" {
 		m.Turn = in.PromptID
 	} else if in.PromptID != "" && in.PromptID != m.Turn {
@@ -180,6 +184,8 @@ func readHook(m *task.Message, kind string) string {
 
 func Hook(kind string) {
 	var m task.Message
+	// 出生时刻一起来就读，不等读输入、等锁或重试读取。
+	m.Born, m.Boot = task.Stamp()
 	m.SeatGen = task.Generation(os.Getenv("FW_SEAT_GEN"))
 	m.PID, _ = strconv.Atoi(os.Getenv("FW_PID"))
 	m.Launch, _ = strconv.Atoi(os.Getenv("FW_LAUNCH"))

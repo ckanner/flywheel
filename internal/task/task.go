@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
+	"golang.org/x/sys/unix"
 )
 
 var Home, Dir, ID, Role, Self string
@@ -29,7 +30,7 @@ type Spec struct {
 	Segments                      int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
-	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job, Startup int }
+	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job, Startup, Quiet int }
 }
 
 func Init(role, id string) {
@@ -52,6 +53,7 @@ func Init(role, id string) {
 	Config.MS.Git, Config.MS.Rex = defaultGitMS, defaultRexMS
 	Config.MS.Judge, Config.MS.Seat = defaultJudgeMS, defaultSeatMS
 	Config.MS.Run, Config.MS.Ready, Config.MS.Wake = defaultRunMS, defaultReadyMS, defaultWakeMS
+	Config.MS.Quiet = defaultQuietMS
 }
 
 // 监管和投递停止不能依赖规格完好。由裁判正式读规格时报告错误。
@@ -69,6 +71,69 @@ func Must(err error) {
 		panic(err)
 	}
 }
+func ChatBack() int64 { return 64 << 20 }
+
+func Awake() int64 {
+	var ts unix.Timespec
+	Must(unix.ClockGettime(unix.CLOCK_UPTIME_RAW, &ts))
+	return ts.Sec*1000 + ts.Nsec/1_000_000
+}
+
+func Stamp() (int64, string) {
+	var ts unix.Timespec
+	Must(unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts))
+	boot, err := unix.Sysctl("kern.bootsessionuuid")
+	Must(err)
+	return ts.Nano(), boot
+}
+
+// Moment 是（哪一次开机，那次开机以来的单调纳秒）。跨开机不比数字，靠流水里的开机先后定早晚。
+type Moment struct {
+	Boot string `json:",omitempty"`
+	Born int64  `json:",omitempty"`
+}
+
+func (m Moment) Zero() bool { return m.Boot == "" && m.Born == 0 }
+
+// LinePos 记录对话记录里某一行在哪个文件、第几行（从 0 数）以及行首字节位置。
+type LinePos struct {
+	Path   string
+	Line   int
+	Offset int64
+}
+
+func (p *LinePos) Before(path string, size int64) bool {
+	return p != nil && p.Path == path && p.Offset < size
+}
+
+// MindItem 是挂着的一条提醒。Kind 为 start、stop、session、lost。
+type MindItem struct {
+	Kind string
+	ID   string `json:",omitempty"`
+}
+
+// LastOpen 是最后一道关里开了、还没有结束凭据的一轮。
+type LastOpen struct {
+	SID   string   `json:",omitempty"`
+	Turn  string   `json:",omitempty"`
+	When  Moment   `json:",omitempty"`
+	Heard bool     `json:",omitempty"`
+	At    *LinePos `json:",omitempty"`
+	Again bool     `json:",omitempty"`
+}
+
+// LastState 是最后一道关的账本。只有 Stir（醒着的钟）不随流水恢复，重起从头等 ms.quiet。
+type LastState struct {
+	Open  map[string]*LastOpen `json:",omitempty"`
+	Over  map[string]Moment    `json:",omitempty"`
+	Done  map[string]*LinePos  `json:",omitempty"`
+	End   Moment               `json:",omitempty"`
+	Moved Moment               `json:",omitempty"`
+	SID   string               `json:",omitempty"`
+	Got   map[string]bool      `json:",omitempty"`
+	Stir  int64                `json:"-"`
+}
+
 func Num(i int) string { return strconv.Itoa(i) }
 func Now() int64       { return time.Now().UnixMilli() }
 func Token() string {
@@ -424,6 +489,10 @@ type Message struct {
 
 	HookPID  int      `json:",omitempty"`
 	HookBorn int64    `json:",omitempty"`
+	Born     int64    `json:",omitempty"`
+	Boot     string   `json:",omitempty"`
+	Source   string   `json:"source,omitempty"`
+	ChatSize *int64   `json:",omitempty"`
 	Op       string   `json:",omitempty"`
 	Args     []string `json:",omitempty"`
 	Launch   int      `json:",omitempty"`
@@ -474,6 +543,20 @@ func ChatSize(path string) int64 {
 	return info.Size()
 }
 
+// 对话记录不存在时明写 0；在却读不了（或不是普通文件）则返回 nil，按坏钩子办。
+func ChatSizePtr(path string) *int64 {
+	info, err := readPath(path, Stat)
+	if os.IsNotExist(err) {
+		var zero int64
+		return &zero
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	size := info.Size()
+	return &size
+}
+
 type Cursor struct {
 	ResetGen Generation `json:",omitempty"`
 	Path     string
@@ -495,6 +578,8 @@ type Ruling struct {
 type State struct {
 	PlanWarning string   `json:",omitempty"`
 	HookProblem string   `json:",omitempty"`
+	HookAsked   []string `json:",omitempty"`
+	Unread      []string `json:",omitempty"`
 	Rulings     []Ruling `json:",omitempty"`
 
 	Seq        int               `json:"seq"`
@@ -527,6 +612,39 @@ type State struct {
 	ReleaseWarning                       string          `json:",omitempty"`
 	Seats                                map[string]*SeatStart
 	Redelivery                           bool
+
+	// 会话状态机（第十一版）与最后一道关的恢复字段；零值不写入旧现状 JSON。
+	Boots     []string                     `json:",omitempty"`
+	Base      Moment                       `json:",omitempty"`
+	Last      Moment                       `json:",omitempty"`
+	Prior     *Moment                      `json:",omitempty"`
+	PathAt    Moment                       `json:",omitempty"`
+	Paths     map[string]string            `json:",omitempty"`
+	First     bool                         `json:",omitempty"`
+	Esc       bool                         `json:",omitempty"`
+	Just      bool                         `json:",omitempty"`
+	TurnSrc   string                       `json:",omitempty"`
+	TurnBorn  *Moment                      `json:",omitempty"`
+	TurnAt    *LinePos                     `json:",omitempty"`
+	TurnHeard map[string]bool              `json:",omitempty"`
+	TurnMore  map[string]Moment            `json:",omitempty"`
+	Closed    map[string]bool              `json:",omitempty"`
+	Halts     map[string]Moment            `json:",omitempty"`
+	Unheard   map[string]map[string]Moment `json:",omitempty"`
+	Handled   map[string]bool              `json:",omitempty"`
+	Doubt     []string                     `json:",omitempty"`
+	Asked     bool                         `json:",omitempty"`
+	Mind      []MindItem                   `json:",omitempty"`
+	Odd       map[string]bool              `json:",omitempty"`
+	Stuck     bool                         `json:",omitempty"`
+	OddAt     Moment                       `json:",omitempty"`
+	KeyAt     Moment                       `json:",omitempty"`
+	QuotaAt   Moment                       `json:",omitempty"`
+	PageAt    Moment                       `json:",omitempty"`
+	Isolated  bool                         `json:",omitempty"`
+	Exiting   bool                         `json:",omitempty"`
+	View      *Snapshot                    `json:",omitempty"`
+	LastGate  LastState                    `json:",omitempty"`
 }
 
 func (s *State) RetryCleanup() {

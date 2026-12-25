@@ -18,25 +18,45 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
-	Cursor     *task.Cursor    `json:",omitempty"`
-	Gen        task.Generation `json:",omitempty"`
-	Letter     int             `json:",omitempty"`
-	Knock      int             `json:",omitempty"`
-	Items      []gate.Item     `json:",omitempty"`
-	Code       string          `json:",omitempty"`
-	Table      string          `json:",omitempty"`
-	Receipt    int             `json:",omitempty"`
-	Lost       bool            `json:",omitempty"`
-	ID         string          `json:",omitempty"`
-	Mail       *mailTrouble    `json:",omitempty"`
-	Problem    string          `json:",omitempty"`
-	BadReceipt string          `json:",omitempty"`
-	Broken     *badLine        `json:",omitempty"`
-	Refusal    string          `json:",omitempty"`
-	Message    *task.Message   `json:",omitempty"`
-	Result     *result         `json:",omitempty"`
-	Question   *task.Request   `json:",omitempty"`
-	Dispute    *task.Request   `json:",omitempty"`
+	Cursor     *task.Cursor     `json:",omitempty"`
+	Gen        task.Generation  `json:",omitempty"`
+	Letter     int              `json:",omitempty"`
+	Knock      int              `json:",omitempty"`
+	Items      []gate.Item      `json:",omitempty"`
+	Code       string           `json:",omitempty"`
+	Table      string           `json:",omitempty"`
+	Receipt    int              `json:",omitempty"`
+	Lost       bool             `json:",omitempty"`
+	ID         string           `json:",omitempty"`
+	Mail       *mailTrouble     `json:",omitempty"`
+	Problem    string           `json:",omitempty"`
+	BadReceipt string           `json:",omitempty"`
+	Broken     *badLine         `json:",omitempty"`
+	Refusal    string           `json:",omitempty"`
+	Message    *task.Message    `json:",omitempty"`
+	Result     *result          `json:",omitempty"`
+	Question   *task.Request    `json:",omitempty"`
+	Dispute    *task.Request    `json:",omitempty"`
+	Moment     *task.Moment     `json:",omitempty"`
+	Unread     string           `json:",omitempty"`
+	Source     string           `json:",omitempty"`
+	ChatSize   *int64           `json:",omitempty"`
+	Session    *sessionStepData `json:",omitempty"`
+}
+
+func mapChatLines(lines []chatLine, path func(string) string) []chatLine {
+	if len(lines) == 0 {
+		return lines
+	}
+	out := slices.Clone(lines)
+	for i := range out {
+		if out[i].Pos != nil {
+			p := *out[i].Pos
+			p.Path = path(p.Path)
+			out[i].Pos = &p
+		}
+	}
+	return out
 }
 
 // 事件会引用正在读取的游标和原消息，落盘时不能改动它们。
@@ -56,6 +76,29 @@ func (d facts) chatPaths(path func(string) string) facts {
 		b.Path = path(b.Path)
 		d.Broken = &b
 	}
+	if d.Session != nil {
+		sd := *d.Session
+		sd.Event.Path = path(sd.Event.Path)
+		sd.Event.RewritePath = path(sd.Event.RewritePath)
+		if sd.Event.LinePos != nil {
+			p := *sd.Event.LinePos
+			p.Path = path(p.Path)
+			sd.Event.LinePos = &p
+		}
+		if sd.Event.TailPos != nil {
+			p := *sd.Event.TailPos
+			p.Path = path(p.Path)
+			sd.Event.TailPos = &p
+		}
+		sd.Event.PreOwn = mapChatLines(sd.Event.PreOwn, path)
+		sd.Event.PreLines = mapChatLines(sd.Event.PreLines, path)
+		sd.Event.PathOwn = mapChatLines(sd.Event.PathOwn, path)
+		sd.Event.PathLines = mapChatLines(sd.Event.PathLines, path)
+		sd.Event.SwitchOwn = mapChatLines(sd.Event.SwitchOwn, path)
+		sd.Event.SwitchLines = mapChatLines(sd.Event.SwitchLines, path)
+		sd.Obs.RewatchLines = mapChatLines(sd.Obs.RewatchLines, path)
+		d.Session = &sd
+	}
 	return d
 }
 
@@ -71,6 +114,9 @@ func replay(repair bool) *runner {
 		j.apply(&e)
 		j.Seq = e.Seq
 	}
+	if j.View != nil {
+		j.view = *j.View
+	}
 	j.retire = false
 	return j
 }
@@ -83,9 +129,21 @@ func (j *runner) record(kind string, d facts) string {
 	}
 	e := event{j.Seq + 1, task.Now(), kind, d}
 	before := task.JSON(j.State)
+	j.liveAwake = task.Awake()
+	defer func() { j.liveAwake = 0 }()
+	if kind == "session.step" && e.Data.Session != nil {
+		// 落盘前就把靠醒着的钟得出的结论定下来，活着和重放用同一份 obs。
+		sd := *e.Data.Session
+		observeClock(j.State, sd.Event, &sd.Obs, j.liveAwake)
+		e.Data.Session = &sd
+	}
 	action := j.apply(&e)
+	if kind == "restart" {
+		// 醒着的钟不随流水恢复，每次重起从头等 ms.quiet。
+		j.LastGate.Stir = j.liveAwake
+	}
 	// 丢信期限内可以重试多次，每次排队失败都有自己的诊断。
-	if kind == "hook.unclear" || (kind == "missing" && d.Problem != "") || !bytes.Equal(before, task.JSON(j.State)) {
+	if kind == "unread" || kind == "hook.bad" || kind == "hook.unclear" || (kind == "missing" && d.Problem != "") || !bytes.Equal(before, task.JSON(j.State)) {
 		if kind == "step" && action != "" {
 			e.Kind = "gate." + action
 		}
@@ -140,11 +198,42 @@ func (j *runner) apply(e *event) string {
 		s.RetryCleanup()
 		s.LaunchOpen = !s.Stopped && !g.Done
 		s.Stage = ""
+		s.LastGate.Stir = 0
 		if j.pendingDispute() && s.Proof == "" {
 			s.Stage = "verify"
 		}
 		if g.Wait != nil && g.Wait.Kind == "appeal" {
 			s.Stage = "appeal"
+		}
+	case "unread":
+		// 交付页摆着合并时，每份未读问题或申诉只留一条事实流水。
+	case "session.step":
+		if d.Session != nil {
+			obs := d.Session.Obs
+			obs.Awake = j.liveAwake
+			out := sessionStep(sessionInput{State: s, Event: d.Session.Event, Obs: obs})
+			*s = *out.State
+			if out.View != nil {
+				j.view = *out.View
+			}
+		}
+	case "hook.bad":
+		if d.Message != nil {
+			var born task.Moment
+			if d.Moment != nil {
+				born = *d.Moment
+			}
+			lack := d.Problem
+			if lack == "" {
+				lack = "bad"
+			}
+			ev := sessionEvent{
+				Kind: "hook", ID: d.ID, Op: d.Message.Op, SID: d.Message.Session, Turn: d.Message.Turn,
+				Path: d.Message.Path, Source: d.Source, ChatSize: d.ChatSize, Lack: lack,
+				Born: born, SeatGen: d.Message.SeatGen, Launch: d.Message.Launch, KnownLast: d.Lost,
+			}
+			obs := sessionObs{Gen: d.Message.SeatGen, Launch: d.Message.Launch, Awake: j.liveAwake}
+			*s = *sessionStep(sessionInput{State: s, Event: ev, Obs: obs}).State
 		}
 	case "hold", "resume":
 		s.Hold(d.ID, e.Kind == "hold")

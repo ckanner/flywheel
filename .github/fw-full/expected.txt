@@ -90,7 +90,6 @@ unit skip TestToolMailAgainstBefore
 
 unit red TestABatchIsHandledInItsOwnTime
 unit red TestAClientLeavingWaitsForItsLastHook
-unit red TestAKeyIsBornWhenYouPressIt
 unit red TestAKeyOnlyLiftsWhatYouHadSeen
 unit red TestAbandonedRetireDoesNotStopJudge
 unit red TestAbandonedTranscriptKeepsTheTurnInHand
@@ -115,7 +114,6 @@ unit red TestFixingOneFileLiftsOnlyItsOwnPause
 unit red TestFreshDoesNotReadOldFiles
 unit red TestFrozenCopyIsWhatWasSeen
 unit red TestHookRemindersDoNotReplaceEachOther
-unit red TestHookSaysWhatItSaw
 unit red TestHugeCopyStopsForYou
 unit red TestHugeRepositoryStopsForYou
 unit red TestHungOpenIsNamedNotKilled
@@ -132,7 +130,6 @@ unit red TestNextWinnerClosesTheLoser
 unit red TestOldPositionWithoutDigestIsAccepted
 unit red TestOneDecisionReadsContentOnce
 unit red TestOneEmptyLookIsNotEmpty
-unit red TestOnlyStampReadsTheClock
 unit red TestOuterLayerFollowsSpec
 unit red TestOwnGitStartsNothingInTheBackground
 unit red TestPageNeverStandsOnStaleContent

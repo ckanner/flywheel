@@ -27,6 +27,7 @@ const (
 	defaultSeatMS  = 30000
 	defaultGitMS   = 30000
 	defaultRexMS   = 8000
+	defaultQuietMS = 5000
 )
 
 func commandWait(ms, fallback int) time.Duration {
@@ -54,6 +55,7 @@ func LostWait() time.Duration           { return commandWait(Config.MS.Lost, def
 func HookWait() time.Duration           { return commandWait(Config.MS.Hook, defaultHookMS) }
 func SeatWait() time.Duration           { return commandWait(Config.MS.Seat, defaultSeatMS) }
 func RexWait() time.Duration            { return commandWait(Config.MS.Rex, defaultRexMS) }
+func QuietWait() time.Duration          { return commandWait(Config.MS.Quiet, defaultQuietMS) }
 
 type boundedOutput struct {
 	buf    bytes.Buffer

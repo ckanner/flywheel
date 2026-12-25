@@ -67,6 +67,7 @@ type runner struct {
 	retire, stopping     bool
 
 	mailOp, lockTimeout string
+	liveAwake           int64
 }
 
 func judge(parent int, status *proc.Judge) {
