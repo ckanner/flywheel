@@ -59,6 +59,7 @@ func TestHandTypedRunAndSeatDoNotStart(t *testing.T) {
 				if p, j := l.runs(); p != parent || j != judge {
 					l.fail("手敲一下，换了父子：%d %d → %d %d", parent, judge, p, j)
 				}
+				l.poll("守护记完了已经起稳", func() bool { return strings.Contains(read(l.taskDir()+"/seats/dev-1.json"), `"Healthy":true`) }) // 它不跟着裁判走，别把它写的算成手敲的写的
 				l.killBoth()
 				before := r5Files(l, l.taskDir())
 				for _, args := range typed {
