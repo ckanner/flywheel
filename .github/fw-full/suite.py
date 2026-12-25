@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""不带 Rex 的全量测试：分片跑，没料到的红单独再跑一次，最后合成一份汇总，和预期名单比。
+
+  suite.py run <代码目录> <结果目录> <第几片> <共几片>
+  suite.py sum <代码目录> <各片结果的上级目录> <汇总目录> <提交> <共几片>
+  suite.py list <代码目录>        只列出要跑哪些，核对两张名单里的名字，不跑
+
+两张名单，一行一条，# 后面是说明：
+  expected.txt    <e2e|unit> <red|skip> <测试名>   预期没过、预期跳过的。别的都该过
+  not-on-ci.txt   <e2e|unit> <测试名>              CI 上不跑的，要写原因
+要测的那个提交自己带着名单就用它的，没带就用这个脚本旁边的。
+
+名单里该红的，红了就算数。不该红却红了的、没有结果的，等别的都跑完，单独起一个进程再跑一次，以那一次为准。"""
+import concurrent.futures, json, os, pathlib, re, subprocess, sys, time
+
+HERE = pathlib.Path(__file__).resolve().parent
+KINDS = {'e2e': '端到端', 'unit': '单元'}
+BATCH, LANES = 6, 2  # 端到端几条一批（单元每个包一批）；几批同时跑，和本机一样是两路
+DONE = re.compile(r'^--- (PASS|FAIL|SKIP): (Test\w*) \(([\d.]+)s\)', re.M)
+# 不挂在哪一条测试名下的毛病：留下了进程、整批到点、程序崩了。整批退出不是 0 的时候才看
+LOOSE = re.compile(r'^(?:FAIL 收场核对|FAIL：|panic: |fatal error: |signal: ).*', re.M)
+
+def lists(src):
+    at = src / '.github/fw-full'
+    at = at if (at / 'expected.txt').exists() else HERE
+    def rows(name, n):
+        out = []
+        for i, l in enumerate((at / name).read_text().splitlines(), 1):
+            if w := l.split('#')[0].split():
+                if len(w) != n or w[0] not in KINDS: sys.exit(f'{name} 第 {i} 行看不懂：{l}')
+                out.append(w)
+        return out
+    want = {}
+    for k, how, t in rows('expected.txt', 3):
+        if how not in ('red', 'skip'): sys.exit(f'expected.txt：{t} 只能写 red 或 skip')
+        if (k, t) in want: sys.exit(f'expected.txt：{t} 写了两遍')
+        want[k, t] = {'red': 'FAIL', 'skip': 'SKIP'}[how]
+    return want, {(k, t) for k, t in rows('not-on-ci.txt', 2)}
+
+def env(kind):
+    e = {k: v for k, v in os.environ.items() if not k.startswith(('FW_', 'REX_'))}
+    e['FW_E2E_HOST' if kind == 'e2e' else 'FW_HOST'] = 'none'
+    return e
+
+def build(src, bins):
+    """每个测试包编成一个程序，返回 [(类, 包, 目录, 程序, [测试名])]。"""
+    subprocess.run(['go', 'build', '-tags', 'fwtest', '-o', os.devnull, './cmd/fw'], cwd=src, check=True)
+    fmt = '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}\t{{.Dir}}{{end}}'
+    out = []
+    for l in subprocess.run(['go', 'list', '-f', fmt, './...'], cwd=src, check=True, capture_output=True, text=True).stdout.splitlines():
+        if not l: continue
+        path, dir = l.split('\t')
+        pkg = '-'.join(path.split('/')[-2:]); kind = 'e2e' if pkg == 'internal-e2e' else 'unit'
+        exe = bins / (pkg + '.test')
+        subprocess.run(['go', 'test', '-c', '-o', exe, path], cwd=src, check=True)
+        said = subprocess.run([exe, '-test.list', '.'], cwd=dir, env=env(kind), check=True, capture_output=True, text=True).stdout
+        out.append((kind, pkg, dir, exe, re.findall(r'^Test\w*$', said, re.M)))
+    seen = set()
+    for kind, _, _, _, names in out:
+        for t in names:
+            if (kind, t) in seen: sys.exit(f'{t}：两个包里同名，汇总分不开')
+            seen.add((kind, t))
+    return out
+
+def go(kind, dir, exe, names, out):
+    """一个进程跑这几条。返回 {名字: (结果, 秒)}、不挂在测试名下的毛病。"""
+    with open(out, 'w') as f:
+        code = subprocess.run(['nice', exe, '-test.run', '^(' + '|'.join(names) + ')$', '-test.v', '-test.parallel', '2', '-test.timeout', '20m'],
+                              cwd=dir, env=env(kind), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT).returncode
+    text = out.read_text(errors='replace')
+    got = {t: (r, float(s)) for r, t, s in DONE.findall(text) if t in names}
+    loose = [m[0][:200] for m in LOOSE.finditer(text)] if code else []
+    if code and not loose and len(got) == len(names) and all(r != 'FAIL' for r, _ in got.values()): loose = [f'每一条都没说不过，整批却退出 {code}']
+    return got, loose
+
+def run(src, out, i, n):
+    out.mkdir(parents=True, exist_ok=True); (out / f'shard-{i}').write_text('起来过\n'); bins = out.parent / 'bins'; bins.mkdir(exist_ok=True)
+    began = time.time()
+    def say(*a):
+        s = os.statvfs(out); print(f'{int(time.time() - began):5d}s  盘 {s.f_bavail * s.f_frsize >> 30}GB  负载 {os.getloadavg()[0]:.1f} ', *a, flush=True)
+    want, off = lists(src); pkgs = build(src, bins); say('编好了')
+    tests, notes, turn = {}, [], 0
+    todo = []
+    for kind, pkg, dir, exe, names in pkgs:
+        mine = []
+        for t in names:  # 一条一条轮着发给各片：挨着的多半一样慢，这样就摊开了
+            if (kind, t) in off: continue
+            if turn % n == i - 1: mine.append(t)
+            turn += 1
+        size = BATCH if kind == 'e2e' else len(mine) or 1
+        todo += [(kind, pkg, dir, exe, mine[b:b + size], f'{pkg}-{b // size + 1:02d}') for b in range(0, len(mine), size)]
+    def batch(kind, pkg, dir, exe, names, tag):
+        at = time.time(); got, loose = go(kind, dir, exe, names, out / (tag + '.out'))
+        for t in names:
+            tests[t] = dict(kind=kind, pkg=pkg, batch=tag, first=got.get(t, ('NONE', 0))[0], secs=got.get(t, ('', 0))[1])
+            if tests[t]['first'] == 'NONE' or tests[t]['first'] == 'FAIL' != want.get((kind, t)): again.append((kind, dir, exe, t))
+        notes.extend(f'{tag}：{x}' for x in loose)
+        say(tag, f'{len(names)} 条，{int(time.time() - at)} 秒，没过或者没结果 {sum(tests[t]["first"] in ("FAIL", "NONE") for t in names)}')
+    again = []
+    with concurrent.futures.ThreadPoolExecutor(LANES) as pool:
+        for f in [pool.submit(batch, *x) for x in todo]: f.result()
+    for kind, dir, exe, t in sorted(again, key=lambda x: x[3]):
+        got, loose = go(kind, dir, exe, [t], out / f'again-{t}.out')
+        tests[t]['again'], tests[t]['again_secs'] = got.get(t, ('NONE', 0)); tests[t]['loose'] = loose
+        say('单独再跑', t, tests[t]['first'], '→', tests[t]['again'])
+    say('跑完了')
+    listed = {k: [t for kind, *_, names in pkgs if kind == k for t in names] for k in KINDS}
+    (out / f'result-{i}.json').write_text(json.dumps(dict(shard=i, listed=listed, tests=tests, notes=notes, secs=int(time.time() - began)), ensure_ascii=False, indent=1))
+
+def strange(want, off, listed):
+    return [f'{name}：{t} 代码里没有（{KINDS[k]}）' for name, rows in (('expected.txt', want), ('not-on-ci.txt', off)) for k, t in sorted(rows) if t not in listed[k]] \
+         + [f'{t} 两张名单里都有' for k, t in sorted(set(want) & off)]
+
+def total(src, inp, out, commit, n):
+    out.mkdir(parents=True, exist_ok=True); want, off = lists(src)
+    parts = {(d := json.loads(f.read_text()))['shard']: d for f in inp.rglob('result-*.json')}
+    lost = [i for i in range(1, n + 1) if i not in parts]
+    tests = {t: v for d in parts.values() for t, v in d['tests'].items()}
+    listed = next(iter(parts.values()))['listed'] if parts else {k: [] for k in KINDS}
+    end = lambda v: v.get('again', v['first'])
+    L, bad = [f'最后一趟 · 程序 {commit[:8]} · 不带 Rex · GitHub', ''], []
+    for k, name in KINDS.items():
+        due = [t for t in listed[k] if (k, t) not in off]
+        now = {t: end(tests[t]) if t in tests else 'NONE' for t in due}
+        num = lambda s: sum(v == s for v in now.values())
+        L.append(f'{name}：{len(due)} 条，{num("PASS")} 过、{num("FAIL")} 没过、{num("SKIP")} 跳过' + (f'、{num("NONE")} 没结果' if num('NONE') else ''))
+        L += ['没过的：'] + [f'  {t}' for t in sorted(now) if now[t] == 'FAIL'] + ['']
+        for t in sorted(now):
+            exp = want.get((k, t), 'PASS')
+            if t not in tests and lost: continue  # 那一片没交结果，下面说一句就够，不一条一条列
+            if now[t] != exp: bad.append((exp, now[t], f'  {t}（{name}，{tests[t]["batch"] if t in tests else "哪一片都没跑到"}）'))
+    D = ['和预期名单比：']
+    def group(title, f):
+        if rows := [x for e, r, x in bad if f(e, r)]: D.append(f'{title} {len(rows)} 条'); D.extend(rows)
+    group('多出来的红', lambda e, r: r == 'FAIL')
+    group('没有结果', lambda e, r: r == 'NONE')
+    group('该红的变绿了（从 expected.txt 删掉）', lambda e, r: e == 'FAIL' and r == 'PASS')
+    group('没料到的跳过', lambda e, r: r == 'SKIP')
+    group('该跳过的跑了', lambda e, r: e == 'SKIP' and r == 'PASS')
+    wrong = [f'第 {i} 片没交结果，它那些测试没跑，这一趟不算数（上面的数不全）' for i in lost] + strange(want, off, listed)
+    D += wrong
+    same = not bad and not wrong
+    if same: D.append('一条不差')
+    L += D + ['']
+    flaky = [f'  {t}（{KINDS[v["kind"]]}）' for t, v in sorted(tests.items()) if v['first'] in ('FAIL', 'NONE') and end(v) == 'PASS']
+    L += [f'头一遍没过、单独再跑过了：{len(flaky)} 条'] + flaky + ['']
+    notes = [f'第 {i} 片 {x}' for i, d in sorted(parts.items()) for x in d['notes']]
+    L += [f'不挂在哪一条名下的毛病（只列出来，不算进结论）：{len(notes)} 条'] + ['  ' + x for x in notes] + ['']
+    L += ['各片用时：' + '，'.join(f'{i} 片 {d["secs"] // 60} 分 {d["secs"] % 60} 秒' for i, d in sorted(parts.items()))]
+    text = '\n'.join(L) + '\n'
+    (out / 'summary.txt').write_text(text)
+    (out / 'tests.json').write_text(json.dumps(tests, ensure_ascii=False, indent=1, sort_keys=True))
+    print(text)
+    if at := os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(at, 'a') as f: f.write(f'## {"和预期一样" if same else "和预期不一样"}\n\n```\n{text}```\n')
+    return 0 if same else 1
+
+if __name__ == '__main__':
+    a = sys.argv[1:]; P = lambda x: pathlib.Path(x).resolve()
+    if a[0] == 'run': run(P(a[1]), P(a[2]), int(a[3]), int(a[4]))
+    elif a[0] == 'sum': sys.exit(total(P(a[1]), P(a[2]), P(a[3]), a[4], int(a[5])))
+    elif a[0] == 'list':
+        import tempfile
+        want, off = lists(P(a[1]))
+        with tempfile.TemporaryDirectory() as d: listed = {k: [t for kind, *_, names in b if kind == k for t in names] for b in [build(P(a[1]), pathlib.Path(d))] for k in KINDS}
+        for k in KINDS: print(KINDS[k], len([t for t in listed[k] if (k, t) not in off]), '条')
+        s = strange(want, off, listed); print('\n'.join(s) or '名单里的名字都对得上'); sys.exit(bool(s))
