@@ -147,7 +147,7 @@ func TestDrainRelistsWhenMemberExitsAfterFork(t *testing.T) {
 // 见 review5_slow_test.go：停点只在测试版里有，这里带上标签跑它；再把给整组发信号那一下换成头三次不真发，
 // 像组里正好有人在起子进程、没赶上。只发一次就收得干净的话，期限早就过了也看不出来。
 func TestSlowResultWriteKeepsDrainBudget(t *testing.T) {
-	const old, late = "err = unix.Kill(-r.PID, unix.SIGKILL)", "err = lateKill(-r.PID)"
+	const old, late = "unix.Kill(-r.PID, unix.SIGKILL)", "lateKill(-r.PID)"
 	path, err := filepath.Abs("proc.go")
 	task.Must(err)
 	b, err := os.ReadFile(path)

@@ -320,7 +320,7 @@ func TestJoinedBetweenLooks(t *testing.T) {
 // 收一方时先查明的错误，后一步再慢也不许丢（第五轮评审 G-F30）：登记读不了，当场就知道了；接着收组，收得比停止的期限还久。
 // 停止到了期限就得答，答复里要有那个头一样，不能只说“等超时了”。
 func TestFirstErrorSurvivesASlowSecondStep(t *testing.T) {
-	const old, slow = "err = unix.Kill(-r.PID, unix.SIGKILL)", "err = slowKill(-r.PID)"
+	const old, slow = "unix.Kill(-r.PID, unix.SIGKILL)", "slowKill(-r.PID)"
 	path, err := filepath.Abs("proc.go")
 	task.Must(err)
 	replace := map[string]string{}
