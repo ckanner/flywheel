@@ -62,7 +62,7 @@ func TestStoppedThenMovedNamesTheNewPlace(t *testing.T) {
 }
 
 // AJ03 在同一个数据目录里整份拷了一份：不管原来那件停没停，对拷的这份说它是谁的复制品，一样不动。
-// 真的只是改了名（原来的位置没有它了），才叫人改回原名。
+// 真的只是改了名（原来的位置没有它了），才叫人改回原名；已经停妥的，说已停止。
 func TestCopyBesideTheOriginalIsNamedAsACopy(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
 		client := l.r5One()
@@ -93,15 +93,21 @@ func TestCopyBesideTheOriginalIsNamedAsACopy(t *testing.T) {
 		if client.gone() {
 			l.fail("在复制品里敲，把原来那件的客户端收了")
 		}
+		renamed := func(want, not string) {
+			l.Helper()
+			l.poll("清掉拷来的", func() bool { return os.RemoveAll(beside) == nil })
+			l.ok(os.Rename(first, beside))
+			if code, out := l.at(nil, "ctl", "find", "T1bak"); code == 0 || !strings.Contains(out, want) || strings.Contains(out, not) || strings.Contains(out, "复制品") {
+				l.fail("只是改了名，退出 %d，该说%s：%s", code, want, out)
+			}
+			l.ok(os.Rename(beside, first))
+		}
+		l.killBoth()
+		renamed("改回原名", "任务已停止")
 		l.must("stop")
 		l.poll("都退了", l.noRun)
 		copied()
-		l.poll("清掉拷来的", func() bool { return os.RemoveAll(beside) == nil })
-		l.ok(os.Rename(first, beside))
-		if code, out := l.at(nil, "ctl", "find", "T1bak"); code == 0 || !strings.Contains(out, "改回原名") || strings.Contains(out, "复制品") {
-			l.fail("只是改了名，退出 %d，该叫人改回原名：%s", code, out)
-		}
-		l.ok(os.Rename(beside, first))
+		renamed("任务已停止", "改回原名") // 停妥了的，先说已停止
 		l.r5Next()
 	})
 }
