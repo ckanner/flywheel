@@ -82,20 +82,11 @@ func main() {
 	if !task.Attach() {
 		return
 	}
-	var startEnd time.Time
-	tryStart := func(fn func() error) error { return task.RetryRead(startEnd, fn) }
-	if role == "ctl" || role == "wake" {
-		tryStart = func(fn func() error) error { return fn() }
-	} else if role == "hook" {
-		startEnd = time.Now().Add(task.HookWait())
-	}
 	stopRun := role == "run" && len(a) == 3 && strings.HasPrefix(a[2], "--stop")
 	var stopped bool
 	var stateErr, numberErr error
-	if role == "ctl" && op != "state" {
+	if role == "ctl" && op != "state" || role == "run" || role == "seat" {
 		stopped, stateErr = proc.ReadStop()
-	} else if role == "run" || role == "seat" {
-		stopped, stateErr = proc.ReadStopRetry(startEnd)
 	}
 	want := task.Instance()
 	if stopRun {
@@ -112,9 +103,7 @@ func main() {
 	}
 	var bound bool
 	var name string
-	err := tryStart(func() error {
-		return task.Try(func() { bound, name, numberErr = task.BindInstance(bind, want) })
-	})
+	err := task.Try(func() { bound, name, numberErr = task.BindInstance(bind, want) })
 	// 绑定成功以前，环境里的编号可能属于敲命令的那一格。
 	if bound {
 		task.Config.Tree = task.FixedTree
@@ -126,7 +115,7 @@ func main() {
 			printState()
 			return
 		}
-		err = tryStart(proc.CheckOriginal)
+		err = proc.CheckOriginal()
 		if err != nil && (!stopped || errors.Is(err, proc.ErrCopy)) {
 			why := err.Error()
 			if role == "ctl" && !errors.Is(err, proc.ErrCopy) {
@@ -176,7 +165,7 @@ func main() {
 	case "run":
 		if !stopRun {
 			task.Config.MS.Rex = task.OptionalSpec().MS.Rex
-			retryCall(startEnd, func() { host.Load().CheckBlock(task.Generation(a[2])) })
+			host.Load().CheckBlock(task.Generation(a[2]))
 		}
 		proc.Run(task.Generation(a[2]))
 	case "wake":
@@ -283,65 +272,41 @@ func main() {
 			return
 		}
 		proc.WatchParent()
-		var r proc.RunRecord
-		var alive bool
-		retryCall(time.Time{}, func() {
-			r = proc.Registration()
-			alive = r.Alive()
-		})
-		if r.PID != parent || !r.Gen.Matches(task.Generation(a[4])) || !r.JudgeGen.Matches(task.Generation(a[3])) || !alive {
+		r := proc.Registration()
+		if r.PID != parent || !r.Gen.Matches(task.Generation(a[4])) || !r.JudgeGen.Matches(task.Generation(a[3])) || !r.Alive() {
 			return
 		}
-		var self proc.Record
-		retryCall(time.Time{}, func() { self = proc.Self() })
-		status := proc.Judge{Record: self, Parent: r.Record, Gen: r.JudgeGen, RunGen: r.Gen}
+		status := proc.Judge{Record: proc.Self(), Parent: r.Record, Gen: r.JudgeGen, RunGen: r.Gen}
 		defer status.Listen()()
 		defer status.Report()
 		status.Enter("读取规格")
-		retryCall(time.Time{}, task.LoadSpec)
+		task.LoadSpec()
 		if !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
 			panic("规格不完整：" + task.Dir + "spec.json")
 		}
 		status.Enter("核对 host.json")
-		retryCall(time.Time{}, func() { status.Stops = task.PendingStops(task.Files("in")) })
-		if len(status.Stops) == 0 {
-			if r.StopOnly {
-				return
-			}
-			done, err := proc.ReadStopRetry(time.Time{})
-			if err != nil {
-				task.Check(errors.New(proc.UnreadableStop(err)))
-			}
-			if done {
-				return
-			}
+		status.Stops = task.PendingStops(task.Files("in"))
+		if len(status.Stops) == 0 && (r.StopOnly || proc.StopComplete()) {
+			return
 		}
 		if task.FixedTree != "" && len(status.Stops) == 0 {
-			retryCall(time.Time{}, func() { host.Load() })
+			host.Load()
 		}
 		judge(parent, &status)
 	default:
-		retryCall(startEnd, task.LoadSpec)
+		task.LoadSpec()
 		switch role {
 		case "guard":
 			proc.Guard(a[2])
 		case "hook":
 			hook.Hook(a[2])
 		case "seat":
-			retryCall(startEnd, func() { host.Load().CheckBlock(task.Generation(a[4])) })
+			host.Load().CheckBlock(task.Generation(a[4]))
 			hook.Seat(a[2], number(a[3]), task.Generation(a[4]), func() *task.State { return replay(false).State })
 		default:
 			panic("未知命令")
 		}
 	}
-}
-
-func retryCall(end time.Time, fn func()) {
-	err := task.RetryRead(end, func() error { return proc.Protect(fn) })
-	if exit, ok := err.(hook.Exit); ok {
-		panic(exit)
-	}
-	task.Check(err)
 }
 func open(path string) {
 	create(path)

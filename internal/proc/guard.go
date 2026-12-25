@@ -64,13 +64,7 @@ func Guard(role string) {
 	}
 	limitOutput()
 	var owner Client
-	var present bool
-	task.Check(task.RetryRead(time.Time{}, func() error {
-		return Protect(func() {
-			present = task.Read(task.MailPath+role+".json", &owner)
-		})
-	}))
-	if !present || owner.PID != os.Getppid() || !owner.Alive() {
+	if !task.Read(task.MailPath+role+".json", &owner) || owner.PID != os.Getppid() || !owner.Alive() {
 		return
 	}
 	leader := owner.Record
@@ -96,14 +90,12 @@ func Guard(role string) {
 					break
 				}
 				// 仍持组锁，后继者还不能改写登记。写不成也得留下来收组。
-				if err := task.RetryRead(time.Time{}, func() error {
-					return Protect(func() {
-						c := ClientAt(role, owner.Launch)
-						if c.Record == leader {
-							c.Healthy = true
-							task.Save(SeatPath(role, owner.Launch), c)
-						}
-					})
+				if err := Protect(func() {
+					c := ClientAt(role, owner.Launch)
+					if c.Record == leader {
+						c.Healthy = true
+						task.Save(SeatPath(role, owner.Launch), c)
+					}
 				}); err != nil {
 					fmt.Fprintln(os.Stderr, err)
 				}
@@ -144,12 +136,7 @@ func groupLock(role string, wait bool, end time.Time) (*os.File, error) {
 		lock.Close()
 		return nil, fmt.Errorf("%s：守护登记缺少组长身份", path)
 	}
-	alive, err := g.Leader.CheckAlive()
-	if err != nil {
-		lock.Close()
-		return nil, err
-	}
-	if alive {
+	if g.Leader.Alive() {
 		lock.Close()
 		if wait {
 			return nil, fmt.Errorf("%s：旧客户端 %d 还在运行", path, g.Leader.PID)
@@ -180,12 +167,8 @@ func GuardClient(role string) *os.File {
 	if unix.Getpgrp() != os.Getpid() {
 		panic("客户端需要独立进程组")
 	}
-	var lock *os.File
-	task.Must(task.RetryRead(time.Time{}, func() error {
-		var e error
-		lock, e = groupLock(role, true, time.Now().Add(ExitWait))
-		return e
-	}))
+	lock, err := groupLock(role, true, time.Now().Add(ExitWait))
+	task.Must(err)
 	defer lock.Close()
 	cmd := exec.Command(task.Self, "guard", task.ID, role)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

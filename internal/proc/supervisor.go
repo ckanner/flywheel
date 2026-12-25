@@ -61,19 +61,10 @@ func readStop(dir string) (bool, error) {
 }
 
 func UnreadableStop(err error) string {
-	if task.ReadIO(err) {
+	if MailIO(err) {
 		return fmt.Sprintf("不知道停没停妥：%v。请先修好权限或磁盘，再执行 %s", err, task.Ctl("find", task.ID, task.Home))
 	}
 	return fmt.Sprintf("不知道停没停妥：%v。确认后删掉这个文件，再执行 %s（会照流水重算）", err, task.Ctl("find", task.ID, task.Home))
-}
-
-// 系统读不了时隔一秒重看，最多三眼，不超过期限。ReadStop 本身只看一眼。
-func ReadStopRetry(end time.Time) (done bool, err error) {
-	err = task.RetryRead(end, func() error {
-		done, err = ReadStop()
-		return err
-	})
-	return done, err
 }
 
 func StopComplete() bool {
@@ -226,37 +217,32 @@ func (s *supervisor) clearReg(clear func(*RunRecord)) {
 
 // 系统读不了看三眼、每眼隔一秒；内容坏了当场停。停住记在 run.json 的 Held，不碰 failure.json。
 func (s *supervisor) readStop() (bool, bool) {
-	done, err := ReadStopRetry(time.Time{})
+	var done bool
+	var err error
+	for i := range 3 {
+		done, err = ReadStop()
+		if err == nil || !MailIO(err) {
+			break
+		}
+		if i < 2 {
+			time.Sleep(time.Second)
+		}
+	}
 	if err == nil {
+		if s.reg.Held.At != 0 {
+			s.clearReg(func(r *RunRecord) { r.Held = stopNote{} })
+		}
 		return done, true
 	}
-	s.hold(UnreadableStop(err))
+	s.holdStop(err)
 	return false, false
 }
 
-func (s *supervisor) loadFailure() bool {
-	var f Failure
-	err := task.RetryRead(time.Time{}, func() error {
-		return task.ReadJSON(task.Dir+"failure.json", &f)
-	})
-	if err == nil || os.IsNotExist(err) {
-		s.f = f
-		return true
-	}
-	reason := fmt.Sprintf("读取故障记录失败：%v", err)
-	if task.ReadIO(err) {
-		reason += "。请先修好权限或磁盘，再执行 " + task.Ctl("find", task.ID, task.Home)
-	} else {
-		reason += "。确认后挪走这个文件，再执行 " + task.Ctl("find", task.ID, task.Home)
-	}
-	s.hold(reason)
-	return false
-}
-
-func (s *supervisor) hold(reason string) {
-	if s.reg.Gen == "" && !s.reg.StopOnly && !strings.Contains(reason, filepath.Clean(task.Dir+"run.json")) {
+func (s *supervisor) holdStop(err error) {
+	if s.reg.Gen == "" && !s.reg.StopOnly && !strings.Contains(err.Error(), filepath.Clean(task.Dir+"run.json")) {
 		Protect(func() { s.register(true) })
 	}
+	reason := UnreadableStop(err)
 	if s.reg.Held.At == 0 || s.reg.Held.Reason != reason {
 		s.reg.Held = stopNote{Reason: reason, At: task.Now()}
 		if s.reg.Gen != "" {
@@ -356,25 +342,15 @@ func (s *supervisor) requests() (start bool) {
 				start = true
 				return
 			case s.reg.Held.At != 0:
-				if done, ok := s.readStop(); !ok {
-					task.Reply(p, s.reg.Held.Reason)
-				} else if done {
-					task.Reply(p, Stopped)
-					s.show(Stopped + "\n")
-					s.clearReg(func(r *RunRecord) { r.Held, r.StopFailed, r.Exit = stopNote{}, stopNote{}, Stopped })
+				if done, ok := s.readStop(); ok && !done {
 					start = true
-				} else if !s.loadFailure() {
+				} else if !ok {
 					task.Reply(p, s.reg.Held.Reason)
-				} else {
-					s.clearReg(func(r *RunRecord) { r.Held = stopNote{} })
-					start = !s.f.Held
 				}
 				return
 			case name != s.f.Retry:
 				var saved Failure
-				if err := task.RetryRead(time.Time{}, func() error {
-					return task.ReadJSON(task.Dir+"failure.json", &saved)
-				}); err != nil && !os.IsNotExist(err) {
+				if err := task.ReadJSON(task.Dir+"failure.json", &saved); err != nil && !os.IsNotExist(err) {
 					task.Reply(p, "无法重试："+err.Error())
 					continue
 				}
@@ -401,10 +377,8 @@ func supervise(lock *os.File, stopOnly bool) {
 	if stopOnly { // 标准错误是 run.out，退出前写完答复失败的原因。
 		s.show = func(text string) { fmt.Fprint(os.Stderr, text) }
 	}
-	if !stopOnly {
-		s.loadFailure()
-	} else {
-		_ = task.ReadJSON(task.Dir+"failure.json", &s.f)
+	if err := task.ReadJSON(task.Dir+"failure.json", &s.f); err != nil && !os.IsNotExist(err) {
+		s.f = Failure{Held: true, At: task.Now(), Role: "run", Phase: "读取故障记录", Reason: err.Error(), Count: 1}
 	}
 	if s.f.Held && !stopOnly {
 		if err := Protect(func() { s.register(true) }); err != nil {
@@ -471,9 +445,6 @@ func (s *supervisor) run() bool {
 			return false
 		} else if done {
 			return true
-		}
-		if s.reg.Held.At != 0 {
-			s.clearReg(func(r *RunRecord) { r.Held = stopNote{} })
 		}
 	}
 	var cmd *exec.Cmd

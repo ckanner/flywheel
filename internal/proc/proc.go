@@ -50,7 +50,7 @@ func Lookup(pid int) Record {
 	if e == unix.EIO || e == unix.ESRCH {
 		return Record{}
 	}
-	task.Check(e)
+	task.Must(e)
 	if int(k.Proc.P_pid) != pid || k.Proc.P_stat == 5 {
 		return Record{}
 	}
@@ -83,7 +83,7 @@ func (r Record) signal(sig unix.Signal, end time.Time) error {
 		return nil
 	}
 	if err := unix.Kill(r.PID, sig); err != nil && err != unix.ESRCH {
-		return fmt.Errorf("向进程 %d 发 %s：%v", r.PID, sig, err)
+		return fmt.Errorf("向进程 %d 发 %s：%w", r.PID, sig, err)
 	}
 	if err := waitForExit(end, r.Alive); err != nil {
 		return fmt.Errorf("等待进程 %d 退出：%w", r.PID, err)
@@ -177,10 +177,9 @@ func (r Record) drain(end time.Time) error {
 			return fmt.Errorf("组 %d 清理超时，剩余进程 %v：%w", r.PID, live, cmp.Or(err, cause, errors.New("已发信号，进程未退出")))
 		}
 		if err == nil {
-			if kerr := unix.Kill(-r.PID, unix.SIGKILL); kerr != nil {
-				err = errors.New(kerr.Error())
-			} else if !attempted && time.Until(end) < time.Millisecond {
-				// 期限已过也发一次。内核接收信号后进程未必已经退出，留一拍再核对。
+			err = unix.Kill(-r.PID, unix.SIGKILL)
+			// 期限已过也发一次。内核接收信号后进程未必已经退出，留一拍再核对。
+			if !attempted && err == nil && time.Until(end) < time.Millisecond {
 				time.Sleep(time.Millisecond)
 			}
 			attempted = true
@@ -243,10 +242,7 @@ func MustLock(path string, end time.Time) *os.File {
 
 func Sweep(end time.Time) (jobs, seat error) {
 	// 子裁判运行期间原盘可能重新挂载。父进程重启前也会按旧登记收组。
-	if err := task.RetryRead(time.Time{}, CheckOriginal); err != nil {
-		if task.Role == "judge" && task.ReadIO(err) {
-			task.Check(err)
-		}
+	if err := CheckOriginal(); err != nil {
 		return nil, err
 	}
 	for _, role := range []string{"dev", "plan"} {
@@ -329,7 +325,7 @@ func Run(g task.Generation) {
 	}
 	task.Must(err)
 	defer lock.Close()
-	done, err := ReadStopRetry(time.Time{})
+	done, err := ReadStop()
 	if !stop {
 		task.Check(err)
 	}

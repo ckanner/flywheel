@@ -75,14 +75,6 @@ func (r JobRecord) current() (JobRecord, error) {
 	return got, err
 }
 
-func (r JobRecord) currentRetry(end time.Time) (got JobRecord, err error) {
-	err = task.RetryRead(end, func() error {
-		got, err = r.current()
-		return err
-	})
-	return got, err
-}
-
 // 启动方落盘后才发确认，中途退出则管道断开，子进程自行放弃。
 // 子进程不能继承登记锁，否则卡在进入 Job 之前就会挡住清理。
 func (r *JobRecord) spawn(lock, input, output *os.File, args []string, dir string, env []string, start func(*exec.Cmd) error) (task.Command, error) {
@@ -183,7 +175,7 @@ func Job(args []string) {
 	task.Point("register")
 	lock := jobStartupLock()
 	defer lock.Close()
-	r, err := r.currentRetry(time.Now().Add(wait))
+	r, err := r.current()
 	task.Must(err)
 	if r.Phase != "leader" {
 		return
@@ -196,7 +188,7 @@ func Job(args []string) {
 	}
 	lock = jobStartupLock()
 	defer lock.Close()
-	current, err := r.currentRetry(time.Now().Add(wait))
+	current, err := r.current()
 	task.Must(err)
 	if current != r || !r.judgeAlive() {
 		return
@@ -208,27 +200,20 @@ func Job(args []string) {
 
 func (r JobRecord) judgeAlive() bool {
 	var j Judge
-	var alive bool
-	err := task.RetryRead(time.Time{}, func() error {
-		return Protect(func() {
-			alive = task.Read(task.Dir+"judge.json", &j) && j.Gen.Matches(task.Generation(r.JudgeGen)) && j.Alive()
-		})
-	})
-	task.Check(err)
-	return alive
+	return task.Read(task.Dir+"judge.json", &j) && j.Gen.Matches(task.Generation(r.JudgeGen)) && j.Alive()
 }
 
 func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.Cmd) error) {
 	task.Point("worker-lock")
 	lock := jobStartupLock()
 	defer lock.Close()
-	r, err := r.currentRetry(time.Time{})
+	r, err := r.current()
 	task.Must(err)
 	task.Point("command")
 	if r.Phase != "worker" || r.Leader.PID != os.Getppid() || !r.Leader.Alive() || !r.judgeAlive() {
 		return
 	}
-	task.Check(task.RetryRead(time.Time{}, func() error { return task.CheckInstance(false) }))
+	task.Check(task.CheckInstance(false))
 	var box *os.File
 	if r.Kind == "queue" {
 		box, err = UseMail()
@@ -284,7 +269,7 @@ func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.C
 
 func (r JobRecord) finishCommand(outcome string) {
 	// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。
-	current, err := r.currentRetry(time.Time{})
+	current, err := r.current()
 	// 收组会让组长退出，裁判随即来取结果。只有本代 worker 写结果。
 	// 断线没有可交付的结果，直接收组。
 	if outcome != "" && err == nil && current == r {
@@ -292,7 +277,7 @@ func (r JobRecord) finishCommand(outcome string) {
 		if e := Protect(func() { task.Save(r.path(), r) }); e != nil {
 			fmt.Fprintln(os.Stderr, e)
 		}
-		_, err = r.currentRetry(time.Time{})
+		_, err = r.current()
 	}
 	// 正常撤登记要先等 worker 退出。自己还活着而登记不见了，仍得收组。
 	if errors.Is(err, errJobChanged) {
@@ -403,11 +388,7 @@ func StopJobs(active *JobRun, end time.Time) error {
 	}
 	var failed error
 	if active != nil {
-		if active.NeedsReclean() {
-			failed = active.Reclean(end)
-		} else {
-			failed = active.Stop(end)
-		}
+		failed = active.Stop(end)
 	}
 	paths, jobs := task.List("jobs")
 	for _, path := range paths {

@@ -136,8 +136,7 @@ type identity struct{ Instance, Task, Tree string }
 func BindInstance(op, want string) (bool, string, error) {
 	id, err := ReadInstance()
 	var saved identity
-	hostErr := ReadJSON(Dir+"host.json", &saved)
-	if hostErr != nil {
+	if ReadJSON(Dir+"host.json", &saved) != nil {
 		saved = identity{}
 	}
 	// 备用编号只能补缺，不能推翻读得到的编号。
@@ -162,9 +161,6 @@ func BindInstance(op, want string) (bool, string, error) {
 	FixedTree = saved.Tree
 	if !filepath.IsAbs(FixedTree) {
 		if !mayUseBackup(op, want) && !(Role == "ctl" && op == "pause") {
-			if hostErr != nil {
-				Check(hostErr)
-			}
 			Check(fmt.Errorf("%shost.json：缺少有效的 Tree（建立任务时的工作树）", Dir))
 		}
 		FixedTree = ""

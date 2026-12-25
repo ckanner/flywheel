@@ -82,9 +82,7 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 		return
 	}
 	// 旧守护放开组锁以后才可以替换它还会更新的健康登记。
-	task.Check(task.RetryRead(time.Time{}, func() error {
-		return proc.GroupFree(role, true, time.Now().Add(proc.ExitWait))
-	}))
+	task.Check(proc.GroupFree(role, true, time.Now().Add(proc.ExitWait)))
 	s = load()
 	if !current(s) {
 		return
