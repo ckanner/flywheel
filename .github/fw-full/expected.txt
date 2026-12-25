@@ -88,6 +88,8 @@ unit skip TestSleeps
 unit skip TestSlowSecondStep
 unit skip TestToolMailAgainstBefore
 
+unit red TestABatchReadsEachLineOnce
+unit red TestAKeyBetweenTwoStopsKeepsTheReason
 unit red TestAKeyOnlyLiftsWhatYouHadSeen
 unit red TestAbandonedRetireDoesNotStopJudge
 unit red TestAbandonedTranscriptKeepsTheTurnInHand
@@ -98,14 +100,19 @@ unit red TestEditAfterFinalReadDeliversTheFrozenOne
 unit red TestFailedCheckSaysHowItFailed
 unit red TestFailedContentRefreshOnlyWarns
 unit red TestFindAfterWinnerOfMovedLoserExits
+unit red TestFixingOneFileLiftsOnlyItsOwnPause
 unit red TestFrozenCopyIsWhatWasSeen
+unit red TestHookDuringARewriteLooksThreeTimes
 unit red TestHugeCopyStopsForYou
 unit red TestHugeRepositoryStopsForYou
 unit red TestHungOpenIsNamedNotKilled
 unit red TestJudgeLoopGoesOnWhenTranscriptReturns
+unit red TestLinesAndTheirPlaceSurviveACrashTogether
+unit red TestLinesAreReadAgainWhenTheLookFails
 unit red TestLogSizeIsShown
 unit red TestLongTranscriptIsCheckedInPieces
 unit red TestLostReceiptIsNotReopenedOnItsOwn
+unit red TestMergeIsAnsweredAtOnceWhileStopped
 unit red TestMergeNeedsTheFrozenOneKept
 unit red TestMergeReadsContentNotFileTimes
 unit red TestMissedEditIsFoundByContentRefresh
@@ -126,8 +133,11 @@ unit red TestSkippedPartOfTranscriptIsCheckedToo
 unit red TestStartHeardWhileCheckingIsLookedForAfterwards
 unit red TestStartupLockWaitsTheWholeJobTime
 unit red TestStateSaysWhenNobodyIsLeft
+unit red TestStateSaysWhyThePageCannotBeUsed
 unit red TestStateTooBigKeepsLastWhole
+unit red TestStillBrokenIsWrittenDown
 unit red TestUnconfirmedPaneWaitsForYou
+unit red TestUnreadableRequestHasTwoWaysOut
 unit red TestUserGitSettingsDoNotHideEdits
 unit red TestWaitsDoNotReadTheWallClock
 unit red TestWinnerClosesLoserThatMoved

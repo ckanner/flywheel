@@ -219,22 +219,18 @@ func TestUnreadableRequestHasTwoWaysOut(t *testing.T) {
 				t.Run(kind+"/"+what+"/"+out, func(t *testing.T) {
 					j := v5Seated(t)
 					path := mailDir() + kind + ".json"
+					s, until := bpJudge(t, j)
+					until("起来了", func() bool { return s.Session == "idle" })
 					task.Put(path, []byte(bad), 0o600)
-					for range readLimit {
-						v5Looks(j, 1)
-					}
-					if !slices.Contains(j.Held, "read") || !strings.Contains(j.Problem, path) {
-						t.Fatalf("看了 %d 回，没点名停下来：%s", readLimit, v5Show(j))
-					}
+					until("点名停下来", func() bool { return slices.Contains(s.Held, "read") && strings.Contains(s.Problem, path) })
 					if next != "" {
 						v5Write(j, kind, "q1", next)
 					} else {
 						task.Must(os.Remove(path))
 					}
-					v5Looks(j, 2)
-					if len(j.Held) != 0 || j.Problem != "" || next != "" && !v5Taken(j, kind, next) {
-						t.Errorf("%s以后还是停着：%s", out, v5Show(j))
-					}
+					until(out+"以后自己接着走", func() bool {
+						return len(s.Held) == 0 && s.Problem == "" && (next == "" || bpTaken(s, kind, next))
+					})
 					if n := len(v5Events("readable", path)); n != 1 {
 						t.Errorf("解开的那一下该在流水里记一条，记了 %d 条", n)
 					}
@@ -247,45 +243,43 @@ func TestUnreadableRequestHasTwoWaysOut(t *testing.T) {
 // 文件好了，只撤它自己引起的那一项停：你按的暂停还在；另一份也读不懂，就还停着，点名的是还没好的那一份。
 func TestFixingOneFileLiftsOnlyItsOwnPause(t *testing.T) {
 	const bad = `{"id":"q1","contr`
-	setup := func(t *testing.T, files ...string) *runner {
+	type loop struct {
+		*published
+		until func(what string, done func() bool)
+	}
+	setup := func(t *testing.T, files ...string) (*runner, loop) {
 		j := v5Seated(t)
+		s, until := bpJudge(t, j)
+		until("起来了", func() bool { return s.Session == "idle" })
 		for _, f := range files {
 			task.Put(mailDir()+f+".json", []byte(bad), 0o600)
 		}
-		for range readLimit * len(files) {
-			v5Looks(j, 1)
-		}
-		if !slices.Contains(j.Held, "read") {
-			t.Fatalf("没摆成要验的样子：该停下来，%s", v5Show(j))
-		}
-		return j
+		until("停下来", func() bool { return slices.Contains(s.Held, "read") })
+		return j, loop{s, until}
+	}
+	press := func(s loop, op string) {
+		path := task.Dir + "in/" + task.Token() + ".json"
+		saveIn(path, task.Message{Op: op})
+		s.until("收下 "+op, func() bool { done, _ := task.Replied(path); return done })
 	}
 	t.Run("你也按了暂停", func(t *testing.T) {
-		j := setup(t, "question")
-		t3Ask(t, j, "pause")
+		j, s := setup(t, "question")
+		press(s, "pause")
 		v5Write(j, "question", "q1", "改好的")
-		v5Looks(j, 2)
-		if !slices.Equal(j.Held, []string{"user"}) || j.Gate.Wait != nil {
-			t.Errorf("该只剩你按的暂停：%s", v5Show(j))
+		s.until("只剩你按的暂停", func() bool { return slices.Equal(s.Held, []string{"user"}) && s.Problem == "" })
+		if s.Gate.Wait != nil {
+			t.Errorf("你按的暂停还在，不该往下走：%+v", s.Gate.Wait)
 		}
-		t3Ask(t, j, "resume")
-		if v5Looks(j, 2); !v5Taken(j, "question", "改好的") {
-			t.Errorf("按了继续，改好的题没摆出来：%s", v5Show(j))
-		}
+		press(s, "resume")
+		s.until("改好的题摆出来", func() bool { return bpTaken(s.published, "question", "改好的") })
 	})
 	t.Run("另一份也读不懂", func(t *testing.T) {
-		j := setup(t, "question", "dispute")
+		j, s := setup(t, "question", "dispute")
 		v5Write(j, "question", "q1", "改好的")
-		for range 2 * readLimit {
-			v5Looks(j, 1)
-		}
-		if other := mailDir() + "dispute.json"; !slices.Contains(j.Held, "read") || !strings.Contains(j.Problem, other) {
-			t.Errorf("申诉那份还读不懂，该还停着、点名它：%s", v5Show(j))
-		}
+		other := mailDir() + "dispute.json"
+		s.until("还停着，点名申诉那一份", func() bool { return slices.Contains(s.Held, "read") && strings.Contains(s.Problem, other) })
 		v5Write(j, "dispute", "d1", "也改好了")
-		if v5Looks(j, 2); len(j.Held) != 0 || !v5Taken(j, "question", "改好的") {
-			t.Errorf("两份都好了，该接着走、先摆题：%s", v5Show(j))
-		}
+		s.until("两份都好了，先摆题", func() bool { return len(s.Held) == 0 && bpTaken(s.published, "question", "改好的") })
 	})
 }
 
@@ -377,17 +371,16 @@ func TestTurnWithPendingRequestIsAccounted(t *testing.T) {
 func TestStillBrokenIsWrittenDown(t *testing.T) {
 	j := v5Seated(t)
 	path := mailDir() + "question.json"
+	s, until := bpJudge(t, j)
+	until("起来了", func() bool { return s.Session == "idle" })
 	task.Put(path, []byte(`{"id":"半份`), 0o600)
-	if !r7Until(j, func() bool { return slices.Contains(j.Held, "read") }) {
-		t.Fatalf("没摆成：读不懂该停下来：%s", v5Show(j))
-	}
+	until("读不懂停下来", func() bool { return slices.Contains(s.Held, "read") })
+	first := string(task.JSON(s.BadFiles))
 	task.Put(path, []byte(`{"id":"另写了一份，还是没写完`), 0o600)
-	v5Looks(j, 2)
-	if again := replay(false); again.Problem != j.Problem || string(task.JSON(again.BadFiles)) != string(task.JSON(j.BadFiles)) {
-		t.Errorf("重放出来的不一样：\n活着 %s %s\n重放 %s %s", j.Problem, task.JSON(j.BadFiles), again.Problem, task.JSON(again.BadFiles))
+	until("看见换成了另一份坏的", func() bool { return len(s.BadFiles) == 1 && string(task.JSON(s.BadFiles)) != first })
+	if again := replay(false); again.Problem != s.Problem || string(task.JSON(again.BadFiles)) != string(task.JSON(s.BadFiles)) {
+		t.Errorf("重放出来的不一样：\n活着 %s %s\n重放 %s %s", s.Problem, task.JSON(s.BadFiles), again.Problem, task.JSON(again.BadFiles))
 	}
 	task.Put(path, []byte(`{"id":"q9","contract":1,"question":"写好了？"}`), 0o600)
-	if !r7Until(j, func() bool { return j.Gate.Wait != nil && j.Gate.Wait.Kind == "question" }) {
-		t.Errorf("写好了该自己接着走、摆给你：%s", v5Show(j))
-	}
+	until("写好了自己接着走、摆给你", func() bool { return bpTaken(s, "question", "写好了？") })
 }
