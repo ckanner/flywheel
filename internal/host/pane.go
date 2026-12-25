@@ -204,7 +204,13 @@ func (h *Host) attach(role string) {
 		return
 	}
 	var r proc.Record
-	if r.Read(p.Starting()) && r.Alive() && r.Block != "" && h.HasBlock(r.Block) && r.Alive() {
+	if err := r.Load(p.Starting()); err != nil {
+		if os.IsNotExist(err) {
+			return
+		}
+		task.Check(brokenStarting(p.Starting(), err))
+	}
+	if r.Alive() && r.Block != "" && h.HasBlock(r.Block) && r.Alive() {
 		p.check(role)
 		p.Phase = "attached"
 		h.Panes[role], h.Blocks[role] = p, r.Block
