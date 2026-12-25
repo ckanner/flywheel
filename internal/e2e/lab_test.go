@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -763,12 +764,24 @@ type proc struct {
 }
 
 // procs 是这块场地的所有进程。程序放在场地自己的文件夹里，只会认到自己的。
-func (l *lab) procs() []proc {
+func (l *lab) procs() (mine []proc) {
 	me := fmt.Sprintf("%d ", os.Getpid())
-	var out []byte
+	var all []proc
 	for try := 0; ; try++ { // 没列出自己，就是没列成。绝不能当成“没有进程”
-		out, _ = exec.Command("ps", "-axww", "-o", "pid=,ppid=,command=").Output()
-		if slices.ContainsFunc(strings.Split(string(out), "\n"), func(s string) bool { return strings.HasPrefix(strings.TrimSpace(s), me) }) {
+		out, err := exec.Command("ps", "-axww", "-o", "pid=,ppid=,command=").Output()
+		if errors.Is(err, os.ErrPermission) { // 沙箱里：ps 要提权，根本起不来
+			all = everyone()
+			break
+		}
+		lines := strings.Split(string(out), "\n")
+		if slices.ContainsFunc(lines, func(s string) bool { return strings.HasPrefix(strings.TrimSpace(s), me) }) {
+			for _, line := range lines {
+				if f := strings.Fields(line); len(f) > 2 {
+					pid, _ := strconv.Atoi(f[0])
+					parent, _ := strconv.Atoi(f[1])
+					all = append(all, proc{pid, parent, strings.Join(f[2:], " ")})
+				}
+			}
 			break
 		}
 		if try == 50 {
@@ -776,19 +789,48 @@ func (l *lab) procs() []proc {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	var all []proc
-	for _, line := range strings.Split(string(out), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 3 || !strings.Contains(line, l.dir+"/") || strings.Contains(line, "server run --listen") || strings.Contains(line, l.dir+"/close.lua") {
-			continue
-		}
-		pid, _ := strconv.Atoi(f[0])
-		parent, _ := strconv.Atoi(f[1])
-		if pid != os.Getpid() {
-			all = append(all, proc{pid, parent, strings.Join(f[2:], " ")})
+	for _, p := range all {
+		if p.Pid != os.Getpid() && strings.Contains(p.Args, l.dir+"/") && !strings.Contains(p.Args, "server run --listen") && !strings.Contains(p.Args, l.dir+"/close.lua") {
+			mine = append(mine, p)
 		}
 	}
-	return all
+	return mine
+}
+
+// everyone 直接问系统，列自己这个用户的所有进程。只在 ps 起不来的时候用：提了权的（Rex 开的 login）它读不到命令行，会漏。
+func everyone() (all []proc) {
+	for try := 0; ; try++ { // 没列出自己，或者有活着的看不清，就是没列成。绝不能当成“没有进程”
+		list, err := unix.SysctlKinfoProcSlice("kern.proc.uid", os.Getuid())
+		all = nil
+		var unclear []int
+		for _, k := range list {
+			pid := int(k.Proc.P_pid)
+			if args, ok := argsOf(pid); ok {
+				all = append(all, proc{pid, int(k.Eproc.Ppid), args})
+			} else if born(pid) == k.Proc.P_starttime.Nano() {
+				unclear = append(unclear, pid)
+			}
+		}
+		if err == nil && len(unclear) == 0 && slices.ContainsFunc(all, func(p proc) bool { return p.Pid == os.Getpid() }) {
+			return all
+		}
+		if try == 50 {
+			panic(fmt.Sprintf("列不出进程，没法核对有没有孤儿：%v，看不清的 %v", err, unclear))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// argsOf 是一个进程的命令行。系统把环境接在参数后面一起给，这里只取参数，环境不看、不留。
+func argsOf(pid int) (string, bool) {
+	b, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil || len(b) < 4 {
+		return "", false
+	}
+	n := int(binary.NativeEndian.Uint32(b))
+	_, rest, _ := strings.Cut(string(b[4:]), "\x00") // 头一段是程序的路径，后面用零补齐
+	args := strings.SplitN(strings.TrimLeft(rest, "\x00"), "\x00", n+1)
+	return strings.Join(args[:min(n, len(args))], " "), true
 }
 
 // runs 找 fw run 的父子两个。没有就是 0。
