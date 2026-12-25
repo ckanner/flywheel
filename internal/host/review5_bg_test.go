@@ -73,8 +73,8 @@ func TestFindWorksAfterDoingWhatItSays(t *testing.T) {
 					t.Errorf("第 %d 次按 find，要说清是 %s、怎么办、再按 find：%q", i+1, file, said)
 				}
 			}
-			if !c.half && strings.Contains(said, "挪") {
-				t.Errorf("只是没权限读，里面是好的，不该叫人挪走：%q", said)
+			if !c.half && (strings.Contains(said, "挪") || strings.Contains(said, "关掉")) {
+				t.Errorf("只是没权限读，里面是好的，不该叫人挪走，也不该叫人关格：%q", said)
 			}
 			if did := s4Actions(); did != "" {
 				t.Errorf("还读不明就动了格子：%q", did)
