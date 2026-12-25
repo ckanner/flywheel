@@ -89,6 +89,7 @@ unit skip TestSlowSecondStep
 unit skip TestToolMailAgainstBefore
 
 unit red TestABatchReadsEachLineOnce
+unit red TestAHookWaitsForTheLinesBeforeIt
 unit red TestAKeyBetweenTwoStopsKeepsTheReason
 unit red TestAKeyOnlyLiftsWhatYouHadSeen
 unit red TestAbandonedRetireDoesNotStopJudge
@@ -117,6 +118,7 @@ unit red TestMergeNeedsTheFrozenOneKept
 unit red TestMergeReadsContentNotFileTimes
 unit red TestMissedEditIsFoundByContentRefresh
 unit red TestNextWinnerClosesTheLoser
+unit red TestNothingIsReleasedBeforeTheTranscriptIsReadToTheEnd
 unit red TestOldPositionWithoutDigestIsAccepted
 unit red TestOneDecisionReadsContentOnce
 unit red TestPageNeverStandsOnStaleContent
