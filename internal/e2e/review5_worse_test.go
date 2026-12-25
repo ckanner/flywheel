@@ -121,23 +121,39 @@ func TestFindIsEnoughForWhatWasNotCollected(t *testing.T) {
 	l.settled()
 }
 
-// BJ04 盘掉了一下：整棵工作树不见了，裁判看过一眼，又回来了。一眼说明不了什么：检查接着跑，不停下来叫人。
+// BJ04 盘掉了一下：整棵工作树不见了，裁判看过一眼信箱，又回来了。一眼说明不了什么：检查接着跑，不停下来叫人。
+// 搬走的时候裁判停在两眼之间：一眼看到一半时不见，赶上的是清扫座位只看一眼那个老毛病，见 review5_unread_test.go。
 func TestTreeGoneForOneLook(t *testing.T) {
 	l := worseLab(t)
 	l.r4Use(blindFw(t))
 	j := l.checking()
-	lock := `/\.fw/mailbox\.lock$`
-	l.blind(watch("judge", lock))
-	l.poll("裁判看过信箱", func() bool { return len(l.glances("judge", lock)) > 0 })
+	const lock = `/\.fw/mailbox\.lock$`
+	l.blind(watch("judge", "")) // 裁判读的每一样都记
+	judge := l.r5Steady()
+	was := born(judge)
+	l.Cleanup(func() {
+		if born(judge) == was {
+			unix.Kill(judge, unix.SIGCONT)
+		}
+	})
+	l.poll("裁判停在刚列完收件夹、还没看信箱的时候", func() bool {
+		l.ok(unix.Kill(judge, unix.SIGSTOP))
+		if all := l.glances("judge", ""); len(all) > 0 && strings.HasSuffix(all[len(all)-1].path, "/in") {
+			return true
+		}
+		l.ok(unix.Kill(judge, unix.SIGCONT))
+		return false
+	})
 	l.ok(os.Rename(l.tree, l.tree+"-掉了"))
 	home := func() { os.Rename(l.tree+"-掉了", l.tree) }
 	l.Cleanup(home)
-	was := len(l.glances("judge", lock))
-	l.poll("工作树不见的时候裁判又看过一眼", func() bool { return len(l.glances("judge", lock)) > was })
+	n := len(l.glances("judge", lock))
+	l.ok(unix.Kill(judge, unix.SIGCONT))
+	l.poll("工作树不见的时候裁判看过一眼信箱", func() bool { return len(l.glances("judge", lock)) > n })
 	home()
-	was = len(l.glances("judge", lock))
+	n = len(l.glances("judge", lock))
 	l.poll("回来以后又看了几眼，或者已经停下", func() bool {
-		return len(l.glances("judge", lock)) >= was+3 || len(l.state().Held) > 0
+		return len(l.glances("judge", lock)) >= n+3 || len(l.state().Held) > 0
 	})
 	if s := l.state(); len(s.Held) != 0 || s.NeedsYou {
 		l.fail("工作树只不见了一眼，就停下来叫人：held=%v %q", s.Held, s.Line)
