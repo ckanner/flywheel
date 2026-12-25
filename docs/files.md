@@ -210,7 +210,7 @@ rex.set('resume.trust.fw', { command = { '<fw 的全路径>', 'run', rex.match.a
 | 信箱登记 `mail/mailbox.json` | 恢复原样，再按 `resume`；恢复不了，确认信箱里的客户端都退了，按 `release`。系统不让读的（没权限、盘出错），先把权限或盘修好，`release` 也不放 |
 | 信箱里的 `mail/dev.json`、`mail/plan.json` | 看过那个客户端确实退了，把这份文件挪到信箱外面，再按一次 |
 | 检查的 `result.json` | 修好检查命令，按 `resume` 重跑 |
-| `seats/`、`jobs/`、`*-guard.json`、`panes/*/starting.json` | 先确认里面写的进程在不在，再决定恢复还是拿走。`starting.json` 坏了、这一格的回执又没了，飞轮不起：话里说清是哪份文件，挪走它再按 `find`；`find` 自己碰上的也这样说 |
+| `seats/`、`jobs/`、`*-guard.json`、`panes/*/starting.json` | 先确认里面写的进程在不在，再决定恢复还是拿走。`starting.json` 坏了、这一格的回执又没了，飞轮不起：话里说清是哪份文件，确认进程退了，关掉它那一格、挪走文件，再按 `find`（起来过的那一格，光挪走认不出它退没退）；系统不让读的，里面可能是好的，先修好权限或磁盘再按 `find`，不叫你挪。`find` 自己碰上的，不管回执明不明，都这样说 |
 | `run.json`、`judge.json` | 挪开占位的东西，下次启动会重写。`run.json` 坏了，停止、继续照样投得进去 |
 | `spec.json`、`host.json`、`events.jsonl` | 从备份恢复，再按 `find` |
 
