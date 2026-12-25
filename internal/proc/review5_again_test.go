@@ -211,3 +211,29 @@ func TestRunQueuedBehindAStopStartsNothing(t *testing.T) {
 		t.Errorf("已经停妥了，它登记了自己（%v），说的是 %q", err, said.String())
 	}
 }
+
+// BF02 停住等人的父进程也没了（关机、关掉那一格都一样），你照话把坏的删掉、按了找回：新起的这一份看得明白、裁判也在干活，
+// 登记里就不许还留着上一位停住的那一笔，不然现状一直叫你去删一份好好的文件，按什么都消不掉。
+func TestHeldNoteGoesWithTheParentThatWroteIt(t *testing.T) {
+	for name, state := range map[string]string{"现状删掉了": "", "现状换回好的": `{"gate":{"Launch":1}}`} {
+		t.Run(name, func(t *testing.T) {
+			s3Home(t, "s3-take")
+			if state != "" {
+				task.Put(task.Dir+"state.json", []byte(state), 0o600)
+			}
+			old := RunRecord{Record: Record{PID: 999999, Born: 1}, Gen: "p0", JudgeGen: "j0", Since: 1}
+			old.Held.Reason, old.Held.At = "不知道停没停妥："+task.Dir+"state.json", 7
+			task.Save(task.Dir+"run.json", old)
+			parent := s3Run(t)
+			waitFor(t, func() bool {
+				var c Record
+				var j Judge
+				return task.Read(task.Dir+"child", &c) && c.Alive() && task.Read(task.Dir+"judge.json", &j) && j.Recovered != 0 || !parent.Alive()
+			})
+			r5Beats(t, parent, 10)
+			if h := r5Parked(); !parent.Alive() || h.At != 0 || s3Starts() != 1 {
+				t.Fatalf("裁判好好干着，登记里还说停着：父进程在=%v，起了 %d 次裁判，记的是 %+v", parent.Alive(), s3Starts(), h)
+			}
+		})
+	}
+}
