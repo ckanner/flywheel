@@ -100,7 +100,8 @@ func TestMain(m *testing.M) {
 			signal.Notify(ch, unix.SIGTERM)
 			task.Save(task.Dir+"client", Self())
 			<-ch
-			time.Sleep(75 * time.Millisecond)
+			save, _ := time.ParseDuration(os.Getenv("FW_PROC_SAVE"))
+			time.Sleep(save)
 			task.Put(task.Dir+"saved", nil, 0600)
 		case "job":
 			Job(os.Args[3:])
@@ -276,23 +277,34 @@ func TestRestoredRunWaitsForHandover(t *testing.T) {
 	task.Put(task.Dir+"quit", nil, 0600)
 	waitFor(t, func() bool { return !next.Alive() && lockFree() })
 }
+
+// 客户端和真的一样自成一组：宽限给得不够，强杀就打得着它，会话存不下来。
 func TestTerminateAllowsSaving(t *testing.T) {
-	t.Setenv("FW_HOME", t.TempDir())
-	t.Setenv("FW_PROC_TEST", "yes")
-	task.Init("run", "T1")
-	task.Mk(task.Dir)
-	c := exec.Command(task.Self, "client", "T1")
-	task.Must(c.Start())
-	var client Record
-	waitFor(t, func() bool { return task.Read(task.Dir+"client", &client) && client.Alive() })
-	if err := client.Terminate(soon()); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(task.Dir + "saved"); err != nil || client.Alive() {
-		t.Fatal("没有等会话保存退出")
+	for what, c := range map[string]struct{ save, within time.Duration }{
+		"一会儿就存完":     {75 * time.Millisecond, 3 * time.Second},
+		"期限两秒，要存一秒多": {1200 * time.Millisecond, 2 * time.Second},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Setenv("FW_HOME", t.TempDir())
+			t.Setenv("FW_PROC_TEST", "yes")
+			t.Setenv("FW_PROC_SAVE", c.save.String())
+			task.Init("run", "T1")
+			task.Mk(task.Dir)
+			cmd := exec.Command(task.Self, "client", "T1")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			task.Must(cmd.Start())
+			var client Record
+			waitFor(t, func() bool { return task.Read(task.Dir+"client", &client) && client.Alive() })
+			if err := client.Terminate(time.Now().Add(c.within)); err != nil {
+				t.Error(err)
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Errorf("没等它存完就强杀了：%v", err)
+			}
+			if _, err := os.Stat(task.Dir + "saved"); err != nil || client.Alive() {
+				t.Error("没有等会话保存退出")
+			}
+		})
 	}
 }
 
