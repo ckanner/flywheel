@@ -1,0 +1,81 @@
+# 不带 Rex 的全量测试，在 GitHub 自带的 macOS 机器上分片跑（程序里有只在 macOS 上能用的调用）。
+# 结论不是“全绿”，是“没过的名单和 .github/fw-full/expected.txt 一样”；一样就绿，差一条就红，差在哪写在这一趟的汇总里。
+# 只在辅助分支 flywheel-rex-ci 上、或者手动触发时跑。不在 main 上、不在合并请求上跑。
+name: fw full
+
+on:
+  push:
+    branches: [flywheel-rex-ci]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 要测的提交（完整的 40 位）或分支名；不写就是触发时选的那条分支
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  # 又推了一次，上一趟没跑完的就不要了；手动触发的互不相干，各跑各的
+  group: fw-full-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  SHARDS: "5" # 和下面 matrix 的个数一样。一个账号同时最多 5 台 macOS
+
+jobs:
+  test:
+    name: shard ${{ matrix.shard }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          path: src
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: src/go.sum
+      - name: Machine
+        run: sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; go version; git --version; python3 --version; df -h /
+      - name: Run this shard, then rerun each unexpected failure alone
+        run: python3 ci/.github/fw-full/suite.py run src "$RUNNER_TEMP/fw/out" ${{ matrix.shard }} "$SHARDS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: raw-${{ matrix.shard }}
+          path: ${{ runner.temp }}/fw/out
+          retention-days: 14
+          if-no-files-found: warn
+      # 汇总不另要一台机器（要等，第一趟等了 11 分钟）：每一片交完自己的结果都看一眼，五份齐了就由这一片出。
+      # 先交再看，所以最后交的那一片一定看得到五份；两片前后脚交完就各出一份，内容一样。
+      - uses: actions/download-artifact@v4
+        if: always()
+        with:
+          pattern: raw-*
+          path: raw
+      - name: Compare with the expected list, if every shard has reported
+        id: sum
+        if: always()
+        run: |
+          [ "$(ls raw | wc -l)" -eq "$SHARDS" ] || { echo "还有别的片没跑完，由最后一片出汇总"; exit 0; }
+          echo "made=yes" >> "$GITHUB_OUTPUT"
+          python3 ci/.github/fw-full/suite.py sum src raw summary "$(git -C src rev-parse HEAD)" "$SHARDS"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.sum.outputs.made == 'yes'
+        with:
+          name: summary
+          path: summary
+          retention-days: 30
+          overwrite: true
