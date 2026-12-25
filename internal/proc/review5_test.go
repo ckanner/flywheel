@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -119,10 +118,10 @@ func TestDrainRelistsWhenMemberExitsAfterFork(t *testing.T) {
 	if leader.Alive() || !x.Alive() {
 		t.Fatalf("没摆成：组长在=%v，X 在=%v", leader.Alive(), x.Alive())
 	}
-	real := getsid
-	t.Cleanup(func() { getsid = real })
+	real := *sidOf
+	t.Cleanup(func() { *sidOf = real })
 	var asked []int
-	getsid = func(pid int) (int, error) {
+	*sidOf = func(pid int) (int, error) {
 		asked = append(asked, pid)
 		if pid == x.PID && y.PID == 0 { // 列完了、正要查它：这时它生了孩子、退了
 			f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
@@ -147,19 +146,18 @@ func TestDrainRelistsWhenMemberExitsAfterFork(t *testing.T) {
 // 见 review5_slow_test.go：停点只在测试版里有，这里带上标签跑它；再把给整组发信号那一下换成头三次不真发，
 // 像组里正好有人在起子进程、没赶上。只发一次就收得干净的话，期限早就过了也看不出来。
 func TestSlowResultWriteKeepsDrainBudget(t *testing.T) {
-	const old, late = "unix.Kill(-r.PID, unix.SIGKILL)", "lateKill(-r.PID)"
-	path, err := filepath.Abs("proc.go")
-	task.Must(err)
-	b, err := os.ReadFile(path)
-	task.Must(err)
-	if strings.Count(string(b), old) != 1 {
-		t.Fatalf("proc.go 里找不到唯一的一处 %q：程序改了，这里要跟着改", old)
+	overlay := swapKill(t, `
+import (
+	"os"
+
+	"golang.org/x/sys/unix"
+)
+
+func swapped(group int) error {
+	f, err := os.OpenFile(os.Getenv("FW_HOME")+"/missed", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0600)
+	if err != nil {
+		panic(err)
 	}
-	dir := t.TempDir()
-	task.Must(os.WriteFile(dir+"/proc.go", []byte(strings.Replace(string(b), old, late, 1)+`
-func lateKill(group int) error {
-	f, err := os.OpenFile(task.Home+"/missed", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0600)
-	task.Must(err)
 	defer f.Close()
 	n, _ := f.Seek(0, 2)
 	f.Write([]byte("x"))
@@ -168,9 +166,8 @@ func lateKill(group int) error {
 	}
 	return unix.Kill(group, unix.SIGKILL)
 }
-`), 0o600))
-	task.Must(os.WriteFile(dir+"/overlay.json", task.JSON(map[string]any{"Replace": map[string]string{path: dir + "/proc.go"}}), 0o600))
-	out, err := exec.Command("go", "test", "-tags", "fwtest", "-overlay", dir+"/overlay.json", "-count=1", "-v", "-run", "^TestTaggedSlowResultWrite$", ".").CombinedOutput()
+`)
+	out, err := exec.Command("go", "test", "-tags", "fwtest", "-overlay", overlay, "-count=1", "-v", "-run", "^TestTaggedSlowResultWrite$", ".").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "--- PASS: TestTaggedSlowResultWrite") {
 		t.Errorf("%v\n%s", err, out)
 	}

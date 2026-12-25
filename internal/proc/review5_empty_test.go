@@ -90,9 +90,9 @@ func TestReusedMemberNumberDoesNotEndTheGroup(t *testing.T) {
 		x.Kill(false, soon())
 		y.Kill(false, soon())
 	})
-	real := getsid
-	t.Cleanup(func() { getsid = real })
-	getsid = func(pid int) (int, error) {
+	real := *sidOf
+	t.Cleanup(func() { *sidOf = real })
+	*sidOf = func(pid int) (int, error) {
 		if pid != x.PID {
 			return real(pid)
 		}
@@ -320,41 +320,25 @@ func TestJoinedBetweenLooks(t *testing.T) {
 // 收一方时先查明的错误，后一步再慢也不许丢（第五轮评审 G-F30）：登记读不了，当场就知道了；接着收组，收得比停止的期限还久。
 // 停止到了期限就得答，答复里要有那个头一样，不能只说“等超时了”。
 func TestFirstErrorSurvivesASlowSecondStep(t *testing.T) {
-	const old, slow = "unix.Kill(-r.PID, unix.SIGKILL)", "slowKill(-r.PID)"
-	path, err := filepath.Abs("proc.go")
-	task.Must(err)
-	replace := map[string]string{}
-	if os.Getenv("FW_OVERLAY") != "" { // 正在验改坏的那一版：在它的基础上换
-		var more struct{ Replace map[string]string }
-		b, err := os.ReadFile(os.Getenv("FW_OVERLAY"))
-		task.Must(err)
-		task.Must(json.Unmarshal(b, &more))
-		replace = more.Replace
-	}
-	from := path
-	if replace[path] != "" {
-		from = replace[path]
-	}
-	b, err := os.ReadFile(from)
-	task.Must(err)
-	if strings.Count(string(b), old) != 1 {
-		t.Fatalf("没摆成（不算程序不对）：proc.go 里找不到唯一的一处 %q", old)
-	}
-	dir := t.TempDir()
-	replace[path] = dir + "/proc.go"
-	task.Must(os.WriteFile(dir+"/proc.go", []byte(strings.Replace(string(b), old, slow, 1)+`
-func slowKill(group int) error {
-	os.WriteFile(task.Home+"/killing", nil, 0600)
+	overlay := swapKill(t, `
+import (
+	"os"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+func swapped(group int) error {
+	os.WriteFile(os.Getenv("FW_HOME")+"/killing", nil, 0600)
 	for {
-		if _, err := os.Stat(task.Home + "/let"); err == nil {
+		if _, err := os.Stat(os.Getenv("FW_HOME") + "/let"); err == nil {
 			return unix.Kill(group, unix.SIGKILL)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 }
-`), 0o600))
-	task.Must(os.WriteFile(dir+"/overlay.json", task.JSON(map[string]any{"Replace": replace}), 0o600))
-	out, err := exec.Command("go", "test", "-overlay", dir+"/overlay.json", "-count=1", "-v", "-run", "^TestSlowSecondStep$", ".").CombinedOutput()
+`)
+	out, err := exec.Command("go", "test", "-overlay", overlay, "-count=1", "-v", "-run", "^TestSlowSecondStep$", ".").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "--- PASS: TestSlowSecondStep") {
 		t.Errorf("%v\n%s", err, out)
 	}

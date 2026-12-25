@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -38,9 +39,22 @@ func queryScript(t *testing.T, then string) (args []string, child func() int) {
 }
 
 // asleep 看这个号现在还是不是那个 sleep 60：别人用了同一个号，不算。
-func asleep(pid int) bool {
-	out, _ := exec.Command("ps", "-o", "stat=,args=", "-p", strconv.Itoa(pid)).Output()
-	return strings.Contains(string(out), "sleep 60") && !strings.HasPrefix(strings.TrimSpace(string(out)), "Z")
+func asleep(pid int) bool { return strings.HasSuffix(running(pid), "sleep 60") }
+
+// running 是这个号现在在跑的命令行；没了、只剩等人收尸的空壳，是空的。直接问系统：ps 要提权，有的沙箱里起不来。
+func running(pid int) string {
+	k, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || k == nil || int(k.Proc.P_pid) != pid || k.Proc.P_stat == 5 {
+		return ""
+	}
+	raw, err := unix.SysctlRaw("kern.procargs2", pid)
+	if err != nil || len(raw) < 4 {
+		return ""
+	}
+	n := int(binary.NativeEndian.Uint32(raw)) // 参数个数，可执行文件，补齐的空，各个参数，后面是环境
+	_, rest, _ := strings.Cut(string(raw[4:]), "\x00")
+	args := strings.Split(strings.TrimLeft(rest, "\x00"), "\x00")
+	return strings.Join(args[:min(n, len(args))], " ")
 }
 
 // cue 是一到场面摆好就到期的期限：不拿毫秒去赌脚本起得有多快。
@@ -189,7 +203,7 @@ func inSandbox(t *testing.T, then string) (said, group, out string) {
 			unix.Kill(n, unix.SIGKILL)
 		}
 		if n := number("group"); n > 1 {
-			if out, _ := exec.Command("ps", "-o", "args=", "-p", strconv.Itoa(n)).Output(); strings.TrimSpace(string(out)) == "sleep 50" {
+			if running(n) == "sleep 50" {
 				unix.Kill(n, unix.SIGKILL)
 			}
 		}
