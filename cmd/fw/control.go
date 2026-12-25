@@ -29,8 +29,6 @@ func (j *runner) applyControl(d *facts, w gate.Seen) bool {
 	j.Decisions[d.ID] = d.Refusal
 	if d.Message.Op == "resume" && j.Gate.Done && len(d.Message.Args) == 0 {
 		j.Decisions[d.ID] = "任务已合并"
-	} else if d.Message.Op == "resume" && j.Mailbox != "" && len(j.MailProof) == 0 {
-		j.Decisions[d.ID] = strings.Replace(d.Refusal, noMailbox, noMailbox+"："+j.Mailbox, 1)
 	}
 	return d.Refusal == ""
 }

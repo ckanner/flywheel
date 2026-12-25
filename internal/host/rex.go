@@ -340,11 +340,15 @@ func (h *Host) CheckBlock(gen task.Generation) {
 	if id == "" {
 		var first proc.Record
 		if err := first.Load(gen.Starting()); err != nil && !os.IsNotExist(err) {
-			task.Check(fmt.Errorf("%w，请执行 %s", err, task.Ctl("find", task.ID, task.Home)))
+			task.Check(brokenStarting(gen.Starting(), err))
 		}
 		id = first.Block
 	}
 	if id != "" && id != block {
 		task.ExpiredPane()
 	}
+}
+
+func brokenStarting(path string, err error) error {
+	return fmt.Errorf("%w，确认进程已退出后把 %s 挪走，再执行 %s", err, path, task.Ctl("find", task.ID, task.Home))
 }

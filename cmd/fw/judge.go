@@ -296,7 +296,7 @@ func (j *runner) receive(p string) {
 				return
 			}
 		}
-		if m.Op == "resume" && len(j.MailProof) != 0 {
+		if m.Op == "resume" && j.Mailbox != "" {
 			reply = strings.Replace(reply, noMailbox, noMailbox+"："+mailDisplay(j.State, j.Mailbox), 1)
 		}
 		task.Reply(p, reply)

@@ -66,6 +66,8 @@ func (s MailScene) Verdict() string {
 		return "疑"
 	case s.Busy:
 		return "等"
+	case s.Me == "查不清":
+		return "疑"
 	case s.Op == "release":
 		switch {
 		case s.Box == "没有信箱":
@@ -113,9 +115,9 @@ func (s MailScene) Verdict() string {
 
 type MailEvidence struct {
 	MailScene
-	ID, Path, Issue, ClientIssue string
-	Failed, Retry, ClientIO      bool
-	Broken                       []string
+	ID, Path, Issue, ClientIssue  string
+	Failed, Retry, ClientIO, Live bool
+	Broken                        []string
 }
 
 // JSON 解析失败也带 PathError。文件和目录用反时已知道路径不对，也不用再等。
@@ -191,7 +193,10 @@ func (m *MailEvidence) location() {
 		return
 	}
 	if m.Box == "别号" {
-		m.There = mailStatus(m.Path, m.There)
+		var err error
+		if m.There, err = mailStatus(m.Path, m.There); err != nil {
+			m.Issue += err.Error()
+		}
 	}
 }
 
@@ -260,6 +265,7 @@ func (m *MailEvidence) clients() {
 			m.Broken = append(m.Broken, file)
 		}
 		if alive {
+			m.Live = true
 			if m.Client != "查不清" {
 				m.Client = "活着"
 			}
@@ -298,9 +304,9 @@ func inspectOwner(op string) MailEvidence {
 	var h struct{ Home, Task, Instance string }
 	path := task.Dir + "host.json"
 	if err := task.ReadJSON(path, &h); err != nil {
-		m.Home, m.Issue, m.Retry = "查不清", err.Error(), MailIO(err)
+		m.Home, m.Path, m.Issue, m.Retry = "查不清", task.Dir, err.Error(), MailIO(err)
 	} else if !filepath.IsAbs(h.Home) || filepath.Base(h.Task) != h.Task || h.Task == "" || h.Instance != task.Instance() {
-		m.Home, m.Issue = "查不清", path+" 的 Home、Task 或 Instance 无效"
+		m.Home, m.Path, m.Issue = "查不清", task.Dir, path+" 的 Home、Task 或 Instance 无效"
 	} else {
 		other := MailEvidence{MailScene: MailScene{Box: "本号"}, ID: h.Instance, Path: filepath.Join(h.Home, "tasks", h.Task)}
 		other.location()
@@ -340,7 +346,7 @@ func CheckOriginal() error {
 // 裁判用刚重放的状态，命令行只能看最后一次发布的现状。
 func InspectMail(op string, state *task.State) MailEvidence {
 	m := inspectOwner(op)
-	if m.Home == "查不清" || m.Verdict() == "副" {
+	if m.Verdict() == "副" {
 		return m
 	}
 	switch {
@@ -349,7 +355,13 @@ func InspectMail(op string, state *task.State) MailEvidence {
 	case state != nil && state.Gate.Done:
 		m.Me = "合并"
 	case state == nil && (op == "find" || op == "release"):
-		m.Me = mailStatus(task.Dir, m.Me)
+		var err error
+		if m.Me, err = mailStatus(task.Dir, m.Me); err != nil {
+			m.Issue, m.Retry = UnreadableStop(err), MailIO(err)
+		}
+	}
+	if m.Home == "查不清" || m.Me == "查不清" {
+		return m
 	}
 	if op != "stop" && task.Role != "job" && m.Me == "在干" {
 		if err := task.CheckInstance(op == "release"); err != nil {
@@ -402,16 +414,20 @@ func UseMail() (*os.File, error) {
 }
 
 // 停止的决定早于收尾。不能用刚收到 stop 的现状替它放开。
-func mailStatus(dir, otherwise string) string {
-	if done, err := readStop(dir); err == nil && done {
-		return "停完"
+func mailStatus(dir, otherwise string) (string, error) {
+	done, err := readStop(dir)
+	if err != nil {
+		return "查不清", err
+	}
+	if done {
+		return "停完", nil
 	}
 	var s struct {
 		Gate    struct{ Done bool }
 		Stopped bool
 	}
 	if task.ReadJSON(filepath.Join(dir, "state.json"), &s) == nil && s.Gate.Done && !s.Stopped {
-		return "合并"
+		return "合并", nil
 	}
-	return otherwise
+	return otherwise, nil
 }

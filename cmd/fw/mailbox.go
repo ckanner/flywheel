@@ -37,9 +37,8 @@ func elsewhere(m proc.MailEvidence) string {
 	return ""
 }
 
-// 老流水只有原话。新流水保留当时的证据，命令用现在的数据目录。
 func mailDisplay(s *task.State, old string) string {
-	if len(s.MailProof) == 0 || old == "" || old != s.Mailbox && old != s.ReleaseWarning {
+	if old == "" || old != s.Mailbox && old != s.ReleaseWarning {
 		return old
 	}
 	var t mailTrouble
@@ -61,6 +60,9 @@ func mailReason(m proc.MailEvidence, v string) string {
 	}
 	if !mailProblem(m, v) {
 		return ""
+	}
+	if m.Me == "查不清" {
+		return m.Issue
 	}
 	cmd := func(op string) string { return task.Ctl(op, task.ID, task.Home) + "。" }
 	over := m.Op == "stop" || m.Me == "停完"
@@ -95,6 +97,8 @@ func mailReason(m proc.MailEvidence, v string) string {
 		}
 	} else if away {
 		next = "请执行 " + cmd("find")
+	} else if m.Failed && m.Op == "release" {
+		next = "请执行 " + cmd("release") + "再执行 " + cmd("resume")
 	}
 	switch {
 	case m.Home == "查不清":
@@ -111,27 +115,34 @@ func mailReason(m proc.MailEvidence, v string) string {
 		return why + "请先改好上述文件。" + next
 	case v == "等":
 		return why + next
-	case m.Unnamed():
-		why = task.Mail("mailbox.json") + "：" + why + m.ClientIssue + "请先确认没有哪一件还在用这个信箱。"
-	case m.CanTouch():
-		if m.Box == "别号" {
+	case m.Unnamed() || m.CanTouch():
+		switch {
+		case m.Unnamed():
+			why = task.Mail("mailbox.json") + "：" + why
+		case m.Box == "别号":
 			why += "请先确认原任务不再使用这个信箱。"
-		} else if away {
+		case away:
 			why = "任务已搬家。" + why
-		} else if m.Box == "空的" || m.Box == "没有信箱" {
+		case m.Box == "空的" || m.Box == "没有信箱":
 			why += task.Mail("mailbox.json") + " 缺少登记。"
 		}
 		why += m.ClientIssue
+		if m.Unnamed() {
+			why += "请先确认没有哪一件还在用这个信箱。"
+		}
 		if m.ClientIO {
 			why += "请先修复权限或磁盘问题。"
 		}
-		if m.Client == "活着" && (m.Box != "本号" || m.Stray || away || over) {
+		live := m.Live || m.Client == "活着"
+		if live && m.Unnamed() {
+			why += "它还开着，等它退了以后再按。"
+		} else if live && (m.Client != "活着" || m.Box != "本号" || m.Stray || away || over) {
 			why += "请关掉旧客户端。"
 		}
 		if len(m.Broken) > 0 {
 			why += "请核实客户端已退出，把 " + strings.Join(m.Broken, "、") + " 挪到 " + task.Work("") + " 下另起一个名字。"
 		}
-		if m.Box != "别号" {
+		if !m.Unnamed() && m.Box != "别号" {
 			return why + next
 		}
 	case !over && m.There == "在":

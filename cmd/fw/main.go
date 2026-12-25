@@ -135,7 +135,11 @@ func main() {
 	if stopped && (err != nil || op != "stop" && op != "release") {
 		msg := proc.Stopped
 		if err != nil && role == "ctl" {
-			msg += "，窗格无法核对：" + err.Error()
+			if op == "release" {
+				msg += "，" + err.Error() + "。请先恢复原位置或任务的 host.json，再执行 " + task.Ctl(op, id, task.Home)
+			} else {
+				msg += "，窗格无法核对：" + err.Error()
+			}
 		}
 		if role == "ctl" && op != "stop" {
 			panic(hook.Exit{Code: 4, Reason: msg})

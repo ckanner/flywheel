@@ -111,7 +111,7 @@ func (j *runner) apply(e *event) string {
 	action := ""
 	switch e.Kind {
 	case "mailbox":
-		s.Mailbox, s.MailProof = d.ID, nil
+		s.Mailbox, s.MailProof = "", nil
 		if d.Mail != nil {
 			s.Mailbox, s.MailProof = d.Mail.Error(), task.JSON(d.Mail)
 		}
@@ -158,7 +158,7 @@ func (j *runner) apply(e *event) string {
 		}
 		s.Reopen = ""
 	case "stopped":
-		s.ReleaseWarning, s.MailProof = d.Problem, nil
+		s.ReleaseWarning, s.MailProof = "", nil
 		if d.Mail != nil {
 			s.ReleaseWarning, s.MailProof = "任务已停止，信箱没放开。"+d.Mail.Error(), task.JSON(d.Mail)
 		}

@@ -445,7 +445,12 @@ func (p Pane) StarterExited() (exited, known bool, err error) {
 		return false, true, nil
 	}
 	var starter proc.Record
-	if starter.Read(p.Starting()) || starter.Read(p.Gen.Lost()) {
+	if loadErr := starter.Load(p.Starting()); loadErr == nil {
+		return !starter.Alive(), true, nil
+	} else if !os.IsNotExist(loadErr) {
+		task.Check(brokenStarting(p.Starting(), loadErr))
+	}
+	if starter.Read(p.Gen.Lost()) {
 		return !starter.Alive(), true, nil
 	}
 	return pid != 0, pid != 0, err
