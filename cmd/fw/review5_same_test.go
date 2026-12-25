@@ -33,7 +33,7 @@ func r7Until(j *runner, done func() bool) bool {
 		if time.Now().After(end) {
 			return false
 		}
-		j.nextRetry = 0
+		j.soon()
 		j.tick()
 	}
 	return true
@@ -50,7 +50,7 @@ func TestReplacedTranscriptHasWayOut(t *testing.T) {
 	read := func(j *runner) bool { return slices.Contains(j.Held, "read") }
 	resume := func(j *runner) {
 		saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: "resume"})
-		j.nextRetry = 0
+		j.soon()
 		j.input(task.Files("in"))
 	}
 	for _, what := range []string{"换了内容", "短了", "没了"} {
@@ -81,7 +81,7 @@ func TestReplacedTranscriptHasWayOut(t *testing.T) {
 					task.Put(j.Transcript, []byte(next), 0o600)
 				}
 				if out == "原来那份马上回来了" {
-					j.nextRetry = 0
+					j.soon()
 					j.tick() // 头一眼只提醒：写成了要你处理的事（Problem），主循环就再也不看下一眼，原来那份回来也没人知道
 					if j.Problem != "" || len(j.Held) != 0 || j.Gate.Paused {
 						t.Fatalf("才看了一眼就停下来了：%s", v5Show(j))
@@ -121,7 +121,7 @@ func TestReplacedTranscriptHasWayOut(t *testing.T) {
 				if out == "按继续" {
 					had := r7Size(j.Transcript) // 按继续那一刻的末尾；没了的是 0
 					for range 2 * readLimit {
-						j.nextRetry = 0
+						j.soon()
 						j.tick()
 					}
 					// 第一轮早写了结束，手上还在等它的宽限（grace）也对；不许忙，也不许从里面认出别的一轮来
@@ -143,7 +143,7 @@ func TestReplacedTranscriptHasWayOut(t *testing.T) {
 					}
 				} else {
 					for range 2 * readLimit {
-						j.nextRetry = 0
+						j.soon()
 						j.tick()
 					}
 					if j.Session == "busy" || j.Chats[j.Transcript].Offset != int64(len(old)) || len(j.Held) != 0 || strings.Contains(says(), j.Transcript) {
@@ -269,7 +269,7 @@ func TestSkippedPartOfTranscriptIsCheckedToo(t *testing.T) {
 		me := proc.Self()
 		m := task.Message{Op: "session", Session: "s2", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Path: chat}
 		saveIn(task.Dir+"in/"+task.Token()+".json", fields(m, map[string]any{"source": "resume", "ChatSize": seen, "Born": stampNow(), "Boot": stampBoot()}))
-		j.nextRetry = 0
+		j.soon()
 		j.input(task.Files("in"))
 	}
 	for what, skip := range map[string]func(t *testing.T, j *runner){
@@ -528,7 +528,7 @@ func TestPipeInPlaceOfAFileIsNotWaitedFor(t *testing.T) {
 					if c.read != nil {
 						return c.read(j)
 					}
-					j.nextRetry = 0
+					j.soon()
 					err := task.Try(func() { j.bindMailbox(); j.input(task.Files("in")); j.tick() })
 					return fmt.Sprint(err, "\n", j.Problem, "\n", j.Warning, "\n", j.Mailbox)
 				}
@@ -815,7 +815,7 @@ func TestLongTranscriptIsCheckedInPieces(t *testing.T) {
 			r7Copy(j.Transcript, at)
 			saveIn(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 			look := func() int64 {
-				j.nextRetry = 0
+				j.soon()
 				return r7Look(t, j.Transcript, func() { j.input(task.Files("in")) })
 			}
 			var said []string
@@ -886,7 +886,7 @@ func TestCheckingAndLookingBackShareOneLimit(t *testing.T) {
 	me := proc.Self()
 	saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: "start", Session: "b", Turn: "t10", Prompt: "接着说", Path: long, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
 	for range 4 {
-		j.nextRetry = 0
+		j.soon()
 		r7Look(t, long, func() { j.input(task.Files("in")) })
 		r7Look(t, long, j.tick)
 	}
@@ -911,7 +911,7 @@ func TestStartHeardWhileCheckingIsLookedForAfterwards(t *testing.T) {
 					m.HookPID = 99999999
 				}
 				saveIn(task.Dir+"in/"+task.Token()+".json", fields(m, map[string]any{"source": source, "ChatSize": r7Size(chat)}))
-				j.nextRetry = 0
+				j.soon()
 				r7Look(t, chat, func() { j.input(task.Files("in")) })
 				if left := task.Files("in"); len(left) != 0 {
 					t.Errorf("%s 的钩子该当场收下，还留在收件夹里：%v", m.Op, left)
@@ -939,7 +939,7 @@ func TestStartHeardWhileCheckingIsLookedForAfterwards(t *testing.T) {
 			var checked, now time.Time // 核完的是哪一眼
 			for limit := time.Now().Add(time.Minute); time.Now().Before(limit); time.Sleep(50 * time.Millisecond) {
 				now = time.Now()
-				j.nextRetry = 0
+				j.soon()
 				if r7Look(t, long, func() { j.input(task.Files("in")) }); !j.Gate.Done {
 					r7Look(t, long, j.tick)
 				}

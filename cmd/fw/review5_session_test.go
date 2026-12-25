@@ -17,7 +17,7 @@ func v5Show(j *runner) string {
 // v5Looks 裁判看几眼：收件、读记录、推进，都走正式的那一条路。
 func v5Looks(j *runner, n int) {
 	for range n {
-		j.nextRetry = 0
+		j.soon()
 		j.input(task.Files("in"))
 		j.tick()
 	}

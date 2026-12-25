@@ -27,7 +27,7 @@ func v6Post(j *runner, m task.Message, chat string, born int64, alive bool) {
 		v6Zero[j] = stampNow()
 	}
 	saveIn(task.Dir+"in/"+task.Token()+".json", bornAt(m, v6Zero[j]+born))
-	j.nextRetry = 0
+	j.soon()
 	j.input(task.Files("in"))
 }
 
@@ -181,7 +181,7 @@ func TestABatchIsHandledInItsOwnTime(t *testing.T) {
 				}
 				seen = size()
 				put(task.Message{Op: "start", Session: "s", Turn: "t8", Prompt: "聊一句", InputError: bad}, j.Transcript, "")
-				j.nextRetry = 0
+				j.soon()
 				j.input(task.Files("in"))
 				v5Looks(j, 2)
 				if j.Session != "busy" || j.Turn != "t8" || t3Merge(j) {
@@ -201,7 +201,7 @@ func TestYourChangesWaitBehindAHookLeftOver(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(mailDir(), 0o700) })
 	give := func(name string, m task.Message) {
 		saveIn(task.Dir+"in/"+name+".json", m)
-		j.nextRetry = 0
+		j.soon()
 		j.input(task.Files("in"))
 	}
 	me := proc.Self()

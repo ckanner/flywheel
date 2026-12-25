@@ -21,7 +21,7 @@ func t3Mail(j *runner) string {
 // t3Ask 按一条命令，该收下的。
 func t3Ask(t *testing.T, j *runner, op string, a ...string) {
 	t.Helper()
-	j.nextRetry = 0
+	j.soon()
 	if why := ask(t, j, op+task.Token()+".json", task.Message{Op: op, Args: a}); why != "" {
 		t.Fatalf("没摆成要验的样子：%s 没收下：%s", op, why)
 	}
@@ -70,7 +70,7 @@ func t3Hook(j *runner, m task.Message) {
 		m.Session = "s"
 	}
 	saveIn(task.Dir+"in/"+task.Token()+".json", m)
-	j.nextRetry = 0
+	j.soon()
 	j.input(task.Files("in"))
 }
 
@@ -88,7 +88,7 @@ func t3Merge(j *runner) bool {
 		return false
 	}
 	saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
-	j.nextRetry = 0
+	j.soon()
 	j.input(task.Files("in"))
 	return j.Gate.Done
 }
@@ -221,7 +221,7 @@ func TestIncompletePlanHookDoesNotHoldTheTask(t *testing.T) {
 	saveIn(task.Dir+"in/a.json", m)
 	look := func() {
 		for range 5 {
-			j.nextRetry = 0
+			j.soon()
 			j.input(task.Files("in"))
 		}
 		j.publish()

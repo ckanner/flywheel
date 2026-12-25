@@ -41,7 +41,7 @@ func v5Say(j *runner, session, op string) {
 	}
 	saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Session: session, Path: path, Launch: j.Gate.Launch, SeatGen: j.Seats["dev"].Gen,
 		PID: me.PID, HookPID: me.PID, HookBorn: me.Born})
-	j.nextRetry = 0
+	j.soon()
 	j.input(task.Files("in"))
 }
 

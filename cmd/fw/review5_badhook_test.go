@@ -150,7 +150,7 @@ func TestMergeWaitsForAStartNobodyHeard(t *testing.T) {
 			gone := task.Message{Op: "start", Turn: "t1", Prompt: "聊一句", Session: "s", Launch: 1, SeatGen: s10Gen, PID: os.Getpid(), HookPID: 99999999, HookBorn: 1, Path: j.Transcript}
 			saveIn(task.Dir+"in/a.json", gone)
 			saveIn(task.Dir+"in/b.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
-			j.nextRetry = 0
+			j.soon()
 			j.input(task.Files("in"))
 			if j.Gate.Done {
 				t.Fatal("还没重读记录就合并了")
@@ -243,7 +243,7 @@ func TestBadStartAsksBeforeYouAct(t *testing.T) {
 				press := func() {
 					args := map[string][]string{"merge": {}, "ack": {"7"}, "rework": {"再改改"}}[op]
 					saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Args: append([]string{task.Num(j.Gate.Wait.ID)}, args...)})
-					j.nextRetry = 0
+					j.soon()
 					j.input(task.Files("in"))
 				}
 				did := func() bool { return j.Gate.Done || j.Gate.Wait == nil || j.Gate.Rework["7"] != nil }
@@ -346,7 +346,7 @@ func TestResumeCountsOnlyWhatYouWereShown(t *testing.T) {
 		give := func() {
 			m.Launch, m.SeatGen, m.PID, m.HookPID, m.HookBorn, m.Path, m.Session = 1, s10Gen, os.Getpid(), 99999999, 1, j.Transcript, "s"
 			saveIn(task.Dir+"in/same.json", m)
-			j.nextRetry = 0
+			j.soon()
 			j.input(task.Files("in"))
 		}
 		give()

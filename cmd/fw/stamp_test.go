@@ -200,7 +200,7 @@ func TestAKeyOnlyLiftsWhatYouHadSeen(t *testing.T) {
 					at = stampNow()
 				}
 				task.Save(task.Dir+"in/k.json", bornAt(c.Op, at)) // 不看答复里怎么说，只看放没放
-				j.nextRetry = 0
+				j.soon()
 				j.input(task.Files("in"))
 				if held := slices.Contains(j.Held, c.Held); held != late || late && j.Problem != why {
 					t.Errorf("还停着=%v，该是 %v；原因 %q，原来 %q", held, late, j.Problem, why)

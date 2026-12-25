@@ -15,7 +15,7 @@ import (
 
 func s6Post(j *runner, name string, m task.Message) (reply string, answered bool) {
 	saveIn(task.Dir+"in/"+name+".json", m)
-	j.nextRetry = 0
+	j.soon()
 	j.input(task.Files("in"))
 	answered = task.Read(task.Dir+"out/"+name+".json", &reply)
 	return

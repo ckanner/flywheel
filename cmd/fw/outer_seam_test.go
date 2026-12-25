@@ -202,7 +202,7 @@ func (o *outerWorld) line(kind string, turn int, rest map[string]string) {
 	task.Must(f.Close())
 }
 
-func (o *outerWorld) receive() { o.j.nextRetry = 0; o.j.input(task.Files("in")) }
+func (o *outerWorld) receive() { o.j.soon(); o.j.input(task.Files("in")) }
 
 // look 裁判一直看到没有动静为止。
 func (o *outerWorld) look() bool {

@@ -159,7 +159,7 @@ func TestOneBadReadDuringHookDoesNotPause(t *testing.T) {
 		t.Error("读不明，一声没吭")
 	}
 	task.Remove(path)
-	j.nextRetry = 0
+	j.soon()
 	j.input(task.Files("in"))
 	if _, err := os.Stat(task.Dir + "in/h.json"); !os.IsNotExist(err) || j.Thread != "abc" || j.Warning != "" || !bytes.Contains(task.Events(false), []byte(`"kind":"hook.session"`)) {
 		t.Error("文件好了，钩子的话没补办")
@@ -245,7 +245,7 @@ func TestReadFailuresCountedPerSource(t *testing.T) {
 	a, b := task.Dir+"in/a.json", task.Dir+"in/b.json"
 	task.Put(a, []byte("{"), 0o600)
 	task.Put(b, []byte("{"), 0o600)
-	look := func() { j.nextRetry = 0; j.input(task.Files("in")) }
+	look := func() { j.soon(); j.input(task.Files("in")) }
 	look()
 	if !strings.Contains(j.Warning, a) || !strings.Contains(j.Warning, b) || j.Gate.Paused {
 		t.Fatalf("头一回：停了 %v，提醒 %q", j.Gate.Paused, j.Warning)

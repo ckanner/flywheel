@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/hook"
@@ -22,6 +23,17 @@ func newJudge(t *testing.T) *runner {
 	task.Config.Tree = t.TempDir()
 	attach()
 	return &runner{State: task.New()}
+}
+
+// soon 当作离上次读收件已经过了一秒：读不明的那一份隔一秒才再看，测试不真等。只拨收件的，信箱、清理那几样各有各的钟。
+func (j *runner) soon() {
+	j.nextRetry = 0
+	for p, r := range j.issues {
+		if strings.HasPrefix(p, task.Dir+"in/") {
+			r.since = r.since.Add(-time.Second)
+			j.issues[p] = r
+		}
+	}
 }
 
 // attach 和正式的一样接手：开任务时就有一份空流水，往后的读写都走当初打开的那个目录。

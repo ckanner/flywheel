@@ -139,7 +139,7 @@ func TestReplacedTranscriptDoesNotMerge(t *testing.T) {
 			}
 			saveIn(task.Dir+"in/m.json", task.Message{Op: "merge", Args: []string{task.Num(j.Gate.Wait.ID)}})
 			for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // 核完再办，也许不在头一眼
-				j.nextRetry = 0
+				j.soon()
 				j.input(task.Files("in"))
 				if j.Gate.Done || !c.merge || time.Now().After(end) {
 					break

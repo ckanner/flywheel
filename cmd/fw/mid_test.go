@@ -35,7 +35,7 @@ func TestStartHookDoesNotBurnRetries(t *testing.T) {
 		t.Fatalf("一眨眼就用完三次停下来了：%q", j.Problem)
 	}
 	task.Remove(bin + "/broken")
-	j.nextRetry = 0
+	j.soon()
 	j.input(task.Files("in"))
 	if j.Turn != "t1" || len(task.Files("in")) != 0 {
 		t.Fatalf("git 好了，开始的那句话没补办：轮 %q，收件还剩 %d 份", j.Turn, len(task.Files("in")))
@@ -152,7 +152,7 @@ func TestPageRequestWaitsForPanes(t *testing.T) {
 			}
 			j.h = h
 			j.result("清理座位 dev", nil)
-			j.nextRetry = 0
+			j.soon()
 			j.input(task.Files("in"))
 			if !task.Read(task.Dir+"out/m.json", &reply) || reply != "" || !j.Gate.Done {
 				t.Fatalf("看清以后没收下：%q，已交付 %v", reply, j.Gate.Done)
