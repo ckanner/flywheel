@@ -105,7 +105,7 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 		return
 	}
 	defer lock.Close()
-	got, err := r.current()
+	got, err := r.currentRetry(end)
 	if err != nil {
 		j.failure = err
 		return
@@ -133,7 +133,7 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 
 // 命令可能在两眼之间已经跑完。组长退出也可能是正常收组，只按最后的登记判断。
 func (r JobRecord) startupFailure() error {
-	got, err := r.current()
+	got, err := r.currentRetry(time.Time{})
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func (j *JobRun) wait(r *JobRecord, c task.Command, stop *os.File, end time.Time
 			return time.Time{}, r.startupFailure()
 		case <-ticker.C:
 		}
-		got, err := r.current()
+		got, err := r.currentRetry(end)
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -216,6 +216,23 @@ func (j *JobRun) Result() (bool, error) {
 		task.Check(fmt.Errorf("%sjudge.json：执行结果属于旧裁判", task.Dir))
 	}
 	return j.success, j.failure
+}
+
+func (j *JobRun) NeedsReclean() bool {
+	prev := j.cleanup.Load()
+	return j.Done() && prev != nil && task.ReadIO(*prev)
+}
+
+func (j *JobRun) Reclean(end time.Time) error {
+	if !j.NeedsReclean() {
+		return j.Stop(end)
+	}
+	ok, err := cleanJob(j.path, nil, end)
+	if err == nil {
+		j.cleanup.Store(nil)
+		j.success = ok && j.failure == nil
+	}
+	return err
 }
 
 func (j *JobRun) Stop(end time.Time) error {

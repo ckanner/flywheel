@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
@@ -86,6 +87,41 @@ func (e Unclear) Unwrap() error { return e.error }
 func Check(err error) {
 	if err != nil {
 		panic(Unclear{err})
+	}
+}
+
+const (
+	ReadLimit = 3
+	ReadGap   = time.Second
+)
+
+// JSON 解析失败也带 PathError。文件和目录用反、锁忙或不存在，也不用再等。
+func ReadIO(err error) bool {
+	var errno syscall.Errno
+	return !os.IsNotExist(err) && errors.As(err, &errno) &&
+		errno != syscall.EISDIR && errno != syscall.ENOTDIR && errno != syscall.EWOULDBLOCK
+}
+
+// 在第 n 回（从 1 数）失败后决定要不要隔 ReadGap 再试，不超过 end。
+func RetryWait(n int, end time.Time) bool {
+	if n >= ReadLimit || (!end.IsZero() && time.Until(end) <= ReadGap) {
+		return false
+	}
+	select {
+	case <-ParentGone():
+		return false
+	case <-time.After(ReadGap):
+		return true
+	}
+}
+
+// 没有下一轮的地方原地重看：系统读不了隔一秒看一眼，最多三眼，不超过期限。
+func RetryRead(end time.Time, fn func() error) error {
+	for n := 1; ; n++ {
+		err := fn()
+		if err == nil || !ReadIO(err) || !RetryWait(n, end) {
+			return err
+		}
 	}
 }
 

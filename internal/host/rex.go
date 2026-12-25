@@ -351,7 +351,7 @@ func (h *Host) CheckBlock(gen task.Generation) {
 
 func brokenStarting(path string, err error) error {
 	find := task.Ctl("find", task.ID, task.Home)
-	if proc.MailIO(err) {
+	if task.ReadIO(err) {
 		return fmt.Errorf("%w，先修好 %s 的权限或磁盘，再执行 %s", err, path, find)
 	}
 	return fmt.Errorf("%w，确认进程已退出后关掉它那一格并把 %s 挪走，再执行 %s", err, path, find)

@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/task"
@@ -116,14 +115,9 @@ func (s MailScene) Verdict() string {
 type MailEvidence struct {
 	MailScene
 	ID, Path, Issue, ClientIssue  string
+	Err                           error `json:"-"`
 	Failed, Retry, ClientIO, Live bool
 	Broken                        []string
-}
-
-// JSON 解析失败也带 PathError。文件和目录用反时已知道路径不对，也不用再等。
-func MailIO(err error) bool {
-	var errno syscall.Errno
-	return errors.As(err, &errno) && errno != syscall.EISDIR && errno != syscall.ENOTDIR
 }
 
 func (m *MailEvidence) location() {
@@ -136,7 +130,7 @@ func (m *MailEvidence) location() {
 		}
 		return
 	case err != nil:
-		m.There, m.Issue, m.Retry = "查不清", err.Error(), m.Box == "本号"
+		m.There, m.Issue, m.Err, m.Retry = "查不清", err.Error(), err, m.Box == "本号" && task.ReadIO(err)
 		return
 	case info.Mode()&os.ModeSymlink != 0:
 		m.There, m.Issue = "链接", "任务目录是链接，不支持"
@@ -174,8 +168,8 @@ func (m *MailEvidence) location() {
 		m.There = "空了"
 		return
 	case e != nil && f != nil:
-		m.There, m.Issue = "查不清", fmt.Sprintf("%v，%v", e, f)
-		m.Retry = m.Box == "本号" && (MailIO(e) || MailIO(f))
+		m.There, m.Issue, m.Err = "查不清", fmt.Sprintf("%v，%v", e, f), errors.Join(e, f)
+		m.Retry = m.Box == "本号" && (task.ReadIO(e) || task.ReadIO(f))
 		return
 	case e == nil && f == nil && h.Instance != id:
 		m.There, m.Issue = "查不清", fmt.Sprintf("%s 写的是 %s，%s 写的是 %s。", a, id, b, h.Instance)
@@ -211,7 +205,7 @@ func (m *MailEvidence) owner() {
 			m.Box = "没有信箱"
 			m.Retry, m.Issue = true, e.Error()
 		case e != nil:
-			m.Box, m.Issue, m.Retry = "读不出", e.Error(), MailIO(e)
+			m.Box, m.Issue, m.Err, m.Retry = "读不出", e.Error(), e, task.ReadIO(e)
 		case !slices.ContainsFunc(files, func(f os.DirEntry) bool {
 			tmp, _ := filepath.Match("mailbox.json.?*.tmp", f.Name())
 			return !tmp || !f.Type().IsRegular()
@@ -224,8 +218,8 @@ func (m *MailEvidence) owner() {
 	}
 	if err != nil {
 		m.Box, m.Issue = "坏的", err.Error()
-		if MailIO(err) {
-			m.Box, m.Retry = "读不出", true
+		if task.ReadIO(err) {
+			m.Box, m.Err, m.Retry = "读不出", err, true
 		}
 		return
 	}
@@ -261,7 +255,7 @@ func (m *MailEvidence) clients() {
 		var alive bool
 		if err == nil {
 			alive, err = c.CheckAlive()
-		} else if !MailIO(err) {
+		} else if !task.ReadIO(err) {
 			m.Broken = append(m.Broken, file)
 		}
 		if alive {
@@ -285,7 +279,7 @@ func (m *MailEvidence) clients() {
 		if err != nil {
 			m.Client = "查不清"
 			m.ClientIssue += fmt.Sprintf(" %s：%v。", file, err)
-			m.ClientIO = m.ClientIO || MailIO(err)
+			m.ClientIO = m.ClientIO || task.ReadIO(err)
 		}
 	}
 	// 已读到错主或损坏的登记，不因附带的进程查询失败而推迟处理。
@@ -304,18 +298,22 @@ func inspectOwner(op string) MailEvidence {
 	var h struct{ Home, Task, Instance string }
 	path := task.Dir + "host.json"
 	if err := task.ReadJSON(path, &h); err != nil {
-		m.Home, m.Path, m.Issue, m.Retry = "查不清", task.Dir, err.Error(), MailIO(err)
+		m.Home, m.Path, m.Issue, m.Err, m.Retry = "查不清", task.Dir, err.Error(), err, task.ReadIO(err)
 	} else if !filepath.IsAbs(h.Home) || filepath.Base(h.Task) != h.Task || h.Task == "" || h.Instance != task.Instance() {
 		m.Home, m.Path, m.Issue = "查不清", task.Dir, path+" 的 Home、Task 或 Instance 无效"
 	} else {
 		other := MailEvidence{MailScene: MailScene{Box: "本号"}, ID: h.Instance, Path: filepath.Join(h.Home, "tasks", h.Task)}
-		other.location()
+		if other.Path == m.Path {
+			other.There, other.Place, other.Issue, other.Err, other.Retry = m.There, m.Place, m.Issue, m.Err, m.Retry
+		} else {
+			other.location()
+		}
 		switch {
 		case other.Place == "本处":
 		case other.There == "在":
 			m.Home, m.Path, m.Issue = "还在", other.Path, other.Issue
 		case other.There == "查不清" || other.There == "链接":
-			m.Home, m.Issue, m.Retry = "查不清", other.Path+"："+other.Issue, other.Retry
+			m.Home, m.Issue, m.Err, m.Retry = "查不清", other.Path+"："+other.Issue, other.Err, other.Retry
 		default:
 			m.Home = "没有"
 		}
@@ -338,6 +336,9 @@ func CheckOriginal() error {
 	case "副":
 		return m.CopyError()
 	case "疑":
+		if m.Retry && m.Err != nil {
+			return fmt.Errorf("无法核对原件 %s：%w", m.Path, m.Err)
+		}
 		return fmt.Errorf("无法核对原件 %s：%s", m.Path, m.Issue)
 	}
 	return nil
@@ -357,7 +358,7 @@ func InspectMail(op string, state *task.State) MailEvidence {
 	case state == nil && (op == "find" || op == "release"):
 		var err error
 		if m.Me, err = mailStatus(task.Dir, m.Me); err != nil {
-			m.Issue, m.Retry = UnreadableStop(err), MailIO(err)
+			m.Issue, m.Retry = UnreadableStop(err), task.ReadIO(err)
 		}
 	}
 	if m.Home == "查不清" || m.Me == "查不清" {
@@ -365,11 +366,11 @@ func InspectMail(op string, state *task.State) MailEvidence {
 	}
 	if op != "stop" && task.Role != "job" && m.Me == "在干" {
 		if err := task.CheckInstance(op == "release"); err != nil {
-			m.Me, m.Issue, m.Retry = "编号坏了", err.Error(), MailIO(err)
+			m.Me, m.Issue, m.Retry = "编号坏了", err.Error(), task.ReadIO(err)
 		} else if task.FixedTree != "" {
 			var spec struct{ Tree string }
 			if err := task.ReadJSON(task.Dir+"spec.json", &spec); err != nil {
-				m.Moved, m.Issue, m.Retry = true, err.Error(), MailIO(err)
+				m.Moved, m.Issue, m.Retry = true, err.Error(), task.ReadIO(err)
 			} else if spec.Tree != task.FixedTree {
 				m.Moved, m.Retry, m.Issue = true, false, fmt.Sprintf("规格里的工作树是 %s，建立时是 %s", spec.Tree, task.FixedTree)
 			}
@@ -405,12 +406,24 @@ func LockMail(op string, end time.Time, state *task.State) (MailEvidence, *os.Fi
 
 // 座位登记和放开共用一把锁。等锁期间登记可能已经变了。
 func UseMail() (*os.File, error) {
-	m, f, err := LockMail("复核", time.Now().Add(time.Second), nil)
-	if v := m.Verdict(); err != nil || v == "用" || v == "同" {
-		return f, err
+	for n := 1; ; n++ {
+		m, f, err := LockMail("复核", time.Now().Add(time.Second), nil)
+		if v := m.Verdict(); err == nil && (v == "用" || v == "同") {
+			return f, nil
+		}
+		if f != nil {
+			f.Close()
+		}
+		if err != nil {
+			if !task.ReadIO(err) || !task.RetryWait(n, time.Time{}) {
+				return nil, err
+			}
+			continue
+		}
+		if !m.Retry || m.Box == "没有信箱" || !task.RetryWait(n, time.Time{}) {
+			return nil, fmt.Errorf("信箱 %s 不可用，登记位置 %s。%s%s", task.Mail(""), m.Path, m.Issue, m.ClientIssue)
+		}
 	}
-	f.Close()
-	return nil, fmt.Errorf("信箱 %s 不可用，登记位置 %s。%s%s", task.Mail(""), m.Path, m.Issue, m.ClientIssue)
 }
 
 // 停止的决定早于收尾。不能用刚收到 stop 的现状替它放开。

@@ -205,7 +205,7 @@ func handleMail(op string, end time.Time, state *task.State, use func()) (string
 	}
 	// 锁忙不能盖掉编号或工作树的核对结果，读不出时仍要重看。
 	if err != nil && (!m.Busy || v == "等" || v == "停留") {
-		m.Issue, m.Retry = err.Error(), proc.MailIO(err)
+		m.Issue, m.Retry = err.Error(), task.ReadIO(err)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			return "等", m
 		}
@@ -224,17 +224,12 @@ func releaseMail(op string, end time.Time) (string, string) {
 // 只有放开要在这里等锁，其他操作由裁判下一眼重试。
 func tryMail(op string, end time.Time, state *task.State, use func()) (string, proc.MailEvidence) {
 	if end.IsZero() {
-		end = time.Now().Add(2 * readLimit * time.Second)
+		end = time.Now().Add(2 * task.ReadLimit * task.ReadGap)
 	}
 	for n := 1; ; n++ {
 		v, m := handleMail(op, end, state, use)
-		if v != "等" || op != "stop" && op != "release" || n >= readLimit || time.Until(end) <= time.Second {
+		if v != "等" || op != "stop" && op != "release" || !task.RetryWait(n, end) {
 			return v, m
-		}
-		select {
-		case <-task.ParentGone():
-			return v, m
-		case <-time.After(time.Second):
 		}
 	}
 }
@@ -267,7 +262,7 @@ func (t mailTrouble) facts() facts {
 
 // 一批观察里收件、发布、轮询都可能碰到信箱。失败后至少隔一秒才再试。
 func (j *runner) mail(op string, use func()) string {
-	if time.Since(j.issues[mailSource].since) < time.Second {
+	if time.Since(j.issues[mailSource].since) < task.ReadGap {
 		return "等"
 	}
 	j.mailOp = op

@@ -91,9 +91,10 @@ func (j *runner) start(t task.Snapshot) {
 	tree, out := dir+"/tree", dir+"/out"
 	if err := t.Freeze(tree); err != nil {
 		removeTree(tree)
-		j.record("unreadable", facts{ID: err.Error()})
+		j.result("铺检查副本", err)
 		return
 	}
+	j.result("铺检查副本", nil)
 	task.Mk(out)
 	env := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_SEGMENT="+task.Num(g.Segment), "FW_CONTRACT="+task.Num(g.Contract), "FW_TREE="+t.Code, "FW_CASES="+tree+"/.fw/cases.json", "FW_OUT="+out)
 	if s.Stage == "verify" || s.Stage == "appeal" {
@@ -110,14 +111,19 @@ func (j *runner) cancel() {
 
 func (j *runner) releaseJob() string {
 	job := j.job
-	j.job = nil
-	if job != nil {
-		if err := job.Stop(time.Now().Add(proc.ExitWait)); err != nil {
-			j.report("jobs", err)
-		} else if job.Kind != "queue" {
-			return filepath.Join(filepath.Dir(job.Out), "tree")
-		}
+	if job == nil {
+		return ""
 	}
+	if err := job.Stop(time.Now().Add(proc.ExitWait)); err != nil {
+		j.report("jobs", err)
+		if !j.Stopped && j.mailOp != "stop" && allReadIO(err) {
+			return ""
+		}
+	} else if job.Kind != "queue" {
+		j.job = nil
+		return filepath.Join(filepath.Dir(job.Out), "tree")
+	}
+	j.job = nil
 	return ""
 }
 
@@ -138,6 +144,9 @@ func (j *runner) completed() *facts {
 			}
 			d.Result = &r
 		})
+	}
+	if task.ReadIO(err) {
+		task.Check(err)
 	}
 	if err != nil && !os.IsNotExist(err) {
 		d.Problem = err.Error()
@@ -251,14 +260,52 @@ func cleanupFailure(err error) error {
 	return errors.Join(failures...)
 }
 
-func (j *runner) report(kind string, err error) {
-	if err := cleanupFailure(err); err != nil && task.Current() {
-		msg := err.Error()
-		if j.Cleanup {
-			msg = j.Problem + "\n" + msg
+func allReadIO(err error) bool {
+	if u, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range u.Unwrap() {
+			if e != nil && !allReadIO(e) {
+				return false
+			}
 		}
-		j.record("cleanup", facts{ID: kind, Problem: msg})
+		return true
 	}
+	return task.ReadIO(err)
+}
+
+func (j *runner) report(kind string, err error) {
+	if err = cleanupFailure(err); err == nil {
+		if !j.Stopped && j.mailOp != "stop" {
+			j.result("清理 "+kind, nil)
+		}
+		return
+	}
+	if !task.Current() {
+		return
+	}
+	if !j.Stopped && j.mailOp != "stop" && allReadIO(err) {
+		j.result("清理 "+kind, err)
+		return
+	}
+	msg := err.Error()
+	if j.Cleanup {
+		msg = j.Problem + "\n" + msg
+	}
+	j.record("cleanup", facts{ID: kind, Problem: msg})
+}
+
+func (j *runner) retrySweep() bool {
+	end := time.Now().Add(proc.ExitWait)
+	if r := j.issues["清理 jobs"]; r.count > 0 && time.Since(r.since) >= task.ReadGap {
+		j.report("jobs", proc.StopJobs(j.job, end))
+	}
+	if r := j.issues["清理 seat"]; r.count > 0 && time.Since(r.since) >= task.ReadGap {
+		var err error
+		for _, role := range []string{"dev", "plan"} {
+			err = errors.Join(err, proc.GroupFree(role, false, end))
+		}
+		j.report("seat", err)
+	}
+	return j.issues["清理 jobs"].count == 0 && j.issues["清理 seat"].count == 0
 }
 
 const stopWait = 8 * time.Second
@@ -305,7 +352,7 @@ func (j *runner) recoverGroups() {
 	var end time.Time
 	if j.Stopped {
 		end = time.Now().Add(stopWait)
-		j.report("jobs", proc.StopJobs(j.job, end))
+		j.report("jobs", task.RetryRead(end, func() error { return proc.StopJobs(j.job, end) }))
 		j.job = nil
 		// 先把信号发完，删副本不能占掉后面座位的清理时间。
 		if j.sweep(true, end) {

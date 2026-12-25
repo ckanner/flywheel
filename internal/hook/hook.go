@@ -188,7 +188,11 @@ func Hook(kind string) {
 	if (role != "dev" && role != "plan") || m.Launch < 1 {
 		return
 	}
-	client := proc.ClientAt(role, m.Launch).Record
+	end := time.Now().Add(task.HookWait())
+	var client proc.Record
+	task.Check(task.RetryRead(end, func() error {
+		return task.Try(func() { client = proc.ClientAt(role, m.Launch).Record })
+	}))
 	if client.PID != m.PID || !client.SeatGen.Matches(m.SeatGen) || !client.Alive() {
 		return
 	}
@@ -218,27 +222,44 @@ func Hook(kind string) {
 		lock.Close()
 		defer task.Remove(p)
 		for end := time.Now().Add(7 * 24 * time.Hour); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-			if b, e := task.ReadFile(p+".wake", 1<<20); e == nil {
-				var saved waiter
-				if !task.Read(p, &saved) || saved != w || !currentClient(client, m.Launch) {
-					task.Remove(p + ".wake")
-					return
-				}
+			var wake []byte
+			var stop bool
+			err := task.RetryRead(end, func() error {
+				return task.Try(func() {
+					wake, stop = nil, false
+					if b, e := task.ReadFile(p+".wake", 1<<20); e == nil {
+						var saved waiter
+						if !task.Read(p, &saved) || saved != w || !currentClient(client, m.Launch) {
+							task.Remove(p + ".wake")
+							stop = true
+							return
+						}
+						wake = b
+						return
+					} else if !os.IsNotExist(e) {
+						task.Check(e)
+					}
+					if !currentClient(client, m.Launch) {
+						stop = true
+						return
+					}
+					if _, e := task.Stat(p); os.IsNotExist(e) {
+						stop = true
+					} else {
+						task.Check(e)
+					}
+				})
+			})
+			task.Check(err)
+			if stop {
+				return
+			}
+			if wake != nil {
 				task.Point("knock")
-				fmt.Fprintln(os.Stderr, string(b))
+				fmt.Fprintln(os.Stderr, string(wake))
 				task.Remove(p)
 				task.Remove(p + ".wake")
 				os.Exit(2)
-			} else if !os.IsNotExist(e) {
-				task.Check(e)
-			}
-			if !currentClient(client, m.Launch) {
-				return
-			}
-			if _, e := task.Stat(p); os.IsNotExist(e) {
-				return
-			} else {
-				task.Check(e)
 			}
 		}
 		return

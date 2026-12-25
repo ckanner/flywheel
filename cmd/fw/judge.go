@@ -18,7 +18,7 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-const readLimit = 3
+const readLimit = task.ReadLimit
 
 type observation struct {
 	count   int
@@ -71,7 +71,8 @@ type runner struct {
 
 func judge(parent int, status *proc.Judge) {
 	status.Enter("重放 events.jsonl")
-	j := replay(true)
+	var j *runner
+	retryCall(time.Time{}, func() { j = replay(true) })
 	j.status = status
 	j.display = proc.Display(os.Stdout)
 	defer j.cancel()
@@ -103,11 +104,25 @@ func judge(parent int, status *proc.Judge) {
 	}
 	defer lock.Close()
 	var next int64
+	if j.failed > 0 {
+		next = j.nextLook()
+	}
 	if os.Getppid() != parent {
 		return
 	}
 	for !task.Orphaned() && task.Current() {
-		paths := task.Files("in")
+		if r := j.issues["收件夹"]; r.count > 0 && time.Since(r.since) < task.ReadGap {
+			status.Answer(proc.Answer{Ready: j.h != nil || j.Problem != "", Phase: cmp.Or(j.Problem, j.Warning)}, 15*time.Millisecond)
+			continue
+		}
+		paths, err := task.List("in")
+		j.result("收件夹", err)
+		if err != nil {
+			if task.ReadIO(err) {
+				continue
+			}
+			task.Must(err)
+		}
 		if len(paths) > 0 {
 			status.Enter(cmp.Or(j.requestWait, "处理请求"))
 		} else if status.Phase == "轮询" {
@@ -130,7 +145,7 @@ func judge(parent int, status *proc.Judge) {
 			j.mail("复核", nil)
 		}
 		j.input(paths)
-		if r := j.issues[mailSource]; r.count != 0 && time.Since(r.since) >= time.Second {
+		if r := j.issues[mailSource]; r.count != 0 && time.Since(r.since) >= task.ReadGap {
 			// find 和 resume 的原件还在收件夹，只能由那条请求自己重试。
 			if j.mailOp != "find" && j.mailOp != "resume" {
 				j.mail(j.mailOp, nil)
@@ -157,14 +172,16 @@ func judge(parent int, status *proc.Judge) {
 			return
 		}
 		if j.issues[mailSource].count == 0 && j.Mailbox == "" && j.Problem == "" && task.Now() >= next {
-			if j.h == nil {
-				status.Enter("认领窗格")
-				j.claim()
-			}
-			if j.h != nil && !task.Orphaned() {
-				status.Answer(proc.Answer{Ready: true}, time.Millisecond)
-				status.Enter("轮询")
-				j.tick()
+			if j.retrySweep() {
+				if j.h == nil {
+					status.Enter("认领窗格")
+					j.claim()
+				}
+				if j.h != nil && !task.Orphaned() {
+					status.Answer(proc.Answer{Ready: true}, time.Millisecond)
+					status.Enter("轮询")
+					j.tick()
+				}
 			}
 			next = j.nextLook()
 		}
@@ -187,7 +204,7 @@ func judge(parent int, status *proc.Judge) {
 func (j *runner) nextLook() int64 {
 	delay := task.PollWait().Milliseconds()
 	if j.failed > 0 {
-		delay = max(delay, 1000)
+		delay = max(delay, task.ReadGap.Milliseconds())
 	}
 	return task.Now() + delay
 }
@@ -235,7 +252,7 @@ func (j *runner) input(paths []string) {
 		if task.Orphaned() {
 			return
 		}
-		if j.issues[p].count > 0 && task.Now() < j.nextRetry {
+		if r := j.issues[p]; r.count > 0 && (time.Since(r.since) < task.ReadGap || task.Now() < j.nextRetry) {
 			continue
 		}
 		j.result(p, task.Try(func() { j.receive(p) }))
@@ -736,8 +753,17 @@ func (j *runner) result(source string, err error) {
 			path = trouble.Kind
 			r.since = time.Now()
 		}
+		ioErr, now := !mail && task.ReadIO(err), time.Now()
+		if source == "铺检查副本" {
+			path = source
+		}
 		if r.since.IsZero() || r.path != path || r.receipt != role {
-			r = observation{path: path, since: time.Now(), receipt: role}
+			r = observation{path: path, since: now, receipt: role}
+		} else if ioErr && r.count > 0 && now.Sub(r.since) < task.ReadGap {
+			return
+		}
+		if ioErr {
+			r.since = now
 		}
 		r.lock = file != nil && file.Err == os.ErrDeadlineExceeded
 		r.count++
@@ -758,7 +784,9 @@ func (j *runner) result(source string, err error) {
 				d.Gen = j.unclear.SeatGen
 			}
 			j.record("unreadable", d)
-			j.cancel()
+			if source != "收件夹" {
+				j.cancel()
+			}
 		}
 	}
 	j.refresh()
@@ -865,6 +893,10 @@ func (j *runner) poll(v map[string]bool) {
 	if s.Session == "grace" && s.Turn == "" && task.Now() >= s.GraceUntil {
 		j.record("grace.done", facts{})
 	}
+	if j.job != nil && j.job.NeedsReclean() {
+		j.report("jobs", j.job.Reclean(time.Now().Add(proc.ExitWait)))
+		return
+	}
 	result := j.completed()
 	t := j.view
 	d := facts{Code: t.Code, Table: t.Table}
@@ -939,7 +971,8 @@ func (j *runner) poll(v map[string]bool) {
 	}
 	if s.Cleanup {
 		j.cancel()
-	} else if j.WaitingLock == "" && !g.Paused && !g.Quota && s.Session == "idle" && j.job == nil && j.active(t) {
+	} else if j.WaitingLock == "" && (len(j.issues) == 0 || len(j.issues) == 1 && j.issues["铺检查副本"].count > 0) &&
+		!g.Paused && !g.Quota && s.Session == "idle" && j.job == nil && j.active(t) {
 		j.start(t)
 	}
 }
@@ -1033,7 +1066,7 @@ func (j *runner) sweepRole(role string, all bool, end time.Time) error {
 
 func (j *runner) checked(source, kind string, err error) bool {
 	var lock *os.PathError
-	if err != nil && (!errors.As(err, &lock) || lock.Err != os.ErrDeadlineExceeded) {
+	if err != nil && !allReadIO(err) && (!errors.As(err, &lock) || lock.Err != os.ErrDeadlineExceeded) {
 		j.report(kind, err)
 		return false
 	}
@@ -1045,7 +1078,7 @@ func (j *runner) sweepRoles(all bool, end time.Time) bool {
 	ready := true
 	for _, role := range []string{"dev", "plan"} {
 		if all {
-			j.report("seat", j.sweepRole(role, true, end))
+			j.report("seat", task.RetryRead(end, func() error { return j.sweepRole(role, true, end) }))
 			continue
 		}
 		source := "清理座位 " + role
