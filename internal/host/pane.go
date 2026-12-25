@@ -276,6 +276,16 @@ func (r *closeReason) try(ctx context.Context, fn func()) error {
 
 // 关飞轮格会挂断父进程。收到停妥答复，再等父进程和开格命令交回现场。
 func CloseStopped(start, end time.Time) string {
+	warning, _ := closeStopped(start, end, true)
+	return warning
+}
+
+// CloseStoppedWith 延后记录“格号未确认”的已送达时刻，等话送出去再调用返回的函数。
+func CloseStoppedWith(start, end time.Time) (string, func()) {
+	return closeStopped(start, end, false)
+}
+
+func closeStopped(start, end time.Time, markNow bool) (string, func()) {
 	err := proc.WaitStopped(end)
 	if err != nil {
 		err = fmt.Errorf("父进程尚未确认退出：%w", err)
@@ -285,13 +295,17 @@ func CloseStopped(start, end time.Time) string {
 		defer lock.Close()
 		err = proc.CheckOriginal()
 	}
-	return stoppedPanes(start, end, err)
+	return stoppedPanes(start, end, err, markNow)
 }
 
-func PaneWarning() string { return stoppedPanes(time.Time{}, time.Time{}, nil) }
+func PaneWarning() string {
+	warning, _ := stoppedPanes(time.Time{}, time.Time{}, nil, true)
+	return warning
+}
 
 // 只有拿到锁并给出关格期限的 stop 可以更新登记。state 只读上次的结果。
-func stoppedPanes(start, end time.Time, blocked error) string {
+func stoppedPanes(start, end time.Time, blocked error, markNow bool) (string, func()) {
+	noop := func() {}
 	var h Host
 	err := proc.Protect(func() {
 		task.Check(task.ReadJSON(task.Dir+"host.json", &h))
@@ -303,15 +317,16 @@ func stoppedPanes(start, end time.Time, blocked error) string {
 	blocked = errors.Join(blocked, err)
 	if h.Mode == "none" {
 		if blocked != nil {
-			return "任务已停止，" + blocked.Error()
+			return "任务已停止，" + blocked.Error(), noop
 		}
-		return ""
+		return "", noop
 	}
 	closePanes := !end.IsZero() && blocked == nil
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
 	stopCmd := task.Ctl("stop", task.ID, task.Home)
 	var notes, left []string
+	var told map[string]task.Generation
 	late, offline, changed := errors.Is(blocked, os.ErrDeadlineExceeded), false, false
 	for _, role := range []string{"dev", "plan", "run"} {
 		p, using := h.Panes[role], h.Blocks[role]
@@ -338,11 +353,16 @@ func stoppedPanes(start, end time.Time, blocked error) string {
 			}
 		} else if p.awaitingReceipt() || p.Phase == "unknown" || p.Phase == "attached" && using == "" {
 			var bad *BadReceipt
-			if closePanes && ctx.Err() == nil && !late && !r.Late && !r.Offline && (closeErr == nil || errors.As(closeErr, &bad)) {
-				if !r.Acked && r.ToldAt != 0 && start.UnixNano() > r.ToldAt {
+			if closePanes && ctx.Err() == nil && !late && !r.Late && !r.Offline && (closeErr == nil || errors.As(closeErr, &bad)) && !r.Acked {
+				if r.ToldAt != 0 && start.UnixNano() > r.ToldAt {
 					r.Acked = true
-				} else if !r.Acked {
+				} else if markNow {
 					r.ToldAt = time.Now().UnixNano()
+				} else {
+					if told == nil {
+						told = map[string]task.Generation{}
+					}
+					told[role] = p.Gen
 				}
 			}
 			if !r.Acked {
@@ -392,9 +412,38 @@ func stoppedPanes(start, end time.Time, blocked error) string {
 		notes = append(notes, "时间不够，请再执行 "+stopCmd)
 	}
 	if len(notes) == 0 {
-		return ""
+		return "", noop
 	}
-	return "任务已停止，" + strings.Join(notes, "。") + "。"
+	mark := noop
+	if closePanes && len(told) > 0 {
+		mark = func() {
+			proc.Protect(func() {
+				lock, err := proc.Lock(task.Dir+"host.lock", time.Now().Add(max(time.Until(end), time.Second)))
+				if err != nil {
+					return
+				}
+				defer lock.Close()
+				task.Check(proc.CheckOriginal())
+				var current Host
+				task.Check(task.ReadJSON(task.Dir+"host.json", &current))
+				current.validate()
+				now := time.Now().UnixNano()
+				dirty := false
+				for role, gen := range told {
+					p := current.Panes[role]
+					if p.Gen == gen && p.Block == "" && !p.Reason.Acked && p.Reason.ToldAt < now {
+						p.Reason.ToldAt = now
+						current.Panes[role] = p
+						dirty = true
+					}
+				}
+				if dirty {
+					current.Save()
+				}
+			})
+		}
+	}
+	return "任务已停止，" + strings.Join(notes, "。") + "。", mark
 }
 
 // 输掉互斥的进程只留凭据。由赢家收它的旧格，不能把赢家认领的位置一起撤掉。

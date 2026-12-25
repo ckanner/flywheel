@@ -172,13 +172,14 @@ func main() {
 		hook.RunWake(task.Generation(a[2]), func() string { return ctl("find", nil) })
 	case "ctl":
 		var retryingStop bool
-		if op != "stop" && op != "release" {
-			r := proc.Registration()
-			retryingStop = (op == "find" || op == "resume") && task.PendingStop() && r.Alive() && !r.StopOnly && r.StopFailed.At != 0
-			if !retryingStop {
-				if err := task.Try(host.CheckOpening); err != nil {
-					panic(hook.Exit{Code: 4, Reason: err.Error()})
-				}
+		if op == "find" || op == "resume" {
+			var r proc.RunRecord
+			_ = task.Try(func() { r = proc.Registration() })
+			retryingStop = task.PendingStop() && r.Alive() && !r.StopOnly && r.StopFailed.At != 0
+		}
+		if op != "stop" && op != "release" && !retryingStop {
+			if err := task.Try(host.CheckOpening); err != nil {
+				panic(hook.Exit{Code: 4, Reason: err.Error()})
 			}
 		}
 		if retryingStop {
@@ -222,7 +223,7 @@ func main() {
 				reportPending()
 				return
 			}
-			warning := host.CloseStopped(stopStart, end)
+			warning, mark := host.CloseStoppedWith(stopStart, end)
 			var copies string
 			if lock, err := proc.Lock(task.Dir+"run.lock", end); err == nil {
 				copies = removeCopies(end, nil)
@@ -234,11 +235,15 @@ func main() {
 			if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.ReleaseWarning != "" {
 				fmt.Fprintln(os.Stderr, mailDisplay(&state, state.ReleaseWarning))
 			}
+			var writeErr error
 			if warning != "" {
-				fmt.Fprintln(os.Stderr, warning)
+				_, writeErr = fmt.Fprintln(os.Stderr, warning)
 			}
 			if copies != "" {
 				fmt.Fprintln(os.Stderr, copies)
+			}
+			if writeErr == nil {
+				mark()
 			}
 			return
 		}

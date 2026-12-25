@@ -240,7 +240,7 @@ func (s *supervisor) readStop() (bool, bool) {
 
 func (s *supervisor) holdStop(err error) {
 	if s.reg.Gen == "" && !s.reg.StopOnly && !strings.Contains(err.Error(), filepath.Clean(task.Dir+"run.json")) {
-		Protect(s.register)
+		Protect(func() { s.register(true) })
 	}
 	reason := UnreadableStop(err)
 	if s.reg.Held.At == 0 || s.reg.Held.Reason != reason {
@@ -381,7 +381,7 @@ func supervise(lock *os.File, stopOnly bool) {
 		s.f = Failure{Held: true, At: task.Now(), Role: "run", Phase: "读取故障记录", Reason: err.Error(), Count: 1}
 	}
 	if s.f.Held && !stopOnly {
-		if err := Protect(s.register); err != nil {
+		if err := Protect(func() { s.register(true) }); err != nil {
 			s.show(err.Error() + "\n")
 		}
 	}
@@ -423,12 +423,16 @@ func supervise(lock *os.File, stopOnly bool) {
 	}
 }
 
-func (s *supervisor) register() {
+func (s *supervisor) register(keepHeld bool) {
 	if s.reg.Gen == "" {
 		s.reg.Gen.Next(nil, func(gen task.Generation) {
 			var old RunRecord
 			task.ReadJSON(task.Dir+"run.json", &old)
-			reg := RunRecord{Record: Self(), Gen: gen, Since: task.Now(), StopOnly: s.reg.StopOnly, StopFailed: old.StopFailed, Held: old.Held}
+			var held stopNote
+			if keepHeld {
+				held = old.Held
+			}
+			reg := RunRecord{Record: Self(), Gen: gen, Since: task.Now(), StopOnly: s.reg.StopOnly, StopFailed: old.StopFailed, Held: held}
 			task.Save(task.Dir+"run.json", reg)
 			s.reg = reg
 		})
@@ -448,7 +452,7 @@ func (s *supervisor) run() bool {
 	phase := "登记父进程"
 	s.child = Record{}
 	if err := Protect(func() {
-		s.register()
+		s.register(len(s.stops) > 0)
 		// 上一位已经 Wait 完才到这里。先撤掉它的登记，再发布下一位的代号。
 		s.reg.JudgeGen.Next(func() {
 			task.Remove(task.Dir + "judge.json")
