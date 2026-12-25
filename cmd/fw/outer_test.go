@@ -280,7 +280,7 @@ func TestOuterPart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("规格那边没走完：%v", err)
 	}
-	read, steps, bad := 0, 0, map[string]int{}
+	read, steps, gated, bad := 0, 0, 0, map[string]int{}
 	for line := range bytes.Lines(out) {
 		var run struct {
 			Seed int
@@ -290,6 +290,7 @@ func TestOuterPart(t *testing.T) {
 		read++
 		n, why := outerRun(t, run.Ops)
 		steps += n
+		gated += outer.gated
 		if why != "" {
 			bad[run.Ops[n].Op]++
 			t.Fail()
@@ -301,5 +302,8 @@ func TestOuterPart(t *testing.T) {
 	if read != runs || steps == 0 {
 		t.Errorf("说好 %d 串，只读到 %d 串、%d 步", runs, read, steps)
 	}
-	t.Logf("种子 %d 起 %d 串 %d 步，不一样的在哪种操作上：%v", first, read, steps, bad)
+	t.Logf("种子 %d 起 %d 串 %d 步，不一样的在哪种操作上：%v；最后一道关单独问了 %d 回，替人按了继续", first, read, steps, bad, gated)
+	if gated > 2+runs/200 { // 规格里没有这道关，问的都替人按掉了：问多了就是程序在没来由地问，不能悄悄按过去。好程序 1,000 串问 1 回
+		t.Errorf("最后一道关问了 %d 回，太多了", gated)
+	}
 }

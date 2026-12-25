@@ -639,7 +639,7 @@ func (s *session) turn(m say) {
 		s.record(map[string]any{"type": "start", "turn": id, "prompt": m.Text})
 		hold(do.Began)
 	}
-	// 真的 Claude 等开始的钩子退了才写这一行，真的 Codex 先写这一行再叫钩子（docs/files.md“开始来了，对话记录里还没有”）。
+	// 真的 Claude 等开始的钩子退了才写这一行，真的 Codex 先写这一行再叫钩子（都量过，docs/files.md“开始来了，对话记录里还没有”）。
 	after := s.door == "claude" && !strings.Contains(mess, "slow-start")
 	if !after {
 		line()

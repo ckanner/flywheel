@@ -178,7 +178,6 @@ for _n in ("launch", "gen", "done", "checking", "asked", "paused", "quota", "see
 
 
 class Hit(Exception): pass
-class Halt(Exception): pass      # 走不下去了，不是毛病
 def model_firm(): import model; return model.BREAK != "nolast"
 def model_quiet(): return float(os.environ.get("QUIET", "5"))
 
@@ -477,7 +476,7 @@ class Client:
             for _ in range(5):                          # 停着的时候程序不重开：等你按了继续才开。模型那头当场就换代
                 if (j.gen, j.launch) != old or j.done: break
                 w.busy = False; note("没重开，按继续"); w.torn and w.mend(); w.press(); w.guard(j.tick, "tick", True)
-            else: raise Halt("客户端没了，一直停着没重开")
+            else: raise Hit("拦着：客户端没了，按了五次继续还是没重开")
             w.calm(); w.gen = j.gen; w.seat = j.gen, j.launch
             w.sid = j.sid; w.known = None; w.ids = {w.sid: max(0, w.ever.get(w.sid, 0) - r.choice([0, 0, 1, 2]))}; j.moved(w.sid)     # 新的一代可能从头数，用上一代用过的号
             if r.random() < .5: note("报续接"); w.post("session", src="resume")
@@ -619,7 +618,6 @@ def play(model, seed, flags):
             w.step()
         return w, w.settle(), None
     except Hit as x: return w, None, str(x)
-    except Halt as x: return w, str(x), None
 
 
 def split(model, seed):

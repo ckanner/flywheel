@@ -23,7 +23,7 @@ func newJudge(t *testing.T) *runner {
 	t.Cleanup(func() { task.Config = was })
 	task.Init("judge", "T1")
 	task.Config.Tree = t.TempDir()
-	task.Config.MS.Quiet = 1 // 最后一道关要的安静另有查法（TestSessionFuzzesTheProgram、TestOuterLayerFollowsSpec、last_test.go），别的测试不陪它等
+	task.Config.MS.Quiet = 1 // 最后一道关要的安静另有查法（TestSessionFuzzesTheProgram、TestOuterLayerFollowsSpec），别的测试不陪它等
 	attach()
 	return &runner{State: task.New()}
 }
