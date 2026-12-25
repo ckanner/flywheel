@@ -42,7 +42,7 @@ func (h *Host) issue(role string, n int) Pane {
 	return p
 }
 
-func checkOpening() {
+func CheckOpening() {
 	// 停妥后原件就会撤走，先看原件再查停妥的事实。
 	pending := task.PendingStop()
 	if proc.StopComplete() {
@@ -64,7 +64,7 @@ func (h *Host) Open(role string, n int) error {
 func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error {
 	check := func(p Pane) {
 		// 命令还没发出去，不能让停止把这份空回执当成格号未确认。
-		if err := task.Try(checkOpening); err != nil {
+		if err := task.Try(CheckOpening); err != nil {
 			p.Phase = "closed"
 			h.Panes[role] = p
 			h.Save()
@@ -95,6 +95,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		c := exec.Command(task.Self, args...)
 		c.Stdout, c.Stderr = log, log
 		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		CheckOpening()
 		p := issue()
 		if p.Gen == "" {
 			return nil
@@ -119,6 +120,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		if h.Panes[role].Phase == "attached" {
 			return true
 		}
+		CheckOpening()
 		p := issue()
 		if p.Gen == "" {
 			return true
@@ -139,7 +141,7 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		}
 		if p.resolve(h, role, false, failed == nil) {
 			// 等回执期间可能已经停妥。先记格号，关格的才能接手。
-			checkOpening()
+			CheckOpening()
 			return true
 		}
 		var exit *exec.ExitError
@@ -198,7 +200,7 @@ func (h *Host) Wake(force bool) bool {
 	end := time.Now().Add(task.WakeWait())
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
 	r = proc.Registration()
-	checkOpening()
+	CheckOpening()
 	if r.Alive() {
 		return true
 	}
@@ -242,7 +244,7 @@ func (h *Host) Wake(force bool) bool {
 		if proc.Registration().Alive() {
 			return true
 		}
-		checkOpening()
+		CheckOpening()
 		h.Close("run")
 	}
 	task.Must(h.Open("run", 0))

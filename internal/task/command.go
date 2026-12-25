@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -161,7 +163,22 @@ func Change(ctx context.Context, wait time.Duration, name string, args []string,
 	ctx, cancel := waiting(ctx, wait, "Rex")
 	defer cancel()
 	start := time.Now()
-	// 调用者退出也不能断掉 Rex 的标准错误。重试另写一份，保留先前的诊断。
+	// 调用者退出也不能断掉 Rex 的标准错误。重试另写一份，保留先前的诊断，每代最多留三份。
+	dir := filepath.Dir(path)
+	if entries, err := ReadDir(dir); err == nil {
+		var old []string
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".stderr") {
+				old = append(old, e.Name())
+			}
+		}
+		if len(old) >= 3 {
+			slices.Sort(old)
+			for _, name := range old[:len(old)-2] {
+				Unlink(dir + "/" + name)
+			}
+		}
+	}
 	diag, err := OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, err
@@ -186,7 +203,7 @@ func Change(ctx context.Context, wait time.Duration, name string, args []string,
 		}
 		return nil, err
 	case <-ctx.Done():
-		return nil, fmt.Errorf("等了 %s，结果未知：%w", time.Since(start).Round(time.Millisecond), ctx.Err())
+		return nil, fmt.Errorf("等了 %s，结果未知（输出见 %s）：%w", time.Since(start).Round(time.Millisecond), path, ctx.Err())
 	}
 }
 

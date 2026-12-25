@@ -1,26 +1,31 @@
 package proc
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-type stopFailure struct {
-	Phase, Reason string
-	At            int64
+type stopNote struct {
+	Phase  string `json:",omitempty"`
+	Reason string
+	At     int64
 }
 
 type RunRecord struct {
-	StopFailed stopFailure `json:",omitzero"`
+	StopFailed stopNote `json:",omitzero"`
+	Held       stopNote `json:",omitzero"`
 	Record
 	Gen, JudgeGen task.Generation
 	Since         int64
@@ -32,18 +37,41 @@ const Stopped = "任务已停止"
 
 // 只有停止自己可以在状态不明时继续收尾。
 func ReadStop() (bool, error) {
-	var s struct{ StopComplete bool }
-	err := task.ReadJSON(task.Dir+"state.json", &s)
+	return readStop(task.Dir)
+}
+
+func readStop(dir string) (bool, error) {
+	var s struct {
+		Gate         json.RawMessage
+		StopComplete bool
+	}
+	path := filepath.Join(dir, "state.json")
+	err := task.ReadJSON(path, &s)
 	if os.IsNotExist(err) {
 		var r RunRecord
-		return task.ReadJSON(task.Dir+"run.json", &r) == nil && r.Exit == Stopped, nil
+		if err = task.ReadJSON(filepath.Join(dir, "run.json"), &r); os.IsNotExist(err) {
+			return false, nil
+		}
+		return err == nil && r.Exit == Stopped, err
+	}
+	if err == nil && (len(s.Gate) == 0 || bytes.Equal(bytes.TrimSpace(s.Gate), []byte("null"))) {
+		return false, fmt.Errorf("%s：缺少裁判状态", path)
 	}
 	return err == nil && s.StopComplete, err
 }
 
+func UnreadableStop(err error) string {
+	if MailIO(err) {
+		return fmt.Sprintf("不知道停没停妥：%v。请先修好权限或磁盘，再执行 %s", err, task.Ctl("find", task.ID, task.Home))
+	}
+	return fmt.Sprintf("不知道停没停妥：%v。确认后删掉这个文件，再执行 %s（会照流水重算）", err, task.Ctl("find", task.ID, task.Home))
+}
+
 func StopComplete() bool {
 	done, err := ReadStop()
-	task.Check(err)
+	if err != nil {
+		task.Check(errors.New(UnreadableStop(err)))
+	}
 	return done
 }
 
@@ -54,10 +82,11 @@ func StopStatus(start int64) string {
 		return Stopped
 	}
 	var r RunRecord
-	if task.ReadJSON(task.Dir+"run.json", &r) == nil && r.StopFailed.At >= start {
+	err := task.ReadJSON(task.Dir+"run.json", &r)
+	if err == nil && r.StopFailed.At >= start {
 		return StopFailure(r.StopFailed.Phase, r.StopFailed.Reason)
 	}
-	if pending {
+	if pending && err == nil && r.Alive() && (r.StopOnly || r.StopFailed.At == 0) {
 		return "任务正在停止"
 	}
 	return ""
@@ -144,19 +173,83 @@ func (j *Judge) Recover() {
 }
 
 type supervisor struct {
-	reg   RunRecord
-	lock  *os.File
-	show  func(string)
-	f     Failure
-	stops []string
-	tried []string
-	child Record
+	reg      RunRecord
+	lock     *os.File
+	show     func(string)
+	f        Failure
+	stops    []string
+	tried    []string
+	child    Record
+	stopHeld bool
 }
 
 func (s *supervisor) save(file string, v any) {
 	if err := Protect(func() { task.Save(task.Dir+file, v) }); err != nil {
 		s.show(fmt.Sprintf("写 %s 失败：%v\n", file, err))
 	}
+}
+
+func (s *supervisor) markTried() {
+	for _, p := range s.stops {
+		if !slices.Contains(s.tried, p) {
+			s.tried = append(s.tried, p)
+		}
+	}
+}
+
+func (s *supervisor) held() bool {
+	return s.f.Held || s.stopHeld || s.reg.Held.At != 0
+}
+
+func (s *supervisor) clearReg(clear func(*RunRecord)) {
+	next := s.reg
+	clear(&next)
+	if next.Gen == "" {
+		s.reg = next
+		return
+	}
+	if err := Protect(func() { task.Save(task.Dir+"run.json", next) }); err != nil {
+		s.show(fmt.Sprintf("写 run.json 失败：%v\n", err))
+		return
+	}
+	s.reg = next
+}
+
+// 系统读不了看三眼、每眼隔一秒；内容坏了当场停。停住记在 run.json 的 Held，不碰 failure.json。
+func (s *supervisor) readStop() (bool, bool) {
+	var done bool
+	var err error
+	for i := range 3 {
+		done, err = ReadStop()
+		if err == nil || !MailIO(err) {
+			break
+		}
+		if i < 2 {
+			time.Sleep(time.Second)
+		}
+	}
+	if err == nil {
+		if s.reg.Held.At != 0 {
+			s.clearReg(func(r *RunRecord) { r.Held = stopNote{} })
+		}
+		return done, true
+	}
+	s.holdStop(err)
+	return false, false
+}
+
+func (s *supervisor) holdStop(err error) {
+	if s.reg.Gen == "" && !s.reg.StopOnly && !strings.Contains(err.Error(), filepath.Clean(task.Dir+"run.json")) {
+		Protect(s.register)
+	}
+	reason := UnreadableStop(err)
+	if s.reg.Held.At == 0 || s.reg.Held.Reason != reason {
+		s.reg.Held = stopNote{Reason: reason, At: task.Now()}
+		if s.reg.Gen != "" {
+			s.save("run.json", s.reg)
+		}
+	}
+	s.show(reason + "\n")
 }
 
 func StopFailure(phase, reason string) string {
@@ -182,12 +275,15 @@ func (s *supervisor) fail(role, phase string, err error, progress int64) {
 		s.show(f.String() + "\n")
 		return
 	}
-	s.reg.StopFailed = stopFailure{phase, err.Error(), task.Now()}
+	s.reg.StopFailed = stopNote{phase, err.Error(), task.Now()}
 	if s.reg.Gen != "" {
 		s.save("run.json", s.reg)
 	}
 	// 只在裁判退出、这次的原因落盘后才答。一个坏答复不能挡住同批其他人。
-	reply := StopFailure(phase, err.Error())
+	s.replyStops(StopFailure(phase, err.Error()))
+}
+
+func (s *supervisor) replyStops(reply string) {
 	for _, p := range task.PendingStops(s.stops) {
 		if err := Protect(func() { task.Reply(p, reply) }); err != nil {
 			s.show(err.Error() + "\n")
@@ -212,13 +308,19 @@ func (s *supervisor) requests() (start bool) {
 	}
 	// 先圈定这一次能答的全部停止。不能让同一批的找回先清掉连败次数。
 	s.stops = task.PendingStops(paths)
-	if start = s.newStop(); start || s.reg.StopOnly || !s.f.Held {
+	if len(s.stops) == 0 {
+		s.stopHeld = false
+	}
+	if start = s.newStop(); start || s.reg.StopOnly || !s.held() {
 		return start
 	}
 	err = Protect(func() {
 		for _, p := range paths {
 			var m task.Message
 			if !s.read(p, &m) || m.Launch != 0 || !slices.Contains([]string{"stop", "resume", "find"}, m.Op) {
+				continue
+			}
+			if s.stopHeld && slices.Contains(s.tried, p) {
 				continue
 			}
 			name := filepath.Base(p)
@@ -235,6 +337,17 @@ func (s *supervisor) requests() (start bool) {
 			switch {
 			case m.Op == "stop":
 				continue
+			case s.stopHeld:
+				s.tried = append(s.tried, p)
+				start = true
+				return
+			case s.reg.Held.At != 0:
+				if done, ok := s.readStop(); ok && !done {
+					start = true
+				} else if !ok {
+					task.Reply(p, s.reg.Held.Reason)
+				}
+				return
 			case name != s.f.Retry:
 				var saved Failure
 				if err := task.ReadJSON(task.Dir+"failure.json", &saved); err != nil && !os.IsNotExist(err) {
@@ -276,7 +389,7 @@ func supervise(lock *os.File, stopOnly bool) {
 		if s.f.Held && !stopOnly {
 			s.show(s.f.String() + "，已暂停重启。修复后执行 " + task.Ctl("find", task.ID, task.Home) + "\n")
 		}
-		for !s.requests() && (stopOnly || s.f.Held) {
+		for !s.requests() && (stopOnly || s.held()) {
 			if stopOnly || !task.Current() {
 				return
 			}
@@ -285,11 +398,11 @@ func supervise(lock *os.File, stopOnly bool) {
 		if s.run() || !task.Current() {
 			return
 		}
-		if s.newStop() {
-			s.tried = s.stops
-			continue
+		if len(s.stops) > 0 {
+			s.markTried()
+			s.stopHeld = true
 		}
-		if !s.f.Held && s.requests() {
+		if s.stopHeld || s.reg.Held.At != 0 || !s.f.Held && s.requests() {
 			continue
 		}
 		if err := Protect(func() {
@@ -315,7 +428,7 @@ func (s *supervisor) register() {
 		s.reg.Gen.Next(nil, func(gen task.Generation) {
 			var old RunRecord
 			task.ReadJSON(task.Dir+"run.json", &old)
-			reg := RunRecord{Record: Self(), Gen: gen, Since: task.Now(), StopOnly: s.reg.StopOnly, StopFailed: old.StopFailed}
+			reg := RunRecord{Record: Self(), Gen: gen, Since: task.Now(), StopOnly: s.reg.StopOnly, StopFailed: old.StopFailed, Held: old.Held}
 			task.Save(task.Dir+"run.json", reg)
 			s.reg = reg
 		})
@@ -323,8 +436,12 @@ func (s *supervisor) register() {
 }
 
 func (s *supervisor) run() bool {
-	if len(s.stops) == 0 && StopComplete() {
-		return true
+	if len(s.stops) == 0 {
+		if done, ok := s.readStop(); !ok {
+			return false
+		} else if done {
+			return true
+		}
 	}
 	var cmd *exec.Cmd
 	var writer *os.File
@@ -401,8 +518,7 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 			stage, s.child = j, j.Record
 			if j.Recovered != 0 && len(s.stops) == 0 && len(j.Stops) == 0 {
 				if s.reg.StopFailed.At != 0 {
-					s.reg.StopFailed = stopFailure{}
-					task.Save(task.Dir+"run.json", s.reg)
+					s.clearReg(func(r *RunRecord) { r.StopFailed = stopNote{} })
 				}
 				if !s.f.Held && s.f.At != 0 && s.f.Recovered == 0 {
 					s.f.Recovered = j.Recovered
@@ -430,17 +546,19 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 			phase, err = stage.Phase, fmt.Errorf("裁判 %d 已 %s 没有进展，已收回", cmd.Process.Pid, elapsed.Round(time.Millisecond))
 		}
 		// 写完停妥的事实后即使没来得及正常退，也不能再起一轮。
-		stopped, _ := ReadStop()
-		stopped = stopped || stage.Phase == Stopped
-		if stopped || err == nil && stage.Reason == "" {
+		stopped, stopOK := stage.Phase == Stopped, stage.Phase == Stopped
+		if !stopped {
+			stopped, stopOK = s.readStop()
+		}
+		if stopped || stopOK && err == nil && stage.Reason == "" {
 			// 仍持有 run.lock。只有 Wait 确认正常退出，才给这一代留下结论。
 			var current RunRecord
 			if s.read(task.Dir+"run.json", &current) && current == s.reg {
 				current.Exit = "父进程已正常退出"
 				if stopped {
-					current.Exit, current.StopFailed = Stopped, stopFailure{}
+					current.Exit, current.StopFailed, current.Held = Stopped, stopNote{}, stopNote{}
 				}
-				task.Save(task.Dir+"run.json", current)
+				s.save("run.json", current)
 			}
 			return true
 		}
@@ -450,6 +568,12 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 			if filepath.Dir(p) == task.Dir+"in" && !slices.Contains(s.stops, p) {
 				s.stops = append(s.stops, p)
 			}
+		}
+		if !stopOK {
+			if len(s.stops) > 0 {
+				s.replyStops(s.reg.Held.Reason)
+			}
+			return false
 		}
 		if readErr != nil && !os.IsNotExist(readErr) {
 			err = errors.Join(err, readErr)

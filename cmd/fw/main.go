@@ -56,19 +56,24 @@ func main() {
 		id = os.Getenv("FW_TASK")
 	}
 	task.Init(role, id)
+	stopStart := time.Now()
 	if op == "stop" {
 		// 收客户端会连同在它那一格敲的 ctl 一起收掉。另起会话，关完格才写终端。
-		const child = "_FW_STOP_CHILD"
+		const child, born = "_FW_STOP_CHILD", "_FW_STOP_START"
 		if os.Getenv(child) != "1" {
 			c := exec.Command(task.Self, a...)
-			c.Env = append(os.Environ(), child+"=1")
+			c.Env = append(os.Environ(), child+"=1", born+"="+strconv.FormatInt(stopStart.UnixNano(), 10))
 			c.SysProcAttr = &unix.SysProcAttr{Setsid: true}
 			c.Stdout, c.Stderr = os.Stdout, os.Stderr
 			task.Must(c.Start())
 			c.Wait()
 			os.Exit(c.ProcessState.ExitCode())
 		}
+		if ns, err := strconv.ParseInt(os.Getenv(born), 10, 64); err == nil {
+			stopStart = time.Unix(0, ns)
+		}
 		task.Must(os.Unsetenv(child))
+		task.Must(os.Unsetenv(born))
 	}
 	if op == "open" {
 		open(a[3])
@@ -93,7 +98,7 @@ func main() {
 	}
 	// 停妥后仍要用能读到的编号查原件，不再要求找回用的完整登记。
 	bind := op
-	if stopped && role == "ctl" {
+	if stopped {
 		bind = "state"
 	}
 	var bound bool
@@ -121,7 +126,7 @@ func main() {
 			}
 			panic(hook.Exit{Code: 4, Reason: why})
 		}
-		if err == nil && name != "" && name != id {
+		if err == nil && name != "" && name != id && !stopped {
 			task.Check(fmt.Errorf("目录名是 %s，里面登记的是 %s，请改回原名", id, name))
 		}
 	} else if err == nil {
@@ -140,7 +145,9 @@ func main() {
 	}
 	task.Check(err)
 	if !stopRun && op != "stop" {
-		task.Check(stateErr)
+		if stateErr != nil {
+			task.Check(errors.New(proc.UnreadableStop(stateErr)))
+		}
 		if role == "ctl" && op != "release" && numberErr != nil {
 			panic(hook.Exit{Code: 1, Reason: numberErr.Error() + "。请先恢复任务编号文件，再执行 " + task.Ctl(op, id, task.Home, a[3:]...)})
 		}
@@ -160,8 +167,19 @@ func main() {
 	case "wake":
 		hook.RunWake(task.Generation(a[2]), func() string { return ctl("find", nil) })
 	case "ctl":
-		if op != "stop" && op != "release" && task.PendingStop() {
-			panic(hook.Exit{Code: 4, Reason: "任务正在停止"})
+		var retryingStop bool
+		if op != "stop" && op != "release" {
+			r := proc.Registration()
+			retryingStop = (op == "find" || op == "resume") && task.PendingStop() && r.Alive() && !r.StopOnly && r.StopFailed.At != 0
+			if !retryingStop {
+				if err := task.Try(host.CheckOpening); err != nil {
+					panic(hook.Exit{Code: 4, Reason: err.Error()})
+				}
+			}
+		}
+		if retryingStop {
+			await(task.Message{Op: op}, nil)
+			return
 		}
 		if op != "pause" && op != "stop" && op != "release" {
 			host.Load()
@@ -200,13 +218,23 @@ func main() {
 				reportPending()
 				return
 			}
-			warning := host.CloseStopped(end)
+			warning := host.CloseStopped(stopStart, end)
+			var copies string
+			if lock, err := proc.Lock(task.Dir+"run.lock", end); err == nil {
+				copies = removeCopies(end, nil)
+				lock.Close()
+			} else {
+				copies = leftoverCopies()
+			}
 			var state task.State
 			if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.ReleaseWarning != "" {
 				fmt.Fprintln(os.Stderr, mailDisplay(&state, state.ReleaseWarning))
 			}
 			if warning != "" {
 				fmt.Fprintln(os.Stderr, warning)
+			}
+			if copies != "" {
+				fmt.Fprintln(os.Stderr, copies)
 			}
 			return
 		}
@@ -339,7 +367,7 @@ func ctl(op string, args []string) string {
 	var failure proc.Failure
 	held := task.Read(task.Dir+"failure.json", &failure) && failure.Held
 	if op == "find" {
-		return find(host.Load(), held)
+		return find(host.Load(), held || proc.Registration().Held.At != 0)
 	}
 	if held {
 		panic(failure.String() + "，修复后执行 " + task.Ctl("find", task.ID, task.Home))

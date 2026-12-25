@@ -254,26 +254,28 @@ func (h *Host) Close(role string) {
 type closeReason struct {
 	Owned, Other  string
 	Late, Offline bool
+	ToldAt        int64
+	Acked         bool
 }
 
-func (r *closeReason) try(ctx context.Context, fn func()) string {
+func (r *closeReason) try(ctx context.Context, fn func()) error {
 	err := ctx.Err()
 	if err == nil {
 		err = proc.Protect(fn)
 	}
 	if err == nil {
-		return ""
+		return nil
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 		r.Late = true
 	} else if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 4 {
 		r.Offline = true
 	}
-	return "：" + err.Error()
+	return err
 }
 
 // 关飞轮格会挂断父进程。收到停妥答复，再等父进程和开格命令交回现场。
-func CloseStopped(end time.Time) string {
+func CloseStopped(start, end time.Time) string {
 	err := proc.WaitStopped(end)
 	if err != nil {
 		err = fmt.Errorf("父进程尚未确认退出：%w", err)
@@ -283,13 +285,13 @@ func CloseStopped(end time.Time) string {
 		defer lock.Close()
 		err = proc.CheckOriginal()
 	}
-	return stoppedPanes(end, err)
+	return stoppedPanes(start, end, err)
 }
 
-func PaneWarning() string { return stoppedPanes(time.Time{}, nil) }
+func PaneWarning() string { return stoppedPanes(time.Time{}, time.Time{}, nil) }
 
 // 只有拿到锁并给出关格期限的 stop 可以更新登记。state 只读上次的结果。
-func stoppedPanes(end time.Time, blocked error) string {
+func stoppedPanes(start, end time.Time, blocked error) string {
 	var h Host
 	err := proc.Protect(func() {
 		task.Check(task.ReadJSON(task.Dir+"host.json", &h))
@@ -308,32 +310,52 @@ func stoppedPanes(end time.Time, blocked error) string {
 	closePanes := !end.IsZero() && blocked == nil
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	defer cancel()
+	stopCmd := task.Ctl("stop", task.ID, task.Home)
 	var notes, left []string
 	late, offline, changed := errors.Is(blocked, os.ErrDeadlineExceeded), false, false
 	for _, role := range []string{"dev", "plan", "run"} {
 		p, using := h.Panes[role], h.Blocks[role]
 		r := p.Reason
+		var closeErr error
 		if closePanes {
+			keep := r
 			r = closeReason{}
+			if p.Block == "" {
+				r.ToldAt, r.Acked = keep.ToldAt, keep.Acked
+			}
 			if p.Block != "" || p.awaitingReceipt() {
-				r.Owned = r.try(ctx, func() { p.closeChecked(ctx, &h, role, nil) })
-				p, using = h.Panes[role], h.Blocks[role]
-				if r.Owned == "" && p.Phase == "closing" {
-					p.Phase, p.Block = "closed", ""
+				if closeErr = r.try(ctx, func() { p.closeChecked(ctx, &h, role, nil) }); closeErr != nil {
+					r.Owned = "：" + closeErr.Error()
 				}
+				p, using = h.Panes[role], h.Blocks[role]
 			}
 		}
 		if p.Block != "" {
-			left = append(left, p.Block+r.Owned)
-			offline = offline || r.Offline
+			// 列格没看见不等于关了：格号留着，话里不提，再停再查。
+			if r.Owned != "" || p.Phase != "closing" {
+				left = append(left, p.Block+r.Owned)
+				offline = offline || r.Offline
+			}
 		} else if p.awaitingReceipt() || p.Phase == "unknown" || p.Phase == "attached" && using == "" {
-			notes = append(notes, role+" 格号未确认"+r.Owned+"，请自己看一眼有没有多出来的格子")
+			var bad *BadReceipt
+			if closePanes && ctx.Err() == nil && !late && !r.Late && !r.Offline && (closeErr == nil || errors.As(closeErr, &bad)) {
+				if !r.Acked && r.ToldAt != 0 && start.UnixNano() > r.ToldAt {
+					r.Acked = true
+				} else if !r.Acked {
+					r.ToldAt = time.Now().UnixNano()
+				}
+			}
+			if !r.Acked {
+				notes = append(notes, role+" 格号未确认"+r.Owned+"，请自己看一眼有没有多出来的格子，看过以后再执行 "+stopCmd+"，就不再提")
+			}
 		}
 		if using != "" && using != p.Block {
 			visible := true
 			if closePanes {
 				var query closeReason
-				r.Other = query.try(ctx, func() { visible = h.hasBlock(ctx, using) })
+				if err := query.try(ctx, func() { visible = h.hasBlock(ctx, using) }); err != nil {
+					r.Other = "：" + err.Error()
+				}
 				r.Late = r.Late || query.Late
 			}
 			if visible {
@@ -364,10 +386,10 @@ func stoppedPanes(end time.Time, blocked error) string {
 		if offline {
 			when = "Rex 恢复后，"
 		}
-		notes = append(notes, "飞轮开的这些窗格还没确认关掉："+strings.Join(left, "；")+"。"+when+"格子里的程序看到任务已停止会自己退出，把这些格子关掉就行")
+		notes = append(notes, "飞轮开的这些窗格还没确认关掉："+strings.Join(left, "；")+"。"+when+"格子里的程序看到任务已停止会自己退出，关掉以后再执行 "+stopCmd+"，就不再提")
 	}
 	if late {
-		notes = append(notes, "时间不够，请再执行 "+task.Ctl("stop", task.ID, task.Home))
+		notes = append(notes, "时间不够，请再执行 "+stopCmd)
 	}
 	if len(notes) == 0 {
 		return ""

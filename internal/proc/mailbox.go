@@ -403,15 +403,14 @@ func UseMail() (*os.File, error) {
 
 // 停止的决定早于收尾。不能用刚收到 stop 的现状替它放开。
 func mailStatus(dir, otherwise string) string {
-	var s struct {
-		Gate                  struct{ Done bool }
-		Stopped, StopComplete bool
-	}
-	err := task.ReadJSON(filepath.Join(dir, "state.json"), &s)
-	if err == nil && s.StopComplete || dir == task.Dir && os.IsNotExist(err) && StopComplete() {
+	if done, err := readStop(dir); err == nil && done {
 		return "停完"
 	}
-	if err == nil && s.Gate.Done && !s.Stopped {
+	var s struct {
+		Gate    struct{ Done bool }
+		Stopped bool
+	}
+	if task.ReadJSON(filepath.Join(dir, "state.json"), &s) == nil && s.Gate.Done && !s.Stopped {
 		return "合并"
 	}
 	return otherwise

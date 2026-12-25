@@ -3,6 +3,7 @@ package task
 import (
 	"errors"
 	"os"
+	"strings"
 	"syscall"
 )
 
@@ -18,7 +19,18 @@ func (g Generation) DiscardPane() bool {
 	if !g.Valid() {
 		return false
 	}
-	for _, path := range []string{g.Lost(), g.ExecPID() + ".tmp", g.ExecPID(), g.Starting(), g.Receipt()} {
+	dir := g.PaneDir()
+	entries, err := ReadDir(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return false
+	}
+	paths := []string{g.Lost(), g.ExecPID() + ".tmp", g.ExecPID(), g.Starting(), g.Receipt()}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".stderr") {
+			paths = append([]string{dir + "/" + e.Name()}, paths...)
+		}
+	}
+	for _, path := range paths {
 		Point("remove")
 		err := Unlink(path)
 		if err != nil && !os.IsNotExist(err) {
@@ -26,7 +38,7 @@ func (g Generation) DiscardPane() bool {
 		}
 	}
 	Point("remove")
-	err := Unlink(g.PaneDir())
+	err = Unlink(dir)
 	return err == nil || os.IsNotExist(err) || errors.Is(err, syscall.ENOTEMPTY)
 }
 

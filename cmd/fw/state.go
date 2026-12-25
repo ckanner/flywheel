@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
@@ -59,19 +60,56 @@ func printState() {
 	// 复制品只看快照，不能用拷来的父子登记投询问，也不提示关格、放开信箱。
 	issue := proc.CheckOriginal()
 	var run proc.RunRecord
+	runErr := task.ReadJSON(task.Dir+"run.json", &run)
+	abandoned := func() bool {
+		if runErr == nil && run.Alive() {
+			return false
+		}
+		files, err := task.List("in")
+		if err != nil {
+			return false
+		}
+		for _, p := range task.PendingStops(files) {
+			if info, err := task.Lstat(p); err == nil && time.Since(info.ModTime()) >= 2*time.Second {
+				return true
+			}
+		}
+		return false
+	}
 	switch {
 	case result.StopComplete:
 		result.Line, result.Needs, result.Snapshot = "已停止", false, true
 		if issue == nil {
 			result.PaneWarning = host.PaneWarning()
+			if copies := leftoverCopies(); copies != "" {
+				result.Warning = strings.TrimSpace(result.Warning + "\n" + copies)
+			}
 		}
-	case task.ReadJSON(task.Dir+"run.json", &run) == nil && run.StopFailed.At != 0:
-		result.Line, result.Needs = proc.StopFailure(run.StopFailed.Phase, run.StopFailed.Reason), true
-	case active:
-		result.Line, result.Needs = f.String(), f.Held
-	case fault != nil && !os.IsNotExist(fault):
-		result.Snapshot = true
-		result.Line, result.Needs = fault.Error(), true
+	case runErr != nil && !os.IsNotExist(runErr):
+		result.Line, result.Needs, result.Snapshot = proc.UnreadableStop(runErr), true, true
+	case abandoned():
+		result.Line, result.Needs, result.Snapshot = "停止没办完，现在没有进程在办，请执行 "+task.Ctl("stop", task.ID, task.Home), true, true
+	default:
+		bestAt := int64(-1)
+		pick := func(at int64, line string, needs bool) {
+			if at > bestAt {
+				bestAt, result.Line, result.Needs = at, line, needs
+			}
+		}
+		if runErr == nil && run.StopFailed.At != 0 {
+			pick(run.StopFailed.At, proc.StopFailure(run.StopFailed.Phase, run.StopFailed.Reason), true)
+		}
+		if runErr == nil && run.Held.At != 0 {
+			pick(run.Held.At, run.Held.Reason, true)
+		}
+		if active {
+			pick(f.At, f.String(), f.Held)
+		}
+		if bestAt < 0 && fault != nil && !os.IsNotExist(fault) {
+			result.Snapshot, result.Line, result.Needs = true, fault.Error(), true
+		} else if bestAt < 0 && err != nil && !os.IsNotExist(err) {
+			result.Line, result.Needs = proc.UnreadableStop(err), true
+		}
 	}
 	if issue != nil {
 		result.Snapshot, result.ReleaseWarning = true, ""

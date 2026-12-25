@@ -120,7 +120,9 @@ func mayUseBackup(op, want string) bool {
 	switch Role {
 	case "ctl":
 		return op == "state" || op == "stop" || op == "release"
-	case "wake", "run":
+	case "run", "seat":
+		return op == "state" || (Role == "run" && want != "" && PendingStop())
+	case "wake":
 		return want != "" && PendingStop()
 	case "judge":
 		// 已在场的父进程也可能重启裁判。仍须核对继承的锁和父子登记。

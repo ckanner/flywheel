@@ -263,9 +263,48 @@ func (j *runner) report(kind string, err error) {
 
 const stopWait = 8 * time.Second
 
+func leftoverCopies(left ...string) string {
+	if left == nil {
+		left, _ = fs.Glob(task.FS(task.Dir+"rounds"), "*/*/tree")
+		for i, p := range left {
+			left[i] = "rounds/" + p
+		}
+	}
+	if len(left) == 0 {
+		return ""
+	}
+	return "旧检查副本还没删完：" + strings.Join(left, "；") + "。请再执行 " + task.Ctl("stop", task.ID, task.Home)
+}
+
+func removeCopies(end time.Time, status *proc.Judge) string {
+	paths, _ := fs.Glob(task.FS(task.Dir+"rounds"), "*/*/tree")
+	var left []string
+	for _, p := range paths {
+		p = "rounds/" + p
+		if task.Orphaned() {
+			break
+		}
+		if !end.IsZero() && !time.Now().Before(end) {
+			left = append(left, p)
+			continue
+		}
+		if status != nil {
+			status.Enter("删除旧检查副本 " + p)
+		}
+		if err := proc.Protect(func() { removeTree(task.Dir + p) }); err != nil {
+			left = append(left, p+"（"+err.Error()+"）")
+		}
+	}
+	if len(left) == 0 {
+		return ""
+	}
+	return leftoverCopies(left...)
+}
+
 func (j *runner) recoverGroups() {
+	var end time.Time
 	if j.Stopped {
-		end := time.Now().Add(stopWait)
+		end = time.Now().Add(stopWait)
 		j.report("jobs", proc.StopJobs(j.job, end))
 		j.job = nil
 		// 先把信号发完，删副本不能占掉后面座位的清理时间。
@@ -285,25 +324,17 @@ func (j *runner) recoverGroups() {
 			})
 		}
 	} else {
-		end := time.Now().Add(proc.ExitWait)
-		jobs, seat := proc.Sweep(end)
+		sweepEnd := time.Now().Add(proc.ExitWait)
+		jobs, seat := proc.Sweep(sweepEnd)
 		retrySeats := slices.Contains(j.Held, "seat") && j.Mailbox == ""
 		j.report("seat", seat)
 		j.report("jobs", jobs)
 		if retrySeats {
-			j.sweepRoles(false, end)
+			j.sweepRoles(false, sweepEnd)
 		}
 	}
 	if j.Cleanup || task.Orphaned() {
 		return
 	}
-	paths, err := fs.Glob(task.FS(task.Dir+"rounds"), "*/*/tree")
-	task.Must(err)
-	for _, p := range paths {
-		p = "rounds/" + p
-		if j.status != nil {
-			j.status.Enter("删除旧检查副本 " + p)
-		}
-		removeTree(task.Dir + p)
-	}
+	removeCopies(end, j.status)
 }
