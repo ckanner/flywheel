@@ -357,19 +357,24 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 			l.r5Follows(out, "fw ctl stop T1")
 			l.poll("都退了", l.noRun)
 		},
-		"停了没放开，host.json 又坏了，按放开": func(l *lab) {
+		"停了没放开，搬了家，原位置看不清，按放开": func(l *lab) {
 			l.r5One()
 			mode("/.fw", 0o500)(l)
 			l.r5Typed("ctl", "stop", "T1")
 			l.poll("都退了", l.noRun)
 			mode("/.fw", 0o700)(l)
-			good := read(l.taskDir() + "/host.json")
-			l.write(l.taskDir()+"/host.json", good[:len(good)/2])
-			_, out := l.r5Typed("ctl", "release", "T1")
-			if !strings.Contains(out, "已停止") || !strings.Contains(out, "host.json") || !strings.Contains(out, "恢复") {
-				l.fail("该说已停止、看不清的是哪个文件、先恢复它：%s", out)
+			first := l.home
+			l.ok(os.Rename(first, first+"-搬了"))
+			l.ok(os.MkdirAll(first+"/tasks", 0o700))
+			l.ok(os.Symlink("/没有这里", first+"/tasks/T1"))
+			l.home = first + "-搬了"
+			box := l.r5Box()
+			code, out := l.r5Typed("ctl", "release", "T1")
+			if code == 0 || !strings.Contains(out, "已停止") || !strings.Contains(out, first+"/tasks/T1") || !strings.Contains(out, "恢复") {
+				l.fail("该说已停止、看不清的是哪一处、先恢复它，退出 %d：%s", code, out)
 			}
-			l.write(l.taskDir()+"/host.json", good)
+			l.r5Same("原位置看不清就按放开", box)
+			l.ok(os.Remove(first + "/tasks/T1"))
 			l.r5Follows(out, "fw ctl release T1")
 			l.r5Next()
 		},

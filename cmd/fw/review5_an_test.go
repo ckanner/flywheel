@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -164,6 +165,54 @@ func TestReleaseWithOwnStateUnreadable(t *testing.T) {
 			if !c.free && (!strings.Contains(said, mailHere()+"/state.json") || !strings.Contains(said, "删掉") || !strings.Contains(said, task.Ctl("find", "T1", task.Home)) ||
 				strings.Contains(said, "停止后") || strings.Contains(said, "fw ctl stop") || strings.Contains(said, "fw ctl resume")) {
 				t.Errorf("没说清是哪个文件、怎么办，或者说成了没停：%s", said)
+			}
+		})
+	}
+}
+
+// AN03 原件看不清时真敲一次放开：停妥了的，说已停止、看不清的是哪一处、先恢复、再放开；合并了还没停的，恢复以后先停。信箱一动不动。
+// 信箱登记写明就是这个目录的，用不着看 host.json，坏了也照样放，所以坏的那两格登记也只有半份。
+func TestReleaseSaysWhatToRestoreFirst(t *testing.T) {
+	fw := t.TempDir() + "/fw"
+	if out, err := exec.Command("go", "build", "-o", fw, ".").CombinedOutput(); err != nil {
+		t.Fatalf("编不出来：%v %s", err, out)
+	}
+	host := func(string) string {
+		mailPut(mailHere()+"/host.json", `{"Home":"/半`)
+		mailPut(mailDir()+"mailbox.json", `"1797`)
+		return mailHere() + "/host.json"
+	}
+	link := func(first string) string {
+		task.Must(os.MkdirAll(first+"/tasks", 0o700))
+		task.Must(os.Symlink("/没有这里", first+"/tasks/T1"))
+		mailSay(mailMine, first+"/tasks/T1")
+		return first + "/tasks/T1"
+	}
+	for name, c := range map[string]struct {
+		state      func(*task.State)
+		breaks     func(first string) string // 弄坏，答看不清的是哪一处
+		says, then string
+	}{
+		"停妥了，登记的原位置是坏链接":            {r5Stopped, link, "已停止", "release"},
+		"停妥了，登记和 host.json 都只剩半份":   {r5Stopped, host, "已停止", "release"},
+		"合并了没停，登记的原位置是坏链接":          {r5Merged, link, "", "stop"},
+		"合并了没停，登记和 host.json 都只剩半份": {r5Merged, host, "", "stop"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := mailScenery(t)
+			mailPut(mailHere()+"/state.json", r5StateFile(c.state))
+			where := c.breaks(first)
+			box, err := os.ReadFile(mailDir() + "mailbox.json")
+			task.Must(err)
+			cmd := exec.Command(fw, "ctl", "release", "T1")
+			cmd.Env = append(os.Environ(), "FW_HOME="+task.Home, "FW_HOST=none", "FW_TASK=", "FW_INSTANCE=")
+			out, err := cmd.CombinedOutput()
+			said := string(out)
+			if err == nil || !strings.Contains(said, c.says) || !strings.Contains(said, where) || !strings.Contains(said, "恢复") || !strings.Contains(said, task.Ctl(c.then, "T1", task.Home)) {
+				t.Errorf("该说 %q、%s、先恢复、再 %s，退出 %v：%s", c.says, where, c.then, err, said)
+			}
+			if now, _ := os.ReadFile(mailDir() + "mailbox.json"); string(now) != string(box) {
+				t.Errorf("信箱动了：原来 %s，现在 %s", box, now)
 			}
 		})
 	}
