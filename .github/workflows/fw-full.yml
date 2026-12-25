@@ -27,7 +27,7 @@ env:
 jobs:
   test:
     name: shard ${{ matrix.shard }}
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     timeout-minutes: 90
     strategy:
       fail-fast: false
