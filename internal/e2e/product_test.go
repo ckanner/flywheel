@@ -57,12 +57,13 @@ func TestP02ClientDiesAtStart(t *testing.T) {
 // P2 的另一半：还没来得及登记自己就退了（写登记那一下不行），也是起不来，一样要停，不能一直重开。
 // 换一版 fw：FW_HOME/no-register 在的时候，座位写登记那一下就崩，每次留一个 try-*。
 func TestP02SeatCannotRegister(t *testing.T) {
+	const loop = "		for _, target := range []string{path, owner} {\n"
 	// 座位先写自己的登记，再写工作树里那一份。两份都没写成，和只写成头一份，都算一次起不来
-	for name, save := range map[string]string{"两份都没写成": "		task.Save(path, r)\n", "只写成头一份": "		task.Save(owner, r)\n"} {
+	for name, which := range map[string]string{"两份都没写成": "path", "只写成头一份": "owner"} {
 		t.Run(name, func(t *testing.T) {
 			doors(t, func(t *testing.T, l *lab) {
-				l.r4Use(r4OverlayFw(t, "no-register-"+name, "../hook/seat.go", save,
-					"	if _, e := os.Stat(task.Home + \"/no-register\"); e == nil {\n		task.Put(task.Home+\"/try-\"+task.Token(), nil, 0600)\n		panic(\"登记不了\")\n	}\n"+save))
+				l.r4Use(r4OverlayFw(t, "no-register-"+name, "../hook/seat.go", loop,
+					loop+"	if _, e := os.Stat(task.Home + \"/no-register\"); e == nil && target == "+which+" {\n		task.Put(task.Home+\"/try-\"+task.Token(), nil, 0600)\n		panic(\"登记不了\")\n	}\n"))
 				l.ok(os.MkdirAll(l.home, 0o700))
 				l.write(l.home+"/no-register", "")
 				l.planned, l.plannedTimes = "panic: 登记不了", 3

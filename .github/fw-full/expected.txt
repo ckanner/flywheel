@@ -1,6 +1,7 @@
 # 预期没过（red）、预期跳过（skip）的测试。不在这里的都该过。CI 的结论就是和这张单子比，一条不差才绿。
 # 改程序的那个提交里顺手改它：做绿了一条，删一行；加了先红着的测试，加一行。一行写错名字，CI 会指出来。
 # 格式：<e2e|unit> <red|skip> <测试名>   # 说明，可以不写
+# 这张单子只管不带 Rex 的那一趟。只在带 Rex 时才跑、眼下该红的不写在下面（CI 看到的是跳过），记在 docs/steps/1a-1.md“原则四后一半，带 Rex 跑的”。
 
 e2e skip TestBenchUndo
 e2e skip TestLookWhenUnwritable
