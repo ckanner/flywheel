@@ -1,6 +1,12 @@
 package e2e
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
 
 // 裁判崩了两次，信办完了，停下的钩子没来，你接着插了一句。信办完是往前走：插的话还聊着时再崩，才算头一次，不该停。
 func TestLetterDoneBeforeAChatIsProgress(t *testing.T) {
@@ -47,6 +53,33 @@ func TestResumeAfterTheClientDiedOpensYours(t *testing.T) {
 			})
 			c = l.r5Client(c)
 		}
+		l.merge(expect{})
+	})
+}
+
+// 对话记录坏了一行，任务停着等你，飞轮好好在场。这时按 find：它在、能办事，退出 0，带一句为什么停着；停还是停着。
+func TestFindWhileStoppedSaysItIsThereAndWhyItStopped(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.oneReturn()
+		l.open()
+		l.untilWait("deliver")
+		files, err := filepath.Glob(l.dev + "/transcript-*.jsonl")
+		if l.ok(err); len(files) != 1 {
+			l.unset("开发那边该有一份对话记录，有 %v", files)
+		}
+		f, err := os.OpenFile(files[0], os.O_APPEND|os.O_WRONLY, 0o600)
+		l.ok(err)
+		_, err = f.WriteString("{坏了}\n")
+		l.ok(err)
+		l.ok(f.Close())
+		l.until("停着等你", func(s status) bool { return slices.Contains(s.Held, "read") })
+		if code, out := l.ctl("find"); code != 0 || !strings.Contains(out, "任务暂停") || !strings.Contains(out, "损坏") {
+			l.fail("裁判在场，按 find 该退出 0、带一句为什么停着，实际退出 %d：%s", code, out)
+		}
+		if s := l.state(); !slices.Contains(s.Held, "read") {
+			l.fail("按 find 不该替你把坏行放过去：%v %s", s.Held, s.Line)
+		}
+		l.must("resume")
 		l.merge(expect{})
 	})
 }

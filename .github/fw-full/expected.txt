@@ -16,6 +16,7 @@ e2e red TestFailedQueuesAreKeptByCount
 e2e red TestFindAfterFailedStopSaysWhatIsLeft
 e2e red TestFindAnswersAfterOneUnreadableLook
 e2e red TestFindSaysWhatTheOldJudgeIsDoing
+e2e red TestFindWhileStoppedSaysItIsThereAndWhyItStopped
 e2e red TestFinishedCheckIsWrittenAgain
 e2e red TestHeldIsSaidWhenItCannotBeRecorded
 e2e red TestHeldIsSaidWhenNothingCanBeRecorded
@@ -79,6 +80,7 @@ unit red TestAbandonedTranscriptKeepsTheTurnInHand
 unit red TestAckAndReworkReadContentToo
 unit red TestBadReceiptLeftBehindIsCollected
 unit red TestContentRefreshEveryMinuteByDefault
+unit red TestEachTurnWaitsItsOwnGrace
 unit red TestEditAfterFinalReadDeliversTheFrozenOne
 unit red TestFailedCheckSaysHowItFailed
 unit red TestFailedContentRefreshOnlyWarns
@@ -101,6 +103,7 @@ unit red TestOnlyTheOpenYouAskedForIsNotCounted
 unit red TestPageNeverStandsOnStaleContent
 unit red TestPaneIssuedButNeverSavedIsCollected
 unit red TestPipeInPlaceOfAFileIsNotWaitedFor
+unit red TestPlainFindDoesNotWaitForWhatTheJudgeCannotSee
 unit red TestRefIsDroppedOnlyIfStillTheOldOne
 unit red TestReplacedTranscriptDoesNotMerge
 unit red TestReplacedTranscriptHasWayOut

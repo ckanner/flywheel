@@ -204,3 +204,82 @@ func TestOnlyTheOpenYouAskedForIsNotCounted(t *testing.T) {
 		opened(t, j, "plan", "plan1", 1)
 	})
 }
+
+// 前一轮在宽限里，后一轮的停下先到、开始后到，一件事里就换了过去：后一轮等它自己的那一段，不接着前一轮的数。
+func TestEachTurnWaitsItsOwnGrace(t *testing.T) {
+	const grace = 1000
+	j := v5Seated(t)
+	v6Short(t)
+	task.Config.MS.Grace = grace
+	t3Hook(j, task.Message{Op: "start", Turn: "a", Session: "s1", Prompt: "聊"})
+	t3Chat(j, `{"type":"start","turn":"a","prompt":"聊"}`)
+	t3Chat(j, `{"type":"end","turn":"a","how":"done"}`)
+	v5Looks(j, 1)
+	if j.Turn != "a" || j.Session != "grace" {
+		t.Fatalf("没摆成要验的样子：前一轮该在宽限里：%s", v5Show(j))
+	}
+	time.Sleep(grace * 7 / 10 * time.Millisecond)
+	t3Hook(j, task.Message{Op: "stop", Turn: "b", Session: "s1"})
+	if j.Turn != "a" {
+		t.Fatalf("没摆成要验的样子：前一轮等满以前，后一轮的停下就该到：%s", v5Show(j))
+	}
+	t3Hook(j, task.Message{Op: "start", Turn: "b", Session: "s1", Prompt: "再聊"})
+	since := time.Now()
+	if j.Turn != "b" || j.Session != "grace" {
+		t.Fatalf("没摆成要验的样子：该换到后一轮，也在宽限里：%s", v5Show(j))
+	}
+	s4Same(t, j)
+	if !v6Until(j, func() bool { return j.Turn != "b" }) {
+		t.Fatalf("等了 %v，后一轮还没结", time.Since(since))
+	}
+	if waited := time.Since(since); waited < grace*time.Millisecond {
+		t.Errorf("后一轮只等了 %v，该等满它自己的 %d 毫秒", waited, grace)
+	}
+}
+
+// 裁判好好在场、能办事，只是这会儿对话记录看不清。平常按 find 就是问一句在不在：马上说好，不陪它等看清。
+// 裁判照样要数到你按过，一次。
+func TestPlainFindDoesNotWaitForWhatTheJudgeCannotSee(t *testing.T) {
+	j := v5Seated(t)
+	j.h.Save()
+	me := proc.Self()
+	r := proc.RunRecord{Record: me, Gen: "p1", JudgeGen: "j1", Since: task.Now()}
+	judge := proc.Judge{Record: me, Parent: me, RunGen: r.Gen, Gen: r.JudgeGen}
+	stop := judge.Listen()
+	defer stop()
+	judge.Enter("收件")
+	judge.Recover()
+	task.Save(task.Dir+"run.json", r)
+	if j.issues == nil {
+		j.issues = map[string]observation{}
+	}
+	done, gone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(gone)
+		for {
+			j.issues["对话记录"] = observation{count: 1, since: time.Now(), reason: "测试说读不了"}
+			j.input(task.Files("in"))
+			judge.Answer(proc.Answer{Ready: true}, 10*time.Millisecond)
+			select {
+			case <-done:
+				j.input(task.Files("in"))
+				return
+			default:
+			}
+		}
+	}()
+	start := time.Now()
+	said, why := func() (said string, why any) {
+		defer func() { why = recover() }()
+		return ctl("find", nil), nil
+	}()
+	took := time.Since(start)
+	close(done)
+	<-gone
+	if why != nil || said != "" || took > 5*time.Second {
+		t.Errorf("裁判在场、能办事，按 find 该马上说好；等了 %v，说的是 %q，没成的原因 %v", took.Round(time.Millisecond), said, why)
+	}
+	if n := strings.Count(string(task.Events(false)), `"user.retry"`); n != 1 {
+		t.Errorf("按了一次 find，裁判该数到一次，流水里有 %d 次", n)
+	}
+}

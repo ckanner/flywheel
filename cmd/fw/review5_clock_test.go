@@ -89,6 +89,7 @@ func TestWallClockIsSeenThroughDisguise(t *testing.T) {
 		{`func f(end time.Time) bool { return time.Now().Before(end) }`, false},
 		{`func f(x line, path string, size int64) bool { return x.At.Before(path, size) }`, false},
 		{`func f(e event, end time.Time) bool { return e.At.Before(end) }`, true},
+		{`func f(e event, end time.Time) bool { return time.Time.Before(e.At, end) }`, true},
 		{`var started = time.Now(); func mono() int64 { return time.Since(started).Milliseconds() }; func f(s int64) bool { return mono()-s > 5 }`, false},
 		{`func f(s *state) bool { s.At = task.Now(); return s.At != 0 }`, false},
 	} {
@@ -198,6 +199,10 @@ func wallClock(set *token.FileSet, files map[string]*ast.File) (found []string) 
 			}
 		})
 	}
+	isTime := func(e ast.Expr) bool {
+		s, ok := e.(*ast.SelectorExpr)
+		return ok && s.Sel.Name == "Time" && fmt.Sprint(s.X) == "time"
+	}
 	zero := func(e ast.Expr) bool { l, ok := e.(*ast.BasicLit); return ok && l.Value == "0" }
 	each(func(path, fn string, n ast.Node) {
 		what := ""
@@ -208,8 +213,8 @@ func wallClock(set *token.FileSet, files map[string]*ast.File) (found []string) 
 			}
 		case *ast.CallExpr:
 			f, ok := n.Fun.(*ast.SelectorExpr)
-			// 时间的这几样都只收一个数。收两个的是别的“在前”，比如对话记录里的位置。
-			if ok && len(n.Args) == 1 && slices.Contains([]string{"Since", "Until", "Sub", "Before", "After"}, f.Sel.Name) && (wall(fn, f.X) || slices.ContainsFunc(n.Args, func(e ast.Expr) bool { return wall(fn, e) })) {
+			// 时间的这几样都只收一个数，除非写成 time.Time.Before(a, b)。收两个的是别的“在前”，比如对话记录里的位置。
+			if ok && (len(n.Args) == 1 || isTime(f.X)) && slices.Contains([]string{"Since", "Until", "Sub", "Before", "After"}, f.Sel.Name) && (wall(fn, f.X) || slices.ContainsFunc(n.Args, func(e ast.Expr) bool { return wall(fn, e) })) {
 				what = f.Sel.Name
 			}
 		}
