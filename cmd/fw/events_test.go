@@ -335,8 +335,11 @@ func TestGraceSurvivesChat(t *testing.T) {
 // 照着它等，上次开机走了几天就要等几天，这中间不查也不敲门。
 func TestGraceStartsOverAfterARestart(t *testing.T) {
 	const grace = 600
-	for _, reboot := range []bool{false, true} {
-		t.Run(map[bool]string{false: "只重起裁判", true: "重启过电脑"}[reboot], func(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		reboot, stopped bool // stopped：停下的钩子也到了，这一轮已经结掉，还在等你说话
+	}{{"只重起裁判", false, false}, {"重启过电脑", true, false}, {"停下的钩子到了，只重起裁判", false, true}, {"停下的钩子到了，重启过电脑", true, true}} {
+		t.Run(c.name, func(t *testing.T) {
 			j := s4Judge(t)
 			v6Short(t)
 			task.Config.MS.Grace = grace
@@ -348,11 +351,14 @@ func TestGraceStartsOverAfterARestart(t *testing.T) {
 			t3Chat(j, `{"type":"start","turn":"first","prompt":"早先聊的"}`)
 			t3Chat(j, `{"type":"end","turn":"first","how":"interrupted"}`)
 			j.transcript(j.view)
-			if j.Session != "grace" || j.GraceUntil == 0 {
+			if c.stopped {
+				t3Hook(j, task.Message{Op: "stop", Turn: "first"})
+			}
+			if j.Session != "grace" || j.GraceUntil == 0 || (j.Turn == "") != c.stopped {
 				t.Fatalf("没摆成：%s", v5Show(j))
 			}
 			time.Sleep(grace / 2 * time.Millisecond)
-			if reboot { // 换了一次开机，上回那一次已经走了三天半
+			if c.reboot { // 换了一次开机，上回那一次已经走了三天半
 				path, n := task.Dir+"events.jsonl", 0
 				log, err := os.ReadFile(path)
 				task.Must(err)

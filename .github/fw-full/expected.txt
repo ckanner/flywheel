@@ -23,6 +23,7 @@ e2e red TestHookLooksThreeTimes
 e2e red TestJudgeTakesOverFromDeadGuard
 e2e red TestKeepDefaultsToEight
 e2e red TestLeftoverRefIsSweptOnRecovery
+e2e red TestLetterDoneBeforeAChatIsProgress
 e2e red TestMailboxRegistrationIsTriedAgain
 e2e red TestMergedButNotEmptyIsSaid
 e2e red TestNamedOutputIsNotCollected
@@ -42,6 +43,7 @@ e2e red TestQueuedKnockLooksAgain
 e2e red TestReapedOrphanLockIsStillRespected
 e2e red TestReleaseCommandSweepsOldMailboxes
 e2e red TestReleasedMailboxesAreKeptByCount
+e2e red TestResumeAfterTheClientDiedOpensYours
 e2e red TestShortLivedProcessesLookThreeTimes
 e2e red TestSlowContentCheckIsSaid
 e2e red TestSteadyClientIsNotEarlyWhenItsRecordFailed
@@ -71,6 +73,7 @@ unit skip TestSleeps
 unit skip TestSlowSecondStep
 unit skip TestToolMailAgainstBefore
 
+unit red TestALetterDoneIsProgressHoweverItsTurnEnds
 unit red TestAbandonedRetireDoesNotStopJudge
 unit red TestAbandonedTranscriptKeepsTheTurnInHand
 unit red TestAckAndReworkReadContentToo
@@ -94,6 +97,7 @@ unit red TestMissedEditIsFoundByContentRefresh
 unit red TestNextWinnerClosesTheLoser
 unit red TestOldPositionWithoutDigestIsAccepted
 unit red TestOneDecisionReadsContentOnce
+unit red TestOnlyTheOpenYouAskedForIsNotCounted
 unit red TestPageNeverStandsOnStaleContent
 unit red TestPaneIssuedButNeverSavedIsCollected
 unit red TestPipeInPlaceOfAFileIsNotWaitedFor

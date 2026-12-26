@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -93,4 +94,113 @@ func TestFindWaitsAsLongAsReadySays(t *testing.T) {
 	if why != nil {
 		t.Errorf("裁判 11 秒后能办事，ms.ready 是 20 秒，找回等了 %s 就走了：%v", time.Since(start).Round(time.Second), why)
 	}
+}
+
+// 一封信办完了就是往前走，不管这一轮是怎么收的尾：好好停下，刚停下就插话，停下的钩子没来就插话。
+func TestALetterDoneIsProgressHoweverItsTurnEnds(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		stopped, chat bool
+	}{{"好好停下", true, false}, {"刚停下就插话", true, true}, {"停下的钩子没来就插话", false, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			j := v5Seated(t)
+			v5Looks(j, 1)
+			l := *j.Gate.Letter
+			was := j.Progress
+			t3Hook(j, task.Message{Op: "start", Turn: "t1", Session: "s1", Prompt: hook.Note(&l)})
+			t3Chat(j, `{"type":"start","turn":"t1","prompt":"信"}`)
+			v5Looks(j, 1)
+			if got := j.Gate.Letter; got.ID != l.ID || got.State != "received" || j.Progress != was {
+				t.Fatalf("没摆成要验的样子：信该收下了、还没办完：%+v，往前走 %d 到 %d，%s", got, was, j.Progress, v5Show(j))
+			}
+			t3Edit("乙")
+			t3Receipt(j)
+			if c.stopped {
+				t3Hook(j, task.Message{Op: "stop", Turn: "t1", Session: "s1"})
+			}
+			if c.chat {
+				t3Hook(j, task.Message{Op: "start", Turn: "t2", Session: "s1", Prompt: "顺便聊一句"})
+			}
+			if !c.chat { // 没有插话的，停下以后下一眼才去认回执
+				v5Looks(j, 1)
+			}
+			if got := j.Gate.Letter; got.ID != l.ID || got.State != "done" {
+				t.Fatalf("没摆成要验的样子：信该办完了：%+v，%s", got, v5Show(j))
+			}
+			if j.Progress != was+1 {
+				t.Errorf("信办完了，往前走该从 %d 到 %d，实际 %d（%v）", was, was+1, j.Progress, j.Progressed)
+			}
+			s4Same(t, j)
+		})
+	}
+}
+
+// 按下 find、resume 那一刻客户端已经没了，接着开的头一格是你要的，不算飞轮自己重开的。
+// 那一刻还活着的，以后它自己没了，照常算一次。停没停着、为什么停着，都一样。
+func TestOnlyTheOpenYouAskedForIsNotCounted(t *testing.T) {
+	press := func(t *testing.T, j *runner, op string) {
+		saveIn(task.Dir+"in/"+op+".json", task.Message{Op: op})
+		j.soon()
+		j.input(task.Files("in"))
+	}
+	opened := func(t *testing.T, j *runner, role string, gen task.Generation, want int) {
+		t.Helper()
+		for range 200 {
+			if v5Looks(j, 1); !j.Seats[role].Gen.Matches(gen) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if j.Seats[role].Gen.Matches(gen) {
+			t.Fatalf("没摆成要验的样子：%s 那一格该重开了：%s", role, v5Show(j))
+		}
+		if n := j.Seats[role].Reopens; n != want {
+			t.Errorf("%s 自己重开的次数该是 %d，实际 %d", role, want, n)
+		}
+		s4Same(t, j)
+	}
+	gone := proc.Record{PID: 99999999, Born: 1}
+	for _, op := range []string{"resume", "find"} {
+		for _, alive := range []bool{false, true} {
+			t.Run(op+"/"+map[bool]string{false: "已经没了", true: "还活着"}[alive], func(t *testing.T) {
+				j := v5Seated(t)
+				client := s10Seat(j, r7Client(t))
+				j.record("healthy", facts{ID: "dev", Gen: s10Gen})
+				j.Seats["dev"].Reopens = 1
+				if op == "resume" {
+					t3Ask(t, j, "pause")
+				}
+				if !alive {
+					s10Seat(j, gone)
+				}
+				press(t, j, op)
+				if alive {
+					v5Looks(j, 1)
+					task.Check(client.Terminate(time.Now().Add(5 * time.Second)))
+				}
+				opened(t, j, "dev", s10Gen, map[bool]int{false: 0, true: 1}[alive])
+			})
+		}
+	}
+	t.Run("开发重开满了停着，规划还活着", func(t *testing.T) {
+		j := v5Seated(t)
+		task.Config.Plan.Command = []string{"true"}
+		s10Seat(j, gone)
+		j.record("healthy", facts{ID: "dev", Gen: s10Gen})
+		j.record("launch", facts{ID: "plan", Gen: "plan1"})
+		j.record("healthy", facts{ID: "plan", Gen: "plan1"})
+		plan := r7Client(t)
+		plan.SeatGen = "plan1"
+		task.Save(hook.Path("plan", 1), proc.Client{Record: plan, Launch: 1, Healthy: true})
+		m := nowMoment()
+		j.record("reopen.limit", facts{ID: "dev", Gen: s10Gen, Moment: &m})
+		if len(j.Held) != 1 || j.Held[0] != "startup" {
+			t.Fatalf("没摆成要验的样子：该停在 startup 上：%s", v5Show(j))
+		}
+		time.Sleep(2 * time.Millisecond)
+		press(t, j, "resume")
+		opened(t, j, "dev", s10Gen, 0)
+		task.Check(plan.Terminate(time.Now().Add(5 * time.Second)))
+		opened(t, j, "plan", "plan1", 1)
+	})
 }
