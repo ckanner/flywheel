@@ -317,13 +317,15 @@ func TestNoPaneOpensWhileStopping(t *testing.T) {
 // 只管停机的那一份还没退完：它不是平常的父进程，找回不能把它当成“已经在跑”。等它退了，照常开一格飞轮。
 func TestWakeDoesNotMistakeTheStopperForARun(t *testing.T) {
 	h := closable(t)
-	task.Config.MS.Run = 300 // 模拟的 Rex 不会真起 fw run，不用等满
+	task.Config.MS.Run = 2000 // 替身 0.8 秒后退，留足余量；模拟的 Rex 不会真起 fw run，末尾要等满这么久
 	c := exec.Command("/bin/sh", "-c", "while ! test -e go; do sleep 0.02; done")
 	c.Dir = task.Home
 	task.Must(c.Start())
 	go c.Wait()
+	t.Cleanup(func() { c.Process.Kill() })
 	task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Lookup(c.Process.Pid), Gen: "s1", StopOnly: true})
-	time.AfterFunc(200*time.Millisecond, func() { task.Put(task.Home+"/go", nil, 0o600) })
+	// 去问一个不答话的父进程要等 0.3 秒，替身得比那更久才退，不然认错了也看不出来。
+	time.AfterFunc(800*time.Millisecond, func() { task.Put(task.Home+"/go", nil, 0o600) })
 	task.Try(func() { h.Wake(true) })
 	if a := s4Actions(); !strings.Contains(a, "split -s") && !strings.Contains(a, "window new") {
 		t.Errorf("找回没有开飞轮那一格，Rex 收到的是 %q", a)

@@ -110,6 +110,18 @@ func TestStateMarksDeadJudgeSnapshot(t *testing.T) {
 	}
 }
 
+// 新任务头一份现状还没写成，盘就满了，父进程停着；盘后来腾出来了。现状只能照流水重建，是快照；
+// 可父进程还在、答得出，为什么停着只有它知道：照样去问，照它答的说。
+func TestStateAsksTheParkedParentEvenWithoutAFirstState(t *testing.T) {
+	newJudge(t)
+	task.Config.Segments = 1
+	task.Save(task.Dir+"spec.json", task.Config)
+	defer s3Parked()()
+	if got := s3State(t); got["line"] != "父进程说它停着" || got["needs_you"] != true || got["snapshot"] != true {
+		t.Errorf("该照父进程答的说、要你来、标明是快照：line=%q needs_you=%v snapshot=%v Warning=%q Problem=%q", got["line"], got["needs_you"], got["snapshot"], got["Warning"], got["Problem"])
+	}
+}
+
 // 停止没停成，办它的进程都退了：现状说没停成是为什么（记在 run.json 里），也说现在没有进程在办、再按一次停止。少哪一半都不行。
 func TestStateSaysWhyTheStopFailed(t *testing.T) {
 	j := newJudge(t)

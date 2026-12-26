@@ -100,7 +100,9 @@ unit red TestSessionFuzzesTheProgram
 unit red TestSilentPaneSaysWhatToDo
 unit red TestSkippedPartOfTranscriptIsCheckedToo
 unit red TestStartHeardWhileCheckingIsLookedForAfterwards
+unit red TestStateAsksTheParkedParentEvenWithoutAFirstState
 unit red TestStateMarksDeadJudgeSnapshot
+unit red TestStateSaysNobodyIsStopping
 unit red TestStateSaysWhyTheStopFailed
 unit red TestStateTooBigKeepsLastWhole
 unit red TestUnconfirmedPaneWaitsForYou

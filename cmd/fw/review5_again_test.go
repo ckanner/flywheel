@@ -205,7 +205,7 @@ func TestFindReachesAParentThatIsHolding(t *testing.T) {
 // 哪一种检查铺的都算：检查、评审、核对、申诉。
 func TestStateMentionsLeftoverCopies(t *testing.T) {
 	j := s4Judge(t)
-	j.StopComplete = true
+	j.Stopped, j.StopComplete = true, true // 停妥的都是按过停止的
 	task.Save(task.Dir+"state.json", j.State)
 	copies := []string{"rounds/1/check-aa/tree", "rounds/1/review-bb/tree", "rounds/12/verify-cc/tree", "rounds/3/appeal-dd/tree"}
 	for _, dir := range copies {
