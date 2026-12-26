@@ -13,7 +13,7 @@ import (
 func TestCreateTogether(t *testing.T) {
 	if os.Getenv("FW_TEST_CREATE") == "" {
 		// 另起一个从没接手过任务目录的进程：在这里直接改 root，别的测试的命令刚结束、旁听它的协程可能还在读
-		c := exec.Command(os.Args[0], "-test.run=^TestCreateTogether$")
+		c := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$")
 		c.Env = append(os.Environ(), "FW_TEST_CREATE=yes")
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("%v：%s", err, out)

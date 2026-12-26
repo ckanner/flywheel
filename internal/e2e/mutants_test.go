@@ -33,6 +33,7 @@ var runtimeMutants = []mutant{
 	{"会话正忙就读半截代码", "cmd/fw/judge.go", `if s.Turn == "" {`, `if true {`, "TestLateKnockWhileWriting",
 		[2]string{"if !j.look(\"对话记录\", readChat) || s.Turn != \"\" {\n\t\t\treturn\n\t\t}", "if !j.look(\"对话记录\", readChat) {\n\t\t\treturn\n\t\t}"}, "忙时读了半截代码或作废信件"},
 	{"一轮开始时不先核对信过没过期", "cmd/fw/judge.go", `if closing || opening {`, `if (closing || opening) && false {`, "Test04QueuedKnockRightAfterEdit", [2]string{}, "还是有效的"},
+	{"停下时不看代码", "cmd/fw/judge.go", `closing = j.Turn != "" && ((m.Op == "stop" && j.sameTurn(`, `closing = j.Turn != "" && ((false && m.Op == "stop" && j.sameTurn(`, "Test04SlowStartHook", [2]string{}, "代码已经变了，读到的"},
 	{"停下的钩子不看是哪一轮的", "cmd/fw/session.go", "\t\t\tif s.Turn != \"\" && curKey() == k {\n\t\t\t\tvar q", "\t\t\tif s.Turn != \"\" {\n\t\t\t\tvar q", "Test06LateStopDuringNextTurn", [2]string{"\t\t\tif s.Closed[k] {\n\t\t\t\tbreak\n", "\t\t\tif false {\n\t\t\t\tbreak\n"}, "一共该办两封信"},
 	{"检查直接在工作树里跑，不用副本", "cmd/fw/jobs.go", `proc.Start(s.Stage, cmd, tree, out, env, j.jobKey()...)`, `proc.Start(s.Stage, cmd, c.Tree, out, env, j.jobKey()...)`, "Test07CodeChangesWhileChecking", [2]string{}, "查到一半，副本被改了"},
 	{"写不出合格的结果也收", "cmd/fw/jobs.go", "func (r result) check(stage string) error {\n", "func (r result) check(stage string) error {\n\tif stage != \"\" {\n\t\treturn nil\n\t}\n", "Test36BrokenCheck", [2]string{}, "等不到：停下来找你"},
