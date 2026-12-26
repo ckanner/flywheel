@@ -830,7 +830,7 @@ func (j *runner) servePages(pages []inboxItem) {
 		answerNow()
 		return
 	}
-	if j.blind || j.hookHeld {
+	if j.blind || (j.hookHeld && !j.Gate.Paused && j.Problem == "") {
 		return
 	}
 	if sessionProjection(j.State) != "idle" {
