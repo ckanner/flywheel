@@ -19,15 +19,28 @@ import (
 	"github.com/ckanner/flywheel/internal/task"
 )
 
-const readLimit = 3
+const (
+	readLimit       = 3
+	pageBusyWarning = "看不出这一轮结束没有，在开发那一格再说一句，或者在那一格里换个新会话"
+	chatWaitText    = "等待对话记录读到头"
+)
 
 type observation struct {
 	count   int
 	reason  string
 	path    string
 	lock    bool
+	hook    bool
 	since   time.Time
 	receipt string
+}
+
+type pathRead struct {
+	hook  string
+	path  string
+	start task.Cursor
+	cur   task.Cursor
+	lines []chatLine
 }
 
 type published struct {
@@ -66,6 +79,8 @@ type runner struct {
 	liveAwake           int64
 	unheardSince        map[string]int64
 	blind               bool
+	hookHeld            bool
+	pendingPath         *pathRead
 }
 
 type inboxItem struct {
@@ -196,15 +211,19 @@ func judge(parent int, status *proc.Judge) {
 			status.Recover()
 			return
 		}
-		if j.issues[mailSource].count == 0 && j.Mailbox == "" && j.Problem == "" && task.Now() >= next {
-			if j.h == nil {
-				status.Enter("认领窗格")
-				j.claim()
-			}
-			if j.h != nil && !task.Orphaned() {
-				status.Answer(proc.Answer{Ready: true}, time.Millisecond)
-				status.Enter("轮询")
-				j.tick()
+		if j.issues[mailSource].count == 0 && j.Mailbox == "" && task.Now() >= next {
+			if j.Problem == "" {
+				if j.h == nil {
+					status.Enter("认领窗格")
+					j.claim()
+				}
+				if j.h != nil && !task.Orphaned() {
+					status.Answer(proc.Answer{Ready: true}, time.Millisecond)
+					status.Enter("轮询")
+					j.tick()
+				}
+			} else if !j.Cleanup && len(j.BadFiles) > 0 {
+				j.look("坏文件", j.checkBadFiles)
 			}
 			next = j.nextLook()
 		}
@@ -274,11 +293,15 @@ func (j *runner) input(paths []string) {
 		}
 	}
 	var immediate, timeline, pages []inboxItem
+	hookBlocked := false
 	for _, p := range paths {
 		if task.Orphaned() {
 			return
 		}
 		if j.issues[p].count > 0 && task.Now() < j.nextRetry {
+			if j.issues[p].hook {
+				hookBlocked = true
+			}
 			continue
 		}
 		var m task.Message
@@ -326,6 +349,7 @@ func (j *runner) input(paths []string) {
 			return
 		}
 	}
+	j.hookHeld = hookBlocked
 	if len(timeline) > 0 {
 		sortItems(timeline)
 		j.blind = false
@@ -333,6 +357,7 @@ func (j *runner) input(paths []string) {
 		if hasHooks && !j.Stopped && j.mailBlind() {
 			// 查不出文件身份时，钩子和排在它后面的变更都先留着，不插队。
 			j.blind = true
+			j.hookHeld = true
 			return
 		}
 		for i, it := range timeline {
@@ -340,12 +365,31 @@ func (j *runner) input(paths []string) {
 				return
 			}
 			if it.msg.Launch != 0 {
-				j.result(it.path, task.Try(func() {
+				if hookBlocked && it.msg.Op != "plan" {
+					continue
+				}
+				incomplete := false
+				err := task.Try(func() {
 					if !j.Stopped {
-						j.receiveHookItem(it, timeline[i:])
+						incomplete = !j.receiveHookItem(it, timeline[i:])
 					}
-					task.Remove(it.path)
-				}))
+					if !incomplete {
+						if j.pendingPath != nil && j.pendingPath.hook == strings.TrimSuffix(filepath.Base(it.path), ".json") {
+							j.pendingPath = nil
+						}
+						task.Remove(it.path)
+					}
+				})
+				j.result(it.path, err)
+				if it.msg.Op != "plan" && (err != nil || incomplete) {
+					hookBlocked = true
+					if err != nil && !errors.Is(err, context.Canceled) {
+						if r, ok := j.issues[it.path]; ok {
+							r.hook = true
+							j.issues[it.path] = r
+						}
+					}
+				}
 				continue
 			}
 			if it.msg.Born == 0 || it.msg.Boot == "" {
@@ -355,7 +399,7 @@ func (j *runner) input(paths []string) {
 				continue
 			}
 			// 办人按的键之前先把当前记录读到下一条提到它的消息所见的长度。
-			if !j.Stopped && !j.blind && j.Mailbox == "" {
+			if !j.Stopped && !j.blind && !hookBlocked && j.Mailbox == "" {
 				j.look("对话记录", func() {
 					j.readTranscriptTo(j.currentView(), j.herePath(), j.uptoOffset(timeline[i+1:]))
 				})
@@ -370,9 +414,13 @@ func (j *runner) input(paths []string) {
 				continue
 			}
 		}
-		if !j.Stopped && !j.blind && j.Mailbox == "" && !j.Isolated {
+		if !j.Stopped && !j.blind && !hookBlocked && j.Mailbox == "" && !j.Isolated {
 			j.look("对话记录", func() { j.transcript(j.currentView()) })
 		}
+	}
+	j.hookHeld = hookBlocked
+	if j.hookHeld && j.requestWait == "" {
+		j.requestWait = "等待前面的钩子处理"
 	}
 	if j.Just && !j.Stopped {
 		j.record("session.step", facts{
@@ -447,7 +495,7 @@ func (j *runner) receiveHook(m task.Message) {
 	j.receiveHookItem(inboxItem{path: task.Dir + "in/" + task.Token() + ".json", msg: m, moment: task.Moment{Boot: m.Boot, Born: m.Born}}, nil)
 }
 
-func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) {
+func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 	m := it.msg
 	id := strings.TrimSuffix(filepath.Base(it.path), ".json")
 	task.PausedPoll = j.Gate.Paused
@@ -471,15 +519,15 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) {
 		return !client.Alive() || m.PID == client.PID
 	}
 	if !current() {
-		return
+		return true
 	}
 	if role == "plan" {
 		// 规划只报会话号，不参与开发信箱的验信和交付。
 		j.record("hook.plan", facts{Message: &m})
-		return
+		return true
 	}
 	if j.Handled[id] {
-		return
+		return true
 	}
 	hookAlive := m.Op != "start" || lack != "" || r.Alive()
 	size := int64(0)
@@ -513,12 +561,37 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) {
 	}
 	// 1) 一进来：坏钩子也先读它起来以前写下的行（PreLines），避免坏停下先办、行后读。
 	upto := j.uptoOffset(remaining)
+	var preNext, pathNext *task.Cursor
+	chatCur := func(path string) task.Cursor {
+		if pathNext != nil && path == pathNext.Path {
+			return *pathNext
+		}
+		if preNext != nil && path == preNext.Path {
+			return *preNext
+		}
+		return j.Chats[path]
+	}
 	if here != "" && !j.Isolated {
-		lines, _, changed, _, _ := j.scanChat(here, j.Chats[here], upto, false)
+		cur := j.Chats[here]
+		cur.Path = here
+		lines, next, changed, exists, _, more := j.scanChat(here, cur, upto, false)
 		if changed {
-			obs.ChatChanged = true
-		} else {
+			task.Check(&badLine{Path: here, ResetGen: j.Seats["dev"].Gen, Offset: cur.Offset})
+		}
+		if more {
+			if len(lines) > 0 || next != cur {
+				j.applyChatLines(curV, here, lines, next, j.Seats["dev"].Gen)
+			}
+			j.requestWait = chatWaitText
+			return false
+		}
+		if exists {
 			ev.PreLines = lines
+			next.Gen = j.Seats["dev"].Gen
+			if next != cur {
+				preNext = &next
+				ev.PreCursor = &next
+			}
 		}
 	}
 	if lack == "" {
@@ -535,22 +608,38 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) {
 		}
 		// 2) 同会话换了一份记录。
 		if m.Session == j.Thread && m.Path != "" && m.Path != here && compareMoment(born, j.PathAt, j.Boots) > 0 && !(m.Op == "session" && m.Source == "resume") {
-			_, existed := j.Chats[m.Path]
-			startOff := int64(0)
+			cur, existed := j.Chats[m.Path]
+			cur.Path = m.Path
 			if !existed && j.First {
-				startOff = size
+				cur.Offset = size
 				if m.Op == "start" {
 					own, dim := ownLinesBack(m.Path, m.Turn, size, size, j.matchKnockByPrompt)
 					ev.PathOwn = own
 					ev.Dim = ev.Dim || dim
 				}
-			} else if existed {
-				startOff = j.Chats[m.Path].Offset
 			}
-			cur := task.Cursor{Path: m.Path, Offset: startOff}
-			lines, _, changed, _, _ := j.scanChat(m.Path, cur, size, false)
-			if !changed {
-				ev.PathLines = lines
+			pr := j.pendingPath
+			if pr == nil || pr.hook != id || pr.path != m.Path || pr.start != cur {
+				pr = &pathRead{hook: id, path: m.Path, start: cur, cur: cur}
+			}
+			lines, next, changed, exists, _, more := j.scanChat(m.Path, pr.cur, size, false)
+			if changed || !exists {
+				j.pendingPath = nil
+			} else {
+				pr.lines = append(pr.lines, lines...)
+				pr.cur = next
+				if more {
+					j.pendingPath = pr
+					j.requestWait = chatWaitText
+					return false
+				}
+				j.pendingPath = nil
+				ev.PathLines = pr.lines
+				next.Gen = j.Seats["dev"].Gen
+				if next != cur {
+					pathNext = &next
+					ev.PathCursor = &next
+				}
 			}
 		}
 		// 3) 换会话，或同会话 resume。
@@ -562,7 +651,9 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) {
 			if m.Source == "startup" || m.Source == "clear" {
 				startLen = 0
 			}
-			seen := j.Chats[m.Path].Offset
+			cur := chatCur(m.Path)
+			cur.Path = m.Path
+			seen := cur.Offset
 			if m.Source != "startup" && m.Source != "clear" && m.Source != "compact" && seen > startLen {
 				obs.RewatchLines, obs.LowCutShort = rewatchChat(m.Path, startLen, seen, j.matchKnockByPrompt)
 			}
@@ -572,19 +663,25 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) {
 				ev.SwitchOwn = own
 				ev.Dim = ev.Dim || dim
 			}
-			cur := task.Cursor{Path: m.Path, Offset: max(seen, startLen)}
-			if !obs.ChatChanged {
-				lines, _, changed, _, _ := j.scanChat(m.Path, cur, size, false)
-				if !changed {
-					ev.SwitchLines = lines
+			if startLen > cur.Offset {
+				cur = task.Cursor{Path: m.Path, Offset: startLen}
+			}
+			lines, next, changed, exists, _, _ := j.scanChat(m.Path, cur, size, false)
+			if !changed && exists {
+				ev.SwitchLines = lines
+				if !sameResume {
+					next.Gen = j.Seats["dev"].Gen
+					if next != cur {
+						ev.SwitchCursor = &next
+					}
 				}
 			}
 		}
 		// compact 尾行（压缩凭据）。
 		if m.Op == "session" && m.Source == "compact" && m.Path != "" {
 			endOff := size
-			if m.Session == j.Thread && j.Chats[m.Path].Offset > 0 {
-				endOff = j.Chats[m.Path].Offset
+			if m.Session == j.Thread && chatCur(m.Path).Offset > 0 {
+				endOff = chatCur(m.Path).Offset
 			}
 			tk, tt, tp, dim, knownLast := compactTail(m.Path, endOff)
 			ev.TailKind, ev.TailTurn, ev.TailPos = tk, tt, tp
@@ -630,7 +727,7 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) {
 	d.Message = &m
 	d.Session = &sessionStepData{Event: ev, Obs: obs}
 	if !current() {
-		return
+		return true
 	}
 	if lack == "" && (j.Opening || (m.Op == "stop" && j.sameTurn(m.SeatGen, m.Turn))) {
 		j.blocking = r
@@ -642,6 +739,7 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) {
 		d.Problem = lack
 	}
 	j.record(kind, d)
+	return true
 }
 
 func (j *runner) servePages(pages []inboxItem) {
@@ -706,13 +804,43 @@ func (j *runner) servePages(pages []inboxItem) {
 	if len(valid) == 0 {
 		return
 	}
-	if j.Mailbox != "" || j.Reopen != "" {
+	recordPageAt := func() {
+		if lastNonAck != nil && compareMoment(lastNonAck.moment, j.PageAt, j.Boots) > 0 {
+			j.record("session.step", facts{
+				Session: &sessionStepData{
+					Event: sessionEvent{Kind: "page.at", Born: lastNonAck.moment},
+					Obs:   sessionObs{Gen: j.Seats["dev"].Gen, Launch: j.Gate.Launch, Now: nowMoment()},
+				},
+			})
+		}
+	}
+	const busyMsg = "交付页暂不可用，开发那一格看着还在忙；" + pageBusyWarning
+	answerBusy := func() {
+		for _, it := range valid {
+			j.result(it.path, task.Try(func() { task.Reply(it.path, busyMsg) }))
+		}
+	}
+	answerNow := func() {
 		for _, it := range valid {
 			j.result(it.path, task.Try(func() { j.receiveCtl(it) }))
 		}
+	}
+	if j.Mailbox != "" || j.Reopen != "" {
+		recordPageAt()
+		answerNow()
 		return
 	}
-	if j.blind {
+	if j.blind || j.hookHeld {
+		return
+	}
+	if sessionProjection(j.State) != "idle" {
+		recordPageAt()
+		answerBusy()
+		return
+	}
+	if j.Gate.Paused || j.Problem != "" {
+		recordPageAt()
+		answerNow()
 		return
 	}
 	if why := j.pageWait(); why != "" {
@@ -723,31 +851,23 @@ func (j *runner) servePages(pages []inboxItem) {
 		j.requestWait = "等待确认开关窗格的结果"
 		return
 	}
-	if lastNonAck != nil && compareMoment(lastNonAck.moment, j.PageAt, j.Boots) > 0 {
-		j.record("session.step", facts{
-			Session: &sessionStepData{
-				Event: sessionEvent{Kind: "page.at", Born: lastNonAck.moment},
-				Obs:   sessionObs{Gen: j.Seats["dev"].Gen, Launch: j.Gate.Launch, Now: nowMoment()},
-			},
-		})
-	}
+	recordPageAt()
 	// 先重读记录，再重看盘上代码。
 	if err := task.Try(func() { j.transcript(j.currentView()) }); err != nil {
-		j.result("对话记录", err)
-		j.requestWait = "等待对话记录：" + err.Error()
+		if errors.Is(err, context.Canceled) {
+			j.requestWait = chatWaitText
+		} else {
+			j.result("对话记录", err)
+			j.requestWait = "等待对话记录：" + err.Error()
+		}
 		return
 	}
 	if sessionProjection(j.State) != "idle" {
-		const busyMsg = "交付页暂不可用，开发那一格看着还在忙；看不出这一轮结束没有，在开发那一格再说一句，或者在那一格里换个新会话"
-		for _, it := range valid {
-			j.result(it.path, task.Try(func() { task.Reply(it.path, busyMsg) }))
-		}
+		answerBusy()
 		return
 	}
 	if j.Gate.Paused || j.Problem != "" {
-		for _, it := range valid {
-			j.result(it.path, task.Try(func() { j.receiveCtl(it) }))
-		}
+		answerNow()
 		return
 	}
 	quiet := lastLacks(&j.LastGate, task.Awake(), task.QuietWait().Milliseconds()) != "安静"
@@ -883,7 +1003,7 @@ func (j *runner) retryCleanup() {
 func (j *runner) prepareResume(d *facts) bool {
 	j.clearNotice()
 	at := keyMoment(*d.Message)
-	if j.Cleanup && (canLiftHold(j.State, "jobs", at) || canLiftHold(j.State, "seat", at)) {
+	if j.Cleanup && canLiftHold(j.State, "jobs", at) && canLiftHold(j.State, "seat", at) {
 		j.retryCleanup()
 	} else if !j.Cleanup && j.Problem != "" && j.Mailbox == "" && slices.Contains(j.Held, "seat") && canLiftHold(j.State, "seat", at) {
 		j.sweepRoles(false, time.Now().Add(proc.ExitWait))
@@ -1048,6 +1168,9 @@ func (j *runner) checkPage(d *facts) (ready bool, wait string) {
 		j.pageError = task.Try(func() { ready = j.page(d) })
 	}
 	if j.pageError != nil {
+		if errors.Is(j.pageError, context.Canceled) {
+			return false, chatWaitText
+		}
 		return false, "等待核对交付页：" + j.pageError.Error()
 	}
 	return ready, ""
@@ -1203,6 +1326,9 @@ func (j *runner) warnings() string {
 			j.WaitingLock = r.path
 		}
 	}
+	if j.Gate.Wait != nil && j.Gate.Wait.Kind == "deliver" && j.Session != "idle" {
+		reasons = append(reasons, pageBusyWarning)
+	}
 	if j.HookProblem != "" {
 		reasons = append(reasons, j.HookProblem)
 	}
@@ -1265,6 +1391,9 @@ func (j *runner) poll(v map[string]bool) {
 	}
 	// 先查坏文件是否已修好或挪走（只解开它自己引起的停）。
 	j.checkBadFiles()
+	if j.hookHeld {
+		return
+	}
 	if s.Turn != "" {
 		j.withMail(func() {})
 	}

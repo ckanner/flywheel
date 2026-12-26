@@ -180,39 +180,40 @@ func rewatchChat(path string, msgLen, seen int64, matchKnock func(string) int) (
 }
 
 // 从 curOffset 读到 toOffset（-1 表示读到文件末尾），不推进 state，只返回读到的行与新游标。
-func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed bool) (lines []chatLine, next task.Cursor, changed bool, exists bool, size int64) {
+func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed bool) (lines []chatLine, next task.Cursor, changed bool, exists bool, size int64, more bool) {
 	next = cur
 	next.Path = path
 	if path == "" {
-		return nil, next, false, false, 0
+		return nil, next, false, false, 0, false
 	}
 	info, err := task.Stat(path)
 	if os.IsNotExist(err) {
 		kind := chatIdentity(path, j.Chats, false, 0, 0)
-		return nil, next, kind == chatMissing || kind == chatChanged, false, 0
+		return nil, next, kind == chatMissing || kind == chatChanged, false, 0, false
 	}
 	task.Check(err)
 	exists, size = true, info.Size()
 	if chatIdentity(path, j.Chats, true, size, 0) == chatChanged {
-		return nil, next, true, true, size
+		return nil, next, true, true, size, false
 	}
 	end := size
 	if toOffset >= 0 {
 		end = min(size, toOffset)
 	}
 	if end <= cur.Offset {
-		return nil, next, false, true, size
+		return nil, next, false, true, size, false
 	}
 	limit := min(end-cur.Offset, task.ChatLimit)
 	b, err := task.ReadAfter(path, cur.Offset, limit)
-	more := err == io.ErrShortBuffer || (end-cur.Offset > task.ChatLimit)
+	cut := err == io.ErrShortBuffer || (end-cur.Offset > task.ChatLimit)
+	more = (end-cur.Offset > task.ChatLimit) || (err == io.ErrShortBuffer && toOffset < 0)
 	if err != nil && err != io.ErrShortBuffer && err != io.ErrUnexpectedEOF {
 		task.Check(err)
 	}
 	if err == io.ErrUnexpectedEOF {
-		return nil, next, true, true, size
+		return nil, next, true, true, size, false
 	}
-	if more {
+	if cut {
 		n := bytes.LastIndexByte(b, '\n') + 1
 		if n == 0 && len(b) == task.ChatLimit {
 			task.Check(fmt.Errorf("%s 第 %d 行超过 %d 字节", path, next.Line+1, task.ChatLimit))
@@ -260,11 +261,13 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 			task.Check(fmt.Errorf("%w：%v", &bad, err))
 		}
 		if e.Type == "start" || e.Type == "end" {
+			after := next
 			cl := chatLine{
-				Kind: e.Type,
-				Turn: e.Turn,
-				How:  e.How,
-				Pos:  &task.LinePos{Path: path, Line: next.Line - 1, Offset: lineStart},
+				Kind:  e.Type,
+				Turn:  e.Turn,
+				How:   e.How,
+				Pos:   &task.LinePos{Path: path, Line: next.Line - 1, Offset: lineStart},
+				after: &after,
 			}
 			if e.Type == "start" {
 				cl.Knock = j.matchKnockByPrompt(e.Prompt)
@@ -272,7 +275,7 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 			lines = append(lines, cl)
 		}
 	}
-	return lines, next, false, true, size
+	return lines, next, false, true, size, more
 }
 
 func (j *runner) matchKnockByPrompt(prompt string) int {

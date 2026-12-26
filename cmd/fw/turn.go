@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 
 	"github.com/ckanner/flywheel/internal/gate"
@@ -134,7 +135,7 @@ func (j *runner) readTranscriptTo(t task.Snapshot, path string, toOffset int64) 
 	}
 	pos := j.Chats[path]
 	pos.Path = path
-	lines, next, changed, exists, _ := j.scanChat(path, pos, toOffset, !c.Alive())
+	lines, next, changed, exists, _, more := j.scanChat(path, pos, toOffset, !c.Alive())
 	if c.Record != proc.ClientAt("dev", j.Gate.Launch).Record {
 		task.Check(fmt.Errorf("%s：座位已换代，等待核对对话记录", path))
 	}
@@ -144,26 +145,30 @@ func (j *runner) readTranscriptTo(t task.Snapshot, path string, toOffset int64) 
 	if !exists {
 		return
 	}
-	if len(lines) == 0 && next == pos {
-		return
+	if len(lines) > 0 || next != pos {
+		j.applyChatLines(t, path, lines, next, c.SeatGen)
 	}
-	j.applyChatLines(t, path, lines, next, c.SeatGen)
+	// 没读到头不算出错，但这一眼不下放行结论，也不提前按客户端已退结轮。
+	if more {
+		task.Check(context.Canceled)
+	}
+	if len(lines) > 0 && !proc.ClientAt("dev", j.Gate.Launch).Alive() {
+		j.timeout()
+	}
 }
 
 func (j *runner) applyChatLines(t task.Snapshot, path string, lines []chatLine, next task.Cursor, gen task.Generation) {
-	var hasPend bool
-	if len(lines) > 0 {
-		// 查不出文件身份时照“读不明”放弃这一眼，不先推进游标。
-		hasPend = j.hasPendingRequest()
-	}
-	if next.Offset != j.Chats[path].Offset || next != j.Chats[path] {
-		next.Gen = gen
-		j.record("transcript.read", facts{Cursor: &next})
-	}
 	if len(lines) == 0 {
+		next.Gen = gen
+		if next != j.Chats[path] {
+			j.record("transcript.read", facts{Cursor: &next})
+		}
 		return
 	}
+	// 查不出文件身份时照“读不明”放弃这一眼，不先推进游标。
+	hasPend := j.hasPendingRequest()
 	born, boot := task.Stamp()
+	var lastCur task.Cursor
 	for _, cl := range lines {
 		kind := "transcript.start"
 		if cl.Kind == "end" {
@@ -177,10 +182,15 @@ func (j *runner) applyChatLines(t task.Snapshot, path string, lines []chatLine, 
 		if cl.Kind == "start" && j.Turn != "" && turnKey(gen, cl.Turn, j.Thread) != j.currentTurn() {
 			snap = j.tree()
 		}
-		d := facts{Code: snap.Code, Table: snap.Table, Cursor: &next}
+		cur := next
+		if cl.after != nil {
+			cur = *cl.after
+		}
+		cur.Gen = gen
+		d := facts{Code: snap.Code, Table: snap.Table, Cursor: &cur}
 		if cl.Kind == "start" && j.Mailbox == "" {
 			d = j.observe(snap)
-			d.Cursor = &next
+			d.Cursor = &cur
 		}
 		d.Session = &sessionStepData{
 			Event: sessionEvent{
@@ -195,8 +205,10 @@ func (j *runner) applyChatLines(t task.Snapshot, path string, lines []chatLine, 
 			},
 		}
 		j.record(kind, d)
+		lastCur = cur
 	}
-	if !proc.ClientAt("dev", j.Gate.Launch).Alive() {
-		j.timeout()
+	next.Gen = gen
+	if next != lastCur {
+		j.record("transcript.read", facts{Cursor: &next})
 	}
 }

@@ -124,9 +124,6 @@ func (j *runner) draw() {
 		line("接着做 ·", task.Ctl("decide", id, home, page, "keep"), "[一句话]")
 		line("换会话 ·", task.Ctl("decide", id, home, page, "fresh"), "[一句话]")
 	case "deliver":
-		if j.Session != "idle" {
-			line("看不出这一轮结束没有，在开发那一格再说一句，或者在那一格里换个新会话")
-		}
 		for _, f := range j.Unread {
 			if f == "question.json" {
 				line("开发另写了一道题，还没读")

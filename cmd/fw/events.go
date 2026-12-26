@@ -49,6 +49,15 @@ type facts struct {
 	Session      *sessionStepData `json:",omitempty"`
 }
 
+func mapCursor(c *task.Cursor, path func(string) string) *task.Cursor {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.Path = path(cp.Path)
+	return &cp
+}
+
 func mapChatLines(lines []chatLine, path func(string) string) []chatLine {
 	if len(lines) == 0 {
 		return lines
@@ -97,10 +106,13 @@ func (d facts) chatPaths(path func(string) string) facts {
 		}
 		sd.Event.PreOwn = mapChatLines(sd.Event.PreOwn, path)
 		sd.Event.PreLines = mapChatLines(sd.Event.PreLines, path)
+		sd.Event.PreCursor = mapCursor(sd.Event.PreCursor, path)
 		sd.Event.PathOwn = mapChatLines(sd.Event.PathOwn, path)
 		sd.Event.PathLines = mapChatLines(sd.Event.PathLines, path)
+		sd.Event.PathCursor = mapCursor(sd.Event.PathCursor, path)
 		sd.Event.SwitchOwn = mapChatLines(sd.Event.SwitchOwn, path)
 		sd.Event.SwitchLines = mapChatLines(sd.Event.SwitchLines, path)
+		sd.Event.SwitchCursor = mapCursor(sd.Event.SwitchCursor, path)
 		sd.Obs.RewatchLines = mapChatLines(sd.Obs.RewatchLines, path)
 		d.Session = &sd
 	}

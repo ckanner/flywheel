@@ -293,6 +293,7 @@ type chatLine struct {
 	How   string        `json:",omitempty"` // done, interrupted
 	Knock int           `json:",omitempty"`
 	Pos   *task.LinePos `json:",omitempty"`
+	after *task.Cursor  // 仅本次读取用来和该行同一条落盘，不进钩子事件
 }
 
 // sessionStepData 是落进流水里的一次纯判断输入；重放时直接再走一遍 sessionStep。
@@ -332,12 +333,15 @@ type sessionEvent struct {
 	// 1) 一进来：PreOwn（own 往回翻，不进最后一道关）→ PreLines（records(upto())，进最后一道关）
 	// 2) 同会话换记录：PathOwn（不进关）→ PathLines（records(length)，进关）
 	// 3) 换会话：SwitchOwn（不进关）→ SwitchLines（records(length)，进关）
-	PreOwn      []chatLine `json:",omitempty"`
-	PreLines    []chatLine `json:",omitempty"`
-	PathOwn     []chatLine `json:",omitempty"`
-	PathLines   []chatLine `json:",omitempty"`
-	SwitchOwn   []chatLine `json:",omitempty"`
-	SwitchLines []chatLine `json:",omitempty"`
+	PreOwn       []chatLine   `json:",omitempty"`
+	PreLines     []chatLine   `json:",omitempty"`
+	PreCursor    *task.Cursor `json:",omitempty"`
+	PathOwn      []chatLine   `json:",omitempty"`
+	PathLines    []chatLine   `json:",omitempty"`
+	PathCursor   *task.Cursor `json:",omitempty"`
+	SwitchOwn    []chatLine   `json:",omitempty"`
+	SwitchLines  []chatLine   `json:",omitempty"`
+	SwitchCursor *task.Cursor `json:",omitempty"`
 
 	// line
 	LineKind string        `json:",omitempty"` // start, end
@@ -879,6 +883,9 @@ func sessionStep(in sessionInput) sessionOutput {
 			ownLines(ev.PreOwn)
 		}
 		recordLines(ev.PreLines)
+		if !s.Isolated && !obs.ChatChanged && ev.PreCursor != nil {
+			s.Chats[ev.PreCursor.Path] = *ev.PreCursor
+		}
 
 		k := turnKey(obs.Gen, ev.Turn, ev.SID)
 		_, knownSID := s.Paths[ev.SID]
@@ -917,6 +924,9 @@ func sessionStep(in sessionInput) sessionOutput {
 				}
 			}
 			recordLines(ev.PathLines)
+			if !s.Isolated && !obs.ChatChanged && ev.PathCursor != nil {
+				s.Chats[ev.PathCursor.Path] = *ev.PathCursor
+			}
 		}
 		if ev.SID == s.Thread {
 			s.Last = laterMoment(s.Last, ev.Born, s.Boots)
@@ -977,6 +987,9 @@ func sessionStep(in sessionInput) sessionOutput {
 				ownLines(ev.SwitchOwn)
 			}
 			recordLines(ev.SwitchLines)
+			if !s.Isolated && !obs.ChatChanged && ev.SwitchCursor != nil {
+				s.Chats[ev.SwitchCursor.Path] = *ev.SwitchCursor
+			}
 			edge = s.Base
 		}
 		if !switched && ev.Op == "session" && ev.Source == "compact" && s.Turn == "" && !obs.ChatChanged {
