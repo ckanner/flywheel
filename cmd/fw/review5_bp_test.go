@@ -240,8 +240,10 @@ func bpJudge(t *testing.T, j *runner) (s *published, until func(what string, don
 	ended := make(chan error, 1)
 	go func() {
 		status := &proc.Judge{Record: proc.Self(), Gen: "j1"}
-		defer status.Listen()()
-		ended <- task.Try(func() { judge(os.Getppid(), status) })
+		stop := status.Listen()
+		err := task.Try(func() { judge(os.Getppid(), status) })
+		stop() // 旁听的那条也停好了，才算退：下一格要改它读的那几个变量
+		ended <- err
 	}()
 	t.Cleanup(func() {
 		saveIn(task.Dir+"in/retire.json", task.Message{Op: "retire", JudgeGen: "j1"})

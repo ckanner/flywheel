@@ -291,6 +291,8 @@ func TestTerminateAllowsSaving(t *testing.T) {
 			task.Init("run", "T1")
 			task.Mk(task.Dir)
 			cmd := exec.Command(task.Self, "client", "T1")
+			// 带竞态检测编的程序，退出时自己多睡一秒，等别的协程把竞态报出来；算进期限里就不够它存了。只给它一个关掉。
+			cmd.Env = append(os.Environ(), "GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			task.Must(cmd.Start())
 			var client Record

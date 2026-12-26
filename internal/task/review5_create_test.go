@@ -2,6 +2,7 @@ package task
 
 import (
 	"os"
+	"os/exec"
 	"sync"
 	"testing"
 )
@@ -10,12 +11,19 @@ import (
 // 在 macOS 27.0.1 上量过：通过打开的目录带着 O_CREATE 一起开同一个还没有的名字，八个里有将近一半得到“没有这个文件”；
 // 四个进程一起也一样。照路径开（os.OpenFile）没有这回事。
 func TestCreateTogether(t *testing.T) {
+	if os.Getenv("FW_TEST_CREATE") == "" {
+		// 另起一个从没接手过任务目录的进程：在这里直接改 root，别的测试的命令刚结束、旁听它的协程可能还在读
+		c := exec.Command(os.Args[0], "-test.run=^TestCreateTogether$")
+		c.Env = append(os.Environ(), "FW_TEST_CREATE=yes")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%v：%s", err, out)
+		}
+		return
+	}
 	t.Setenv("FW_HOME", t.TempDir())
-	root, original = nil, nil // 别的测试可能接手过
 	Init("judge", "T1")
 	Must(os.MkdirAll(Dir, 0o700))
 	Attach()
-	t.Cleanup(func() { root, original = nil, nil })
 	for what, create := range map[string]func(name string) error{
 		"文件": func(name string) error {
 			f, err := OpenFile(Dir+name, os.O_CREATE|os.O_RDWR, 0o600)

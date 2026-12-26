@@ -398,8 +398,9 @@ func TestGraceStartsOverAfterARestart(t *testing.T) {
 
 // 第一声敲门还在路上，重敲的第二声先到。它改了代码、没交回执就停，信回到待送；还没轮到下一次看代码，
 // 第一声到了。这时信是照旧代码写的，开始的钩子还挡着客户端，要先看一眼现在的代码，不能让它照旧信再干一轮。
+// 代码在停下以前改的，停下那一眼就看见了；停下以后才改的，只有开始这一眼看得见。
 func TestLateKnockAfterCodeChanged(t *testing.T) {
-	for _, changed := range []bool{true, false} {
+	for _, when := range []string{"没改", "停下以前", "停下以后"} {
 		j := newJudge(t)
 		task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
 		path := task.Config.Tree + "/code"
@@ -418,19 +419,23 @@ func TestLateKnockAfterCodeChanged(t *testing.T) {
 			saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: op, Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: task.Dir + "chat", Turn: turn, Prompt: note})
 			j.input(task.Files("in"))
 		}
-		fire("start", "second", second)
-		if changed {
-			task.Put(path, []byte("after"), 0600)
+		edit := func(now string) {
+			if when == now {
+				task.Put(path, []byte("after"), 0600)
+			}
 		}
+		fire("start", "second", second)
+		edit("停下以前")
 		fire("stop", "second", "")
+		edit("停下以后")
 		if first == second || j.Gate.Letter.ID != id || j.Gate.Letter.State != "new" {
 			t.Fatalf("没摆成要验的样子：%+v", j.Gate.Letter)
 		}
 		fire("start", "first", first)
 		b, err := os.ReadFile(mailDir() + "inbox/" + task.Num(id) + ".md")
 		task.Must(err)
-		if valid := strings.Contains(string(b), "状态：有效"); valid == changed {
-			t.Errorf("代码改过没有：%v，照旧代码写的那封信却是：\n%s", changed, b)
+		if valid := strings.Contains(string(b), "状态：有效"); valid != (when == "没改") {
+			t.Errorf("代码什么时候改的：%s，照旧代码写的那封信却是：\n%s", when, b)
 		}
 	}
 }

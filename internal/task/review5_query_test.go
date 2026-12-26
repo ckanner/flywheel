@@ -205,6 +205,10 @@ while ! test -s %[1]s; do sleep 0.01; done; `, path)
 			if sid, e := unix.Getsid(n); e != nil && asleep(n) || e == nil && sid != n {
 				t.Fatalf("没摆成：%d 该自己一个会话，实际是 %d（%v）", n, sid, e)
 			}
+			// 它先报号、再换成 sleep：换好以前不能凭“不是 sleep”就说它没了。等它换好，或者真没了
+			for end := time.Now().Add(10 * time.Second); !asleep(n) && unix.Kill(n, 0) == nil && time.Now().Before(end); {
+				time.Sleep(5 * time.Millisecond)
+			}
 			if !asleep(n) {
 				t.Errorf("%d 早就另起会话走开了，还是被收了", n)
 			}

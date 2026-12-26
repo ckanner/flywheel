@@ -356,8 +356,10 @@ func TestJudgeLoopGoesOnWhenTranscriptReturns(t *testing.T) {
 			ended := make(chan error, 1)
 			go func() {
 				status := &proc.Judge{Record: proc.Self(), Gen: "j1"}
-				defer status.Listen()()
-				ended <- task.Try(func() { judge(os.Getppid(), status) })
+				stop := status.Listen()
+				err := task.Try(func() { judge(os.Getppid(), status) })
+				stop() // 和 bpJudge 一样：旁听的那条也停好了，才算退
+				ended <- err
 			}()
 			var s published
 			until := func(what string, done func() bool) {
