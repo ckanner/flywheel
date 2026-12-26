@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -100,16 +101,37 @@ type Failure struct {
 	Judge               Record
 	Role, Phase, Reason string
 	At, Recovered       int64
-	Count               int
+	Count, Total        int
+	Progress            int `json:",omitempty"`
 	Held                bool
 	Retry               string
+	Retries             map[string]bool `json:",omitempty"`
+}
+
+func (f Failure) seenRetry(name string) bool {
+	return name == "" || name == f.Retry || f.Retries[name]
+}
+
+func (f *Failure) addRetry(name string) {
+	if name == "" {
+		return
+	}
+	if f.Retries == nil {
+		f.Retries = map[string]bool{}
+	}
+	f.Retries[name] = true
+	f.Retry = name
 }
 
 func (f Failure) String() string {
 	if f.Count == 0 {
 		return f.Phase + "失败：" + f.Reason
 	}
-	return fmt.Sprintf("%s 在%s时失败（第 %d 次）：%s", f.Role, f.Phase, f.Count, f.Reason)
+	msg := fmt.Sprintf("%s 在%s时失败（第 %d 次）：%s", f.Role, f.Phase, f.Count, f.Reason)
+	if f.Held {
+		return msg + "，已暂停重启。修复后执行 " + task.Ctl("find", task.ID, task.Home)
+	}
+	return msg
 }
 
 type Judge struct {
@@ -173,14 +195,15 @@ func (j *Judge) Recover() {
 }
 
 type supervisor struct {
-	reg      RunRecord
-	lock     *os.File
-	show     func(string)
-	f        Failure
-	stops    []string
-	tried    []string
-	child    Record
-	stopHeld bool
+	reg       RunRecord
+	lock      *os.File
+	show      func(string)
+	f         Failure
+	logOffset int64
+	stops     []string
+	tried     []string
+	child     Record
+	stopHeld  bool
 }
 
 func (s *supervisor) save(file string, v any) {
@@ -261,13 +284,112 @@ func (s *supervisor) newStop() bool {
 	return slices.ContainsFunc(s.stops, func(p string) bool { return !slices.Contains(s.tried, p) })
 }
 
-func (s *supervisor) fail(role, phase string, err error, progress int64) {
-	if len(s.stops) == 0 {
-		f := &s.f
-		if f.Role != role || f.Phase != phase || (f.Recovered != 0 && progress-f.Recovered >= 10000) {
-			f.Count = 0
+// 旧的 failure.json 只记了最近那一条 Retry；换父进程时把旧流水里它之前的条目补进 Retries，不再清一遍。
+func (s *supervisor) seedRetries() {
+	if len(s.f.Retries) > 0 || s.f.Retry == "" {
+		return
+	}
+	s.f.Retries = map[string]bool{s.f.Retry: true}
+	b, err := os.ReadFile(task.Dir + "events.jsonl")
+	if err != nil {
+		return
+	}
+	n := bytes.LastIndexByte(b, '\n') + 1
+	if n == 0 {
+		return
+	}
+	var seen []string
+	found := -1
+	for line := range bytes.Lines(b[:n]) {
+		var rec struct {
+			Data struct{ Retry string }
 		}
+		if json.Unmarshal(line, &rec) == nil && rec.Data.Retry != "" {
+			if rec.Data.Retry == s.f.Retry {
+				found = len(seen)
+			}
+			seen = append(seen, rec.Data.Retry)
+		}
+	}
+	limit := len(seen)
+	if found >= 0 {
+		limit = found + 1
+	}
+	for _, name := range seen[:limit] {
+		s.f.Retries[name] = true
+	}
+}
+
+// 进展和人按的找回/继续都原子地写进流水；只在崩后或站稳时增量扫一遍。
+func (s *supervisor) syncFromLog() bool {
+	f, err := os.Open(task.Dir + "events.jsonl")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	if info.Size() < s.logOffset {
+		s.logOffset = 0
+	}
+	if info.Size() == s.logOffset {
+		return false
+	}
+	if _, err := f.Seek(s.logOffset, io.SeekStart); err != nil {
+		return false
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return false
+	}
+	n := bytes.LastIndexByte(b, '\n') + 1
+	if n == 0 {
+		return false
+	}
+	s.logOffset += int64(n)
+	maxProgress := s.f.Progress
+	var retries []string
+	for line := range bytes.Lines(b[:n]) {
+		var rec struct {
+			Data struct {
+				Progress int
+				Retry    string
+			}
+		}
+		if json.Unmarshal(line, &rec) != nil {
+			continue
+		}
+		if rec.Data.Progress > maxProgress {
+			maxProgress = rec.Data.Progress
+		}
+		if rec.Data.Retry != "" {
+			retries = append(retries, rec.Data.Retry)
+		}
+	}
+	changed := false
+	if maxProgress > s.f.Progress {
+		s.f.Progress = maxProgress
+		s.f.Count = 0
+		changed = true
+	}
+	for _, name := range retries {
+		if !s.f.seenRetry(name) {
+			s.f.addRetry(name)
+			s.f.Count = 0
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (s *supervisor) fail(role, phase string, err error) {
+	if len(s.stops) == 0 {
+		s.syncFromLog()
+		f := &s.f
 		f.Count++
+		f.Total++
 		f.Held = f.Count >= 3
 		f.Role, f.Judge, f.Phase, f.Reason = role, s.child, phase, err.Error()
 		f.At, f.Recovered = task.Now(), 0
@@ -348,13 +470,14 @@ func (s *supervisor) requests() (start bool) {
 					task.Reply(p, s.reg.Held.Reason)
 				}
 				return
-			case name != s.f.Retry:
+			case !s.f.seenRetry(name):
 				var saved Failure
 				if err := task.ReadJSON(task.Dir+"failure.json", &saved); err != nil && !os.IsNotExist(err) {
 					task.Reply(p, "无法重试："+err.Error())
 					continue
 				}
-				s.f.Retry, s.f.Held, s.f.Count = name, false, 0
+				s.f.addRetry(name)
+				s.f.Held, s.f.Count = false, 0
 				s.save("failure.json", s.f)
 				start = true
 				return
@@ -380,6 +503,7 @@ func supervise(lock *os.File, stopOnly bool) {
 	if err := task.ReadJSON(task.Dir+"failure.json", &s.f); err != nil && !os.IsNotExist(err) {
 		s.f = Failure{Held: true, At: task.Now(), Role: "run", Phase: "读取故障记录", Reason: err.Error(), Count: 1}
 	}
+	s.seedRetries()
 	if s.f.Held && !stopOnly {
 		if err := Protect(func() { s.register(true) }); err != nil {
 			s.show(err.Error() + "\n")
@@ -387,7 +511,7 @@ func supervise(lock *os.File, stopOnly bool) {
 	}
 	for task.Current() {
 		if s.f.Held && !stopOnly {
-			s.show(s.f.String() + "，已暂停重启。修复后执行 " + task.Ctl("find", task.ID, task.Home) + "\n")
+			s.show(s.f.String() + "\n")
 		}
 		for !s.requests() && (stopOnly || s.held()) {
 			if stopOnly || !task.Current() {
@@ -482,7 +606,7 @@ func (s *supervisor) run() bool {
 		if !task.Current() {
 			return true
 		}
-		s.fail("run", phase, err, task.Now())
+		s.fail("run", phase, err)
 		return false
 	}
 	defer writer.Close()
@@ -525,6 +649,7 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 					s.clearReg(func(r *RunRecord) { r.StopFailed = stopNote{} })
 				}
 				if !s.f.Held && s.f.At != 0 && s.f.Recovered == 0 {
+					s.syncFromLog()
 					s.f.Recovered = j.Recovered
 					s.save("failure.json", s.f)
 				}
@@ -584,7 +709,7 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 		} else if stage.Reason != "" {
 			phase, err = stage.Phase, errors.New(stage.Reason)
 		}
-		s.fail("judge", phase, err, stage.Since)
+		s.fail("judge", phase, err)
 		return cleanup && !s.f.Held
 	}
 }

@@ -53,7 +53,8 @@ func TestSlowJudgeIsNotAFailure(t *testing.T) {
 		l.write(l.home+"/mid-slow", "")
 		l.s3KillJudge()
 		l.poll("慢慢起来了", func() bool { return l.s3Failure().Recovered != 0 })
-		if f := l.s3Failure(); f.Held || f.Count != 1 {
+		// 看总数：第一封信办完算往前走，它落在杀之前还是杀之后不一定，Count 就可能是 1，也可能又清成了 0。
+		if f := l.s3Failure(); f.Held || f.Total != 1 {
 			l.fail("只崩了一次、起得慢，故障记成了 %+v", f)
 		}
 		l.ok(os.Remove(l.home + "/mid-slow"))

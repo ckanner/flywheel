@@ -40,7 +40,7 @@ func parentReports(t *testing.T, opened func() bool) {
 	t.Cleanup(func() { close(done); <-gone })
 }
 
-// fakeReady 让测试自己当一对在场的父子裁判，问它就答“能办事”。返回的函数停下答话。
+// fakeReady 让测试自己当一对在场的父子裁判，问它就答“能办事”，投来的找回也照答。返回的函数停下答话。
 func fakeReady(block string) func() {
 	me := proc.Self()
 	me.Block = block
@@ -59,6 +59,12 @@ func fakeReady(block string) func() {
 				return
 			default:
 				j.Answer(proc.Answer{Ready: true}, 10*time.Millisecond)
+				for _, p := range task.Files("in") {
+					var m task.Message
+					if task.Read(p, &m) && m.Op == "find" {
+						task.Reply(p, "")
+					}
+				}
 			}
 		}
 	}()

@@ -31,7 +31,15 @@ const (
 	defaultGitMS   = 30000
 	defaultRexMS   = 8000
 	defaultQuietMS = 5000
+	defaultReopen  = 5
 )
+
+func ReopenLimit() int {
+	if Config.Reopen <= 0 {
+		return defaultReopen
+	}
+	return Config.Reopen
+}
 
 func commandWait(ms, fallback int) time.Duration {
 	if ms <= 0 || ms > int((1<<63-1)/time.Millisecond) {

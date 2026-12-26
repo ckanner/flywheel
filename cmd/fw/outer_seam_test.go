@@ -524,7 +524,7 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 		case "wait":
 			o.awakePass(task.GraceWait().Milliseconds() + 1)
 		case "lost":
-			o.pass(task.LostWait().Milliseconds())
+			o.awakePass(task.LostWait().Milliseconds())
 		case "switch":
 			o.source(p.Src)
 		case "work": // 干到一半：写下的上面已经落盘了，裁判看一眼，再来一条缺字段的

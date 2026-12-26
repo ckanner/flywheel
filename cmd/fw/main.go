@@ -354,6 +354,9 @@ func create(path string) {
 	b, e := task.ReadFile(path, 16<<20)
 	task.Must(e)
 	task.Must(task.DecodeInput(b, &task.Config))
+	if task.Config.Reopen < 0 {
+		panic("reopen 不能为负数")
+	}
 	h.CheckVersion()
 	if !filepath.IsAbs(task.Config.Tree) || len(task.Config.Dev.Command) == 0 || task.Config.Segments < 1 {
 		panic("规格不完整")
@@ -399,7 +402,7 @@ func ctl(op string, args []string) string {
 		return find(host.Load(), held || proc.Registration().Held.At != 0, startBorn, startBoot)
 	}
 	if held {
-		panic(failure.String() + "，修复后执行 " + task.Ctl("find", task.ID, task.Home))
+		panic(failure.String())
 	}
 	await(task.Message{Op: op, Args: args}, nil)
 	reportPending()
@@ -456,7 +459,7 @@ func find(h *host.Host, held bool, born int64, boot string) string {
 		await(task.Message{Op: "find", Born: born, Boot: boot}, restart)
 	}
 	a := proc.WaitReady(restart)
-	if !retried && (a.Cleanup || a.Mailbox) {
+	if !retried {
 		await(task.Message{Op: "find", Born: born, Boot: boot}, restart)
 		a = proc.WaitReady(restart)
 	}

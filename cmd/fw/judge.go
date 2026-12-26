@@ -77,6 +77,9 @@ type runner struct {
 
 	mailOp, lockTimeout string
 	liveAwake           int64
+	sentAt              int64
+	endAt               int64
+	graceAt             int64
 	unheardSince        map[string]int64
 	blind               bool
 	hookHeld            bool
@@ -170,7 +173,7 @@ func judge(parent int, status *proc.Judge) {
 		} else {
 			status.Enter("收件")
 		}
-		due := len(paths) > 0 || (j.Mailbox == "" && task.Now() >= next)
+		due := len(paths) > 0 || (j.Mailbox == "" && task.Awake() >= next)
 		stops := task.PendingStops(paths)
 		status.Stops = stops
 		if j.mailOp == "stop" {
@@ -192,7 +195,7 @@ func judge(parent int, status *proc.Judge) {
 			}
 			j.refresh()
 		}
-		if j.failed > 0 && task.Now() >= j.nextRetry {
+		if j.failed > 0 && task.Awake() >= j.nextRetry {
 			j.nextRetry = j.nextLook()
 		}
 		if task.Orphaned() {
@@ -211,7 +214,7 @@ func judge(parent int, status *proc.Judge) {
 			status.Recover()
 			return
 		}
-		if j.issues[mailSource].count == 0 && j.Mailbox == "" && task.Now() >= next {
+		if j.issues[mailSource].count == 0 && j.Mailbox == "" && task.Awake() >= next {
 			if j.Problem == "" {
 				if j.h == nil {
 					status.Enter("认领窗格")
@@ -248,7 +251,7 @@ func (j *runner) nextLook() int64 {
 	if j.failed > 0 {
 		delay = max(delay, 1000)
 	}
-	return task.Now() + delay
+	return task.Awake() + delay
 }
 
 func (j *runner) claim() {
@@ -298,7 +301,7 @@ func (j *runner) input(paths []string) {
 		if task.Orphaned() {
 			return
 		}
-		if j.issues[p].count > 0 && task.Now() < j.nextRetry {
+		if j.issues[p].count > 0 && task.Awake() < j.nextRetry {
 			if j.issues[p].hook {
 				hookBlocked = true
 			}
@@ -461,6 +464,9 @@ func (j *runner) receiveCtl(it inboxItem) {
 			reply = "任务正在停止"
 		}
 	} else if m.Op == "find" && len(m.Args) == 0 {
+		if !j.SeenRetry(filepath.Base(p)) {
+			j.record("user.retry", facts{ID: filepath.Base(p)})
+		}
 		reply, decided = j.find()
 	} else {
 		reply, decided = j.decide(filepath.Base(p), m)
@@ -1419,7 +1425,7 @@ func (j *runner) poll(v map[string]bool) {
 				j.blind = false
 				j.timeout()
 			}
-		} else if s.End != 0 && task.Awake()-s.End >= task.GraceWait().Milliseconds() {
+		} else if s.End != 0 && j.endAt != 0 && task.Awake()-j.endAt >= task.GraceWait().Milliseconds() {
 			if j.mailBlind() {
 				j.blind = true
 			} else {
@@ -1436,7 +1442,7 @@ func (j *runner) poll(v map[string]bool) {
 			}
 		}
 	}
-	if s.Session == "grace" && s.Turn == "" && task.Awake() >= s.GraceUntil {
+	if s.Session == "grace" && s.Turn == "" && j.graceAt != 0 && task.Awake() >= j.graceAt {
 		j.record("grace.done", facts{
 			Session: &sessionStepData{
 				Event: sessionEvent{Kind: "grace.done"},
@@ -1545,7 +1551,7 @@ func (j *runner) checkBlocking() {
 func (j *runner) advance(d facts, t task.Snapshot) {
 	s, g := j.State, j.Gate
 	for {
-		d.Lost = j.blocking.PID == 0 && !s.Opening && hook.Pending(s) && g.Letter.Knock == s.Knock && task.Now()-s.Sent >= task.LostWait().Milliseconds()
+		d.Lost = j.blocking.PID == 0 && !s.Opening && hook.Pending(s) && g.Letter.Knock == s.Knock && j.sentAt != 0 && task.Awake()-j.sentAt >= task.LostWait().Milliseconds()
 		// 换启动号、摆新交付页之前，先过最后一道关和坏开始闸。
 		w := gate.Seen{Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
 		if d.Question != nil && d.QuestionFile != nil && !s.UsedFiles[d.QuestionFile.String()] {
@@ -1865,6 +1871,11 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 				return
 			}
 		}
+	}
+	if !reopen && seat.Phase == "healthy" && !seat.UserOpen && seat.Reopens >= task.ReopenLimit() {
+		m := nowMoment()
+		j.record("reopen.limit", facts{ID: role, Gen: seat.Gen, Moment: &m})
+		return
 	}
 	j.h.Close(role)
 	if role == "dev" && hook.Pending(j.State) {

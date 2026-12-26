@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -29,6 +30,9 @@ type facts struct {
 	Table        string           `json:",omitempty"`
 	Receipt      int              `json:",omitempty"`
 	Lost         bool             `json:",omitempty"`
+	HookExpired  bool             `json:",omitempty"`
+	Progress     int              `json:",omitempty"`
+	Retry        string           `json:",omitempty"`
 	ID           string           `json:",omitempty"`
 	Mail         *mailTrouble     `json:",omitempty"`
 	Problem      string           `json:",omitempty"`
@@ -151,8 +155,16 @@ func (j *runner) syncView() {
 func (j *runner) record(kind string, d facts) string {
 	e := event{j.Seq + 1, task.Now(), kind, d}
 	before := task.JSON(j.State)
+	beforeProgress, beforeRetry := j.Progress, j.LastRetry
+	beforeEnd, beforeGrace := j.End, j.GraceUntil
 	j.liveAwake = task.Awake()
 	defer func() { j.liveAwake = 0 }()
+	if kind == "missing" && j.sentAt != 0 && j.liveAwake-j.sentAt >= task.LostWait().Milliseconds() {
+		e.Data.Lost = true
+	}
+	if kind == "step" && j.State.Opening && j.sentAt != 0 && j.liveAwake-j.sentAt >= task.HookWait().Milliseconds() {
+		e.Data.HookExpired = true
+	}
 	if e.Data.Session != nil {
 		// 落盘前就把靠醒着的钟得出的结论定下来，活着和重放用同一份 obs。
 		sd := *e.Data.Session
@@ -164,12 +176,39 @@ func (j *runner) record(kind string, d facts) string {
 	}
 	action := j.apply(&e)
 	if kind == "restart" {
-		// 醒着的钟不随流水恢复，每次重起从头等 ms.quiet 和各轮一秒。
+		// 醒着的钟不随流水恢复，每次重起从头等 ms.quiet、宽限、敲门和开格等待。
 		j.LastGate.Stir = j.liveAwake
 		j.unheardSince = map[string]int64{}
 		for k := range j.Unheard {
 			j.unheardSince[k] = j.liveAwake
 		}
+		j.endAt, j.graceAt, j.sentAt = 0, 0, 0
+		if j.End != 0 {
+			j.endAt = j.liveAwake
+		}
+		if j.GraceUntil != 0 {
+			j.graceAt = j.liveAwake + task.GraceWait().Milliseconds()
+		}
+		if j.Sent != 0 {
+			j.sentAt = j.liveAwake
+		}
+	} else {
+		if j.End == 0 {
+			j.endAt = 0
+		} else if beforeEnd == 0 {
+			j.endAt = j.liveAwake
+		}
+		if j.GraceUntil == 0 {
+			j.graceAt = 0
+		} else if beforeGrace == 0 || j.GraceUntil != beforeGrace {
+			j.graceAt = j.liveAwake + task.GraceWait().Milliseconds()
+		}
+	}
+	if j.Progress > beforeProgress {
+		e.Data.Progress = j.Progress
+	}
+	if j.LastRetry != "" && j.LastRetry != beforeRetry {
+		e.Data.Retry = j.LastRetry
 	}
 	always := kind == "unread" || kind == "hook.bad" || kind == "readable" || kind == "dispute.replaced" || kind == "boundary" || (kind == "missing" && d.Problem != "")
 	if always || !bytes.Equal(before, task.JSON(j.State)) {
@@ -189,7 +228,7 @@ func (j *runner) record(kind string, d facts) string {
 }
 
 // execActions 在 apply 里统一执行 sessionStep 产出的规格动作，活着和重放完全一致。
-func (j *runner) execActions(actions []sessionAction, d facts, w gate.Seen, at int64) {
+func (j *runner) execActions(actions []sessionAction, d facts, w gate.Seen) {
 	s, g := j.State, j.Gate
 	for _, a := range actions {
 		switch a.Kind {
@@ -218,7 +257,10 @@ func (j *runner) execActions(actions []sessionAction, d facts, w gate.Seen, at i
 			g.TurnStopped(a.Turn, a.Excused, wk)
 			s.PendingKnocks = nil
 			if hook.Pending(s) {
-				s.Sent = at
+				s.Sent = 1
+				if j.liveAwake > 0 {
+					j.sentAt = j.liveAwake
+				}
 			}
 		case "quota":
 			if a.How == "out" {
@@ -236,7 +278,7 @@ func (j *runner) execActions(actions []sessionAction, d facts, w gate.Seen, at i
 	}
 }
 
-func (j *runner) runSessionStep(sd *sessionStepData, d facts, w gate.Seen, at int64) sessionOutput {
+func (j *runner) runSessionStep(sd *sessionStepData, d facts, w gate.Seen) sessionOutput {
 	s := j.State
 	ev := sd.Event
 	if ev.Since == nil && len(j.unheardSince) > 0 {
@@ -259,15 +301,29 @@ func (j *runner) runSessionStep(sd *sessionStepData, d facts, w gate.Seen, at in
 	if j.liveAwake > 0 && out.Since != nil {
 		j.unheardSince = out.Since
 	}
-	j.execActions(out.Actions, d, w, at)
+	j.execActions(out.Actions, d, w)
 	s.Session = sessionProjection(s)
 	return out
+}
+
+func (j *runner) applyRetry(name string) {
+	wasStartup := slices.Contains(j.Held, "startup")
+	if !j.MarkRetry(name) {
+		return
+	}
+	for _, seat := range j.Seats {
+		seat.Reopens = 0
+		if wasStartup {
+			seat.UserOpen = true
+		}
+	}
 }
 
 func (j *runner) apply(e *event) string {
 	s, g, d := j.State, j.Gate, e.Data
 	w := gate.Seen{Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
 	old, launch := g.Letter, g.Launch
+	oldWasDone := old != nil && old.State == "done"
 	if c := d.Cursor; c != nil {
 		s.Chats[c.Path] = *c
 		s.Transcript = c.Path
@@ -285,6 +341,10 @@ func (j *runner) apply(e *event) string {
 			j.retireRequests(d)
 		}
 		seat := s.Seats[d.ID]
+		if seat.Phase == "healthy" && !seat.UserOpen {
+			seat.Reopens++
+		}
+		seat.UserOpen = false
 		seat.Gen, seat.Phase, seat.Since = d.Gen, "starting", time.Time{}
 	case "early.exit", "healthy":
 		seat := s.Seats[d.ID]
@@ -295,10 +355,20 @@ func (j *runner) apply(e *event) string {
 			} else {
 				seat.Early++
 				if seat.Early >= 3 {
+					s.StartupLine = ""
 					holdAt(s, "startup", true, zeroIfNil(d.Moment))
 				}
 			}
 		}
+	case "reopen.limit":
+		seat := s.Seats[d.ID]
+		if seat.Gen.Matches(d.Gen) && seat.Phase == "healthy" {
+			seat.Phase = e.Kind
+			s.StartupLine = fmt.Sprintf("%s 客户端自己重开了 %d 次，事情没往前走，请执行 %s", d.ID, seat.Reopens, task.Ctl("resume", task.ID, task.Home))
+			holdAt(s, "startup", true, zeroIfNil(d.Moment))
+		}
+	case "user.retry":
+		j.applyRetry(d.ID)
 	case "restart":
 		g.Restart()
 		s.RetryCleanup()
@@ -354,7 +424,7 @@ func (j *runner) apply(e *event) string {
 		}
 	case "session.step", "hook.start", "hook.stop", "hook.session", "transcript.start", "end", "interrupted", "grace.done", "timeout", "chat.odd", "chat.adopt", "leaving", "exited":
 		if d.Session != nil {
-			j.runSessionStep(d.Session, d, w, e.At)
+			j.runSessionStep(d.Session, d, w)
 		}
 	case "hook.plan":
 		if m := d.Message; m != nil {
@@ -367,7 +437,7 @@ func (j *runner) apply(e *event) string {
 		}
 	case "hook.bad":
 		if d.Session != nil {
-			j.runSessionStep(d.Session, d, w, e.At)
+			j.runSessionStep(d.Session, d, w)
 		} else if d.Message != nil {
 			var born task.Moment
 			if d.Moment != nil {
@@ -381,7 +451,7 @@ func (j *runner) apply(e *event) string {
 				ErrVal:   d.Message.Error, Born: born, SeatGen: d.Message.SeatGen, Launch: d.Message.Launch, KnownLast: d.Lost,
 			}
 			obs := sessionObs{Gen: d.Message.SeatGen, Launch: d.Message.Launch, Awake: j.liveAwake}
-			j.runSessionStep(&sessionStepData{Event: ev, Obs: obs}, d, w, e.At)
+			j.runSessionStep(&sessionStepData{Event: ev, Obs: obs}, d, w)
 		}
 	case "hold", "resume":
 		holdAt(s, d.ID, e.Kind == "hold", zeroIfNil(d.Moment))
@@ -438,13 +508,19 @@ func (j *runner) apply(e *event) string {
 		s.Opening = e.Kind == "opening"
 		s.Redelivery = s.Opening && s.Sent != 0
 		if s.Sent == 0 {
-			s.Sent = e.At
+			s.Sent = 1
+			if j.liveAwake > 0 {
+				j.sentAt = j.liveAwake
+			}
 		}
-		if e.Kind != "missing" || e.At-s.Sent >= task.LostWait().Milliseconds() {
+		if e.Kind != "missing" || d.Lost {
 			s.Knock = old.Knock
 		}
 	case "idle":
-		s.Sent = e.At
+		s.Sent = 1
+		if j.liveAwake > 0 {
+			j.sentAt = j.liveAwake
+		}
 	case "transcript.read":
 	case "check.result", "review.result", "verify.result", "appeal.result":
 		j.finish(d.Result, w, zeroIfNil(d.Moment))
@@ -454,10 +530,13 @@ func (j *runner) apply(e *event) string {
 		}
 	default:
 		if m := d.Message; m == nil {
-			action = j.step(d, w, e.At)
+			action = j.step(d, w)
 		} else if !j.applyControl(&e.Data, w) {
 			return "reject"
 		}
+	}
+	if old != nil && !oldWasDone && old.State == "done" {
+		s.MarkProgress("letter:" + task.Num(old.ID))
 	}
 	if launch != g.Launch {
 		j.retireRequests(d)
@@ -469,7 +548,7 @@ func (j *runner) apply(e *event) string {
 		j.runSessionStep(&sessionStepData{
 			Event: sessionEvent{Kind: "leaving"},
 			Obs:   sessionObs{Gen: s.Seats["dev"].Gen, Launch: launch, Awake: j.liveAwake, Now: now, HasDisk: d.Code != "", Disk: task.Snapshot{Code: d.Code, Table: d.Table}},
-		}, d, w, e.At)
+		}, d, w)
 		s.Seats["dev"] = &task.SeatStart{}
 	}
 	// 意见撤销后编号可以复用，未送出的裁定原话只留作记录。
@@ -486,7 +565,7 @@ func (j *runner) apply(e *event) string {
 	return action
 }
 
-func (j *runner) step(d facts, w gate.Seen, at int64) string {
+func (j *runner) step(d facts, w gate.Seen) string {
 	s, g := j.State, j.Gate
 	view := task.Snapshot{Code: d.Code, Table: d.Table}
 	s.View = &view
@@ -510,7 +589,7 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 		}
 		w.Dispute = &gate.Dispute{Issue: r.Issue, Proof: s.Proof, Contract: r.Contract}
 	}
-	if s.Opening && at-s.Sent >= task.HookWait().Milliseconds() {
+	if s.Opening && d.HookExpired {
 		s.Opening = false
 	}
 	action := g.Step(w)
@@ -535,6 +614,13 @@ func (j *runner) step(d facts, w gate.Seen, at int64) string {
 		s.Stage, s.Failures = "appeal", 0
 	case "knock":
 		s.Sent, s.Opening = 0, false
+		j.sentAt = 0
+	case "segment":
+		s.MarkProgress("segment:" + task.Num(g.Segment))
+	case "deliver":
+		if g.Wait != nil && g.Wait.Key != nil {
+			s.MarkProgress("deliver:" + checkVersionKey(*g.Wait.Key))
+		}
 	}
 	return action
 }

@@ -54,6 +54,18 @@ func (r result) valid(stage string) bool {
 	return true
 }
 
+func checkVersionKey(k gate.Key) string {
+	table := fmt.Sprintf("%x", sha256.Sum256([]byte(k.Table)))
+	return fmt.Sprintf("%d:%d:%s:%s", k.Segment, k.Contract, k.Code, table)
+}
+
+func disputeProgressID(s *task.State) string {
+	if s.DisputeFile != nil {
+		return s.DisputeFile.String()
+	}
+	return s.Dispute.ID
+}
+
 func (j *runner) version(t task.Snapshot) gate.Key {
 	return gate.Key{Segment: j.Gate.Segment, Contract: j.Gate.Contract, Code: t.Code, Table: t.Table}
 }
@@ -200,15 +212,26 @@ func (j *runner) finish(r *result, w gate.Seen, at task.Moment) {
 	switch s.Stage {
 	case "verify":
 		s.Proof = r.Proof
+		s.MarkProgress("verify:" + disputeProgressID(s))
 	case "appeal":
-		g.AppealReply(g.Wait.ID, *r.Kept, w)
+		if g.Wait != nil && g.Wait.Kind == "appeal" {
+			id := disputeProgressID(s)
+			g.AppealReply(g.Wait.ID, *r.Kept, w)
+			s.MarkProgress("appeal:" + id)
+		}
 	case "check":
+		if g.Check != nil {
+			s.MarkProgress("check:" + checkVersionKey(g.Check.Key))
+		}
 		if len(r.Fails) == 0 {
 			s.Stage = "review"
 			return
 		}
 		g.CheckDone(g.Check.N, "checks", ids(r.Fails), nil)
 	case "review":
+		if g.Check != nil {
+			s.MarkProgress("review:" + checkVersionKey(g.Check.Key))
+		}
 		stage := "review"
 		if len(r.Open) == 0 {
 			stage = "pass"

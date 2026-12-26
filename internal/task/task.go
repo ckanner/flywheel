@@ -29,6 +29,7 @@ type Client struct {
 type Spec struct {
 	Name, Tree                    string
 	Segments                      int
+	Reopen                        int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
 	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job, Startup, Quiet int }
@@ -551,9 +552,11 @@ func SourceKey(gen Generation, session, id string) string {
 }
 
 type SeatStart struct {
-	Gen   Generation
-	Phase string
-	Early int
+	Gen      Generation
+	Phase    string
+	Early    int
+	Reopens  int  `json:",omitempty"`
+	UserOpen bool `json:",omitempty"`
 	// 重放时从接手的一刻重新等登记，不把睡眠和离线时间计入。
 	Since time.Time `json:"-"`
 }
@@ -643,6 +646,11 @@ type State struct {
 	ReleaseWarning                       string          `json:",omitempty"`
 	Seats                                map[string]*SeatStart
 	Redelivery                           bool
+	Progressed                           map[string]bool `json:",omitempty"`
+	Progress                             int             `json:",omitempty"`
+	LastRetry                            string          `json:",omitempty"`
+	Retries                              map[string]bool `json:",omitempty"`
+	StartupLine                          string          `json:",omitempty"`
 
 	// 会话状态机（第十一版）与最后一道关的恢复字段；零值不写入旧现状 JSON。
 	Boots         []string                     `json:",omitempty"`
@@ -676,6 +684,39 @@ type State struct {
 	View          *Snapshot                    `json:",omitempty"`
 	PendingKnocks []PendingKnock               `json:",omitempty"`
 	LastGate      LastState                    `json:",omitempty"`
+}
+
+func (s *State) MarkProgress(id string) {
+	if id == "" || s.Progressed[id] {
+		return
+	}
+	if s.Progressed == nil {
+		s.Progressed = map[string]bool{}
+	}
+	s.Progressed[id] = true
+	s.Progress++
+	// 事情往前走了一次，各格自己重开的次数也从头数。
+	for _, seat := range s.Seats {
+		if seat != nil {
+			seat.Reopens = 0
+		}
+	}
+}
+
+func (s *State) SeenRetry(id string) bool {
+	return id == "" || id == s.LastRetry || s.Retries[id]
+}
+
+func (s *State) MarkRetry(id string) bool {
+	if s.SeenRetry(id) {
+		return false
+	}
+	if s.Retries == nil {
+		s.Retries = map[string]bool{}
+	}
+	s.Retries[id] = true
+	s.LastRetry = id
+	return true
 }
 
 func (s *State) RetryCleanup() {

@@ -9,16 +9,8 @@ e2e skip TestRecountAfterStopLeavesNoPaneUnsaid
 e2e skip TestRestoredPaneWaitsPastRunDeadline
 e2e skip TestTwoStopsAtOnceBothAskYouToLook
 
-e2e red TestClientReopensHaveATotal
-e2e red TestClockJumpWhileJudgeAway
-e2e red TestClockJumpWhileRetrying
-e2e red TestCrashesAtDifferentStepsStop
-e2e red TestCrashesWithProgressKeepGoing
-e2e red TestCrashesWithoutProgressStop
 e2e red TestDisputedOutputIsNotCollected
 e2e red TestDoubtfulGroupIsSparedAndSaid
-e2e red TestEachKindOfProgressCounts
-e2e red TestEachSeatHasItsOwnReopens
 e2e red TestEveryoneNamesTheDeliveredOne
 e2e red TestFailedQueuesAreKeptByCount
 e2e red TestFindAfterFailedStopSaysWhatIsLeft
@@ -30,22 +22,18 @@ e2e red TestHeldIsSaidWhenNothingCanBeRecorded
 e2e red TestHookLooksThreeTimes
 e2e red TestJudgeTakesOverFromDeadGuard
 e2e red TestKeepDefaultsToEight
-e2e red TestKnockingAgainIsNotProgress
 e2e red TestLeftoverRefIsSweptOnRecovery
 e2e red TestMailboxRegistrationIsTriedAgain
 e2e red TestMergedButNotEmptyIsSaid
 e2e red TestNamedOutputIsNotCollected
 e2e red TestNegativeKeepIsRefused
 e2e red TestNothingGrowsWithEveryRound
-e2e red TestOneRequestStartsTheCountOverOnce
 e2e red TestOneUnreadableLookIsNoVerdict
-e2e red TestOnlyYouStartTheCountOver
 e2e red TestOpenThatFailedLateSaysFind
 e2e red TestOpenThatTimedOutSaysFind
 e2e red TestOrphanDeadlineIgnoresTheWallClock
 e2e red TestPauseDoesNotWaitForContentRefresh
 e2e red TestPausedCopyLeavesNothing
-e2e red TestProgressSurvivesTheCrashRightAfterIt
 e2e red TestQueryIsBookedBeforeItRuns
 e2e red TestQueryKidOutlivesItsLeader
 e2e red TestQueryRecordOfSomeoneElseIsSpared
@@ -54,8 +42,6 @@ e2e red TestQueuedKnockLooksAgain
 e2e red TestReapedOrphanLockIsStillRespected
 e2e red TestReleaseCommandSweepsOldMailboxes
 e2e red TestReleasedMailboxesAreKeptByCount
-e2e red TestReopenIsYours
-e2e red TestRestartsAreNotProgress
 e2e red TestShortLivedProcessesLookThreeTimes
 e2e red TestSlowContentCheckIsSaid
 e2e red TestSteadyClientIsNotEarlyWhenItsRecordFailed
@@ -66,15 +52,12 @@ e2e red TestStuckLeftoverDoesNotBlockStop
 e2e red TestStuckLeftoverDoesNotBlockWork
 e2e red TestStuckOrphanIsReplaced
 e2e red TestThreeUnreadableLooksStop
-e2e red TestTimesInTheLogDecideNothing
 e2e red TestUncollectedQueryIsNotForgotten
 e2e red TestUnknownQueryRecordIsKeptAndSaid
 e2e red TestUnreadableFailureRecordParksTheParent
 e2e red TestUnreadableLeftoversAreSaid
 e2e red TestUnwritableIsSaid
 e2e red TestWaitingHookLooksAgain
-e2e red TestWallClockJumpIsNotElapsedTime
-e2e red TestWokenJudgeStillCrashingStopsAndSaysWhy
 
 unit skip TestFuzzPart
 unit skip TestInsideTheSandbox
@@ -98,7 +81,6 @@ unit red TestFailedCheckSaysHowItFailed
 unit red TestFailedContentRefreshOnlyWarns
 unit red TestFindAfterWinnerOfMovedLoserExits
 unit red TestFrozenCopyIsWhatWasSeen
-unit red TestGraceStartsOverAfterARestart
 unit red TestHugeCopyStopsForYou
 unit red TestHugeRepositoryStopsForYou
 unit red TestHungOpenIsNamedNotKilled
@@ -129,6 +111,5 @@ unit red TestStateSaysWhenNobodyIsLeft
 unit red TestStateTooBigKeepsLastWhole
 unit red TestUnconfirmedPaneWaitsForYou
 unit red TestUserGitSettingsDoNotHideEdits
-unit red TestWaitsDoNotReadTheWallClock
 unit red TestWinnerClosesLoserThatMoved
 unit red TestWinnerClosesOnlyConfirmedLoser

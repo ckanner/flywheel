@@ -15,7 +15,7 @@ import (
 
 type s3Failure struct {
 	Phase, Reason string
-	Count         int
+	Count, Total  int
 	Held          bool
 	At, Recovered int64
 }
@@ -147,19 +147,22 @@ func TestBlockedOutputDoesNotBlockControl(t *testing.T) {
 	})
 }
 
-// s3CrashHeld 连着强杀裁判，杀到父进程停下不再自动重启。
+// s3CrashHeld 连着强杀裁判，杀到父进程停下不再自动重启。两次之间信办完了、检查查完了，数从头来，所以不一定正好三次。
 func (l *lab) s3CrashHeld() s3Failure {
 	l.Helper()
-	for range 3 {
-		l.poll("裁判接过了收件", func() bool {
+	for killed := 0; killed < 20; killed++ {
+		l.poll("裁判接过了收件，或者停了重启", func() bool {
 			_, j := l.runs()
 			f := l.s3Failure()
-			return j != 0 && (f.Count == 0 || f.Recovered != 0)
+			return f.Held || j != 0 && (f.Count == 0 || f.Recovered != 0)
 		})
+		if f := l.s3Failure(); f.Held {
+			return f
+		}
 		l.s3KillJudge()
 	}
-	l.poll("连着失败三次、停了重启", func() bool { return l.s3Failure().Held })
-	return l.s3Failure()
+	l.fail("连着强杀二十次，父进程还在重起")
+	return s3Failure{}
 }
 
 // 停了自动重启以后按找回：和继续一样是你明确要它再试，裁判要回来；可你按的暂停不能顺带解掉。

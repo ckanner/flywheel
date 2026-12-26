@@ -95,7 +95,7 @@ func (j *runner) closeTurnOnStop(quota bool, at int64, d facts, w gate.Seen) {
 			Gen: j.Seats["dev"].Gen, Launch: j.Gate.Launch,
 			Now: task.Moment{Boot: boot, Born: born}, HasDisk: v.Code != "", Disk: v,
 		},
-	}, d, w, at)
+	}, d, w)
 	if quota {
 		j.Gate.QuotaOut()
 	}

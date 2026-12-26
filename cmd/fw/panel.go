@@ -42,6 +42,8 @@ func (j *runner) panel() {
 		s.Line, s.Needs = reasons[s.Held[0]], true
 		if s.Held[0] == "hook" {
 			s.Line = hookAskText(s)
+		} else if s.Held[0] == "startup" && s.StartupLine != "" {
+			s.Line = s.StartupLine
 		}
 	case g.Quota:
 		s.Line = "额度用完了，等恢复"
@@ -89,6 +91,10 @@ func (j *runner) draw() {
 		}
 		if why == "hook" {
 			line(hookAskText(j.State), "·", task.Ctl("resume", id, home))
+			continue
+		}
+		if why == "startup" && j.StartupLine != "" {
+			line(j.StartupLine)
 			continue
 		}
 		cmd := task.Ctl("resume", id, home)

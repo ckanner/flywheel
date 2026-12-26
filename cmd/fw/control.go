@@ -23,10 +23,12 @@ func (j *runner) applyControl(d *facts, w gate.Seen) bool {
 		d.Refusal = "未收下，" + m.Op + " 不接受额外参数"
 	}
 	// 交付页当时可能不可用。重放时若再验一次，本来拒绝的命令就可能生效。
-	if d.Refusal == "" && !j.control(d, *d.Message, w) {
-		if d.Refusal == "" {
-			d.Refusal = "未收下，当前状态、编号或版本不符"
-		}
+	ok := d.Refusal == "" && j.control(d, *d.Message, w)
+	if !ok && d.Refusal == "" {
+		d.Refusal = "未收下，当前状态、编号或版本不符"
+	}
+	if ok && slices.Contains([]string{"answer", "decide", "ack", "rework", "merge", "contract"}, d.Message.Op) {
+		j.MarkProgress("decision:" + d.ID)
 	}
 	j.Decisions[d.ID] = d.Refusal
 	if d.Message.Op == "resume" && j.Gate.Done && len(d.Message.Args) == 0 {
@@ -74,23 +76,30 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 		out := j.runSessionStep(&sessionStepData{
 			Event: sessionEvent{Kind: "pause", Born: at},
 			Obs:   obs,
-		}, *d, w, task.Now())
+		}, *d, w)
 		if slices.Contains(out.Notes, "older") {
 			d.Refusal = "早就按过继续了"
 			return false
 		}
 	case "resume":
+		wasStartup := slices.Contains(s.Held, "startup")
 		j.runSessionStep(&sessionStepData{
 			Event: sessionEvent{Kind: "resume", Born: at, Seen: a},
 			Obs:   obs,
-		}, *d, w, task.Now())
+		}, *d, w)
 		if !slices.Contains(s.Held, "startup") {
 			for _, seat := range s.Seats {
 				seat.Early = 0
 				seat.Since = time.Time{}
+				seat.Reopens = 0
+				if wasStartup {
+					seat.UserOpen = true
+				}
 			}
+			s.StartupLine = ""
 			s.Redelivery = false
 		}
+		j.MarkRetry(d.ID)
 		if !slices.Contains(s.Held, "jobs") {
 			s.Failures = 0
 			s.JobWarning = ""
@@ -136,7 +145,7 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 		out := j.runSessionStep(&sessionStepData{
 			Event: sessionEvent{Kind: "quota", QuotaOn: a[0] == "out", Born: at},
 			Obs:   obs,
-		}, *d, w, task.Now())
+		}, *d, w)
 		if slices.Contains(out.Notes, "older") {
 			d.Refusal = "已经记过更新的额度状态"
 			return false
@@ -152,7 +161,7 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 		j.runSessionStep(&sessionStepData{
 			Event: sessionEvent{Kind: "reopen", ID: a[0], Born: at},
 			Obs:   obs,
-		}, *d, w, task.Now())
+		}, *d, w)
 		s.Reopen = a[0]
 	case "merge":
 		if len(a) != 1 || sessionProjection(s) != "idle" || !g.Merge(id, w) {
@@ -188,7 +197,7 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 			j.runSessionStep(&sessionStepData{
 				Event: sessionEvent{Kind: "hold", Accepted: true, Born: at},
 				Obs:   obs,
-			}, *d, w, task.Now())
+			}, *d, w)
 		} else {
 			s.Texts["answer "+task.Num(id)] = text
 		}

@@ -376,6 +376,10 @@ func TestGraceStartsOverAfterARestart(t *testing.T) {
 			if back.Session != "grace" {
 				t.Fatalf("没摆成：裁判一回来就不等了：%s", v5Show(back))
 			}
+			// 重新等的是活着的这一个自己数的，不改现状：再重放一遍，和它手里的一字不差。
+			if again := string(task.JSON(replay(false).State)); again != string(task.JSON(back.State)) {
+				t.Errorf("重起以后，活着的和重放出来的不一样：\n活着 %s\n重放 %s", task.JSON(back.State), again)
+			}
 			if !v6Until(back, func() bool { return back.Session != "grace" }) {
 				t.Fatalf("等了 %v 还在等你说话，该只等 %d 毫秒", time.Since(since), grace)
 			}
