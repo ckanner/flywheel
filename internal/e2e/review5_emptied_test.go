@@ -194,6 +194,8 @@ func TestLateProcessOfOldTaskWritesNothing(t *testing.T) {
 		l.open()
 		l.untilLog("在干", 1, holding("干着"))
 		parent, judge, _ := l.r5Old()
+		// 这一件的守护没停住：客户端活满启动期，它记一笔“起稳了”。等它记完再拍
+		l.poll("守护记下起稳了", func() bool { return strings.Contains(read(l.taskDir()+"/seats/dev-1.json"), `"Healthy":true`) })
 		time.Sleep(300 * time.Millisecond) // 开始那一轮的钩子写完
 		l.ok(unix.Kill(parent.Pid, unix.SIGSTOP))
 		l.ok(unix.Kill(judge.Pid, unix.SIGSTOP))

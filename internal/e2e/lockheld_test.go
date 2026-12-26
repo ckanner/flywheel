@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -71,7 +70,8 @@ func TestStopSignalsJobWhoseLockIsStuck(t *testing.T) {
 	})
 }
 
-// F05：组长等登记锁等到放弃（锁被别人拿着），原因不能只留在 job.out：裁判那边（事件或现状）要看得到原因或者去哪找。
+// F05：组长等登记锁等到放弃（锁被别人拿着），裁判那边（事件或现状）要说得出是没等到哪把锁。
+// 组长和裁判等的是同一个期限 ms.job，谁先说都行，不看组长自己的 job.out。
 func TestJobLockTimeoutReasonReachesJudge(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		l.oneReturn()
@@ -83,14 +83,10 @@ func TestJobLockTimeoutReasonReachesJudge(t *testing.T) {
 		l.ok(unix.Kill(v.Pid, unix.SIGCONT))
 		l.poll("组长等锁等到放弃", func() bool { return born(v.Pid) != v.Born })
 		release()
-		outs, _ := filepath.Glob(l.home + "/tasks/" + l.task + "/rounds/*/check-*/out/job.out")
-		if !slices.ContainsFunc(outs, func(f string) bool { return strings.Contains(read(f), "等待锁超时") }) {
-			l.fail("没摆成：组长的 job.out 里没有等锁超时（%d 份）", len(outs))
-		}
 		events, state := l.home+"/tasks/"+l.task+"/events.jsonl", l.home+"/tasks/"+l.task+"/state.json"
 		l.poll("组长等锁超时的原因到了裁判那里", func() bool {
 			for _, f := range []string{events, state} {
-				if s := read(f); strings.Contains(s, "jobs.lock") || strings.Contains(s, "job.out") {
+				if s := read(f); strings.Contains(s, "等待锁") && strings.Contains(s, "jobs.lock 超时") {
 					return true
 				}
 			}
