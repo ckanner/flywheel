@@ -110,7 +110,9 @@ func TestWorkerDoesNotCleanReplacedJob(t *testing.T) {
 		child = Lookup(pid)
 		return child.Alive()
 	})
-	path, r := s5One(t)
+	var path string
+	var r JobRecord
+	waitFor(t, func() bool { path, r = s5One(t); return r.Phase == "running" }) // 它自己那一笔写完了再换人，不然是它先开的笔
 	defer func() { r.Leader.Kill(true, soon()); r.Worker.Kill(false, soon()) }()
 	other := r
 	other.Key = "别的一次"

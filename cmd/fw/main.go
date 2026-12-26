@@ -460,8 +460,12 @@ func find(h *host.Host, held bool, born int64, boot string) string {
 	}
 	a := proc.WaitReady(restart)
 	if !retried {
-		await(task.Message{Op: "find", Born: born, Boot: boot}, restart)
-		a = proc.WaitReady(restart)
+		if a.Cleanup || a.Mailbox {
+			await(task.Message{Op: "find", Born: born, Boot: boot}, restart)
+			a = proc.WaitReady(restart)
+		} else {
+			await(task.Message{Op: "find", NoteOnly: true, Born: born, Boot: boot}, restart)
+		}
 	}
 	if a.Cleanup {
 		task.Check(fmt.Errorf("找回未能收完进程：%s", a.Phase))

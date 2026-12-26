@@ -465,9 +465,13 @@ func (j *runner) receiveCtl(it inboxItem) {
 		}
 	} else if m.Op == "find" && len(m.Args) == 0 {
 		if !j.SeenRetry(filepath.Base(p)) {
-			j.record("user.retry", facts{ID: filepath.Base(p)})
+			j.record("user.retry", facts{ID: filepath.Base(p), Dead: j.deadSeats()})
 		}
-		reply, decided = j.find()
+		if m.NoteOnly {
+			reply, decided = "", true
+		} else {
+			reply, decided = j.find()
+		}
 	} else {
 		reply, decided = j.decide(filepath.Base(p), m)
 	}
@@ -1079,8 +1083,13 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	if m.Op == "retire" && (j.status == nil || !j.status.Gen.Matches(m.JudgeGen)) {
 		d.Refusal = "退场请求不属于这一代裁判"
 	}
-	if m.Op == "resume" && !j.Stopped && !j.Gate.Done && !j.prepareResume(&d) {
-		return "", false
+	if m.Op == "resume" && !j.Stopped && !j.Gate.Done {
+		if !j.prepareResume(&d) {
+			return "", false
+		}
+		if d.Refusal == "" {
+			d.Dead = j.deadSeats()
+		}
 	}
 	if !j.Gate.Done && m.Op == "reopen" && len(m.Args) == 1 && !j.prepareReopen(m.Args[0], &d) {
 		return "", false
@@ -1595,6 +1604,28 @@ func (j *runner) advance(d facts, t task.Snapshot) {
 		}
 		break
 	}
+}
+
+func (j *runner) deadSeats() []string {
+	var dead []string
+	for _, role := range []string{"dev", "plan"} {
+		seat := j.Seats[role]
+		if seat == nil || (role == "plan" && len(task.Config.Plan.Command) == 0) {
+			continue
+		}
+		n := 1
+		if role == "dev" {
+			n = j.Gate.Launch
+		}
+		var alive bool
+		if err := task.Try(func() { alive = j.seat(role, n).Alive() }); err != nil {
+			continue
+		}
+		if !alive {
+			dead = append(dead, role)
+		}
+	}
+	return dead
 }
 
 func (j *runner) seat(role string, n int) proc.Record {

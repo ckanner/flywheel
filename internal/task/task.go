@@ -497,6 +497,7 @@ type Message struct {
 	Source   string   `json:"source,omitempty"`
 	ChatSize *int64   `json:",omitempty"`
 	Op       string   `json:",omitempty"`
+	NoteOnly bool     `json:",omitempty"`
 	Args     []string `json:",omitempty"`
 	Launch   int      `json:",omitempty"`
 	PID      int      `json:",omitempty"`

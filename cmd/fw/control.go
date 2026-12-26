@@ -82,7 +82,6 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 			return false
 		}
 	case "resume":
-		wasStartup := slices.Contains(s.Held, "startup")
 		j.runSessionStep(&sessionStepData{
 			Event: sessionEvent{Kind: "resume", Born: at, Seen: a},
 			Obs:   obs,
@@ -92,7 +91,9 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 				seat.Early = 0
 				seat.Since = time.Time{}
 				seat.Reopens = 0
-				if wasStartup {
+			}
+			for _, role := range d.Dead {
+				if seat := s.Seats[role]; seat != nil {
 					seat.UserOpen = true
 				}
 			}

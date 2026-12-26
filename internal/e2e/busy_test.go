@@ -353,6 +353,10 @@ func TestHealthyWhileJudgeAway(t *testing.T) {
 		c = next()
 		l.killBoth()
 		l.poll("它活过了三秒", func() bool { return time.Since(time.Unix(0, c.Born)) > 3500*time.Millisecond })
+		// 守护的三秒从客户端接手算起，机器忙时比进程出生晚不少。等它记完再杀；一直不记，就照杀，让后面看出来。
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && !strings.Contains(read(l.taskDir()+"/seats/dev-1.json"), `"Healthy":true`); {
+			time.Sleep(20 * time.Millisecond)
+		}
 		l.kill(c.Pid, c.Born)
 		l.must("find")
 		early()

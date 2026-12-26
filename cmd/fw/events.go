@@ -33,6 +33,7 @@ type facts struct {
 	HookExpired  bool             `json:",omitempty"`
 	Progress     int              `json:",omitempty"`
 	Retry        string           `json:",omitempty"`
+	Dead         []string         `json:",omitempty"`
 	ID           string           `json:",omitempty"`
 	Mail         *mailTrouble     `json:",omitempty"`
 	Problem      string           `json:",omitempty"`
@@ -156,7 +157,7 @@ func (j *runner) record(kind string, d facts) string {
 	e := event{j.Seq + 1, task.Now(), kind, d}
 	before := task.JSON(j.State)
 	beforeProgress, beforeRetry := j.Progress, j.LastRetry
-	beforeEnd, beforeGrace := j.End, j.GraceUntil
+	beforeTurn, beforeEnd, beforeGrace := j.Turn, j.End, j.GraceUntil
 	j.liveAwake = task.Awake()
 	defer func() { j.liveAwake = 0 }()
 	if kind == "missing" && j.sentAt != 0 && j.liveAwake-j.sentAt >= task.LostWait().Milliseconds() {
@@ -195,7 +196,7 @@ func (j *runner) record(kind string, d facts) string {
 	} else {
 		if j.End == 0 {
 			j.endAt = 0
-		} else if beforeEnd == 0 {
+		} else if beforeEnd == 0 || j.End != beforeEnd || j.Turn != beforeTurn {
 			j.endAt = j.liveAwake
 		}
 		if j.GraceUntil == 0 {
@@ -306,14 +307,15 @@ func (j *runner) runSessionStep(sd *sessionStepData, d facts, w gate.Seen) sessi
 	return out
 }
 
-func (j *runner) applyRetry(name string) {
-	wasStartup := slices.Contains(j.Held, "startup")
+func (j *runner) applyRetry(name string, dead []string) {
 	if !j.MarkRetry(name) {
 		return
 	}
 	for _, seat := range j.Seats {
 		seat.Reopens = 0
-		if wasStartup {
+	}
+	for _, role := range dead {
+		if seat := j.Seats[role]; seat != nil {
 			seat.UserOpen = true
 		}
 	}
@@ -368,7 +370,7 @@ func (j *runner) apply(e *event) string {
 			holdAt(s, "startup", true, zeroIfNil(d.Moment))
 		}
 	case "user.retry":
-		j.applyRetry(d.ID)
+		j.applyRetry(d.ID, d.Dead)
 	case "restart":
 		g.Restart()
 		s.RetryCleanup()
@@ -535,7 +537,7 @@ func (j *runner) apply(e *event) string {
 			return "reject"
 		}
 	}
-	if old != nil && !oldWasDone && old.State == "done" {
+	if old != nil && !oldWasDone && (old.State == "done" || (g.Letter != nil && g.Letter.ID == old.ID && g.Letter.State == "done")) {
 		s.MarkProgress("letter:" + task.Num(old.ID))
 	}
 	if launch != g.Launch {
