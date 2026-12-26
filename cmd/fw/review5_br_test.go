@@ -253,6 +253,9 @@ func TestAStoppedTaskRefusesAtOnceEvenIfAHookIsHeld(t *testing.T) {
 		for _, op := range []string{"merge", "ack", "rework"} {
 			t.Run(why+"/"+op, func(t *testing.T) {
 				j := t3Page(t)
+				if op == "ack" { // 有一条返工等着点头，点头才可能被收下
+					j.Gate.Rework["7"] = nil
+				}
 				hook := task.Dir + "in/a.json"
 				if why == "停在坏行上" {
 					brBig(j.Transcript, 0, "坏的一行")
@@ -270,7 +273,10 @@ func TestAStoppedTaskRefusesAtOnceEvenIfAHookIsHeld(t *testing.T) {
 				}
 				key := task.Dir + "in/b.json"
 				m := task.Message{Op: op, Args: []string{task.Num(j.Gate.Wait.ID)}}
-				if op == "rework" {
+				switch op {
+				case "ack":
+					m.Args = append(m.Args, "7")
+				case "rework":
 					m.Args = append(m.Args, "再改改")
 				}
 				saveIn(key, m)
@@ -288,7 +294,7 @@ func TestAStoppedTaskRefusesAtOnceEvenIfAHookIsHeld(t *testing.T) {
 					v5Looks(j, 1)
 					time.Sleep(20 * time.Millisecond)
 				}
-				if j.Gate.Done || len(j.Gate.Rework) != 0 {
+				if j.Gate.Done || j.Gate.Rework["7"] != nil || op == "rework" && len(j.Gate.Rework) != 0 {
 					t.Errorf("停着时按的 %s，按继续以后自己办了：%s", op, v5Show(j))
 				}
 			})
