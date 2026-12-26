@@ -246,6 +246,56 @@ func TestMergeRightAfterResumeWaitsForTheHooks(t *testing.T) {
 	}
 }
 
+// 停着的时候按合并、点头、返工，当场答不行，不等留着的钩子：什么都没放出去，没有要等的。
+// 记录积得多时两样还会互相等：钩子读到一半，看见有合并等着答就让开，读过的全丢；合并又在等钩子办完。
+func TestAStoppedTaskRefusesAtOnceEvenIfAHookIsHeld(t *testing.T) {
+	for _, why := range []string{"暂停着，没读到位", "停在坏行上"} {
+		for _, op := range []string{"merge", "ack", "rework"} {
+			t.Run(why+"/"+op, func(t *testing.T) {
+				j := t3Page(t)
+				hook := task.Dir + "in/a.json"
+				if why == "停在坏行上" {
+					brBig(j.Transcript, 0, "坏的一行")
+					me := proc.Self()
+					saveIn(hook, task.Message{Op: "stop", Turn: "t8", Session: "s", Launch: 1, SeatGen: s10Gen, PID: me.PID, HookPID: 99999999, HookBorn: me.Born + 5, Path: j.Transcript})
+					v5Looks(j, 4)
+					if _, e := os.Stat(hook); e != nil || j.Problem == "" {
+						t.Fatalf("没摆成：该停着、钩子留着：钩子没了=%v，%s", e != nil, v5Show(j))
+					}
+				} else {
+					saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: "pause"})
+					v5Looks(j, 1)
+					bnMB(j, 100)
+					bnHook(j)
+				}
+				key := task.Dir + "in/b.json"
+				m := task.Message{Op: op, Args: []string{task.Num(j.Gate.Wait.ID)}}
+				if op == "rework" {
+					m.Args = append(m.Args, "再改改")
+				}
+				saveIn(key, m)
+				v5Looks(j, 1)
+				if done, _ := task.Replied(key); !done {
+					t.Errorf("该当眼答不行，还在等：%q，%s", j.requestWait, v5Show(j))
+				}
+				if why != "停在坏行上" {
+					if v6Until(j, func() bool { _, e := os.Stat(hook); return e != nil }); j.Turn != "t9" {
+						t.Errorf("钩子该随后办掉，读到 %d，一共 %d：%s", j.Chats[j.Transcript].Offset, r7Size(j.Transcript), v5Show(j))
+					}
+				}
+				saveIn(task.Dir+"in/"+task.Token()+".json", task.Message{Op: "resume"})
+				for range 10 {
+					v5Looks(j, 1)
+					time.Sleep(20 * time.Millisecond)
+				}
+				if j.Gate.Done || len(j.Gate.Rework) != 0 {
+					t.Errorf("停着时按的 %s，按继续以后自己办了：%s", op, v5Show(j))
+				}
+			})
+		}
+	}
+}
+
 // 当场答“暂不可用”的合并、返工，也记下是几时按的：比它早按的晚到了，不办。
 func TestARefusalOnTheSpotRemembersWhenYouPressed(t *testing.T) {
 	for _, why := range []string{"停着", "在忙"} {

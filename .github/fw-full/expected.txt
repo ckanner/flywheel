@@ -88,6 +88,7 @@ unit skip TestSleeps
 unit skip TestSlowSecondStep
 unit skip TestToolMailAgainstBefore
 
+unit red TestAStoppedTaskRefusesAtOnceEvenIfAHookIsHeld
 unit red TestAbandonedRetireDoesNotStopJudge
 unit red TestAbandonedTranscriptKeepsTheTurnInHand
 unit red TestAckAndReworkReadContentToo
