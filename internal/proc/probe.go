@@ -30,16 +30,34 @@ func (r RunRecord) child() (Judge, bool) {
 	return j, ok
 }
 
+func (r RunRecord) HasChild() bool {
+	_, ok := r.child()
+	return ok
+}
+
+func OldJudgePhase() string {
+	var r RunRecord
+	if task.ReadJSON(task.Dir+"run.json", &r) != nil {
+		return ""
+	}
+	if j, ok := r.child(); ok && j.Phase != "" {
+		return j.Phase
+	}
+	return ""
+}
+
 const Closing = "收尾"
 
 func probeWait() time.Duration { return max(300*time.Millisecond, task.RunWait()/10) }
 
 type Answer struct {
 	JudgeGen task.Generation
+	RunGen   task.Generation `json:",omitempty"`
 	Ready    bool
 	Cleanup  bool
 	Mailbox  bool
 	Waiting  bool
+	Held     bool `json:",omitempty"`
 	Phase    string
 }
 
@@ -51,6 +69,22 @@ func (r RunRecord) Ask() Answer {
 func (r RunRecord) ask(wait time.Duration) Answer {
 	j, ok := r.child()
 	if !ok {
+		if !r.Alive() || !r.Gen.Valid() {
+			return Answer{Phase: "等待裁判启动或重启"}
+		}
+		var path string
+		if Protect(func() { path = task.Post("in/probe/", task.Message{Op: "probe", RunGen: r.Gen}) }) != nil {
+			return Answer{Phase: "等待裁判启动或重启"}
+		}
+		reply := task.ReplyPath(path)
+		defer task.Unlink(reply)
+		defer task.Unlink(path)
+		for end := time.Now().Add(min(wait, 300*time.Millisecond)); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			var a Answer
+			if task.Read(reply, &a) && r.Gen.Matches(a.RunGen) {
+				return a
+			}
+		}
 		return Answer{Phase: "等待裁判启动或重启"}
 	}
 	var path string
@@ -74,18 +108,6 @@ func (r RunRecord) ask(wait time.Duration) Answer {
 		return a
 	}
 	return Answer{Phase: j.Phase + "，未收到裁判答话"}
-}
-
-// 旁听者能证明在场。没收到答话时，只有登记或进程已经失效才判离场。
-func (r RunRecord) Presence() (present bool, warning string) {
-	a := r.Ask()
-	if a.JudgeGen != "" {
-		return a.Phase != Closing, ""
-	}
-	if _, ok := r.child(); ok && r.Alive() && Registration() == r {
-		return false, "尚未确认裁判是否在场：" + a.Phase
-	}
-	return false, ""
 }
 
 type responder struct {
@@ -170,6 +192,9 @@ func (s *responder) respond(gen task.Generation) {
 	for _, p := range paths {
 		var m task.Message
 		if task.ReadJSON(p, &m) != nil || m.Op != "probe" {
+			continue
+		}
+		if m.RunGen != "" {
 			continue
 		}
 		if !gen.Matches(m.JudgeGen) {
@@ -331,6 +356,24 @@ func (r RunRecord) NeedsRestart() bool {
 	return true
 }
 
+func exitReason(r RunRecord) string {
+	var f Failure
+	if task.Read(task.Dir+"failure.json", &f) && f.Recovered == 0 && f.Reason != "" {
+		return f.String()
+	}
+	var s struct {
+		Cleanup bool
+		Problem string
+	}
+	if task.Read(task.Dir+"state.json", &s) && s.Cleanup && s.Problem != "" {
+		return "找回未能收完进程：" + s.Problem
+	}
+	if r.StopFailed.At != 0 {
+		return StopFailure(r.StopFailed.Phase, r.StopFailed.Reason)
+	}
+	return ""
+}
+
 // 自动叫醒先让投递者看原信是否已经办完。找回最多接手一次。
 func WaitReady(restart func()) Answer {
 	var why string
@@ -343,6 +386,9 @@ func WaitReady(restart func()) Answer {
 		r := Registration()
 		if r.NeedsRestart() {
 			if restart == nil {
+				if reason := exitReason(r); reason != "" {
+					task.Check(errors.New(reason))
+				}
 				task.Check(errors.New("等待裁判就绪时父进程已退出"))
 			}
 			restart()

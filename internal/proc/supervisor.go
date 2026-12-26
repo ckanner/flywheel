@@ -22,6 +22,7 @@ type stopNote struct {
 	Phase  string `json:",omitempty"`
 	Reason string
 	At     int64
+	Crash  bool `json:",omitempty"`
 }
 
 type RunRecord struct {
@@ -174,7 +175,13 @@ func (j *Judge) Enter(phase string) {
 func (j *Judge) Report() {
 	if e := recover(); e != nil {
 		j.Reason = fmt.Sprint(e)
-		Protect(func() { task.Save(task.Dir+"judge.json", j) })
+		if err := Protect(func() { task.Save(task.Dir+"judge.json", j) }); err != nil {
+			fmt.Fprintln(os.Stderr, j.Reason)
+		}
+		if f := os.NewFile(5, "reason"); f != nil {
+			fmt.Fprintln(f, j.Reason)
+			f.Close()
+		}
 		os.Exit(1)
 	}
 }
@@ -206,10 +213,12 @@ type supervisor struct {
 	stopHeld  bool
 }
 
-func (s *supervisor) save(file string, v any) {
-	if err := Protect(func() { task.Save(task.Dir+file, v) }); err != nil {
+func (s *supervisor) save(file string, v any) error {
+	err := Protect(func() { task.Save(task.Dir+file, v) })
+	if err != nil {
 		s.show(fmt.Sprintf("写 %s 失败：%v\n", file, err))
 	}
+	return err
 }
 
 func (s *supervisor) markTried() {
@@ -252,7 +261,7 @@ func (s *supervisor) readStop() (bool, bool) {
 		}
 	}
 	if err == nil {
-		if s.reg.Held.At != 0 {
+		if s.reg.Held.At != 0 && !s.reg.Held.Crash {
 			s.clearReg(func(r *RunRecord) { r.Held = stopNote{} })
 		}
 		return done, true
@@ -266,7 +275,7 @@ func (s *supervisor) holdStop(err error) {
 		Protect(func() { s.register(true) })
 	}
 	reason := UnreadableStop(err)
-	if s.reg.Held.At == 0 || s.reg.Held.Reason != reason {
+	if s.reg.Held.At == 0 || (!s.reg.Held.Crash && s.reg.Held.Reason != reason) {
 		s.reg.Held = stopNote{Reason: reason, At: task.Now()}
 		if s.reg.Gen != "" {
 			s.save("run.json", s.reg)
@@ -322,31 +331,47 @@ func (s *supervisor) seedRetries() {
 
 // 进展和人按的找回/继续都原子地写进流水；只在崩后或站稳时增量扫一遍。
 func (s *supervisor) syncFromLog() bool {
+	changed := false
+	// 平常的 find 只投不等；裁判还没读到就崩了，原件仍在收件夹里，崩的那一刻也要认这一次。
+	if paths, err := task.List("in"); err == nil {
+		for _, p := range paths {
+			name := filepath.Base(p)
+			if s.f.seenRetry(name) {
+				continue
+			}
+			var m task.Message
+			if task.ReadJSON(p, &m) == nil && m.Launch == 0 && m.Op == "find" && m.NoteOnly && len(m.Args) == 0 {
+				s.f.addRetry(name)
+				s.f.Count = 0
+				changed = true
+			}
+		}
+	}
 	f, err := os.Open(task.Dir + "events.jsonl")
 	if err != nil {
-		return false
+		return changed
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return false
+		return changed
 	}
 	if info.Size() < s.logOffset {
 		s.logOffset = 0
 	}
 	if info.Size() == s.logOffset {
-		return false
+		return changed
 	}
 	if _, err := f.Seek(s.logOffset, io.SeekStart); err != nil {
-		return false
+		return changed
 	}
 	b, err := io.ReadAll(f)
 	if err != nil {
-		return false
+		return changed
 	}
 	n := bytes.LastIndexByte(b, '\n') + 1
 	if n == 0 {
-		return false
+		return changed
 	}
 	s.logOffset += int64(n)
 	maxProgress := s.f.Progress
@@ -368,7 +393,6 @@ func (s *supervisor) syncFromLog() bool {
 			retries = append(retries, rec.Data.Retry)
 		}
 	}
-	changed := false
 	if maxProgress > s.f.Progress {
 		s.f.Progress = maxProgress
 		s.f.Count = 0
@@ -393,11 +417,24 @@ func (s *supervisor) fail(role, phase string, err error) {
 		f.Held = f.Count >= 3
 		f.Role, f.Judge, f.Phase, f.Reason = role, s.child, phase, err.Error()
 		f.At, f.Recovered = task.Now(), 0
-		s.save("failure.json", s.f)
+		saveErr := s.save("failure.json", s.f)
+		if f.Held && saveErr != nil {
+			s.reg.Held = stopNote{
+				Phase:  phase,
+				Reason: fmt.Sprintf("%s，failure.json 写不进去：%v", f.String(), saveErr),
+				At:     f.At,
+				Crash:  true,
+			}
+			if s.reg.Gen != "" {
+				s.save("run.json", s.reg)
+			}
+		} else if f.Held && s.reg.Held.Crash {
+			s.clearReg(func(r *RunRecord) { r.Held = stopNote{} })
+		}
 		s.show(f.String() + "\n")
 		return
 	}
-	s.reg.StopFailed = stopNote{phase, err.Error(), task.Now()}
+	s.reg.StopFailed = stopNote{Phase: phase, Reason: err.Error(), At: task.Now()}
 	if s.reg.Gen != "" {
 		s.save("run.json", s.reg)
 	}
@@ -463,13 +500,27 @@ func (s *supervisor) requests() (start bool) {
 				s.tried = append(s.tried, p)
 				start = true
 				return
-			case s.reg.Held.At != 0:
+			case s.reg.Held.At != 0 && !s.reg.Held.Crash:
 				if done, ok := s.readStop(); ok && !done {
 					start = true
 				} else if !ok {
 					task.Reply(p, s.reg.Held.Reason)
 				}
 				return
+			case s.reg.Held.Crash:
+				if !s.f.seenRetry(name) {
+					s.f.addRetry(name)
+					s.f.Held, s.f.Count = false, 0
+					s.save("failure.json", s.f)
+					s.clearReg(func(r *RunRecord) { r.Held = stopNote{} })
+					start = true
+					return
+				}
+				if m.Op == "resume" {
+					task.Reply(p, "继续未能确认："+s.reg.Held.Reason)
+				} else {
+					task.Reply(p, "找回失败："+s.reg.Held.Reason)
+				}
 			case !s.f.seenRetry(name):
 				var saved Failure
 				if err := task.ReadJSON(task.Dir+"failure.json", &saved); err != nil && !os.IsNotExist(err) {
@@ -494,6 +545,31 @@ func (s *supervisor) requests() (start bool) {
 	return start
 }
 
+func (s *supervisor) answerProbes() {
+	paths, err := task.List("in/probe")
+	if err != nil {
+		return
+	}
+	reason := s.f.String()
+	if s.reg.Held.At != 0 {
+		reason = s.reg.Held.Reason
+	}
+	if s.stopHeld && s.reg.StopFailed.At != 0 {
+		reason = StopFailure(s.reg.StopFailed.Phase, s.reg.StopFailed.Reason)
+	}
+	for _, p := range paths {
+		var m task.Message
+		if task.ReadJSON(p, &m) != nil || m.Op != "probe" || !s.reg.Gen.Matches(m.RunGen) {
+			continue
+		}
+		if _, err := task.Stat(p); err == nil {
+			Protect(func() {
+				task.Reply(p, Answer{RunGen: s.reg.Gen, Held: s.held(), Phase: reason})
+			})
+		}
+	}
+}
+
 func supervise(lock *os.File, stopOnly bool) {
 	s := supervisor{lock: lock, show: Display(os.Stderr)}
 	s.reg.StopOnly = stopOnly
@@ -503,12 +579,19 @@ func supervise(lock *os.File, stopOnly bool) {
 	if err := task.ReadJSON(task.Dir+"failure.json", &s.f); err != nil && !os.IsNotExist(err) {
 		s.f = Failure{Held: true, At: task.Now(), Role: "run", Phase: "读取故障记录", Reason: err.Error(), Count: 1}
 	}
+	if !stopOnly {
+		var old RunRecord
+		if task.ReadJSON(task.Dir+"run.json", &old) == nil && old.Held.At != 0 && old.Held.Crash {
+			s.reg.Held = old.Held
+		}
+	}
 	s.seedRetries()
-	if s.f.Held && !stopOnly {
+	if s.held() && !stopOnly {
 		if err := Protect(func() { s.register(true) }); err != nil {
 			s.show(err.Error() + "\n")
 		}
 	}
+	var nextReg time.Time
 	for task.Current() {
 		if s.f.Held && !stopOnly {
 			s.show(s.f.String() + "\n")
@@ -517,7 +600,12 @@ func supervise(lock *os.File, stopOnly bool) {
 			if stopOnly || !task.Current() {
 				return
 			}
-			time.Sleep(100 * time.Millisecond)
+			if s.reg.Gen == "" && !time.Now().Before(nextReg) {
+				_ = Protect(func() { s.register(true) })
+				nextReg = time.Now().Add(250 * time.Millisecond)
+			}
+			s.answerProbes()
+			time.Sleep(50 * time.Millisecond)
 		}
 		if s.run() || !task.Current() {
 			return
@@ -554,7 +642,10 @@ func (s *supervisor) register(keepHeld bool) {
 			task.ReadJSON(task.Dir+"run.json", &old)
 			var held stopNote
 			if keepHeld {
-				held = old.Held
+				held = s.reg.Held
+				if held.At == 0 && old.Held.At != 0 && old.Held.Crash {
+					held = old.Held
+				}
 			}
 			reg := RunRecord{Record: Self(), Gen: gen, Since: task.Now(), StopOnly: s.reg.StopOnly, StopFailed: old.StopFailed, Held: held}
 			task.Save(task.Dir+"run.json", reg)
@@ -572,7 +663,7 @@ func (s *supervisor) run() bool {
 		}
 	}
 	var cmd *exec.Cmd
-	var writer *os.File
+	var writer, reportR *os.File
 	phase := "登记父进程"
 	s.child = Record{}
 	if err := Protect(func() {
@@ -589,8 +680,12 @@ func (s *supervisor) run() bool {
 		task.Must(err)
 		defer reader.Close()
 		writer = w
+		rr, rw, err := os.Pipe()
+		task.Must(err)
+		defer rw.Close()
+		reportR = rr
 		cmd = exec.Command(task.Self, "judge", task.ID, task.Num(os.Getpid()), string(s.reg.JudgeGen), string(s.reg.Gen))
-		cmd.ExtraFiles = []*os.File{s.lock, reader}
+		cmd.ExtraFiles = []*os.File{s.lock, reader, rw}
 		// 终端挂断由父进程处理，裁判从管道得知后还要收尾。
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -603,6 +698,9 @@ func (s *supervisor) run() bool {
 		if writer != nil {
 			writer.Close()
 		}
+		if reportR != nil {
+			reportR.Close()
+		}
 		if !task.Current() {
 			return true
 		}
@@ -610,13 +708,26 @@ func (s *supervisor) run() bool {
 		return false
 	}
 	defer writer.Close()
+	report := make(chan string, 1)
+	go func() {
+		defer reportR.Close()
+		b, _ := io.ReadAll(io.LimitReader(reportR, 64<<10))
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			if line := strings.TrimSpace(lines[i]); line != "" {
+				report <- line
+				return
+			}
+		}
+		report <- ""
+	}()
 	if err := Protect(func() { s.child = Lookup(cmd.Process.Pid) }); err != nil {
 		s.show(fmt.Sprintf("无法核对裁判 %d：%v\n", cmd.Process.Pid, err))
 	}
-	return s.wait(cmd)
+	return s.wait(cmd, report)
 }
 
-func (s *supervisor) wait(cmd *exec.Cmd) bool {
+func (s *supervisor) wait(cmd *exec.Cmd, report <-chan string) bool {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	limit := task.OptionalSpec().JudgeWait()
@@ -704,10 +815,12 @@ func (s *supervisor) wait(cmd *exec.Cmd) bool {
 			}
 			return false
 		}
-		if readErr != nil && !os.IsNotExist(readErr) {
-			err = errors.Join(err, readErr)
-		} else if stage.Reason != "" {
+		if stage.Reason != "" {
 			phase, err = stage.Phase, errors.New(stage.Reason)
+		} else if reported := <-report; reported != "" {
+			err = errors.New(reported)
+		} else if readErr != nil && !os.IsNotExist(readErr) {
+			err = errors.Join(err, readErr)
 		}
 		s.fail("judge", phase, err)
 		return cleanup && !s.f.Held

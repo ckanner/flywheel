@@ -282,6 +282,7 @@ func main() {
 			panic("裁判锁无效")
 		}
 		unix.CloseOnExec(3)
+		unix.CloseOnExec(5)
 		parent := number(a[2])
 		if os.Getppid() != parent {
 			return
@@ -325,7 +326,10 @@ func main() {
 }
 func open(path string) {
 	create(path)
-	a := proc.WaitReady(nil)
+	var a proc.Answer
+	if err := proc.Protect(func() { a = proc.WaitReady(nil) }); err != nil {
+		task.Check(fmt.Errorf("%v。请执行 %s", err, task.Ctl("find", task.ID, task.Home)))
+	}
 	if note := readyNote(a); note != "" {
 		fmt.Fprintln(os.Stderr, note)
 	}
@@ -384,8 +388,12 @@ func create(path string) {
 		task.Check(err)
 	}
 	task.Dir = final
-	task.Must(h.Open("run", 0))
-	proc.RequireParent()
+	if err := proc.Protect(func() {
+		task.Must(h.Open("run", 0))
+		proc.RequireParent()
+	}); err != nil {
+		task.Check(fmt.Errorf("%v。请执行 %s", err, task.Ctl("find", task.ID, task.Home)))
+	}
 }
 func wakeHeld() bool {
 	var failure proc.Failure
@@ -454,7 +462,11 @@ func find(h *host.Host, held bool, born int64, boot string) string {
 		h.Wake(true)
 	}
 	current := host.Load()
-	retried := held || h.Unsettled() || current.Unsettled() || current.Notice != ""
+	parentHeld := false
+	if r := proc.Registration(); r.Alive() && !r.HasChild() {
+		parentHeld = r.Ask().Held
+	}
+	retried := held || parentHeld || h.Unsettled() || current.Unsettled() || current.Notice != ""
 	if retried {
 		await(task.Message{Op: "find", Born: born, Boot: boot}, restart)
 	}
@@ -464,7 +476,7 @@ func find(h *host.Host, held bool, born int64, boot string) string {
 			await(task.Message{Op: "find", Born: born, Boot: boot}, restart)
 			a = proc.WaitReady(restart)
 		} else {
-			await(task.Message{Op: "find", NoteOnly: true, Born: born, Boot: boot}, restart)
+			hook.Post(task.Message{Op: "find", NoteOnly: true, Born: born, Boot: boot})
 		}
 	}
 	if a.Cleanup {

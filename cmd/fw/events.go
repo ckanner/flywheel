@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
@@ -37,6 +38,7 @@ type facts struct {
 	ID           string           `json:",omitempty"`
 	Mail         *mailTrouble     `json:",omitempty"`
 	Problem      string           `json:",omitempty"`
+	WriteFail    bool             `json:",omitempty"`
 	BadReceipt   string           `json:",omitempty"`
 	Broken       *badLine         `json:",omitempty"`
 	Refusal      string           `json:",omitempty"`
@@ -307,15 +309,44 @@ func (j *runner) runSessionStep(sd *sessionStepData, d facts, w gate.Seen) sessi
 	return out
 }
 
+func addWriteHeld(s *task.State, why string) {
+	if !slices.Contains(s.WriteHeld, why) {
+		s.WriteHeld = append(s.WriteHeld, why)
+	}
+}
+
 func (j *runner) applyRetry(name string, dead []string) {
 	if !j.MarkRetry(name) {
 		return
 	}
-	for _, seat := range j.Seats {
+	s := j.State
+	if len(s.WriteHeld) > 0 {
+		for _, why := range s.WriteHeld {
+			holdAt(s, why, false, task.Moment{})
+			switch why {
+			case "jobs":
+				s.Failures = 0
+				s.JobWarning = ""
+				if !s.Cleanup {
+					s.Problem = ""
+				}
+			case "startup":
+				for _, seat := range s.Seats {
+					seat.Early = 0
+					seat.Since = time.Time{}
+					seat.Reopens = 0
+				}
+				s.StartupLine = ""
+				s.Redelivery = false
+			}
+		}
+		s.WriteHeld = nil
+	}
+	for _, seat := range s.Seats {
 		seat.Reopens = 0
 	}
 	for _, role := range dead {
-		if seat := j.Seats[role]; seat != nil {
+		if seat := s.Seats[role]; seat != nil {
 			seat.UserOpen = true
 		}
 	}
@@ -358,6 +389,14 @@ func (j *runner) apply(e *event) string {
 				seat.Early++
 				if seat.Early >= 3 {
 					s.StartupLine = ""
+					if d.Problem != "" {
+						cmd := task.Ctl("resume", task.ID, task.Home)
+						if d.WriteFail {
+							addWriteHeld(s, "startup")
+							cmd = task.Ctl("find", task.ID, task.Home)
+						}
+						s.StartupLine = fmt.Sprintf("%s 客户端启动后连续退出（%d 次）：%s。请执行 %s", d.ID, seat.Early, d.Problem, cmd)
+					}
 					holdAt(s, "startup", true, zeroIfNil(d.Moment))
 				}
 			}
@@ -515,6 +554,11 @@ func (j *runner) apply(e *event) string {
 				j.sentAt = j.liveAwake
 			}
 		}
+		if e.Kind == "missing" && d.Problem != "" {
+			s.JobWarning = d.Problem
+		} else if e.Kind == "sent" && strings.HasPrefix(s.JobWarning, "queue ") {
+			s.JobWarning = ""
+		}
 		if e.Kind != "missing" || d.Lost {
 			s.Knock = old.Knock
 		}
@@ -527,7 +571,11 @@ func (j *runner) apply(e *event) string {
 	case "check.result", "review.result", "verify.result", "appeal.result":
 		j.finish(d.Result, w, zeroIfNil(d.Moment))
 		s.JobWarning = d.Problem
-		if s.Failures >= 2 && d.Problem != "" {
+		if d.WriteFail && d.Result == nil && s.Stage != "verify" {
+			holdAt(s, "jobs", true, zeroIfNil(d.Moment))
+			addWriteHeld(s, "jobs")
+		}
+		if (s.Failures >= 2 || d.WriteFail) && d.Problem != "" {
 			s.Problem = d.Problem
 		}
 	default:

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -209,12 +210,15 @@ func TestOnlyTheOpenYouAskedForIsNotCounted(t *testing.T) {
 // 两种换法：后一轮的停下先到、开始后到；停下的钩子都没来，下一条钩子到时，一次从对话记录里读到后一轮的开始和结束。
 func TestEachTurnWaitsItsOwnGrace(t *testing.T) {
 	const grace = 1000
-	for what, next := range map[string]func(j *runner){
-		"停下先到，开始后到": func(j *runner) {
+	for what, next := range map[string]func(t *testing.T, j *runner){
+		"停下先到，开始后到": func(t *testing.T, j *runner) {
 			t3Hook(j, task.Message{Op: "stop", Turn: "b", Session: "s1"})
+			if j.Turn != "a" || j.Session != "grace" { // 别的轮的停下，不许把正在宽限里的这一轮结掉
+				t.Fatalf("前一轮还没等满，后一轮的停下先到，该还是前一轮、还在宽限里：%s", v5Show(j))
+			}
 			t3Hook(j, task.Message{Op: "start", Turn: "b", Session: "s1", Prompt: "再聊"})
 		},
-		"从对话记录里一次读到": func(j *runner) {
+		"从对话记录里一次读到": func(_ *testing.T, j *runner) {
 			t3Chat(j, `{"type":"start","turn":"b","prompt":"再聊"}`)
 			t3Chat(j, `{"type":"end","turn":"b","how":"done"}`)
 			info, err := os.Stat(j.Transcript)
@@ -235,7 +239,7 @@ func TestEachTurnWaitsItsOwnGrace(t *testing.T) {
 				t.Fatalf("没摆成要验的样子：前一轮该在宽限里：%s", v5Show(j))
 			}
 			time.Sleep(grace * 7 / 10 * time.Millisecond)
-			next(j)
+			next(t, j)
 			since := time.Now()
 			if j.Turn != "b" || j.Session != "grace" {
 				t.Fatalf("没摆成要验的样子：该换到后一轮，也在宽限里：%s", v5Show(j))
@@ -311,5 +315,48 @@ func TestPlainFindDoesNotWaitForWhatTheJudgeCannotSee(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// 客户端自己重开满了，停着等你：裁判答“就绪”不止一处，哪一处答的都要带上为什么停着，find 才说得出。
+// 先问好、等在那儿，再起裁判真的主循环：接住这一问的，总是它去看代码以前的那一处。
+func TestEveryReadyAnswerSaysWhyTheClientIsNotReopened(t *testing.T) {
+	j := t3Page(t)
+	gone := proc.Self()
+	gone.Born--
+	s10Seat(j, gone)
+	j.record("healthy", facts{ID: "dev", Gen: s10Gen})
+	m := nowMoment()
+	j.record("reopen.limit", facts{ID: "dev", Gen: s10Gen, Moment: &m})
+	if !slices.Equal(j.Held, []string{"startup"}) || !strings.Contains(j.StartupLine, "没往前走") || j.Problem != "" {
+		t.Fatalf("没摆成要验的样子：该停在 startup 上，说得出为什么：%s", v5Show(j))
+	}
+	task.Config.MS.Run = 600_000 // 问的人多等一会儿，等得到裁判起来
+	status := &proc.Judge{Record: proc.Self(), Gen: "j1"}
+	defer status.Listen()()
+	status.Enter("启动裁判")
+	path := task.Post("in/probe/", task.Message{Op: "probe", JudgeGen: "j1"})
+	time.Sleep(300 * time.Millisecond) // 旁听的二十毫秒看一眼，这时已经接了这一问、在等裁判答
+	ended := make(chan error, 1)
+	go func() { ended <- task.Try(func() { judge(os.Getppid(), status) }) }()
+	defer func() {
+		saveIn(task.Dir+"in/retire.json", task.Message{Op: "retire", JudgeGen: "j1"})
+		select {
+		case <-ended:
+		case <-time.After(time.Minute):
+			t.Error("请它退场，裁判一分钟还没退")
+		}
+	}()
+	var a proc.Answer
+	for end := time.Now().Add(20 * time.Second); !task.Read(task.ReplyPath(path), &a); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("二十秒没等到裁判答话")
+		}
+	}
+	if !a.Ready {
+		t.Fatalf("没摆成要验的样子：该是裁判答的就绪：%+v", a)
+	}
+	if !strings.Contains(a.Phase, "没往前走") {
+		t.Errorf("停着等你，裁判答就绪却没说为什么：%q，现状里写着 %q", a.Phase, j.StartupLine)
 	}
 }

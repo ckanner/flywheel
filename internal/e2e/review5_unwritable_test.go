@@ -13,6 +13,7 @@ const r5Broken = "摆好的毛病，一起来就崩"
 
 // fullFw 是写不进去的那一版：平常报盘满；场地里有 r5-denied，报没权限。列目录、打开文件也记一笔，看得出一个进程又看了几眼。
 // 场地里有 r5-broken，裁判一起来就崩，和写不写得进去是两回事。
+// 场地里有 r5-screen，座位的话只到屏幕上，不进文件：在 Rex 里就是这样，靠读那份文件说原因的，到了 Rex 里就说不出。
 func fullFw(t *testing.T) string {
 	t.Helper()
 	const file = "../task/task.go"
@@ -24,6 +25,8 @@ func fullFw(t *testing.T) string {
 		{"../../cmd/fw/judge.go", `	status.Enter("重放 events.jsonl")` + "\n", `	status.Enter("重放 events.jsonl")
 	if _, e := os.Stat(task.Home + "/r5-broken"); e == nil { panic("` + r5Broken + `") }
 `},
+		{"../host/open.go", "		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n		CheckOpening()\n", `		if _, e := os.Stat(task.Home + "/r5-screen"); e == nil && role != "run" { c.Stdout, c.Stderr = nil, nil }
+` + "		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n		CheckOpening()\n"},
 	}...))
 }
 

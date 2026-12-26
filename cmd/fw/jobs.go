@@ -27,31 +27,62 @@ type result struct {
 	Kept        *bool
 }
 
-func (r result) valid(stage string) bool {
+func (r result) valid(stage string) bool { return r.check(stage) == nil }
+
+func (r result) check(stage string) error {
 	switch stage {
 	case "verify":
-		return r.Fails == nil && r.Open == nil && r.Kept == nil && slices.Contains([]string{"成立", "不成立", "核对不了"}, r.Proof)
+		if r.Fails != nil || r.Open != nil || r.Kept != nil {
+			return errors.New("包含不应有的字段")
+		}
+		if !slices.Contains([]string{"成立", "不成立", "核对不了"}, r.Proof) {
+			return errors.New("缺少有效的 proof")
+		}
+		return nil
 	case "appeal":
-		return r.Fails == nil && r.Open == nil && r.Proof == "" && r.Kept != nil
-	}
-	check := stage == "check" && r.Fails != nil && r.Open == nil
-	review := stage == "review" && r.Open != nil && r.Fails == nil
-	if (!check && !review) || r.Kept != nil || r.Proof != "" {
-		return false
+		if r.Fails != nil || r.Open != nil || r.Proof != "" {
+			return errors.New("包含不应有的字段")
+		}
+		if r.Kept == nil {
+			return errors.New("缺少 kept")
+		}
+		return nil
+	case "check":
+		if r.Fails == nil {
+			return errors.New("缺少 fails")
+		}
+		if r.Open != nil || r.Kept != nil || r.Proof != "" {
+			return errors.New("包含不应有的字段")
+		}
+	case "review":
+		if r.Open == nil {
+			return errors.New("缺少 open")
+		}
+		if r.Fails != nil || r.Kept != nil || r.Proof != "" {
+			return errors.New("包含不应有的字段")
+		}
+	default:
+		return fmt.Errorf("未知阶段 %s", stage)
 	}
 	seen := map[string]bool{}
-	for _, i := range slices.Concat(r.Fails, r.Open) {
+	for idx, i := range slices.Concat(r.Fails, r.Open) {
+		if i.ID == "" {
+			return fmt.Errorf("第 %d 条缺少 id", idx+1)
+		}
 		if seen[i.ID] {
-			return false
+			return fmt.Errorf("编号 %s 重复", i.ID)
 		}
 		seen[i.ID] = true
+		if strings.TrimSpace(i.Text) == "" {
+			return fmt.Errorf("编号 %s 缺少 text", i.ID)
+		}
 		// 编号原样占信里的一格，不能含分隔符或换行。
-		if i.ID == "" || strings.TrimSpace(i.Text) == "" || strings.ContainsRune(i.ID, '：') ||
+		if strings.ContainsRune(i.ID, '：') ||
 			strings.ContainsFunc(i.ID, unicode.IsSpace) || strings.ContainsFunc(i.ID, unicode.IsControl) {
-			return false
+			return fmt.Errorf("编号 %q 含空白、控制字符或全角冒号", i.ID)
 		}
 	}
-	return true
+	return nil
 }
 
 func checkVersionKey(k gate.Key) string {
@@ -150,14 +181,18 @@ func (j *runner) completed() *facts {
 		var r result
 		path := job.Out + "/result.json"
 		err = task.Try(func() {
-			if !task.ReadInput(path, &r) || !r.valid(job.Kind) {
-				task.Check(fmt.Errorf("%s：%s 结果缺失、字段无效或编号重复", path, job.Kind))
+			if !task.ReadInput(path, &r) {
+				task.Check(fmt.Errorf("%s：%s 结果缺失", path, job.Kind))
+			}
+			if e := r.check(job.Kind); e != nil {
+				task.Check(fmt.Errorf("%s：%s 结果无效：%w", path, job.Kind, e))
 			}
 			d.Result = &r
 		})
 	}
 	if err != nil && !os.IsNotExist(err) {
 		d.Problem = err.Error()
+		d.WriteFail = job.WriteFailed()
 	}
 	return &d
 }

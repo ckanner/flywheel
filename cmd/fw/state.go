@@ -65,6 +65,9 @@ func printState() {
 		if runErr == nil && run.Alive() {
 			return false
 		}
+		if result.Stopped && !result.StopComplete {
+			return true
+		}
 		files, err := task.List("in")
 		if err != nil {
 			return false
@@ -123,17 +126,33 @@ func printState() {
 	}
 	if !result.Snapshot {
 		err := task.Try(func() {
-			present, warning := proc.Registration().Presence()
-			if warning != "" {
-				result.Warning = strings.TrimSpace(result.Warning + "\n" + warning)
-			} else {
-				result.Snapshot = !present
+			r := proc.Registration()
+			a := r.Ask()
+			switch {
+			case a.RunGen != "" && a.Held:
+				result.Line, result.Needs = a.Phase, true
+			case a.JudgeGen != "":
+				result.Snapshot = a.Phase == proc.Closing
+			default:
+				if r.HasChild() && r.Alive() && proc.Registration() == r {
+					result.Warning = strings.TrimSpace(result.Warning + "\n尚未确认裁判是否在场：" + a.Phase)
+				} else {
+					result.Snapshot = true
+				}
 			}
 		})
 		if err != nil {
 			result.Snapshot, result.Needs = true, true
 			result.Problem = strings.TrimSpace(result.Problem + "\n" + err.Error())
 		}
+	}
+	hasReason := active || (runErr == nil && (run.StopFailed.At != 0 || run.Held.At != 0)) ||
+		(fault != nil && !os.IsNotExist(fault)) || (runErr != nil && !os.IsNotExist(runErr))
+	if result.Snapshot && !hasReason && !result.Needs && (result.Gate == nil || !result.Gate.Done) && !result.Stopped && issue == nil &&
+		(runErr != nil || !run.Alive()) {
+		note := "父进程不在了，没有留下原因。请执行 " + task.Ctl("find", task.ID, task.Home)
+		result.Warning = strings.TrimSpace(result.Warning + "\n" + note)
+		result.Needs = true
 	}
 	if issue := task.CheckInstance(false); issue != nil {
 		result.Warning = strings.TrimSpace(result.Warning + "\n" + issue.Error())

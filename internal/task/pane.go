@@ -13,6 +13,7 @@ func (g Generation) Receipt() string  { return g.PaneDir() + "/receipt.json" }
 func (g Generation) Lost() string     { return g.PaneDir() + "/lost.json" }
 func (g Generation) Starting() string { return g.PaneDir() + "/starting.json" }
 func (g Generation) ExecPID() string  { return g.Starting() + ".pid" }
+func (g Generation) SeatOut() string  { return g.PaneDir() + "/seat.out" }
 
 // 回执最后删。清到一半退出，接手者还能用它核对格号。归档和陌生文件留在原处。
 func (g Generation) DiscardPane() bool {
@@ -24,7 +25,7 @@ func (g Generation) DiscardPane() bool {
 	if err != nil && !os.IsNotExist(err) {
 		return false
 	}
-	paths := []string{g.Lost(), g.ExecPID() + ".tmp", g.ExecPID(), g.Starting(), g.Receipt()}
+	paths := []string{g.Lost(), g.ExecPID() + ".tmp", g.ExecPID(), g.Starting(), g.SeatOut(), g.Receipt()}
 	for _, e := range entries {
 		if strings.HasSuffix(e.Name(), ".stderr") {
 			paths = append([]string{dir + "/" + e.Name()}, paths...)

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -37,7 +38,14 @@ func (j *runner) panel() {
 	case s.Mailbox != "":
 		s.Line, s.Needs = s.Mailbox, true
 	case s.Problem != "":
-		s.Line, s.Needs = reasons["read"], true
+		if s.JobWarning != "" && slices.Contains(s.Held, "jobs") {
+			s.Line, s.Needs = s.JobWarning, true
+			if !strings.Contains(s.JobWarning, proc.WriteFailPrefix) {
+				s.Line = "检查未能完成：" + s.JobWarning
+			}
+		} else {
+			s.Line, s.Needs = reasons["read"], true
+		}
 	case len(s.Held) > 0:
 		s.Line, s.Needs = reasons[s.Held[0]], true
 		if s.Held[0] == "hook" {
@@ -99,7 +107,7 @@ func (j *runner) draw() {
 		}
 		cmd := task.Ctl("resume", id, home)
 		switch {
-		case why == "run" || why == "read" && j.badReceipt != "":
+		case why == "run" || why == "read" && j.badReceipt != "" || slices.Contains(j.WriteHeld, why):
 			cmd = task.Ctl("find", id, home)
 		case why == "dev" || why == "plan":
 			cmd = task.Ctl("reopen", id, home, why)

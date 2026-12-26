@@ -211,7 +211,7 @@ func handleMail(op string, end time.Time, state *task.State, use func()) (string
 		}
 		m.Failed, v = true, "疑"
 	}
-	if m.Retry && (op == "起来" || op == "复核") && (v == "疑" || v == "拒" || v == "先找") {
+	if m.Retry && (op == "open" || op == "起来" || op == "复核") && (v == "疑" || v == "拒" || v == "先找") {
 		v = "重看"
 	}
 	return v, m

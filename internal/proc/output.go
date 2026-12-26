@@ -4,11 +4,37 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/task"
 	"golang.org/x/sys/unix"
 )
+
+const WriteFailPrefix = "写不进去"
+
+// LastLine 返回日志末尾最后一行非空输出，去掉 recover 打出的 "panic: " 前缀。
+func LastLine(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err == nil && info.Size() > 64<<10 {
+		_, _ = f.Seek(info.Size()-(64<<10), io.SeekStart)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if s := strings.TrimSpace(lines[i]); s != "" {
+			return strings.TrimPrefix(s, "panic: ")
+		}
+	}
+	return ""
+}
 
 const logLimit = 1 << 20
 

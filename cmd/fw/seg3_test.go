@@ -67,6 +67,7 @@ func TestStateMarksDeadJudgeSnapshot(t *testing.T) {
 		}, true},
 		{"在场，答得出能办事", func() func() { return fakeReady("") }, false},
 		{"在场，正等一条很慢的命令", s8Busy, false},
+		{"登记都在，一时没人答", func() func() { s3Live("j1"); return func() {} }, false},
 	}
 	for _, c := range cases {
 		os.Remove(task.Dir + "run.json")
@@ -76,6 +77,9 @@ func TestStateMarksDeadJudgeSnapshot(t *testing.T) {
 		stop()
 		if got["snapshot"] != c.snap || got["line"] != j.Line {
 			t.Errorf("%s：snapshot 该是 %v，看到 %v；现状该照旧是 %q，看到 %q", c.name, c.snap, got["snapshot"], j.Line, got["line"])
+		}
+		if warn, _ := got["Warning"].(string); strings.Contains(c.name, "没人答") != strings.Contains(warn, "尚未确认") {
+			t.Errorf("%s：没问到的才说还没确认，说的是 %q", c.name, warn)
 		}
 	}
 }

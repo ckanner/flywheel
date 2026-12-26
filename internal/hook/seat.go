@@ -49,6 +49,16 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 	if (role != "dev" && role != "plan") || !proc.Starting(role, n, gen) {
 		task.ExpiredPane()
 	}
+	defer func() {
+		if e := recover(); e != nil {
+			msg := fmt.Sprint(e)
+			if exit, ok := e.(Exit); ok {
+				msg = exit.Reason
+			}
+			_ = proc.Protect(func() { task.Put(gen.SeatOut(), []byte(msg+"\n"), 0600) })
+			panic(e)
+		}
+	}()
 	task.Must(os.Chdir(task.Config.Tree))
 	defer proc.MustLock(task.Work(role+".lock"), time.Now().Add(task.SeatWait())).Close()
 	current := func(s *task.State) bool {
@@ -93,8 +103,14 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 		lock, err := proc.UseMail()
 		task.Check(err)
 		defer lock.Close()
-		task.Save(path, r)
-		task.Save(owner, r)
+		for _, target := range []string{path, owner} {
+			if err := proc.Protect(func() { task.Save(target, r) }); err != nil {
+				if proc.MailIO(err) {
+					task.Check(fmt.Errorf("%s：%w", proc.WriteFailPrefix, err))
+				}
+				task.Check(err)
+			}
+		}
 	}()
 	task.Must(os.Setenv("FW_SEAT_GEN", string(r.SeatGen)))
 	exe, e := exec.LookPath(client.Command[0])

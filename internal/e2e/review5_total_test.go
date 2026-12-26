@@ -93,6 +93,34 @@ func TestClientReopensHaveATotal(t *testing.T) {
 	})
 }
 
+// 自己重开满了，停着等你：按 find 退出 0，也带一句为什么停着，和别的停着一样。问题照旧等你。
+func TestFindSaysWhyTheClientIsNotReopened(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.spec["reopen"] = 1
+		l.oneReturn()
+		l.open()
+		l.untilWait("deliver")
+		c := l.r5Client(entry{})
+		l.kill(c.Pid, c.Born)
+		c = l.r5Client(c)
+		l.kill(c.Pid, c.Born)
+		l.poll("重开满了，停下来等人", func() bool {
+			s, ok := l.tryState()
+			return ok && slices.Contains(s.Held, "startup")
+		})
+		code, out := l.ctl("find")
+		if code != 0 || !strings.Contains(out, "没往前走") {
+			l.fail("重开满了停着，按 find 该退出 0、说为什么停着；退出 %d，说的是 %q", code, out)
+		}
+		if s := l.state(); !slices.Contains(s.Held, "startup") {
+			l.fail("按 find 不解开这一种，停着的是 %v：%s", s.Held, s.Line)
+		}
+		l.r5Go("fw ctl resume T1")
+		l.r5Client(c)
+		l.merge(expect{})
+	})
+}
+
 // 几次由 spec.json 里的 reopen 定；负数在 open 那里就拒掉，说是哪一项，什么都不留下。
 func TestReopenIsYours(t *testing.T) {
 	t.Parallel()
@@ -460,6 +488,8 @@ func TestUnwritableIsSaid(t *testing.T) {
 		{"裁判记自己是谁", "judge", `/写/建.*/judge\.json$`, ``, "judge.json"},
 		{"座位登记", "seat", `/写/建.*/seats/`, ``, "/seats/"},
 		{"守护登记", "guard", `/写/建.*-guard\.json$`, ``, "-guard.json"},
+		{"座位登记，话只在屏幕上", "seat", `/写/建.*/seats/`, ``, "/seats/"},
+		{"守护登记，话只在屏幕上", "guard", `/写/建.*-guard\.json$`, ``, "-guard.json"},
 		{"检查的登记，组长写", "job", `/写/建.*/jobs/`, ``, "/jobs/"},
 		{"检查跑完了，worker 写", "job", `/写/建.*/jobs/`, `finishCommand`, "/jobs/"},
 	} {
@@ -471,6 +501,9 @@ func TestUnwritableIsSaid(t *testing.T) {
 					l := fullLab(t, door, blind{c.role, c.file, c.in, 0, 0, 0})
 					if door == "codex" {
 						l.write(l.home+"/r5-denied", "")
+					}
+					if strings.Contains(c.name, "屏幕") {
+						l.write(l.home+"/r5-screen", "")
 					}
 					wait := 40 * time.Second
 					if c.in != "" { // 在 ms.job 里接着写：等的跟着它算
@@ -505,14 +538,50 @@ func TestUnwritableIsSaid(t *testing.T) {
 					if code, out := l.ctl("find"); code != 0 { // 按一下找回就够了，不用再按继续
 						l.fail("盘腾出来了，按找回退出 %d：%s", code, out)
 					}
-					if s := l.state(); len(s.Held) > 0 {
-						l.fail("盘腾出来了，也按过找回了，还停着：%v %q", s.Held, s.Line)
+					// 找回不等裁判接着走，给它一会儿；等不到就是按一下不够
+					for end := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+						if s, ok := l.tryState(); ok && len(s.Held) == 0 {
+							break
+						} else if time.Now().After(end) {
+							l.fail("盘腾出来了，也按过找回了，还停着：%v %q", s.Held, s.Line)
+						}
 					}
 					l.merge(expect{})
 				})
 			}
 		})
 	}
+}
+
+// 客户端一起来就退、自己一句话没说：不许拿以前哪一个留在同一份输出里的话，当成这一回的原因。
+func TestEarlyExitDoesNotBlameAnOlderLine(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		const older = "写不进去：以前哪一回留下的"
+		l.oneReturn()
+		l.open()
+		l.untilWait("deliver")
+		c := l.r5Client(entry{})
+		out := l.taskDir() + "/seat-dev.out"
+		l.write(out, read(out)+older+"\n")
+		l.kill(c.Pid, c.Born)
+		for range 3 {
+			was := c
+			l.poll("又开了一格", func() bool { c = l.client("dev"); return c.Pid != 0 && c.Pid != was.Pid })
+			l.kill(c.Pid, c.Born)
+		}
+		var s status
+		l.poll("连着三个一起来就退，停下来等人", func() bool {
+			now, ok := l.tryState()
+			s = now
+			return ok && slices.Contains(s.Held, "startup")
+		})
+		if strings.Contains(s.Line, "写不进去") || !s.NeedsYou {
+			l.fail("这三个是被杀的，和写不写得进去没关系，现状说的是 needs_you=%v，%q", s.NeedsYou, s.Line)
+		}
+		l.must("resume")
+		l.r5Client(c)
+		l.merge(expect{})
+	})
 }
 
 // 信箱的登记写不进去，和信一样隔一秒再试：两眼里好了，就当没发生过；三眼都不行才停下来等人。
@@ -764,7 +833,7 @@ func TestWokenJudgeStillCrashingStopsAndSaysWhy(t *testing.T) {
 		}
 		l.ok(os.Remove(l.home + "/r5-broken"))
 		l.r5Go("fw ctl find T1")
-		l.merge(expect{})
+		l.merge(expect{hookDies: true}) // 钩子等到点的时候，裁判刚好崩满三次停下：它照实报一次失败，说的就是这件事
 	})
 }
 

@@ -232,6 +232,9 @@ func judge(parent int, status *proc.Judge) {
 		}
 		// 等信箱时已能收件。open 可以报告进度，find 仍要等认领的答复。
 		why := cmp.Or(mailDisplay(j.State, j.Mailbox), j.Problem)
+		if why == "" && slices.Contains(j.Held, "startup") {
+			why = j.StartupLine
+		}
 		waiting := j.issues[mailSource].reason
 		if waiting != "" {
 			why = waiting
@@ -454,6 +457,13 @@ func (j *runner) receiveCtl(it inboxItem) {
 		task.Reply(p, "缺少出生时刻或开机编号，请再按一次")
 		return
 	}
+	if m.Op == "find" && len(m.Args) == 0 && m.NoteOnly {
+		if !j.Stopped && !j.SeenRetry(filepath.Base(p)) {
+			j.record("user.retry", facts{ID: filepath.Base(p), Dead: j.deadSeats()})
+		}
+		task.Remove(p)
+		return
+	}
 	var reply string
 	var decided bool
 	if j.Stopped && m.Op != "stop" {
@@ -467,11 +477,7 @@ func (j *runner) receiveCtl(it inboxItem) {
 		if !j.SeenRetry(filepath.Base(p)) {
 			j.record("user.retry", facts{ID: filepath.Base(p), Dead: j.deadSeats()})
 		}
-		if m.NoteOnly {
-			reply, decided = "", true
-		} else {
-			reply, decided = j.find()
-		}
+		reply, decided = j.find()
 	} else {
 		reply, decided = j.decide(filepath.Base(p), m)
 	}
@@ -929,7 +935,7 @@ func (j *runner) find() (string, bool) {
 	j.clearNotice()
 	// 首轮轮询也可能崩。等恢复记录落盘再答复，不把找回记成业务指令。
 	var f proc.Failure
-	if task.Read(task.Dir+"failure.json", &f) && f.Recovered == 0 && j.Problem == "" {
+	if task.Read(task.Dir+"failure.json", &f) && f.At != 0 && f.Recovered == 0 && j.Problem == "" {
 		j.requestWait = "等待裁判恢复"
 		return "", false
 	}
@@ -1828,7 +1834,7 @@ func (j *runner) checkHealth(role string, c proc.Client) {
 		return
 	}
 	seat.Since = time.Time{}
-	if c.Healthy {
+	if c.Healthy || proc.GuardHealthy(role, c.Record) {
 		j.record("healthy", facts{ID: role, Gen: c.SeatGen})
 	}
 }
@@ -1897,7 +1903,11 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 		}
 		if exited {
 			m := nowMoment()
-			j.record("early.exit", facts{ID: role, Gen: seat.Gen, Moment: &m})
+			var why string
+			if seat.Gen.Valid() {
+				why = proc.LastLine(seat.Gen.SeatOut())
+			}
+			j.record("early.exit", facts{ID: role, Gen: seat.Gen, Moment: &m, Problem: why, WriteFail: strings.Contains(why, proc.WriteFailPrefix)})
 			if j.Gate.Paused {
 				return
 			}

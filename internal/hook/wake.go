@@ -158,7 +158,11 @@ func startWake(find bool, previous task.Generation, born int64, boot string) wak
 			return w
 		}
 	case <-time.After(task.WakeWait()):
-		task.Check(fmt.Errorf("等待找回超过 %s，尚未确认结果", task.WakeWait()))
+		why := fmt.Sprintf("等待找回超过 %s，尚未确认结果", task.WakeWait())
+		if phase := proc.OldJudgePhase(); phase != "" {
+			why += "（旧裁判最后停在：" + phase + "）"
+		}
+		task.Check(errors.New(why))
 	}
 	result := readWake()
 	if !w.Gen.Matches(result.Gen) || (result.Phase != "ready" && result.Phase != "failed") || (result.Phase == "failed" && result.Code == 0) {
@@ -209,7 +213,11 @@ func RunWake(gen task.Generation, find func(born int64, boot string) string) {
 		case <-done:
 		case <-time.After(task.ExitWait):
 		}
-		w.finish(lock, "failed", Exit{1, fmt.Sprintf("叫醒等了 %s，尚未确认结果", limit)})
+		why := fmt.Sprintf("叫醒等了 %s，尚未确认结果", limit)
+		if phase := proc.OldJudgePhase(); phase != "" {
+			why += "（旧裁判最后停在：" + phase + "）"
+		}
+		w.finish(lock, "failed", Exit{1, why})
 	}
 }
 

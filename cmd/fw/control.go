@@ -99,11 +99,13 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 			}
 			s.StartupLine = ""
 			s.Redelivery = false
+			s.WriteHeld = slices.DeleteFunc(s.WriteHeld, func(x string) bool { return x == "startup" })
 		}
 		j.MarkRetry(d.ID)
 		if !slices.Contains(s.Held, "jobs") {
 			s.Failures = 0
 			s.JobWarning = ""
+			s.WriteHeld = slices.DeleteFunc(s.WriteHeld, func(x string) bool { return x == "jobs" })
 		}
 		if !slices.Contains(s.Held, "jobs") && !slices.Contains(s.Held, "seat") {
 			s.Cleanup = false

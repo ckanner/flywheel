@@ -1,6 +1,7 @@
 package proc
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -261,4 +262,22 @@ func TestHeldParentLeavesOnceItSeesTheStop(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 你按过 find，裁判还没来得及读就崩了：流水一个字没长，原件还在收件夹里。这一次也算你按过，从头数；同一条只算一次。
+func TestAFindNotYetReadStartsTheCountOver(t *testing.T) {
+	s3Home(t, "s3-fail")
+	task.Put(task.Dir+"events.jsonl", []byte(`{"seq":1,"kind":"restart","data":{}}`+"\n"), 0o600)
+	s := supervisor{show: func(string) {}}
+	crash := func(what string, want int) {
+		t.Helper()
+		if s.fail("judge", "运行裁判", errors.New("signal: killed")); s.f.Count != want || s.f.Held {
+			t.Fatalf("%s，该是连着第 %d 次、不停；数的是第 %d 次，停了=%v", what, want, s.f.Count, s.f.Held)
+		}
+	}
+	crash("才崩了一次", 1)
+	crash("才崩了两次", 2)
+	task.Save(task.Dir+"in/f1.json", task.Message{Op: "find", NoteOnly: true})
+	crash("你按过 find 才崩了一次", 1)
+	crash("同一条还在收件夹里，不再算一次", 2)
 }

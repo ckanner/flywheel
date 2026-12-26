@@ -18,6 +18,16 @@ type guardRecord struct {
 	Leader Record
 }
 
+type guardState struct {
+	guardRecord
+	Healthy bool `json:",omitempty"`
+}
+
+func GuardHealthy(role string, leader Record) bool {
+	var g guardState
+	return task.Read(task.Dir+role+"-guard.json", &g) && g.Leader == leader && g.Healthy
+}
+
 const startupWindow = 3 * time.Second
 
 type Client struct {
@@ -72,7 +82,12 @@ func Guard(role string) {
 		return
 	}
 	path := task.Dir + role + "-guard.json"
-	task.Save(path, guardRecord{Self(), leader})
+	if err := Protect(func() { task.Save(path, guardRecord{Self(), leader}) }); err != nil {
+		if MailIO(err) {
+			task.Check(fmt.Errorf("%s：%w", WriteFailPrefix, err))
+		}
+		task.Check(err)
+	}
 	ready := os.NewFile(4, "ready")
 	task.Point("ready")
 	ready.Write([]byte{1})
@@ -84,22 +99,35 @@ func Guard(role string) {
 	if err == io.EOF {
 		window := task.Config.StartupWait(startupWindow)
 		since := time.Now()
+		var nextWrite time.Time
+		marked := false
 		for leader.Alive() {
-			if time.Since(since) >= window {
+			if time.Since(since) >= window && !time.Now().Before(nextWrite) {
 				if !task.Current() {
 					break
 				}
-				// 仍持组锁，后继者还不能改写登记。写不成也得留下来收组。
-				if err := Protect(func() {
+				// 仍持组锁，后继者还不能改写登记。写不成也得留下来收组，并接着写。
+				werr := Protect(func() {
 					c := ClientAt(role, owner.Launch)
 					if c.Record == leader {
 						c.Healthy = true
 						task.Save(SeatPath(role, owner.Launch), c)
 					}
-				}); err != nil {
-					fmt.Fprintln(os.Stderr, err)
+				})
+				if werr == nil {
+					break
 				}
-				break
+				if !marked {
+					marked = true
+					_ = Protect(func() { task.Save(path, guardState{guardRecord{Self(), leader}, true}) })
+				}
+				if nextWrite.IsZero() {
+					fmt.Fprintln(os.Stderr, werr)
+				}
+				if !MailIO(werr) {
+					break
+				}
+				nextWrite = time.Now().Add(250 * time.Millisecond)
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
@@ -179,12 +207,19 @@ func GuardClient(role string) *os.File {
 	task.Must(err)
 	defer started.Close()
 	cmd.ExtraFiles = []*os.File{lock, write, started}
-	defer logOutput(cmd, task.Dir+role+"-guard-"+task.Token()+".out").Close()
+	logPath := task.Dir + role + "-guard-" + task.Token() + ".out"
+	defer logOutput(cmd, logPath).Close()
 	task.Point("guard")
 	task.Must(cmd.Start())
 	write.Close()
 	task.Must(ready.SetReadDeadline(time.Now().Add(task.SeatWait())))
 	if _, err = ready.Read(make([]byte, 1)); err != nil {
+		if errors.Is(err, io.EOF) {
+			_ = cmd.Wait()
+		}
+		if last := LastLine(logPath); last != "" {
+			panic(fmt.Errorf("等待 %s 守护进程 %d 就绪：%w：%s", role, cmd.Process.Pid, err, last))
+		}
 		panic(fmt.Errorf("等待 %s 守护进程 %d 就绪：%w", role, cmd.Process.Pid, err))
 	}
 	return untilExec

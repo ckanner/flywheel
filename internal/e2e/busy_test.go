@@ -351,11 +351,19 @@ func TestHealthyWhileJudgeAway(t *testing.T) {
 		early()
 		early()
 		c = next()
+		steady := l.s5Events("healthy")
 		l.killBoth()
-		l.poll("它活过了三秒", func() bool { return time.Since(time.Unix(0, c.Born)) > 3500*time.Millisecond })
-		// 守护的三秒从客户端接手算起，机器忙时比进程出生晚不少。等它记完再杀；一直不记，就照杀，让后面看出来。
-		for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && !strings.Contains(read(l.taskDir()+"/seats/dev-1.json"), `"Healthy":true`); {
-			time.Sleep(20 * time.Millisecond)
+		// 三秒从客户端接手算起，看它自己记下的那一刻，不看进程出生：机器忙时两头差得远。
+		// 守护记完就杀；还没记，最多再等 1.2 秒（守护晚 0.7 秒才开始数的，也量过）照杀：一直不记的、把三秒数长了的，都得看得出来。
+		l.poll("它活过了三秒", func() bool {
+			if !l.noRun() { // 刚开的客户端报到，会把父子又叫起来
+				l.crash()
+			}
+			lived := time.Since(time.Unix(0, c.T))
+			return lived > 4200*time.Millisecond || lived > 3*time.Second && strings.Contains(read(l.taskDir()+"/seats/dev-1.json"), `"Healthy":true`)
+		})
+		if !l.noRun() || l.s5Events("healthy") != steady {
+			l.unset("父子又被叫起来了，没赶在它没了以前不在")
 		}
 		l.kill(c.Pid, c.Born)
 		l.must("find")

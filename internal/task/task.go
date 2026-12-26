@@ -489,6 +489,7 @@ type Message struct {
 
 	SeatGen  Generation `json:",omitempty"`
 	JudgeGen Generation `json:",omitempty"`
+	RunGen   Generation `json:",omitempty"`
 
 	HookPID  int      `json:",omitempty"`
 	HookBorn int64    `json:",omitempty"`
@@ -652,6 +653,7 @@ type State struct {
 	LastRetry                            string          `json:",omitempty"`
 	Retries                              map[string]bool `json:",omitempty"`
 	StartupLine                          string          `json:",omitempty"`
+	WriteHeld                            []string        `json:",omitempty"`
 
 	// 会话状态机（第十一版）与最后一道关的恢复字段；零值不写入旧现状 JSON。
 	Boots         []string                     `json:",omitempty"`

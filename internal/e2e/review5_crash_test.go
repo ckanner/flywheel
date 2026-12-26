@@ -471,11 +471,13 @@ func TestOnlyYouStartTheCountOver(t *testing.T) {
 }
 
 // muteFw 是办完 find、resume、正要答复就没了的那一版裁判：r5-mute 在，每回都死，死一回往 r5-died 里记一行。
+// 平常的 find 没人等它的答复，死在记下了、还没撤掉原件的时候，是同一个空档。
 func muteFw(t *testing.T) string {
 	t.Helper()
-	const line = "	Save(ReplyPath(request), result)\n"
-	return overlayFw(t, "mute", append(r5Glances(), edit{"../task/task.go", line, `	if _, e := os.Stat(Home + "/r5-mute"); e == nil && Role == "judge" {
-		if b, _ := os.ReadFile(request); bytes.Contains(b, []byte("\"find\"")) || bytes.Contains(b, []byte("\"resume\"")) {
+	const reply, remove = "	Save(ReplyPath(request), result)\n", "	Point(\"remove\")\n"
+	die := func(request string) string {
+		return `	if _, e := os.Stat(Home + "/r5-mute"); e == nil && Role == "judge" && filepath.Base(filepath.Dir(` + request + `)) == "in" {
+		if b, _ := os.ReadFile(` + request + `); bytes.Contains(b, []byte("\"find\"")) || bytes.Contains(b, []byte("\"resume\"")) {
 			f, _ := os.OpenFile(Home+"/r5-died", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 			fmt.Fprintln(f, os.Getpid())
 			f.Close()
@@ -484,7 +486,9 @@ func muteFw(t *testing.T) string {
 			for { time.Sleep(time.Hour) }
 		}
 	}
-` + line}))
+`
+	}
+	return overlayFw(t, "mute", append(r5Glances(), edit{"../task/task.go", reply, die("request") + reply}, edit{"../task/task.go", remove, die("path") + remove}))
 }
 
 // 裁判每回办你按的这一条，还没答复就死，重起又把同一条认一遍。同一条只重新数一次：连着三次照样停，停下以后也不拿它再放开一回。
@@ -506,13 +510,17 @@ func TestOneRequestStartsTheCountOverOnce(t *testing.T) {
 				left := make(chan int, 1)
 				go func() { code, _ := l.ctl(how); left <- code; close(left) }()
 				want := 3 * (n + 1)
+				var pressed time.Time // 平常的 find 只投不等，退出 0 以后裁判才去办
 				l.poll(what+"，连着死三次停下来叫你", func() bool {
 					select {
 					case code, first := <-left:
-						if first && code == 0 && died() == 3*n {
-							l.unset("%s，退出 0，可裁判没从收件夹里办过它，死不到答复以前", what)
+						if first && code == 0 {
+							pressed = time.Now()
 						}
 					default:
+					}
+					if !pressed.IsZero() && time.Since(pressed) > 10*time.Second && died() == 3*n {
+						l.unset("%s，退出 0 过了十秒，裁判还没从收件夹里办过它，死不到答复以前", what)
 					}
 					if now := died(); now > want {
 						l.fail("%s，裁判还没答复就死，重来了不止三次（一共死了 %d 次）：同一条又清了一遍", what, now)
@@ -560,6 +568,64 @@ func TestFindAfterFailedStopSaysWhatIsLeft(t *testing.T) {
 		}
 		l.ok(os.Remove(l.home + "/unkillable"))
 		l.poll("都退了", l.noRun)
+		l.must("stop")
+		l.poll("这一组收干净了", func() bool { return len(remains(g)) == 0 })
+		l.poll("都退了", l.noRun)
+		l.settled()
+	})
+}
+
+// 停止办到一半裁判崩了，答复又写不出去：父进程留着等人。现状要一直说为什么没停成，不许问过父进程以后换成别的旧话。
+func TestFailedStopStaysSaidWhileTheParentWaits(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		unkillable := l.useStubborn()
+		l.book("check", rule{"when": "", "hold": "查着"})
+		l.open()
+		l.untilLog("正查着", 1, holding("查着"))
+		var g entry
+		for _, e := range l.log() {
+			if e.Ev == "job" {
+				g = e
+			}
+		}
+		unkillable("refused", g)
+		out := l.taskDir() + "/out"
+		l.ok(os.Chmod(out, 0o500))
+		l.Cleanup(func() { os.Chmod(out, 0o700) })
+		left := make(chan int, 1)
+		go func() { code, _ := l.ctl("stop"); left <- code }()
+		l.poll("停止收下了，正在收", func() bool { return l.s5Events("ctl.stop") > 0 })
+		var alone time.Time // 父进程自己待着多久了
+		l.poll("裁判一收就崩，父进程不再起，留着等", func() bool {
+			p, j := l.runs()
+			if j != 0 {
+				l.kill(j, born(j))
+			}
+			if p == 0 || j != 0 || l.stopFailed().At == 0 {
+				alone = time.Time{}
+			} else if alone.IsZero() {
+				alone = time.Now()
+			}
+			return !alone.IsZero() && time.Since(alone) > time.Second
+		})
+		if code := <-left; code == 0 {
+			l.fail("裁判一收就崩，第 %d 组还在，停止却说好了", g.Pgid)
+		}
+		for range 5 {
+			_, said := l.ctl("state")
+			var s status
+			l.ok(json.Unmarshal([]byte(said), &s))
+			// 以前那次崩和停止没成可能是同一个原因（都是被杀），所以还要说得出是停止没成
+			if !s.NeedsYou || !strings.Contains(s.Line, "停止") || !strings.Contains(s.Line, l.stopFailed().Reason) {
+				l.fail("停止没成，因为 %q；现状说的是 needs_you=%v，%q", l.stopFailed().Reason, s.NeedsYou, s.Line)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		if p, _ := l.runs(); p == 0 {
+			l.unset("父进程没留着")
+		}
+		l.ok(os.Chmod(out, 0o700))
+		l.ok(os.Remove(l.home + "/unkillable"))
 		l.must("stop")
 		l.poll("这一组收干净了", func() bool { return len(remains(g)) == 0 })
 		l.poll("都退了", l.noRun)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ckanner/flywheel/internal/task"
+	"golang.org/x/sys/unix"
 )
 
 type JobRun struct {
@@ -18,6 +19,7 @@ type JobRun struct {
 	cancel         chan time.Time
 	done           chan struct{}
 	success        bool
+	writeFail      bool
 	failure        error
 	cleanup        atomic.Pointer[error]
 }
@@ -79,7 +81,7 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 		if end.IsZero() {
 			end = time.Now().Add(ExitWait)
 		}
-		ok, _ := cleanJob(r.path(), &r, end, j.noteCleanup)
+		ok, reason, phase, _ := cleanJob(r.path(), &r, end, j.noteCleanup)
 		if c.Done != nil {
 			select {
 			case <-c.Done:
@@ -89,8 +91,26 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 		}
 		save()
 		j.success = ok && j.failure == nil && j.cleanup.Load() == nil
-		if r.Kind == "queue" && !ok && j.failure == nil && j.cleanup.Load() == nil {
-			j.failure = fmt.Errorf("queue 排队未成功，输出在 %s/command.out", r.Out)
+		if !ok && j.failure == nil && j.cleanup.Load() == nil {
+			if phase == "running" {
+				if last := LastLine(r.Out + "/worker.out"); last != "" {
+					j.failure = fmt.Errorf("%s 登记未写完：%s（输出在 %s/worker.out）", r.Kind, last, r.Out)
+				}
+			}
+			if j.failure == nil {
+				why := ""
+				if reason != "" {
+					why = "（" + reason + "）"
+				}
+				if r.Kind == "queue" {
+					j.failure = fmt.Errorf("queue 排队未成功%s，输出在 %s/command.out", why, r.Out)
+				} else {
+					j.failure = fmt.Errorf("%s 命令未成功%s，输出在 %s/command.out", r.Kind, why, r.Out)
+				}
+			}
+		}
+		if j.failure != nil && strings.Contains(j.failure.Error(), WriteFailPrefix) {
+			j.writeFail = true
 		}
 	}()
 	select {
@@ -138,8 +158,14 @@ func (r JobRecord) startupFailure() error {
 	}
 	switch got.Phase {
 	case "leader", "ready":
+		if last := LastLine(r.Out + "/job.out"); last != "" {
+			return fmt.Errorf("%s 组长在启动完成前退出：%s（输出在 %s/job.out）", r.Kind, last, r.Out)
+		}
 		return fmt.Errorf("%s 组长在启动完成前退出，输出在 %s/job.out", r.Kind, r.Out)
 	case "worker":
+		if last := LastLine(r.Out + "/worker.out"); last != "" {
+			return fmt.Errorf("%s worker 未登记为运行中：%s（输出在 %s/worker.out）", r.Kind, last, r.Out)
+		}
 		return fmt.Errorf("%s worker 未登记为运行中，输出在 %s/worker.out", r.Kind, r.Out)
 	}
 	return nil
@@ -178,10 +204,15 @@ func (j *JobRun) wait(r *JobRecord, c task.Command, stop *os.File, end time.Time
 			case <-c.Done:
 				return time.Time{}, nil
 			case <-timeout:
-				return time.Time{}, fmt.Errorf("queue 排队超时（%s）", wait)
+				return time.Time{}, fmt.Errorf("queue 排队超时（%s），输出在 %s/command.out", wait, r.Out)
 			}
 		}
 		if !time.Now().Before(end) {
+			if f, err := Lock(task.Dir+"jobs.lock", time.Time{}); err == nil {
+				f.Close()
+			} else if errors.Is(err, unix.EWOULDBLOCK) {
+				return time.Time{}, fmt.Errorf("%s %s：等待锁 %sjobs.lock 超时（%s）", r.Kind, r.path(), task.Dir, r.Phase)
+			}
 			return time.Time{}, fmt.Errorf("%s %s：等待组长 %d 或 worker 登记超时（%s）", r.Kind, r.path(), c.PID, r.Phase)
 		}
 		if r.Phase == "ready" && !released {
@@ -205,6 +236,10 @@ func (j *JobRun) Done() bool {
 	default:
 		return false
 	}
+}
+
+func (j *JobRun) WriteFailed() bool {
+	return j.writeFail
 }
 
 func (j *JobRun) Result() (bool, error) {

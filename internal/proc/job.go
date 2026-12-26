@@ -24,6 +24,7 @@ type JobRecord struct {
 	Key      string `json:"key"`
 	Out      string `json:"out"`
 	Phase    string `json:"phase"`
+	Reason   string `json:"reason,omitempty"`
 	Leader   Record `json:"leader"`
 	Worker   Record `json:"worker"`
 }
@@ -115,10 +116,20 @@ func (r *JobRecord) spawn(lock, input, output *os.File, args []string, dir strin
 	} else {
 		r.Phase, r.Worker = "worker", child
 	}
-	task.Save(r.path(), r)
+	if err := saveJob(*r); err != nil {
+		return c, err
+	}
 	lock.Close()
 	_, err = release.Write([]byte{1})
 	return c, err
+}
+
+func saveJob(r JobRecord) error {
+	err := Protect(func() { task.Save(r.path(), r) })
+	if err != nil && MailIO(err) {
+		return fmt.Errorf("%s：%w", WriteFailPrefix, err)
+	}
+	return err
 }
 
 func permitted(f *os.File, wait time.Duration) bool {
@@ -139,8 +150,8 @@ func permitted(f *os.File, wait time.Duration) bool {
 	return false
 }
 
-func jobStartupLock() *os.File {
-	lock, err := Lock(task.Dir+"jobs.lock", time.Now().Add(ExitWait))
+func jobStartupLock(wait time.Duration) *os.File {
+	lock, err := Lock(task.Dir+"jobs.lock", time.Now().Add(wait))
 	task.Check(err)
 	return lock
 }
@@ -173,7 +184,7 @@ func Job(args []string) {
 	}
 	r.Leader = me
 	task.Point("register")
-	lock := jobStartupLock()
+	lock := jobStartupLock(wait)
 	defer lock.Close()
 	r, err := r.current()
 	task.Must(err)
@@ -181,12 +192,12 @@ func Job(args []string) {
 		return
 	}
 	r.Phase = "ready"
-	task.Save(r.path(), r)
+	task.Check(saveJob(r))
 	lock.Close()
 	if !permitted(os.Stdin, wait) {
 		return
 	}
-	lock = jobStartupLock()
+	lock = jobStartupLock(wait)
 	defer lock.Close()
 	current, err := r.current()
 	task.Must(err)
@@ -205,7 +216,7 @@ func (r JobRecord) judgeAlive() bool {
 
 func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.Cmd) error) {
 	task.Point("worker-lock")
-	lock := jobStartupLock()
+	lock := jobStartupLock(task.OptionalSpec().JobWait(JobRegistrationWait))
 	defer lock.Close()
 	r, err := r.current()
 	task.Must(err)
@@ -244,15 +255,15 @@ func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.C
 	}
 	r.Phase = "running"
 	// 命令已经起了。即使登记 running 时出错，也要放开登记锁再收组。
-	var outcome string
-	defer func() { r.finishCommand(outcome) }()
-	err = Protect(func() { task.Save(r.path(), r) })
+	var outcome, reason string
+	disconnected := make(chan struct{})
+	defer func() { r.finishCommand(outcome, reason, disconnected) }()
+	err = saveJob(r)
 	lock.Close()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return
 	}
-	disconnected := make(chan struct{})
 	go func() {
 		os.Stdin.Read(make([]byte, 1))
 		close(disconnected)
@@ -262,22 +273,49 @@ func (r JobRecord) runCommand(args []string, output *os.File, start func(*exec.C
 		outcome = "failed"
 		if result == nil {
 			outcome = "success"
+		} else {
+			reason = result.Error()
 		}
 	case <-disconnected:
 	}
 }
 
-func (r JobRecord) finishCommand(outcome string) {
+func (r JobRecord) finishCommand(outcome, reason string, disconnected <-chan struct{}) {
 	// 醒来后重新核对清理权。接手者要先确认 worker 退出，才能接管组号。
 	current, err := r.current()
 	// 收组会让组长退出，裁判随即来取结果。只有本代 worker 写结果。
 	// 断线没有可交付的结果，直接收组。
 	if outcome != "" && err == nil && current == r {
-		r.Phase = outcome
-		if e := Protect(func() { task.Save(r.path(), r) }); e != nil {
-			fmt.Fprintln(os.Stderr, e)
+		r.Phase, r.Reason = outcome, reason
+	retry:
+		for end := time.Now().Add(task.OptionalSpec().JobWait(JobRegistrationWait)); ; {
+			e := saveJob(r)
+			if e == nil {
+				break
+			}
+			if !MailIO(e) || !task.Current() || !time.Now().Before(end) {
+				fmt.Fprintln(os.Stderr, e)
+				break
+			}
+			select {
+			case <-disconnected:
+				fmt.Fprintln(os.Stderr, e)
+				break retry
+			case <-time.After(min(250*time.Millisecond, time.Until(end))):
+			}
+			if cur, ce := r.current(); ce != nil {
+				err = ce
+				break
+			} else if cur != current {
+				if cur == r {
+					break
+				}
+				break
+			}
 		}
-		_, err = r.current()
+		if err == nil {
+			_, err = r.current()
+		}
 	}
 	// 正常撤登记要先等 worker 退出。自己还活着而登记不见了，仍得收组。
 	if errors.Is(err, errJobChanged) {
@@ -313,7 +351,7 @@ func (r JobRecord) revokeStart() error {
 	return nil
 }
 
-func cleanJob(path string, expected *JobRecord, end time.Time, note func(error)) (bool, error) {
+func cleanJob(path string, expected *JobRecord, end time.Time, note func(error)) (bool, string, string, error) {
 	var reported error
 	report := func(e error) {
 		if e == nil {
@@ -353,13 +391,13 @@ func cleanJob(path string, expected *JobRecord, end time.Time, note func(error))
 					report(err)
 				}
 				report(stopErr)
-				return false, reported
+				return false, "", "", reported
 			}
 		}
 		if os.IsNotExist(err) {
-			return false, nil
+			return false, "", "", nil
 		}
-		return false, reported
+		return false, "", "", reported
 	}
 	// 没拿到锁时可能还看不到组长或 worker。只在补齐身份时再收一遍。
 	for lock == nil || r.Leader.PID != 0 {
@@ -370,29 +408,29 @@ func cleanJob(path string, expected *JobRecord, end time.Time, note func(error))
 				if stopErr := r.stopProcesses(end); stopErr != nil {
 					report(fmt.Errorf("%s：%w", path, stopErr))
 				}
-				return false, reported
+				return false, "", r.Phase, reported
 			}
 			lock.Close()
 		}
 		if r.Leader.PID != 0 {
 			if err := r.stopProcesses(end); err != nil {
 				report(fmt.Errorf("%s：%w", path, errors.Join(lockErr, err)))
-				return false, reported
+				return false, "", r.Phase, reported
 			}
 		}
 		lock, lockErr = Lock(lockPath, end)
 		if lockErr != nil {
 			report(lockErr)
-			return false, reported
+			return false, "", r.Phase, reported
 		}
 		defer lock.Close()
 		current, err := r.current()
 		if err != nil {
 			if os.IsNotExist(err) {
-				return false, nil
+				return false, "", "", nil
 			}
 			report(err)
-			return false, reported
+			return false, "", r.Phase, reported
 		}
 		if current.Leader == r.Leader && current.Worker == r.Worker {
 			break
@@ -400,7 +438,7 @@ func cleanJob(path string, expected *JobRecord, end time.Time, note func(error))
 		r = current
 	}
 	task.Remove(path)
-	return r.Phase == "success", nil
+	return r.Phase == "success", r.Reason, r.Phase, nil
 }
 
 func SweepJobs(end time.Time) error {
@@ -423,7 +461,7 @@ func StopJobs(active *JobRun, end time.Time) error {
 			continue
 		}
 		var err error
-		fault := Protect(func() { _, err = cleanJob(path, nil, end, nil) })
+		fault := Protect(func() { _, _, _, err = cleanJob(path, nil, end, nil) })
 		jobs = errors.Join(jobs, err, fault)
 	}
 	return errors.Join(failed, jobs)
