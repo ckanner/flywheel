@@ -110,6 +110,16 @@ func (l *lab) r5Stays(first *gate.Letter, what string) {
 	}
 }
 
+// r5NoStop 停下的钩子没来：Codex 摆交付页以前问你一次，你看过、按继续（docs/files.md“最后一道关”，Test06Hooks 里也是这样）。
+// Claude 不用问，多问了，后面就等不到交付页。
+func (l *lab) r5NoStop() {
+	l.Helper()
+	if l.door == "codex" {
+		l.until("停下来请你看一眼开发那一格", func(s status) bool { return slices.Equal(s.Held, []string{"hook"}) && s.wait() == "" })
+		l.do("resume")
+	}
+}
+
 // r5Waited 是从 since（真的时间，纳秒）到头一件 after 之后的事，至少隔了 least。只有下限：机器再慢也不会冤枉它。
 func (l *lab) r5Waited(since int64, least time.Duration, what string) {
 	l.Helper()
@@ -167,6 +177,7 @@ func TestWallClockJumpIsNotElapsedTime(t *testing.T) {
 			l.open()
 			l.until("记录里写了结束，在等停下的钩子", func(s status) bool { return s.Session == "grace" && l.count(ev("turn-end")) == 1 })
 			jump(time.Hour)
+			l.r5NoStop()
 			l.merge(expect{})
 			l.r5Waited(l.find1(ev("did")).T, 4*time.Second, "这一轮结束、停下的钩子没来")
 		})

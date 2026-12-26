@@ -98,6 +98,7 @@ unit red TestFailedCheckSaysHowItFailed
 unit red TestFailedContentRefreshOnlyWarns
 unit red TestFindAfterWinnerOfMovedLoserExits
 unit red TestFrozenCopyIsWhatWasSeen
+unit red TestGraceStartsOverAfterARestart
 unit red TestHugeCopyStopsForYou
 unit red TestHugeRepositoryStopsForYou
 unit red TestHungOpenIsNamedNotKilled

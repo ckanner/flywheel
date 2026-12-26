@@ -398,6 +398,9 @@ func TestTimesInTheLogDecideNothing(t *testing.T) {
 				if back == 0 {
 					l.unset("回来的裁判又没了")
 				}
+				if c.name == "停下的钩子没来" {
+					l.r5NoStop()
+				}
 				l.merge(expect{}) // 一小时后的那一半：多等一小时，这里就等不到
 				l.r5Waited(back, c.least, "重放以后")
 			})

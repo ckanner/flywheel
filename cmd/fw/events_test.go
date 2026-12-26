@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -325,6 +328,61 @@ func TestGraceSurvivesChat(t *testing.T) {
 	got := replay(true)
 	if got.Session != "grace" || got.Turn != "" || got.GraceUntil != until || until == 0 {
 		t.Fatalf("聊天结束提前解除了等待：会话 %s，轮 %q，等到 %d，原来 %d", got.Session, got.Turn, got.GraceUntil, until)
+	}
+}
+
+// 按了 Esc，还在等你说话，裁判重起：重新等满一整段。醒着的钟每次开机从头走，重启过电脑，上回记下的到期时刻是上一次开机的数，
+// 照着它等，上次开机走了几天就要等几天，这中间不查也不敲门。
+func TestGraceStartsOverAfterARestart(t *testing.T) {
+	const grace = 600
+	for _, reboot := range []bool{false, true} {
+		t.Run(map[bool]string{false: "只重起裁判", true: "重启过电脑"}[reboot], func(t *testing.T) {
+			j := s4Judge(t)
+			v6Short(t)
+			task.Config.MS.Grace = grace
+			j.record("step", facts{Code: j.snapshot().Code})
+			s10Seat(j, proc.Self())
+			j.Transcript = task.Dir + "chat"
+			task.Put(j.Transcript, nil, 0o600)
+			t3Hook(j, task.Message{Op: "start", Turn: "first", Prompt: "早先聊的"})
+			t3Chat(j, `{"type":"start","turn":"first","prompt":"早先聊的"}`)
+			t3Chat(j, `{"type":"end","turn":"first","how":"interrupted"}`)
+			j.transcript(j.view)
+			if j.Session != "grace" || j.GraceUntil == 0 {
+				t.Fatalf("没摆成：%s", v5Show(j))
+			}
+			time.Sleep(grace / 2 * time.Millisecond)
+			if reboot { // 换了一次开机，上回那一次已经走了三天半
+				path, n := task.Dir+"events.jsonl", 0
+				log, err := os.ReadFile(path)
+				task.Must(err)
+				log = regexp.MustCompile(`"EndAt":(\d+)`).ReplaceAllFunc(log, func(b []byte) []byte {
+					at, err := strconv.ParseInt(string(b[len(`"EndAt":`):]), 10, 64)
+					task.Must(err)
+					n++
+					return fmt.Appendf(nil, `"EndAt":%d`, at+300_000_000)
+				})
+				if n == 0 {
+					t.Skip("流水里不记醒着的钟了，没有上回的数可照着等")
+				}
+				log = bytes.ReplaceAll(log, []byte(nowMoment().Boot), []byte("上一次开机"))
+				task.Must(os.WriteFile(path, log, 0o600))
+			}
+			back := replay(true)
+			back.h = j.h
+			back.bindMailbox()
+			back.record("restart", facts{})
+			since := time.Now()
+			if back.Session != "grace" {
+				t.Fatalf("没摆成：裁判一回来就不等了：%s", v5Show(back))
+			}
+			if !v6Until(back, func() bool { return back.Session != "grace" }) {
+				t.Fatalf("等了 %v 还在等你说话，该只等 %d 毫秒", time.Since(since), grace)
+			}
+			if waited := time.Since(since); waited < grace*time.Millisecond {
+				t.Errorf("裁判回来只等了 %v，没重新等满 %d 毫秒", waited, grace)
+			}
+		})
 	}
 }
 
