@@ -1236,6 +1236,7 @@ type expect struct {
 	stuck    []string // 该碰到的“卡住”
 	dropped  []string // 这些意见撤回了、删掉了，不用再办
 	hookDies bool     // 杀的就是钩子，客户端看到它失败是应该的，最多一次
+	hookSays []string // 放过的那一次，话里要有这几句才算。空的不管说什么
 }
 
 // merge 从交付页合并，再停掉这件事，然后六样全核对一遍。
@@ -1422,7 +1423,7 @@ func (l *lab) audit(x expect) (wrong []string) {
 		case "second-job":
 			bad("同时有两个检查在跑")
 		case "broken", "hook-failed":
-			if e.Ev == "hook-failed" && x.hookDies {
+			if e.Ev == "hook-failed" && x.hookDies && !slices.ContainsFunc(x.hookSays, func(s string) bool { return !strings.Contains(e.Stderr, s) }) {
 				x.hookDies = false
 				continue
 			}

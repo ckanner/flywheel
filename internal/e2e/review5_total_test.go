@@ -833,7 +833,8 @@ func TestWokenJudgeStillCrashingStopsAndSaysWhy(t *testing.T) {
 		}
 		l.ok(os.Remove(l.home + "/r5-broken"))
 		l.r5Go("fw ctl find T1")
-		l.merge(expect{hookDies: true}) // 钩子等到点的时候，裁判刚好崩满三次停下：它照实报一次失败，说的就是这件事
+		// 钩子等到点的时候，裁判刚好崩满三次停下：它照实报一次失败。只放过说这件事的那一次，别的失败照样算
+		l.merge(expect{hookDies: true, hookSays: []string{"（第 3 次）：" + r5Broken, "已暂停重启"}})
 	})
 }
 
@@ -958,4 +959,90 @@ func TestQueueFailureSaysWhy(t *testing.T) {
 	l.ok(os.Remove(l.dev + "/queue-hang"))
 	l.do("decide", strconv.Itoa(l.state().Gate.Wait.ID), "keep")
 	l.merge(expect{stuck: []string{"nodoor"}})
+}
+
+// 盘满，裁判连崩三次，failure.json 写不进去，父进程停下，然后也没了。盘好了按找回，接着干到交付：那次崩已经了结，
+// 现状说的是眼前的事，请你确认交付；不能一直挂着一句“失败”，还不叫你来。
+func TestFoundAfterAnUnrecordedCrashStillCallsYou(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r4Use(fullFw(t))
+		l.planned, l.plannedTimes = "panic: ", 20
+		l.blind(blind{"run", `/写/建.*/failure\.json$`, ``, 0, 0, 0}, watch("run", `/in$`))
+		l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "干着"})
+		l.open()
+		l.untilLog("正干着", 1, holding("干着"))
+		l.r5Back(l.r5Crash(), "才崩了一次")
+		l.r5Back(l.r5Crash(), "才崩了两次")
+		l.r5Parked(l.r5Crash(), "崩了三次")
+		if _, err := os.Stat(l.taskDir() + "/failure.json"); err == nil {
+			l.unset("盘满的时候就记下了 failure.json")
+		}
+		parent, _ := l.runs()
+		l.kill(parent, born(parent))
+		l.poll("父进程也没了", l.noRun)
+		l.blind()
+		l.must("find")
+		l.release("干着")
+		l.untilWait("deliver")
+		if line, needs := l.r5Line(); !needs || line != l.state().Line || strings.Contains(line, "失败") {
+			l.fail("接上了，交付页摆着等你；现状却是 needs_you=%v，%q，裁判写的是 %q，failure.json 是 %s", needs, line, l.state().Line, read(l.taskDir()+"/failure.json"))
+		}
+		l.must("stop")
+	})
+}
+
+// open 还在等就绪，别处按了停止：open 说正在停、已停止就够。这时候 find、resume、reopen 都做不成，不叫人去敲。
+// 等父进程报到、等裁判就绪，是前后两处等，各摆一次。
+func TestOpenThatWasStoppedDoesNotSendYouToFind(t *testing.T) {
+	for _, where := range []string{"等父进程报到", "等裁判就绪"} {
+		t.Run(where, func(t *testing.T) {
+			r4Doors(t, "none", func(t *testing.T, l *lab) {
+				l.ok(os.MkdirAll(l.home, 0o700))
+				hold := l.home + "/r5-broken"
+				if where == "等父进程报到" {
+					hold = l.home + "/r5-late"
+					const head = "func RequireParent() {\n"
+					l.r4Use(r4OverlayFw(t, "late-look", "../proc/probe.go", head, head+
+						"	for task.Role == \"ctl\" { if _, e := os.Stat(task.Home + \"/r5-late\"); e != nil { break }; time.Sleep(20 * time.Millisecond) }\n"))
+				} else {
+					l.r4Use(fullFw(t))
+					l.planned, l.plannedTimes = "panic: ", 20
+				}
+				l.write(hold, "")
+				l.writeSpec(l.dir + "/spec.json")
+				type answer struct {
+					code int
+					out  string
+				}
+				done := make(chan answer, 1)
+				go func() { code, out := l.ctl("open", l.dir+"/spec.json"); done <- answer{code, out} }()
+				if where == "等父进程报到" {
+					l.r5Steady()
+				} else {
+					l.poll("崩了一次", func() bool { return l.s3Failure().Count == 1 })
+					l.ok(os.Remove(hold))
+				}
+				stopped := make(chan answer, 1)
+				go func() { code, out := l.ctl("stop"); stopped <- answer{code, out} }()
+				l.poll("停妥了", func() bool {
+					var s struct{ StopComplete bool }
+					json.Unmarshal([]byte(read(l.taskDir()+"/state.json")), &s)
+					return s.StopComplete
+				})
+				os.Remove(hold) // 停妥就放 open 走：它等着的时候拿着 host.lock，停止要等它放手才关得了格子
+				if s := <-stopped; s.code != 0 {
+					l.fail("没停成，退出 %d：%s", s.code, s.out)
+				}
+				a := <-done
+				if a.code == 0 || !strings.Contains(a.out, "已停止") && !strings.Contains(a.out, "正在停止") {
+					l.fail("没摆成：open 等着的时候别处按了停止，它该不成、说正在停或者已停止，实际退出 %d：%s", a.code, a.out)
+				}
+				if strings.Contains(a.out, "fw ctl ") {
+					code, out := l.ctl("find")
+					l.fail("别处按了停止，open 还叫人敲命令：%s\n照敲 find，退出 %d：%s", a.out, code, out)
+				}
+				l.poll("都退了", l.noRun)
+			})
+		})
+	}
 }

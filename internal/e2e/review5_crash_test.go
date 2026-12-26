@@ -666,3 +666,63 @@ func TestFindSaysWhatTheOldJudgeIsDoing(t *testing.T) {
 		l.settled()
 	})
 }
+
+// 裁判连着崩了三次停在那儿，按停止又没停成。父进程还停着，它记得两件事：以前那次崩、刚才没停成。
+// 现状说新的那一个；停止答复完了、那条停止不在收件夹里了，也一样。
+func TestParkedParentSaysTheStopThatFailed(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r4Use(fullFw(t))
+		l.planned, l.plannedTimes = "panic: ", 20
+		l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "干着"})
+		l.open()
+		l.untilLog("正干着", 1, holding("干着"))
+		l.r5Steady()
+		l.write(l.home+"/r5-broken", "")
+		_, judge := l.runs()
+		l.kill(judge, born(judge))
+		l.poll("崩满三次停下", func() bool { f := l.s3Failure(); return f.Held && f.Count == 3 })
+		code, out := l.ctl("stop")
+		if parent, _ := l.runs(); code != 4 || parent == 0 || l.stopFailed().Reason == "" {
+			l.fail("没摆成：毛病还在，停止该退出 4、记下为什么没停成，父进程留着；退出 %d，父进程 %d，%+v：%s", code, parent, l.stopFailed(), out)
+		}
+		for range 5 {
+			if line, needs := l.r5Line(); !needs || !strings.Contains(line, "停止未能确认") || !strings.Contains(line, l.stopFailed().Reason) {
+				l.fail("刚才停止没停成，因为 %q；现状说的是 needs_you=%v，%q", l.stopFailed().Reason, needs, line)
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		l.ok(os.Remove(l.home + "/r5-broken"))
+		l.must("stop")
+		l.poll("都退了", l.noRun)
+	})
+}
+
+// 平常的没停成：检查那一组收不掉，停止答了，父子都好好退了。原因在 run.json 里，现状照它说：哪一组、为什么，再按一次停止。
+func TestStateSaysWhichGroupKeptTheStopFromFinishing(t *testing.T) {
+	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		unkillable := l.useStubborn()
+		l.book("check", rule{"when": "", "hold": "查着"})
+		l.open()
+		l.untilLog("正查着", 1, holding("查着"))
+		var g entry
+		for _, e := range l.log() {
+			if e.Ev == "job" {
+				g = e
+			}
+		}
+		unkillable("refused", g)
+		if code, out := l.ctl("stop"); code != 4 || !strings.Contains(out, strconv.Itoa(g.Pgid)) {
+			l.fail("没摆成：停止该退出 4、说第 %d 组收不动，实际退出 %d：%s", g.Pgid, code, out)
+		}
+		l.poll("父子都退了", l.noRun)
+		line, needs := l.r5Line()
+		if !needs || !strings.Contains(line, l.stopFailed().Reason) || !strings.Contains(line, strconv.Itoa(g.Pgid)) {
+			l.fail("第 %d 组收不掉，停止没停成，记的是 %q；现状没说出来：needs_you=%v，%q", g.Pgid, l.stopFailed().Reason, needs, line)
+		}
+		l.ok(os.Remove(l.home + "/unkillable")) // 收得掉了，照现状写的敲，就停成
+		l.r5Go("fw ctl stop T1")
+		l.poll("这一组收干净了", func() bool { return len(remains(g)) == 0 })
+		l.poll("都退了", l.noRun)
+		l.settled()
+	})
+}

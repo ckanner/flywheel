@@ -1,11 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -48,6 +50,27 @@ func s8Busy() func() {
 	return stop
 }
 
+// s3Parked 是停着等人的父进程：裁判没了，问它，它答自己停着。
+func s3Parked() func() {
+	task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Self(), Gen: "p1", JudgeGen: "j1"})
+	done, gone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(gone)
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+			paths, _ := task.List("in/probe")
+			for _, p := range paths {
+				proc.Protect(func() { task.Reply(p, proc.Answer{RunGen: "p1", Held: true, Phase: "父进程说它停着"}) })
+			}
+		}
+	}()
+	return func() { close(done); <-gone }
+}
+
 // 第 3 段：裁判已经不在了，fw ctl state 照样给最后写下的现状，但要标明这是最后快照，不是现在。
 func TestStateMarksDeadJudgeSnapshot(t *testing.T) {
 	j := newJudge(t)
@@ -57,17 +80,19 @@ func TestStateMarksDeadJudgeSnapshot(t *testing.T) {
 		name string
 		set  func() func()
 		snap bool
+		line string // 空的就是照旧
 	}{
-		{"没有父子登记", func() func() { return func() {} }, true},
-		{"父子不是同一次启动", func() func() { s3Live("j0"); return func() {} }, true},
+		{"没有父子登记", func() func() { return func() {} }, true, ""},
+		{"父子不是同一次启动", func() func() { s3Live("j0"); return func() {} }, true, ""},
 		{"父进程已经没了", func() func() {
 			s3Live("j1")
 			task.Save(task.Dir+"run.json", proc.RunRecord{Record: proc.Record{PID: os.Getpid(), Born: 1}, Gen: "p1", JudgeGen: "j1"})
 			return func() {}
-		}, true},
-		{"在场，答得出能办事", func() func() { return fakeReady("") }, false},
-		{"在场，正等一条很慢的命令", s8Busy, false},
-		{"登记都在，一时没人答", func() func() { s3Live("j1"); return func() {} }, false},
+		}, true, ""},
+		{"在场，答得出能办事", func() func() { return fakeReady("") }, false, ""},
+		{"在场，正等一条很慢的命令", s8Busy, false, ""},
+		{"登记都在，一时没人答", func() func() { s3Live("j1"); return func() {} }, false, ""},
+		{"父进程停着、它答的话，没有裁判", s3Parked, true, "父进程说它停着"},
 	}
 	for _, c := range cases {
 		os.Remove(task.Dir + "run.json")
@@ -75,12 +100,32 @@ func TestStateMarksDeadJudgeSnapshot(t *testing.T) {
 		stop := c.set()
 		got := s3State(t)
 		stop()
-		if got["snapshot"] != c.snap || got["line"] != j.Line {
-			t.Errorf("%s：snapshot 该是 %v，看到 %v；现状该照旧是 %q，看到 %q", c.name, c.snap, got["snapshot"], j.Line, got["line"])
+		want := cmp.Or(c.line, j.Line)
+		if got["snapshot"] != c.snap || got["line"] != want {
+			t.Errorf("%s：snapshot 该是 %v，看到 %v；现状该是 %q，看到 %q", c.name, c.snap, got["snapshot"], want, got["line"])
 		}
 		if warn, _ := got["Warning"].(string); strings.Contains(c.name, "没人答") != strings.Contains(warn, "尚未确认") {
 			t.Errorf("%s：没问到的才说还没确认，说的是 %q", c.name, warn)
 		}
+	}
+}
+
+// 停止没停成，办它的进程都退了：现状说没停成是为什么（记在 run.json 里），也说现在没有进程在办、再按一次停止。少哪一半都不行。
+func TestStateSaysWhyTheStopFailed(t *testing.T) {
+	j := newJudge(t)
+	j.Stopped, j.Line = true, "正在停止"
+	task.Save(task.Dir+"state.json", published{j.State, ""})
+	task.Save(task.Dir+"run.json", map[string]any{"PID": os.Getpid(), "Born": 1, "Gen": "p1", "JudgeGen": "j1",
+		"StopFailed": map[string]any{"Phase": "停止收尾", "Reason": "第 123 组收不掉", "At": 5}})
+	got := s3State(t)
+	line, _ := got["line"].(string)
+	for _, want := range []string{"第 123 组收不掉", "没有进程在办", task.Ctl("stop", task.ID, task.Home)} {
+		if !strings.Contains(line, want) {
+			t.Errorf("现状该有 %q，说的是 %q", want, line)
+		}
+	}
+	if got["needs_you"] != true || got["snapshot"] != true {
+		t.Errorf("该要你来、标明是最后快照：%v", got)
 	}
 }
 
