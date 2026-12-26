@@ -180,41 +180,43 @@ func TestAHookWaitsForTheNewTranscriptToo(t *testing.T) {
 	}
 }
 
-// 你按的键也排在留着的钩子后面；暂停、继续照办。
-func TestKeysWaitBehindAHookNotYetHandled(t *testing.T) {
-	for _, op := range []string{"quota", "contract", "pause", "resume"} {
-		t.Run(op, func(t *testing.T) {
-			j := t3Page(t)
-			bnMB(j, 100)
-			hook := bnHook(j)
-			key := task.Dir + "in/b.json"
-			m := task.Message{Op: op}
-			switch op {
-			case "quota":
-				m.Args = []string{"back"}
-			case "contract":
-				contract := task.Dir + "contract.md"
-				task.Put(contract, []byte("改了的约定"), 0o600)
-				m.Args = []string{contract}
-			}
-			saveIn(key, m)
-			for n := range 6 {
+// 钩子留着的时候，你按的键照样答：它们只记一笔，敲信、换会话、摆交付页都在后面等。
+// 记录变短停着时，钩子要留到你按继续；键跟着排队，你说的“额度恢复了”就一直没人听。
+func TestKeysAreAnsweredWhileAHookIsHeld(t *testing.T) {
+	for _, why := range []string{"没读到位", "记录变短停着"} {
+		for _, op := range []string{"quota", "contract", "pause", "resume"} {
+			t.Run(why+"/"+op, func(t *testing.T) {
+				j := t3Page(t)
+				var hook string
+				if why == "没读到位" {
+					bnMB(j, 100)
+					hook = bnHook(j)
+				} else {
+					task.Must(os.WriteFile(j.Transcript, nil, 0o600))
+					hook = bnHook(j)
+					v5Looks(j, 4)
+					if _, e := os.Stat(hook); j.Problem == "" {
+						t.Fatalf("没摆成：该停着；钩子还在=%v", e == nil)
+					}
+				}
+				key := task.Dir + "in/b.json"
+				m := task.Message{Op: op}
+				switch op {
+				case "quota":
+					m.Args = []string{"out"}
+				case "contract":
+					contract := task.Dir + "contract.md"
+					task.Put(contract, []byte("改了的约定"), 0o600)
+					m.Args = []string{contract}
+				}
+				saveIn(key, m)
 				j.soon()
 				j.input(task.Files("in"))
-				_, e := os.Stat(hook)
-				done, _ := task.Replied(key)
-				if soon := op == "pause" || op == "resume"; soon && n == 0 && !done {
-					t.Fatalf("%s 该照办，没答：%s", op, v5Show(j))
-				} else if !soon && done && e == nil {
-					t.Fatalf("钩子还留着，先办了 %s：%s", op, v5Show(j))
+				if done, _ := task.Replied(key); !done || op == "quota" && !j.Gate.Quota {
+					t.Errorf("%s 该当眼办成：答了=%v，额度用完=%v，%s", op, done, j.Gate.Quota, v5Show(j))
 				}
-				j.tick()
-				if done && e != nil {
-					return
-				}
-			}
-			t.Errorf("没办完：收件 %v，%s", task.Files("in"), v5Show(j))
-		})
+			})
+		}
 	}
 }
 
