@@ -62,8 +62,8 @@ func printState() {
 	var run proc.RunRecord
 	runErr := task.ReadJSON(task.Dir+"run.json", &run)
 	var pendingStop, abandoned bool
-	if runErr != nil || !run.Alive() {
-		if result.Stopped && !result.StopComplete {
+	if !result.StopComplete && (os.IsNotExist(runErr) || runErr == nil && !run.Alive()) {
+		if result.Stopped || runErr == nil && run.StopFailed.At != 0 {
 			abandoned = true
 		} else if files, err := task.List("in"); err == nil {
 			for _, p := range task.PendingStops(files) {
@@ -149,6 +149,9 @@ func printState() {
 			result.Snapshot, result.Needs = true, true
 			result.Problem = strings.TrimSpace(result.Problem + "\n" + err.Error())
 		}
+	}
+	if fault != nil && !os.IsNotExist(fault) && result.Line != fault.Error() {
+		result.Warning = strings.TrimSpace(result.Warning + "\n" + fault.Error())
 	}
 	hasReason := active || (runErr == nil && (run.StopFailed.At != 0 || run.Held.At != 0)) ||
 		(fault != nil && !os.IsNotExist(fault)) || (runErr != nil && !os.IsNotExist(runErr))
