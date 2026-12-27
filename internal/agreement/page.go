@@ -16,7 +16,7 @@ import (
 type Page struct {
 	Raw, Hash, Title, Original, Output, Size, Design, DesignWhy, Difficulty, NoSecond string
 	Scope, Protected, Questions, NonGoals                                             []string
-	Requirements                                                                      []Item
+	Requirements, Exclusions                                                          []Item
 	Criteria                                                                          []Criterion
 	Segments                                                                          []Segment
 }
@@ -184,6 +184,7 @@ func Parse(raw string) (Page, error) {
 			p.Requirements = append(p.Requirements, Item{m[1], m[2]})
 		case section == "不做" && m[1][0] == 'N':
 			p.NonGoals = append(p.NonGoals, m[1])
+			p.Exclusions = append(p.Exclusions, Item{m[1], m[2]})
 		case section == "分段" && strings.ContainsRune("MS", rune(m[1][0])):
 			text, ids := splitRefs(m[2])
 			p.Segments = append(p.Segments, Segment{m[1], text, ids})

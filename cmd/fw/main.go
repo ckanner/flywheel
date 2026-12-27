@@ -51,6 +51,21 @@ func main() {
 	}()
 	startBorn, startBoot = task.Stamp()
 	a := os.Args[1:]
+	if len(a) > 0 && a[0] == "view" {
+		if len(a) != 4 {
+			panic(hook.Exit{Code: 1, Reason: "请从任务面板打开视图"})
+		}
+		if e := viewTask(a[1], a[2], a[3]); e != nil {
+			panic(hook.Exit{Code: 1, Reason: e.Error()})
+		}
+		return
+	}
+	if len(a) > 0 && a[0] == "rex" {
+		if e := rexEntry(a[1:]); e != nil {
+			panic(hook.Exit{Code: 1, Reason: e.Error()})
+		}
+		return
+	}
 	if len(a) > 0 && (a[0] == "start" || a[0] == "prepare" || a[0] == "approve") {
 		if e := manual(a); e != nil {
 			panic(hook.Exit{Code: 1, Reason: e.Error()})
@@ -499,7 +514,7 @@ func ctl(op string, args []string) string {
 	if held {
 		panic(failure.String())
 	}
-	await(task.Message{Op: op, Args: args}, nil)
+	await(task.Message{Op: op, Args: args, View: os.Getenv(panelEnv)}, nil)
 	reportPending()
 	return ""
 }

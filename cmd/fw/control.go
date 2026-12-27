@@ -49,6 +49,9 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 	if g.Done && m.Op != "stop" && m.Op != "retire" {
 		return false
 	}
+	if m.Op == "amend" {
+		return j.enterAmend(d, w)
+	}
 	if planningOp(m.Op) {
 		if d.Plan == nil || !j.Planning() || g.Paused || g.Quota {
 			return false
@@ -218,11 +221,12 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 		if len(a) != 2 || strings.TrimSpace(a[1]) == "" {
 			return false
 		}
-		how, text := "ok", a[1]
-		for _, o := range s.Question.Options {
-			if o.Key == a[1] {
-				how, text = o.Kind, o.Text
-			}
+		how, text := selectedAnswer(s.Question, a[1])
+		if task.Config.Order != "" && how != "hold" && (d.Build == nil || d.Build.Order == "") {
+			return false
+		}
+		if task.Config.Order != "" && how == "contract" {
+			return g.Wait != nil && g.Wait.Kind == "question" && g.Wait.ID == id && j.enterAmend(d, w)
 		}
 		if !g.Answer(id, how, w) {
 			return false
@@ -234,6 +238,11 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 			}, *d, w)
 		} else {
 			s.Texts["answer "+task.Num(id)] = text
+			if d.Build != nil {
+				build := *d.Build
+				s.CurrentBuild = &build
+				task.Config.Activate(s.CurrentBuild)
+			}
 		}
 	case "decide":
 		if len(a) < 2 || len(a) > 3 || (len(a) == 3 && strings.TrimSpace(a[2]) == "") || g.Wait == nil {

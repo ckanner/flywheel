@@ -172,14 +172,20 @@ func (j *runner) mergeApproved(d *facts) (wait bool, err error) {
 	}
 	p.Status = task.Applying
 	j.planDelivery(p)
+	task.Point("delivery-before-apply")
 	if err = repo.Apply(ctx, p.Transfer); err != nil {
+		// ErrMoved is returned only before any write. Keep the old review
+		// available for comparison, then replan against the actual head.
+		// A lost receipt, on the other hand, must never trigger a retry.
+		if errors.Is(err, project.ErrMoved) {
+			p.Status = task.Reviewed
+			j.planDelivery(p)
+			return true, nil
+		}
 		if resolveErr := j.recoverDelivery(); resolveErr != nil {
 			return true, fmt.Errorf("合并结果待核实 %w", resolveErr)
 		}
 		if j.Gate.Done {
-			return true, nil
-		}
-		if errors.Is(err, project.ErrMoved) {
 			return true, nil
 		}
 		return false, err

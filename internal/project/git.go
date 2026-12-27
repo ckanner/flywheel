@@ -150,3 +150,11 @@ func (g Git) Verify(ctx context.Context, commit, dir string) error {
 	}
 	return nil
 }
+
+// Do not honor configured text conversion helpers when displaying a diff.
+func (g Git) ChangeText(ctx context.Context, from, to string) (string, error) {
+	if !evidence.ObjectID(from) || !evidence.ObjectID(to) {
+		return "", errors.New("无效的改动版本")
+	}
+	return g.Run(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", from, to, "--")
+}

@@ -1,0 +1,84 @@
+package main
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/ckanner/flywheel/internal/gate"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+func TestPaletteUsesSameDecisionAndChangesKeys(t *testing.T) {
+	s := &task.State{Gate: gate.New(0), Needs: true, Line: "待处理"}
+	spec := task.Spec{Order: "accepted", Name: "work"}
+	item := func(lost bool) *paletteItem { return paletteRow("task", "inst", "waiting", spec, s, lost) }
+	s.Gate.Wait = &gate.Wait{Kind: "question", ID: 4}
+	s.Question = task.Request{Question: "选哪项", Why: "取舍", Recommend: "a"}
+	s.Question.Options = append(s.Question.Options, struct{ Key, Kind, Text, Effect string }{"a", "ok", "保留", "照常"})
+	row := item(false)
+	if row.Question != "选哪项" || row.Status != "取舍" || len(row.Actions) != 3 {
+		t.Fatal(row)
+	}
+	a := row.Actions[0]
+	if a.Badge != "推荐" || a.Note != "照常" || !slices.Equal(a.args, []string{"answer", "4", "a"}) || row.Actions[1].Prompt == "" {
+		t.Fatal(a)
+	}
+	if a.Key == item(true).Actions[0].Key {
+		t.Fatal("lost panel key changed meaning")
+	}
+	s.Gate.Wait.ID++
+	if item(false).Version == row.Version || item(false).Actions[0].Key == a.Key {
+		t.Fatal("stale question")
+	}
+	s.Plan = &task.PlanState{Phase: task.Chatting}
+	if x := item(false); len(x.Actions) != 1 || x.Actions[0].args[0] != "find" {
+		t.Fatal("stale choices during revision")
+	}
+	s.Gate.Done = true
+	if item(false) != nil {
+		t.Fatal("finished task")
+	}
+}
+func TestPaletteLocalPathsOnly(t *testing.T) {
+	if v, e := projectPath("file:///tmp/my%20folder"); e != nil || v != "/tmp/my folder" {
+		t.Fatal(v, e)
+	}
+	for _, s := range []string{"file://other.example/var", "file://u@localhost/x", "../dir", "file:/x#f"} {
+		if _, e := projectPath(s); e == nil {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestScopeChangingAnswerWaitsForNewApproval(t *testing.T) {
+	old := task.Config
+	defer func() { task.Config = old }()
+	task.Config = task.Spec{Order: "old", Segments: 1}
+	j := runner{State: task.New()}
+	s := j.State
+	g := s.Gate
+	s.Question.Question = "增加一种输出吗"
+	s.Question.Options = append(s.Question.Options, struct{ Key, Kind, Text, Effect string }{"more", "contract", "增加", "扩大范围"})
+	g.Wait = &gate.Wait{ID: 3, Kind: "question"}
+	m := task.Message{Op: "answer", Args: []string{"3", "more"}}
+	if j.control(&facts{}, m, gate.Seen{}) {
+		t.Fatal("accepted answer without amendment")
+	}
+	b := task.Config.Build()
+	b.Brief, b.Plan = "revised", &task.Client{Door: "claude"}
+	f := facts{Build: &b, Plan: &task.PlanState{Phase: task.Chatting}}
+	if !j.control(&f, m, gate.Seen{}) || !s.Planning() || g.Contract != 1 || task.Config.Order != "old" || len(s.Texts) > 0 {
+		t.Fatal("changed approved scope on answer")
+	}
+	if j.control(&f, m, gate.Seen{}) {
+		t.Fatal("reused question")
+	}
+	g.Open = []string{"keep", "gone"}
+	g.Todo = []gate.Item{{Kind: "fix", ID: "gone"}, {Kind: "rework", ID: "keep"}}
+	j.Plan.Phase = task.PlanInstalling
+	b.Order = "new"
+	j.planEvent(facts{Build: &b, Plan: &task.PlanState{Phase: task.PlanApproved, Change: "新范围", Removed: []string{"gone"}}})
+	if g.Contract != 2 || g.Wait != nil || task.Config.Order != "new" || s.Planning() || len(g.Todo) != 2 || !slices.Equal(g.Open, []string{"keep"}) {
+		t.Fatal(g, s.Plan)
+	}
+}

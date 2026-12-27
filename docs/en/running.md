@@ -80,3 +80,26 @@ A branch with the same content needs no new commit. A conflicting checkout
 stays available for you to resolve. The task worktree remains on disk. Nothing
 is pushed by a local merge. Git uses repository-local identity settings or
 the local Flywheel identity and creates an unsigned commit.
+
+## Change an agreement
+
+Press `b` in the development panel's additional actions to propose a change.
+The CLI equivalent is `fw ctl amend T2 <current-version> "describe the change"`.
+The planner maps each old requirement, exclusion, criterion, case and segment in
+`.fw/draft/changes.json`. Submit and approve again, including for an initially
+unattended task. Existing development files stay in place. Scope-changing options go back to planning. Other replies
+create a new version with the same scope. Neither path reuses old passes.
+
+## Install the Rex actions
+
+With the intended local `REX_SERVER`, `FW_HOME` and `FW_REX` set, run
+`fw rex install` for a preview. Pass `--dir /absolute/config/folder` for
+a different Rex configuration directory. After inspecting the output,
+repeat the command with `--apply <digest>`. Run `rex config check` and then
+`rex config reload` if it passes. No keys are bound by default.
+
+Use the command palette to start a task, handle pending decisions, pause
+or resume, and inspect quota holds. A connected graphical client is needed
+for the native prompts. Press `d` for the diff, `l` for recent events and
+`e` for evidence. Press `q` to close a floating view. The diff shows up to
+2,000 lines. Remove custom branch merge options before a local delivery.

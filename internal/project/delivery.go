@@ -194,6 +194,15 @@ func (g Git) Apply(ctx context.Context, p task.Transfer) error {
 	if at.Dir == "" {
 		_, err = g.Run(ctx, "update-ref", "--no-deref", ref, p.End, p.Head)
 	} else {
+		// A repository may request --squash or --no-commit for a normal
+		// merge. That can change files without advancing the branch.
+		opts, e := at.Run(ctx, "config", "--default=", "--get", "branch."+p.Branch+".mergeoptions")
+		if e != nil {
+			return e
+		}
+		if opts != "" {
+			return errors.New("目标分支配置了额外的合并选项，未改动检出")
+		}
 		branch, e := at.Run(ctx, "symbolic-ref", "-q", "HEAD")
 		if e != nil || branch != ref {
 			return ErrMoved
@@ -202,7 +211,7 @@ func (g Git) Apply(ctx context.Context, p task.Transfer) error {
 		if e != nil || tip != p.Head {
 			return ErrMoved
 		}
-		_, err = at.Run(ctx, "-c", "merge.autoStash=false", "merge", "--quiet", "--no-edit", "--no-overwrite-ignore", "--no-autostash", "--no-stat", "--ff-only", p.End)
+		_, err = at.Run(ctx, "-c", "merge.autoStash=false", "merge", "--quiet", "--no-edit", "--no-overwrite-ignore", "--no-autostash", "--no-stat", "--no-squash", "--ff-only", p.End)
 	}
 	if err != nil {
 		return fmt.Errorf("目标检出未能安全更新：%w", err)

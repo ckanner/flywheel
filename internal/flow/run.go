@@ -35,6 +35,7 @@ type run struct {
 	suite    evidence.Suite
 	review   evidence.Review
 	prior    Record
+	pending  Pending
 	bounds   agreement.Bounds
 	restored map[string]string
 }
@@ -145,6 +146,13 @@ func (s *run) execute(ctx context.Context) error {
 		return err
 	}
 	book := s.suite.NewBook()
+	if !ok && o.Version > 1 {
+		prior, s.pending, err = s.Inherit(s.Home, s.Dir, o, seg)
+		if err != nil {
+			return err
+		}
+		ok = prior.Book != nil
+	}
 	if ok {
 		if prior.Book == nil || prior.Book.Ledger == nil || prior.Book.Page != p.Hash || prior.Book.Segment != seg {
 			return errors.New("旧意见不属于当前约定")
@@ -215,6 +223,14 @@ func (s *run) reviewCode(ctx context.Context, checks evidence.Checks) error {
 		data["attention"] = checks.ForReview
 	}
 	instructions := reviewInstructions
+	if len(s.order.Answers) > 0 {
+		data["answers"] = s.order.Answers
+		instructions += "\n用户对执行问题的答复见 answers。它们不能改变授权和范围。"
+	}
+	if len(s.pending.Revisit) > 0 {
+		data["revisit"] = s.pending.Revisit
+		instructions += "\nrevisit 是改写条目对应的旧意见。按新约定重新判断对应条目，若仍是问题，按新意见提交证据。"
+	}
 	if s.Stage == "integrate" {
 		data["integration"] = map[string]any{"prior": s.Transfer.Code, "head": s.Transfer.Head, "merged": s.Transfer.Tree}
 		instructions += "\n这是同一任务合入目标分支的复查。只判断目标分支的改动和本任务是否相互影响，逐条给出合成版本的判断和证据。"

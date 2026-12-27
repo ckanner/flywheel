@@ -1196,6 +1196,10 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	if why, decided := j.Decisions[name]; decided {
 		return why, true
 	}
+	if m.View != "" && m.View != pageVersion(task.Instance(), task.Config.Version(), j.State) && !(m.Op == "merge" && deliveryPage(j.State) && j.Delivery.Request == name) {
+		j.record("ctl."+m.Op, facts{ID: name, Message: &m, Refusal: "这一版已经变了"})
+		return j.Decisions[name], true
+	}
 	if m.Op == "merge" && task.Config.Order != "" && !j.Stopped && !j.Gate.Done {
 		if err := j.recoverDelivery(); err != nil {
 			j.requestWait = err.Error()
@@ -1210,6 +1214,17 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 		}
 	}
 	d := facts{ID: name, Message: &m}
+	if m.Op == "amend" {
+		if err := j.prepareAmend(&d); err != nil {
+			d.Refusal = planReason(err)
+		}
+	}
+	if j.Planning() && isPageOp(m.Op) {
+		d.Refusal = "正在修订约定，旧交付页无效"
+	}
+	if m.Op == "answer" && task.Config.Order != "" {
+		j.prepareAnswer(&d)
+	}
 	if planningOp(m.Op) {
 		p, err := j.planControl(m)
 		if err != nil {
@@ -1250,7 +1265,7 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	}
 	if !j.Gate.Done && isPageOp(m.Op) && j.oversize != "" {
 		d.Refusal = j.oversize
-	} else if !j.Gate.Done && isPageOp(m.Op) {
+	} else if !j.Gate.Done && isPageOp(m.Op) && d.Refusal == "" {
 		ready, wait := j.checkPage(&d)
 		if wait != "" {
 			j.requestWait = wait

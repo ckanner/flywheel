@@ -22,6 +22,9 @@ def review():
         assert "open" not in page
         quotes = {"范围":"碰到：code.txt", "取舍":"显示正确的词", "R1":"存入正确的单词", "A1":"检查", "A2":"单词完整"}
         assert set(page["due"]) == set(quotes)
+        if "amendment" in page:
+            assert "resume" in sys.argv and "revised" in page["old"]
+            assert len(page["changes"]) == 4 and "完整" in page["amendment"]
         rows = [dict(item=k, quote=q, why="checked", block=False) for k, q in quotes.items()]
         if "revise" in page["request"] and "resume" not in sys.argv:
             rows[0]["block"] = True
@@ -31,7 +34,8 @@ def review():
         return
     old = page["open"] or []
     integration = page.get("integration")
-    assert len(old) == (1 if "resume" in sys.argv and not integration else 0)
+    amended = "Word amended" in Path(".fw/task.md").read_text()
+    assert len(old) == (1 if "resume" in sys.argv and not integration and not amended else 0)
     value = dict(matrix=[dict(id=k, where="code.txt:1", conclusion="checked") for k in page["due"]],
                  carried=[], findings=[])
     line = Path("code.txt").read_text()
@@ -39,6 +43,8 @@ def review():
     if integration:
         assert "resume" in sys.argv and line == "correct" and Path("other").read_text() == "new"
         assert "other" in page["changed"] and integration["merged"] != integration["prior"]
+    elif amended:
+        assert "resume" in sys.argv and line=="correct"
     elif old:
         assert line == "correct" and old[0]["id"] == "F1"
         value["carried"].append(dict(id="F1", status="resolved", reason="correct", evidence=[proof], patch="", command=""))
@@ -90,8 +96,15 @@ def develop():
         if plan:
             raw = Path(os.environ["FW_HOME"],"fixture.md").read_text()
             if "feedback.json" in prompt:
-                assert "范围" in Path(".fw/feedback.json").read_text()
-                raw = raw.replace("# Word", "# Word revised")
+                feedback = json.loads(Path(".fw/feedback.json").read_text())
+                if "revision" in feedback:
+                    assert "完整" in feedback["request"]
+                    raw = raw.replace("# Word", "# Word amended").replace("单词完整", "单词完整并且没有多余空格")
+                    changes=[dict(how="改写" if x=="A2" else "没变", **{"from":x,"to":x}) for x in ("R1","A1","A1.1","A2")]
+                    Path(".fw/draft/changes.json").write_text(json.dumps(changes))
+                else:
+                    assert "范围" in feedback["feedback"]
+                    raw = raw.replace("# Word", "# Word revised")
             Path(".fw/draft/task.md").write_text(raw)
             Path(".fw/draft/ready.json").write_text('{"ready":true}')
             send("Stop")
@@ -108,6 +121,10 @@ def develop():
         if "- start " in letter:
             assert ".fw/task.md" in letter
             content = "incorrect"
+        elif "- contract 2" in letter:
+            assert "Word amended" in Path(".fw/task.md").read_text()
+            assert Path("code.txt").read_text()=="correct"
+            content = "correct"
         elif "- fix A1" in letter:
             content = "partial"
         else:

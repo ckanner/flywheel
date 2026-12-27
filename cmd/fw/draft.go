@@ -190,6 +190,9 @@ func (j *runner) planEvent(d facts) {
 			task.Check(errors.New("缺少批准"))
 		}
 		c := *d.Build
+		if p.Change != "" {
+			j.changedPlan(p)
+		}
 		j.CurrentBuild = &c
 		task.Config.Activate(j.CurrentBuild)
 		j.Gate.Segments = c.Segments
@@ -235,4 +238,39 @@ func planReason(err error) string {
 		return "约定未满足当前步骤的要求"
 	}
 	return why
+}
+
+func selectedAnswer(q task.Request, a string) (how, text string) {
+	how, text = "ok", a
+	for _, o := range q.Options {
+		if o.Key == a {
+			how, text = o.Kind, o.Text
+		}
+	}
+	return
+}
+func (j *runner) prepareAnswer(d *facts) {
+	m, g := d.Message, j.Gate
+	if len(m.Args) != 2 || j.Stopped || j.Planning() || g.Paused || g.Done || g.Wait == nil || g.Wait.Kind != "question" || g.Wait.ID != number(m.Args[0]) {
+		return
+	}
+	how, text := selectedAnswer(j.Question, m.Args[1])
+	if how == "hold" {
+		return
+	}
+	if how == "contract" {
+		v := facts{Message: &task.Message{Op: "amend", Args: []string{task.Num(g.Contract), j.Question.Question + " · " + text}}}
+		if e := j.prepareAmend(&v); e != nil {
+			d.Refusal = planReason(e)
+			return
+		}
+		d.Plan, d.Build = v.Plan, v.Build
+		return
+	}
+	b, e := flow.Clarify(task.Home, task.ID, task.Config, g.Contract, flow.Answer{Number: g.Wait.ID, Question: j.Question.Question, Text: text})
+	if e != nil {
+		d.Refusal = e.Error()
+		return
+	}
+	d.Build = &b
 }

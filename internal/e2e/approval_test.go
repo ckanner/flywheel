@@ -9,12 +9,15 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
 // Check the real seat, job registration, stage command and replay across
 // process boundaries. Only the official client processes are substituted.
+func TestApprovedMovedBeforeApply(t *testing.T) { approvedLoop(t, "moved") }
 func TestApprovedNativeLoop(t *testing.T)       { approvedLoop(t, "direct") }
 func TestApprovedIntegration(t *testing.T)      { approvedLoop(t, "integrate") }
 func TestApprovedReconfirmation(t *testing.T)   { approvedLoop(t, "again") }
@@ -167,7 +170,28 @@ func approvedLoop(t *testing.T, mode string) {
 		}
 		l.write(name, orig)
 	}
-	code, msg := l.ctl("merge", task.Num(id))
+	var code int
+	var msg string
+	if mode == "moved" {
+		l.write(l.home+"/kill.json", `{"inst":"judge#1","name":"delivery-before-apply","n":1,"do":"stop"}`)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			code, msg = l.ctl("merge", task.Num(id))
+		}()
+		v := l.pausedAt("judge#1", "delivery-before-apply")
+		l.write(root+"/other", "advance in flight")
+		git("add", "other")
+		git("commit", "-qm", "concurrent work")
+		before = git("rev-parse", "main")
+		if born(v.Pid) != v.Born {
+			l.fail("裁判已经变化")
+		}
+		l.ok(unix.Kill(v.Pid, unix.SIGCONT))
+		<-done
+	} else {
+		code, msg = l.ctl("merge", task.Num(id))
+	}
 	if mode == "again" {
 		s = l.until("新交付页", func(v status) bool { return v.wait() == "deliver" && v.Gate.Wait.ID != id || len(v.Held) > 0 })
 		if code == 0 || s.wait() != "deliver" || git("rev-parse", "main") != before {
@@ -190,7 +214,7 @@ func approvedLoop(t *testing.T, mode string) {
 	if p == nil || p.Status != task.Applied || p.From != o.Commit || p.Head != before || p.End != git("rev-parse", "main") || p.Tree != git("rev-parse", "main^{tree}") || git("show", "-s", "--format=%P", p.End) != before || read(root+"/code.txt") != "correct" || final.Delivered != p.Tree || git("status", "--porcelain") != "" {
 		l.fail("交付记录与提交不符 %+v", p)
 	}
-	if p.NeedsCheck() != (mode == "again" || mode == "integrate") {
+	if p.NeedsCheck() != (mode == "again" || mode == "integrate" || mode == "moved") {
 		l.fail("复查不符 %+v", p)
 	}
 	if p.NeedsCheck() {
@@ -203,9 +227,10 @@ func approvedLoop(t *testing.T, mode string) {
 	l.settled()
 }
 
-func TestDiscussAndApprove(t *testing.T) { discuss(t, false) }
-func TestDiscussAutomatic(t *testing.T)  { discuss(t, true) }
-func discuss(t *testing.T, auto bool) {
+func TestDiscussAndApprove(t *testing.T) { discuss(t, false, false) }
+func TestDiscussAutomatic(t *testing.T)  { discuss(t, true, false) }
+func TestDiscussAmend(t *testing.T)      { discuss(t, true, true) }
+func discuss(t *testing.T, auto, amend bool) {
 	l := newLab(t, "claude", host())
 	script, err := os.ReadFile("testdata/approval_client.py")
 	l.ok(err)
@@ -326,6 +351,32 @@ func discuss(t *testing.T, auto bool) {
 	}
 	if read(root+"/code.txt") != "开工" || read(l.tree+"/code.txt") != "correct" {
 		t.Fatal("wrong delivery")
+	}
+	if amend {
+		old := task.Num(v.Gate.Wait.ID)
+		prior := v.CurrentBuild.Order
+		invoke(false, "ctl", "amend", l.task, "0", "检查完整单词")
+		invoke(true, "ctl", "amend", l.task, "1", "检查完整单词，不含多余空格")
+		invoke(false, "ctl", "merge", l.task, old)
+		edited := await(task.Chatting)
+		if edited.CurrentBuild.Order != prior || edited.Plan.Automatic || read(root+"/code.txt") != "开工" {
+			l.fail("修改尚未得到批准")
+		}
+		invoke(true, "ctl", "submit", l.task, edited.Plan.Version)
+		pending := await(task.PlanWaiting)
+		invoke(false, "ctl", "approve", l.task, v.Plan.Report)
+		l.killJudge()
+		invoke(true, "ctl", "approve", l.task, pending.Plan.Report)
+		v = await(task.PlanApproved)
+		if v.CurrentBuild.Order == prior || v.Gate.Contract != 2 || v.Plan.Automatic || v.Plan.Round != 3 {
+			l.fail("修订未生效 %+v", v.Plan)
+		}
+		invoke(false, "ctl", "merge", l.task, old)
+		l.untilWait("deliver")
+		v = get()
+		if v.Rounds <= 3 || task.Num(v.Gate.Wait.ID) == old || v.Reports["1/2/review"].Order != v.CurrentBuild.Order || !strings.Contains(read(l.tree+"/.fw/task.md"), "Word amended") {
+			l.fail("旧结论放过了新版 %+v", v.Plan)
+		}
 	}
 	invoke(true, "ctl", "merge", l.task, fmt.Sprint(v.Gate.Wait.ID))
 	l.until("merged", func(v status) bool { return v.Gate.Done })

@@ -126,7 +126,12 @@ func (j *runner) finishDraft(b flow.Brief, p *task.PlanState) (*task.Build, erro
 		if err != nil {
 			return nil, err
 		}
-		if o.Version != j.Gate.Contract || o.Automatic != p.Automatic || o.ReviewID == "" {
+		if b.Amendment != "" {
+			if err = j.bindAmendment(o, b, p); err != nil {
+				return nil, err
+			}
+		}
+		if (b.Amendment == "" && o.Version != j.Gate.Contract) || o.Automatic != p.Automatic || o.ReviewID == "" || v.Build.Brief != b.Digest() {
 			return nil, errors.New("批准与任务不符")
 		}
 		p.Phase, p.Problem = task.PlanApproved, ""
@@ -199,7 +204,7 @@ func (j *runner) runDraft(b flow.Brief, p *task.PlanState) (*task.Build, error) 
 
 func (j *runner) sendPlan(b flow.Brief, p *task.PlanState) error {
 	if j.job != nil {
-		if j.job.Kind != "queue" {
+		if j.job.Kind != "queue" || !strings.HasPrefix(j.job.Key, "plan/") {
 			j.cancel()
 			return nil
 		}
@@ -224,7 +229,7 @@ func (j *runner) sendPlan(b flow.Brief, p *task.PlanState) error {
 	if !r.Alive() || j.PlanThread == "" {
 		return nil
 	}
-	if e := b.Feedback(task.JSON(map[string]string{"version": p.Version, "feedback": p.Feedback})); e != nil {
+	if e := b.Feedback(b.FeedbackFor(p.Version, p.Feedback)); e != nil {
 		return e
 	}
 	if b.Planner.Door == "codex" {
@@ -243,6 +248,10 @@ func (j *runner) pollDraft(v map[string]bool) {
 		if j.job != nil {
 			j.cancel()
 		}
+		return
+	}
+	if j.job != nil && j.job.Kind != "draft" && j.job.Kind != "approve" && !(j.job.Kind == "queue" && strings.HasPrefix(j.job.Key, "plan/")) {
+		j.cancel()
 		return
 	}
 	if !j.lookClients(v) || j.Gate.Paused || j.Cleanup {

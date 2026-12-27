@@ -465,7 +465,7 @@ func LoadSpec() {
 	Must(ReadJSON(Dir+"spec.json", &Config))
 	// The judge and state inspector replay from the initial spec. Subprocesses
 	// starting after approval use the projection that was published before launch.
-	if Config.Brief != "" && (Role == "seat" || Role == "hook" || Role == "stage") {
+	if (Config.Brief != "" || Config.Order != "") && (Role == "seat" || Role == "hook" || Role == "stage") {
 		var v struct{ CurrentBuild *Build }
 		Must(ReadJSON(Dir+"state.json", &v))
 		Config.Activate(v.CurrentBuild)

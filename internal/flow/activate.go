@@ -34,7 +34,12 @@ func (b Brief) Install(ctx context.Context, home, dir string, g Grant) (task.Bui
 	if p.Revision != g.ChoiceID {
 		return none, errors.New("开发档位或配置已经变化")
 	}
-	spec, e := p.approve(ctx, home, g.Choices, true)
+	var spec task.Spec
+	if b.Amendment != "" {
+		spec, e = b.installRevision(ctx, home, p, g)
+	} else {
+		spec, e = p.approve(ctx, home, g.Choices, true)
+	}
 	if e != nil {
 		return none, e
 	}
@@ -52,5 +57,6 @@ func (b Brief) Install(ctx context.Context, home, dir string, g Grant) (task.Bui
 	if e = writeOnce(archive, "grant.json", task.JSON(g)); e != nil {
 		return none, e
 	}
+	spec.Brief, spec.Plan = b.Digest(), b.Planner
 	return spec.Build(), nil
 }

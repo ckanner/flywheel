@@ -14,6 +14,8 @@ const (
 // PlanState never holds an executable, a mutable path, or the contents of a
 // review. Those are loaded from the immutable brief and signed-off report.
 type PlanState struct {
+	Change                                                              string   `json:",omitempty"`
+	Removed                                                             []string `json:",omitempty"`
 	Phase, Version, Report, Revision, ChoiceID, Problem, Feedback, Turn string
 	Round, Calls                                                        int
 	Response, Sent, Automatic                                           bool
@@ -21,6 +23,8 @@ type PlanState struct {
 	Choices                                                             map[string]string `json:",omitempty"`
 }
 type Build struct {
+	Brief       string  `json:",omitempty"`
+	Plan        *Client `json:",omitempty"`
 	Order, Name string
 	Segments    int
 	Dev         Client
@@ -41,7 +45,17 @@ func (c Spec) PlanTree() string {
 }
 func (c *Spec) Activate(b *Build) {
 	if b != nil {
+		if b.Brief != "" && b.Plan != nil {
+			c.Brief, c.Plan = b.Brief, *b.Plan
+		}
 		c.Order, c.Name, c.Dev, c.Segments = b.Order, b.Name, b.Dev, b.Segments
 	}
 }
-func (c Spec) Build() Build { return Build{c.Order, c.Name, c.Segments, c.Dev} }
+func (c Spec) Build() Build {
+	v := Build{Order: c.Order, Name: c.Name, Segments: c.Segments, Dev: c.Dev}
+	if c.Brief != "" {
+		v.Brief = c.Brief
+		v.Plan = &c.Plan
+	}
+	return v
+}

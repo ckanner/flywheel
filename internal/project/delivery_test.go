@@ -186,3 +186,14 @@ func TestRejectWrongDeliveryProof(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestDeliveryRejectsBranchMergeOptions(t *testing.T) {
+	r := newRepo(t)
+	p := r.prepare()
+	r.git("config", "branch.main.mergeOptions", "--squash")
+	if e := r.Apply(t.Context(), p); e == nil || r.git("status", "--porcelain") != "" || r.git("rev-parse", "HEAD") != r.base || r.read("code") != "v1" {
+		t.Fatalf("checkout changed or options ignored: %v", e)
+	}
+	r.git("config", "--unset", "branch.main.mergeOptions")
+	r.apply(p)
+}

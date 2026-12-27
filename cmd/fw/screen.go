@@ -143,6 +143,9 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 		args, e := view.command(i)
 		task.Check(e)
 		switch args[0] {
+		case "drawer":
+			task.Check(host.Load().Show(ctx, d.origin, args[1], i.Version))
+			return
 		case "zoom", "focus", "chat":
 			task.Check(host.Load().Navigate(ctx, args[0], d.origin))
 			return

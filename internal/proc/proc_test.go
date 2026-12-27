@@ -106,12 +106,14 @@ func TestMain(m *testing.M) {
 		case "job":
 			Job(os.Args[3:])
 		case "guard":
+			task.LoadSpec()
 			Guard("dev")
 		case "seat":
+			task.LoadSpec()
 			r := Client{Record: Self(), Launch: 1}
 			r.SeatGen = "dev1"
 			task.Must(os.Setenv("FW_SEAT_GEN", string(r.SeatGen)))
-			task.Save(".fw/mail/dev.json", r)
+			task.Save(task.Mail("dev.json"), r)
 			task.Save(SeatPath("dev", 1), r)
 			untilExec := GuardClient("dev")
 			untilExec.Close() // 测试程序在这里替客户端接手
@@ -131,8 +133,12 @@ func TestGuardAfterClientKilled(t *testing.T) {
 	t.Setenv("FW_PROC_TEST", "yes")
 	task.Init("judge", "T1")
 	task.Mk(task.Dir)
+	// Match the real guard entry and put the seat in a different directory.
+	// A guard reading a cwd-relative mailbox would miss its owner's record.
+	task.Save(task.Dir+"spec.json", task.Spec{Tree: task.Dir})
 	c := exec.Command(task.Self, "seat", task.ID)
-	c.Dir = task.Dir
+	c.Dir = task.Dir + "client-cwd"
+	task.Mk(c.Dir)
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	task.Must(c.Start())
 	var client, service, guard Record

@@ -52,7 +52,11 @@ func (v *livePage) waitFor(s *task.State, o flow.Order, page agreement.Page) str
 		p.Status, p.Detail = q.Question, q.Why
 		for i, option := range q.Options {
 			key := strconv.Itoa(i + 1)
-			v.choice(key, option.Text, option.Effect, q.Recommend != "" && q.Recommend == option.Key, "answer", id, option.Key)
+			label := option.Text
+			if option.Kind == "contract" {
+				label += " · 要改约定"
+			}
+			v.choice(key, label, option.Effect, q.Recommend != "" && q.Recommend == option.Key, "answer", id, option.Key)
 		}
 		v.Inputs["0"] = "说一句别的"
 		v.button("0", "其他", "answer", id)
@@ -244,12 +248,24 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 		p.Status += "，不用你管"
 		v.button("p", "暂停", "pause")
 	}
+	if !s.Stopped {
+		viewKeys(&v, true)
+		if g.Done {
+			v.button("d", "改动")
+			v.button("e", "证据")
+			v.button("?", "更多")
+		}
+	}
 	if !s.Stopped && !g.Done {
 		if p.State == panel.Working || p.State == panel.Verified {
 			v.work(s.State, o, page)
 		}
 		v.button("z", "放大", "zoom")
 		v.button("?", "更多")
+		if !g.Paused && !g.Quota && len(s.Held) == 0 && spec.Order != "" {
+			v.more("b", "改约定", "amend", task.Num(g.Contract))
+			v.Inputs["b"] = "要改什么"
+		}
 		v.more("y", "跳到开发会话", "focus")
 		v.more("x", "停止", "stop")
 	}

@@ -20,10 +20,11 @@ import (
 // Brief is the user's input at intake. A planner cannot give itself approval,
 // choose an executable, or edit the checks in the project definition.
 type Brief struct {
-	Base               Order
-	Request, Developer string
-	Unattended         bool
-	Planner            task.Client
+	Previous, Amendment string `json:",omitempty"`
+	Base                Order
+	Request, Developer  string
+	Unattended          bool
+	Planner             task.Client
 }
 
 func digest(value any) string    { return agreement.Digest(string(task.JSON(value))) }
@@ -141,6 +142,7 @@ func LoadBrief(home, id string, s task.Spec) (Brief, error) {
 // reviewer, baseline runner or developer. Material for additional deliverables
 // is included here, not referenced by mutable paths.
 type Draft struct {
+	Changes    []agreement.Change `json:",omitempty"`
 	Brief, Raw string
 }
 
@@ -153,7 +155,18 @@ func (b Brief) ReadDraft() (Draft, error) {
 	if !utf8.Valid(raw) {
 		return Draft{}, errors.New("task.md 不是有效文字")
 	}
-	return Draft{Brief: b.Digest(), Raw: string(raw)}, nil
+	d := Draft{Brief: b.Digest(), Raw: string(raw)}
+	if b.Amendment != "" {
+		v, err := evidence.Read(b.DraftDir(), "changes.json", 1<<20)
+		if err != nil {
+			return Draft{}, err
+		}
+		d.Changes, err = seat.DecodeAnswer[[]agreement.Change](v)
+		if err != nil {
+			return Draft{}, fmt.Errorf("改动表格式不符 %w", err)
+		}
+	}
+	return d, nil
 }
 func (b Brief) Ready() bool {
 	raw, e := evidence.Read(b.DraftDir(), "ready.json", 256)
@@ -179,6 +192,9 @@ func (b Brief) Validate(d Draft) (agreement.Page, error) {
 	}
 	if len(p.Questions) > 0 {
 		return p, errors.New("还有待选项，请商量后再送审")
+	}
+	if e = b.validateRevision(p, d); e != nil {
+		return p, e
 	}
 	return p, p.CheckProject(b.Base.Project)
 }

@@ -515,6 +515,7 @@ func Reply(request string, result any) {
 }
 
 type Message struct {
+	View        string `json:",omitempty"`
 	PlanEvent   string `json:",omitempty"`
 	Sender      Record `json:",omitzero"`
 	InputError  string `json:",omitempty"`

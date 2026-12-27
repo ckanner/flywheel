@@ -44,7 +44,7 @@ func (v *livePage) selectValue(key, label, value string, options []string, args 
 
 func describePlan(s published, spec task.Spec, b flow.Brief, id, instance string) livePage {
 	v := livePage{bindings: map[string][]string{}}
-	v.Version = pageVersion(instance, spec.Brief, s.State)
+	v.Version = pageVersion(instance, spec.Version(), s.State)
 	v.Inputs = map[string]string{}
 	v.Confirm = map[string]string{"x": "停止任务并关闭相关会话？", "a": "批准这一版约定并开始开发？"}
 	p, q := &v.Page, s.Plan
@@ -112,6 +112,7 @@ func describePlan(s published, spec task.Spec, b flow.Brief, id, instance string
 	}
 	v.button("z", "放大", "zoom")
 	v.button("?", "更多")
+	viewKeys(&v, false)
 	v.more("y", "跳到规划会话", "chat")
 	v.more("x", "停止", "stop")
 	v.Status = host.ProgramStatus(state, kind, p.Status, -1)
@@ -151,7 +152,15 @@ func approvalPage(v *livePage, q *task.PlanState, o flow.Order, page agreement.P
 	if len(questions.Rows) > 0 {
 		p.Sections = append(p.Sections, questions)
 	}
-	v.selectValue("t", "开发难度", cmp.Or(q.Level, page.Difficulty), []string{"日常", "默认", "难"}, "tier", q.Report)
+	if o.Version == 1 {
+		v.selectValue("t", "开发难度", cmp.Or(q.Level, page.Difficulty), []string{"日常", "默认", "难"}, "tier", q.Report)
+	} else {
+		diff := panel.Section{Title: fmt.Sprintf("第 %d 版改动", o.Version)}
+		for _, x := range o.Changes {
+			diff.Rows = append(diff.Rows, panel.Row{Text: x.From + " " + x.How, Right: x.To})
+		}
+		p.Sections = append(p.Sections, diff)
+	}
 	p.Sections = append(p.Sections, textSection("本次约定", o.Raw))
 	checks := panel.Section{Title: "约定评审", RightSide: true}
 	for _, x := range r.Answer.Rows {

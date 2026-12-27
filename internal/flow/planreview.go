@@ -130,12 +130,21 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 		if e != nil {
 			return r, e
 		}
-		if previous.Input.Brief != i.Brief || previous.Input.Instance != i.Instance || previous.Input.Round >= i.Round {
+		if previous.Input.Brief != i.Brief && previous.Input.Brief != b.Previous || previous.Input.Instance != i.Instance || previous.Input.Round >= i.Round {
 			return r, errors.New("前轮评审不属于当前任务")
 		}
 		s.prior.Calls = previous.Calls
 	}
-	req, cleanup, e := s.workspace(map[string]any{"request": b.Request, "project": b.Base.Project, "due": planDue(p), "previous": previous.Blocks}, planInstructions)
+	contextData := map[string]any{"request": b.Request, "project": b.Base.Project, "due": planDue(p), "previous": previous.Blocks}
+	instructions := planInstructions
+	if b.Amendment != "" {
+		contextData["old"] = b.Base.Raw
+		contextData["answers"] = b.Base.Answers
+		contextData["amendment"] = b.Amendment
+		contextData["changes"] = d.Changes
+		instructions += "\n这是中途修订。核对旧版、用户补充和修改表，确保旧要求没有被悄悄遗漏。"
+	}
+	req, cleanup, e := s.workspace(contextData, instructions)
 	if e != nil {
 		return r, e
 	}
@@ -163,9 +172,14 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	}
 	o := b.Base
 	o.Raw, o.ReviewID = d.Raw, digest(r)
-	o.Developer, o.Reviewer, e = cfg.Pair(p.Difficulty, b.Developer)
-	if e != nil {
-		return r, e
+	if b.Amendment != "" {
+		o.Parent, o.Version, o.Changes = b.Base.Digest(), b.Base.Version+1, d.Changes
+		o.Automatic, o.Decisions, o.Permission = false, nil, agreement.Permission{}
+	} else {
+		o.Developer, o.Reviewer, e = cfg.Pair(p.Difficulty, b.Developer)
+		if e != nil {
+			return r, e
+		}
 	}
 	v, e := measure(ctx, j.Home, j.User, o, p, j.Source)
 	if e != nil {
@@ -189,7 +203,7 @@ func (b Brief) Proposal(home string, r PlanReport, automatic bool, level string)
 	}
 	check := r
 	check.Revision = ""
-	if o.ReviewID != digest(check) || (Draft{Brief: r.Input.Brief, Raw: o.Raw}).Digest() != r.Input.Draft || o.Root != b.Base.Root || o.Base != b.Base.Base || o.Commit != b.Base.Commit || digest(o.Project) != digest(b.Base.Project) {
+	if o.ReviewID != digest(check) || (Draft{Brief: r.Input.Brief, Raw: o.Raw, Changes: o.Changes}).Digest() != r.Input.Draft || o.Root != b.Base.Root || o.Base != b.Base.Base || o.Commit != b.Base.Commit || digest(o.Project) != digest(b.Base.Project) {
 		return none, errors.New("待批准的版本没有对应的评审")
 	}
 	p, e := agreement.Parse(o.Raw)
@@ -198,6 +212,9 @@ func (b Brief) Proposal(home string, r PlanReport, automatic bool, level string)
 	}
 	if blocks, e := planAnswer(p, r.Answer); e != nil || len(blocks) > 0 {
 		return none, errors.New("约定评审尚有未解决的意见")
+	}
+	if b.Amendment != "" && (automatic || level != "" || o.Parent != b.Base.Digest() || o.Version != b.Base.Version+1) {
+		return none, errors.New("修订必须在本次开发会话重新确认")
 	}
 	if level != "" {
 		if automatic || !slices.Contains([]string{"日常", "默认", "难"}, level) {
