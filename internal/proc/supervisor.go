@@ -550,12 +550,21 @@ func (s *supervisor) answerProbes() {
 	if err != nil {
 		return
 	}
-	reason := s.f.String()
-	if s.reg.Held.At != 0 {
-		reason = s.reg.Held.Reason
+	bestAt := int64(-1)
+	var reason string
+	pick := func(at int64, line string) {
+		if at > bestAt {
+			bestAt, reason = at, line
+		}
 	}
-	if s.stopHeld && s.reg.StopFailed.At != 0 {
-		reason = StopFailure(s.reg.StopFailed.Phase, s.reg.StopFailed.Reason)
+	if s.reg.StopFailed.At != 0 {
+		pick(s.reg.StopFailed.At, StopFailure(s.reg.StopFailed.Phase, s.reg.StopFailed.Reason))
+	}
+	if s.reg.Held.At != 0 {
+		pick(s.reg.Held.At, s.reg.Held.Reason)
+	}
+	if s.f.At != 0 && s.f.Recovered == 0 {
+		pick(s.f.At, s.f.String())
 	}
 	for _, p := range paths {
 		var m task.Message

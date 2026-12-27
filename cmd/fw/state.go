@@ -36,7 +36,7 @@ func printState() {
 	if fault == nil {
 		result.Failure = &f
 	}
-	active := fault == nil && f.Recovered == 0
+	active := fault == nil && f.At != 0 && f.Recovered == 0
 	path := task.Dir + "state.json"
 	err := task.ReadJSON(path, &result.published)
 	if err == nil && result.Gate == nil {
@@ -61,23 +61,18 @@ func printState() {
 	issue := proc.CheckOriginal()
 	var run proc.RunRecord
 	runErr := task.ReadJSON(task.Dir+"run.json", &run)
-	abandoned := func() bool {
-		if runErr == nil && run.Alive() {
-			return false
-		}
+	var pendingStop, abandoned bool
+	if runErr != nil || !run.Alive() {
 		if result.Stopped && !result.StopComplete {
-			return true
-		}
-		files, err := task.List("in")
-		if err != nil {
-			return false
-		}
-		for _, p := range task.PendingStops(files) {
-			if info, err := task.Lstat(p); err == nil && time.Since(info.ModTime()) >= 2*time.Second {
-				return true
+			abandoned = true
+		} else if files, err := task.List("in"); err == nil {
+			for _, p := range task.PendingStops(files) {
+				pendingStop = true
+				if info, err := task.Lstat(p); err == nil && time.Since(info.ModTime()) >= 2*time.Second {
+					abandoned = true
+				}
 			}
 		}
-		return false
 	}
 	switch {
 	case result.StopComplete:
@@ -90,8 +85,12 @@ func printState() {
 		}
 	case runErr != nil && !os.IsNotExist(runErr):
 		result.Line, result.Needs, result.Snapshot = proc.UnreadableStop(runErr), true, true
-	case abandoned():
-		result.Line, result.Needs, result.Snapshot = "停止没办完，现在没有进程在办，请执行 "+task.Ctl("stop", task.ID, task.Home), true, true
+	case abandoned:
+		line := "停止没办完，现在没有进程在办，请执行 " + task.Ctl("stop", task.ID, task.Home)
+		if runErr == nil && run.StopFailed.At != 0 {
+			line = proc.StopFailure(run.StopFailed.Phase, run.StopFailed.Reason) + "；" + line
+		}
+		result.Line, result.Needs, result.Snapshot = line, true, true
 	default:
 		bestAt := int64(-1)
 		pick := func(at int64, line string, needs bool) {
@@ -124,15 +123,20 @@ func printState() {
 	} else if !task.Current() {
 		result.Snapshot = true
 	}
-	if !result.Snapshot {
+	ask := issue == nil && !result.StopComplete && !abandoned && task.Current()
+	if ask && runErr != nil {
+		ask = false
+		result.Snapshot = true
+	}
+	if ask {
 		err := task.Try(func() {
 			r := proc.Registration()
 			a := r.Ask()
 			switch {
 			case a.RunGen != "" && a.Held:
-				result.Line, result.Needs = a.Phase, true
+				result.Line, result.Needs, result.Snapshot = a.Phase, true, true
 			case a.JudgeGen != "":
-				result.Snapshot = a.Phase == proc.Closing
+				result.Snapshot = result.Snapshot || a.Phase == proc.Closing
 			default:
 				if r.HasChild() && r.Alive() && proc.Registration() == r {
 					result.Warning = strings.TrimSpace(result.Warning + "\n尚未确认裁判是否在场：" + a.Phase)
@@ -148,7 +152,7 @@ func printState() {
 	}
 	hasReason := active || (runErr == nil && (run.StopFailed.At != 0 || run.Held.At != 0)) ||
 		(fault != nil && !os.IsNotExist(fault)) || (runErr != nil && !os.IsNotExist(runErr))
-	if result.Snapshot && !hasReason && !result.Needs && (result.Gate == nil || !result.Gate.Done) && !result.Stopped && issue == nil &&
+	if result.Snapshot && !hasReason && !result.Needs && (result.Gate == nil || !result.Gate.Done) && !result.Stopped && !pendingStop && issue == nil &&
 		(runErr != nil || !run.Alive()) {
 		note := "父进程不在了，没有留下原因。请执行 " + task.Ctl("find", task.ID, task.Home)
 		result.Warning = strings.TrimSpace(result.Warning + "\n" + note)

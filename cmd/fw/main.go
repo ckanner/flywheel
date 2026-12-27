@@ -324,11 +324,18 @@ func main() {
 		}
 	}
 }
+func openError(err error) error {
+	if msg := err.Error(); msg == proc.Stopped || msg == "任务正在停止" {
+		return err
+	}
+	return fmt.Errorf("%v。请执行 %s", err, task.Ctl("find", task.ID, task.Home))
+}
+
 func open(path string) {
 	create(path)
 	var a proc.Answer
 	if err := proc.Protect(func() { a = proc.WaitReady(nil) }); err != nil {
-		task.Check(fmt.Errorf("%v。请执行 %s", err, task.Ctl("find", task.ID, task.Home)))
+		task.Check(openError(err))
 	}
 	if note := readyNote(a); note != "" {
 		fmt.Fprintln(os.Stderr, note)
@@ -392,7 +399,7 @@ func create(path string) {
 		task.Must(h.Open("run", 0))
 		proc.RequireParent()
 	}); err != nil {
-		task.Check(fmt.Errorf("%v。请执行 %s", err, task.Ctl("find", task.ID, task.Home)))
+		task.Check(openError(err))
 	}
 }
 func wakeHeld() bool {
@@ -570,7 +577,7 @@ func await(m task.Message, restart func()) {
 		}
 	}
 	var f proc.Failure
-	if read("failure.json", &f) && f.Recovered == 0 {
+	if read("failure.json", &f) && f.At != 0 && f.Recovered == 0 {
 		fmt.Fprintln(&detail, f.String())
 	}
 	panic(hook.Exit{Code: 5, Reason: detail.String() + "还没收到裁判的答复"})

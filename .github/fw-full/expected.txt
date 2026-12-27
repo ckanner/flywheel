@@ -15,7 +15,6 @@ e2e red TestDoubtfulGroupIsSparedAndSaid
 e2e red TestEveryoneNamesTheDeliveredOne
 e2e red TestFailedQueuesAreKeptByCount
 e2e red TestFindAnswersAfterOneUnreadableLook
-e2e red TestFoundAfterAnUnrecordedCrashStillCallsYou
 e2e red TestHookLooksThreeTimes
 e2e red TestJudgeTakesOverFromDeadGuard
 e2e red TestKeepDefaultsToEight
@@ -25,9 +24,7 @@ e2e red TestNamedOutputIsNotCollected
 e2e red TestNegativeKeepIsRefused
 e2e red TestNothingGrowsWithEveryRound
 e2e red TestOneUnreadableLookIsNoVerdict
-e2e red TestOpenThatWasStoppedDoesNotSendYouToFind
 e2e red TestOrphanDeadlineIgnoresTheWallClock
-e2e red TestParkedParentSaysTheStopThatFailed
 e2e red TestPauseDoesNotWaitForContentRefresh
 e2e red TestPausedCopyLeavesNothing
 e2e red TestQueryIsBookedBeforeItRuns
@@ -39,7 +36,6 @@ e2e red TestReleaseCommandSweepsOldMailboxes
 e2e red TestReleasedMailboxesAreKeptByCount
 e2e red TestShortLivedProcessesLookThreeTimes
 e2e red TestSlowContentCheckIsSaid
-e2e red TestStateSaysWhichGroupKeptTheStopFromFinishing
 e2e red TestStopLeavesNoScraps
 e2e red TestStopLooksAgain
 e2e red TestStopOutwaitsTheStuckOrphan
@@ -71,7 +67,6 @@ unit red TestAckAndReworkReadContentToo
 unit red TestBadReceiptLeftBehindIsCollected
 unit red TestContentRefreshEveryMinuteByDefault
 unit red TestEditAfterFinalReadDeliversTheFrozenOne
-unit red TestEveryReadyAnswerSaysWhyTheClientIsNotReopened
 unit red TestFailedContentRefreshOnlyWarns
 unit red TestFindAfterWinnerOfMovedLoserExits
 unit red TestFrozenCopyIsWhatWasSeen
@@ -100,10 +95,6 @@ unit red TestSessionFuzzesTheProgram
 unit red TestSilentPaneSaysWhatToDo
 unit red TestSkippedPartOfTranscriptIsCheckedToo
 unit red TestStartHeardWhileCheckingIsLookedForAfterwards
-unit red TestStateAsksTheParkedParentEvenWithoutAFirstState
-unit red TestStateMarksDeadJudgeSnapshot
-unit red TestStateSaysNobodyIsStopping
-unit red TestStateSaysWhyTheStopFailed
 unit red TestStateTooBigKeepsLastWhole
 unit red TestUnconfirmedPaneWaitsForYou
 unit red TestUserGitSettingsDoNotHideEdits

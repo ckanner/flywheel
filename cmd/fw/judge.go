@@ -221,7 +221,11 @@ func judge(parent int, status *proc.Judge) {
 					j.claim()
 				}
 				if j.h != nil && !task.Orphaned() {
-					status.Answer(proc.Answer{Ready: true}, time.Millisecond)
+					var why string
+					if slices.Contains(j.Held, "startup") {
+						why = j.StartupLine
+					}
+					status.Answer(proc.Answer{Ready: true, Phase: why}, time.Millisecond)
 					status.Enter("轮询")
 					j.tick()
 				}
