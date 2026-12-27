@@ -44,11 +44,18 @@ type Result struct {
 	Output string
 	Tests  Tests
 	Metric *float64 `json:",omitempty"`
+	Grade  *Grade   `json:",omitempty"`
+	Missed []string `json:",omitempty"`
 }
 
 func (r Result) Passed() bool {
 	if r.Exit != 0 {
 		return false
+	}
+	if r.Grade != nil {
+		// Individual misses are recorded, but the agreement sets a total
+		// and mandatory cases. A miss does not invalidate the measurement.
+		return r.Metric != nil && len(r.Tests) == len(r.Grade.Visible)
 	}
 	for _, test := range r.Tests {
 		if test.Outcome == Failed || test.Outcome == Ambiguous {
@@ -151,6 +158,19 @@ type Prepare func(work string) error
 // Run removes any pre-existing report before the command starts. Each run
 // receives a distinct copy, including two runs of the same command.
 func (l Lab) Run(ctx context.Context, src string, c agreement.Command, prepare Prepare) (Result, error) {
+	if t := c.Metric; t != nil && t.Suite != "" {
+		seconds := c.Timeout
+		if seconds == 0 {
+			seconds = 600
+		}
+		ctx, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
+		defer cancel()
+		return l.grade(ctx, src, c, prepare)
+	}
+	return l.run(ctx, src, c, prepare, nil)
+}
+
+func (l Lab) run(ctx context.Context, src string, c agreement.Command, prepare Prepare, sample *Sample) (Result, error) {
 	var r Result
 	if !filepath.IsAbs(l.Dir) || !filepath.IsAbs(l.User) || !filepath.IsAbs(l.Home) || c.Run == "" {
 		return r, errors.New("缺少隔离路径或检查命令")
@@ -197,11 +217,24 @@ func (l Lab) Run(ctx context.Context, src string, c agreement.Command, prepare P
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 	defer cancel()
-	code, data, err := Capture(ctx, work, sandbox.Environment(cache), argv, nil, OutputLimit)
+	var input []byte
+	limit := OutputLimit
+	if sample != nil {
+		input = []byte(sample.Input)
+		limit = 64 << 10
+	}
+	code, data, err := Capture(ctx, work, sandbox.Environment(cache), argv, input, limit)
 	if err != nil {
 		return r, fmt.Errorf("检查没有完整运行 %w", err)
 	}
 	r.Exit = code
+	if sample != nil {
+		if code == 126 || code == 127 {
+			return r, errors.New("评分命令不可用")
+		}
+		r.Output = string(data)
+		return r, nil
+	}
 	r.Output = strings.NewReplacer(work, "<tree>", cache, "<cache>").Replace(string(data))
 	if strings.Contains(r.Output, "sandbox-exec:") || code == 126 || code == 127 {
 		return r, fmt.Errorf("检查无法启动，退出码 %d", code)

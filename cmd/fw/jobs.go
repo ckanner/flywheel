@@ -266,7 +266,7 @@ func (j *runner) knocked(ok bool) {
 	}
 }
 
-func (j *runner) finish(r *result, w gate.Seen, at task.Moment) {
+func (j *runner) finish(r *result, readings []gate.Reading, w gate.Seen, at task.Moment) {
 	s, g := j.State, j.Gate
 	if r == nil {
 		if s.Stage == "verify" {
@@ -287,7 +287,7 @@ func (j *runner) finish(r *result, w gate.Seen, at task.Moment) {
 			s.Texts[s.Stage+" "+i.ID] = i.Text
 			// 检查程序提供稳定的错误描述，显示时仍用原编号。
 			if s.Stage == "check" {
-				i.ID += "\x00" + i.Text
+				i.ID += "\x00" + checkIdentity(i, readings)
 			}
 			v = append(v, i.ID)
 		}
@@ -311,7 +311,7 @@ func (j *runner) finish(r *result, w gate.Seen, at task.Moment) {
 			s.Stage = "review"
 			return
 		}
-		g.CheckDone(g.Check.N, "checks", ids(r.Fails), nil)
+		g.Measured(g.Check.N, ids(r.Fails), readings)
 	case "review":
 		if g.Check != nil {
 			s.MarkProgress("review:" + checkVersionKey(g.Check.Key))

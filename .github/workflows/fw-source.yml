@@ -35,7 +35,8 @@ jobs:
         working-directory: internal/gate
         run: |
           python3 -B testdata/project_proof.py
-          go test -count=1 -race gate.go project.go project_test.go
+          python3 -B testdata/measure_proof.py
+          go test -count=1 -race gate.go measure.go project.go project_test.go measure_test.go
       - name: Exercise portable project scheduling and invalidation
         working-directory: internal/atlas
         run: go test -count=1 -race map.go board.go board_test.go

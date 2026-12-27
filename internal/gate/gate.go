@@ -43,6 +43,8 @@ type Check struct {
 }
 type Base struct{ Checks, Left, Closed []string } // Checks 为 nil 表示还没有可比的上一轮
 type State struct {
+	Meters                              map[string]Meter `json:",omitempty"`
+	Readings                            []Reading        `json:",omitempty"`
 	Paused, Quota, Done                 bool
 	Wait                                *Wait
 	Segments, Segment, Contract, Launch int
@@ -215,8 +217,10 @@ func (s *State) Step(w Seen) string {
 		return "upgrade"
 	}
 	// 10 最后一段之后还要在原会话做一次整体检查。
+	s.cleared()
 	s.Open, s.Fails, s.Ruled = []string{}, []string{}, []string{}
 	if s.Segment <= s.Segments {
+		s.Meters, s.Readings = nil, nil
 		s.Segment, s.Base, s.Upgraded = s.Segment+1, emptyBase(), false
 		if s.Segment <= s.Segments {
 			s.Launch++
@@ -233,8 +237,16 @@ func (s *State) noBetter(r *Result) bool {
 	b := s.Base
 	if r.Stage == "checks" {
 		s.Fails, s.Base.Checks = slices.Clone(r.Fails), slices.Clone(r.Fails)
+		better, back := s.measure(b.Checks)
+		if back {
+			return true
+		}
+		if better {
+			return false
+		}
 		return b.Checks != nil && len(minus(b.Checks, r.Fails)) == 0
 	}
+	s.cleared()
 	s.Fails, s.Open = []string{}, slices.Clone(r.Open)
 	s.Ruled = slices.DeleteFunc(s.Ruled, func(p string) bool { return !slices.Contains(s.Open, p) })
 	gone := minus(b.Left, r.Open)
@@ -283,6 +295,7 @@ func (s *State) TurnStopped(turn string, excused bool, w Seen) {
 func (s *State) CheckDone(n int, stage string, fails, open []string) {
 	if c := s.Check; c != nil && c.N == n {
 		s.Check = nil
+		s.Readings = nil
 		s.Last = &Result{c.Key, stage, union(nil, fails), union(nil, open), false}
 	}
 }
@@ -328,6 +341,7 @@ func (s *State) Restart() {
 }
 
 func (s *State) reset() {
+	s.Meters, s.Readings = nil, nil
 	s.Base, s.Upgraded = emptyBase(), false
 	if l := s.Letter; l != nil {
 		l.Tries, l.Lost = 0, 0

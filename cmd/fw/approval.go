@@ -176,6 +176,25 @@ func approvalPage(v *livePage, q *task.PlanState, o flow.Order, page agreement.P
 		p.Sections = append(p.Sections, textSection("不出另一稿", page.NoSecond))
 	}
 	p.Detail = fmt.Sprintf("第 %d 次送审 · %s · %s → %s", q.Round, shortCode(q.Version), o.Project.Git.From, o.Target)
+	measured := panel.Section{Title: "开工前测量"}
+	for _, a := range page.Criteria {
+		if a.Kind != agreement.Check || a.Expect != agreement.Metric {
+			continue
+		}
+		command, _ := o.Project.Lookup(a.Text)
+		t, m := command.Metric, o.Before.Observed[a.ID]
+		if t == nil {
+			continue
+		}
+		row := panel.Row{Text: fmt.Sprintf("%s 目标 %s %g · %d 次均值 %g · 波动 %g", a.ID, t.Relation, t.Threshold, t.Samples, m.Mean, m.Spread)}
+		if g := m.Grade; g != nil {
+			row.Note = fmt.Sprintf("题集 %s · 公开 %d 题，保留 %d 题，红线 %s", shortCode(g.ID), len(g.Visible), g.Count-len(g.Visible), cmp.Or(strings.Join(g.Required, "、"), "无"))
+		}
+		measured.Rows = append(measured.Rows, row)
+	}
+	if len(measured.Rows) > 0 {
+		p.Sections = append(p.Sections, measured)
+	}
 	questions := panel.Section{Title: "开工前检查"}
 	var missing []string
 	for _, f := range o.Before.Questions {

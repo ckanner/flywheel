@@ -80,6 +80,38 @@ Review the returned order and baseline before setting `revision` to the returned
 `--fix A1` or an eligible `--leave A0`. A changed branch or page requires a
 fresh preparation. See [the protocol](../files.md) (Chinese) for the page format.
 
+## Measure a result or score examples
+
+Set a target in the project's existing `project.toml`. A measurement command runs 2 to 100 times and prints one finite number. Use `relation = "<="` for lower values such as latency. A numeric command with named test cases should also write a JUnit report via the project's `report` setting. Choose the target before approving the work. The panel shows the target, initial average and range.
+
+To grade text examples, keep the source outside both the repository and the working copies. Import through standard input under the same `FW_HOME` as the task. Use synthetic data and keep the original out of clients' reach.
+
+```sh
+fw samples import <<'EOF'
+{"cases":[
+  {"id":"C1","input":"red\n","expect":"RED\n","private":false,"required":false},
+  {"id":"C2","input":"blue\n","expect":"BLUE\n","private":true,"required":true}
+]}
+EOF
+```
+
+Copy the returned `id` into the following example. Use a real command from the project.
+
+```toml
+[check.case]
+run = "/bin/sh upper.sh"
+timeout = 60
+[check.case.metric]
+relation = ">="
+threshold = 2.0
+samples = 3
+suite = "replace-with-the-returned-id"
+```
+
+Write `- A1 [检查，量数值] /bin/sh upper.sh （R1）` in the agreement. Describe the public example under it as `A1.1`. Map it to `suite#C1` in `.fw/cases.json`. The developer reads the signed targets and public examples in `.fw/agreement/metrics-1.json` for version 1. Only the judge loads the full set.
+
+Each input goes to a fresh copy on standard input. On success, combined standard output and error must match the expected text byte for byte, including newlines. Each match earns one point. The average must meet the target and every required case must pass every time. A nonzero exit is a check failure. A changed set, a timeout or an incomplete baseline prevents approval or delivery. Use the set for evaluation, never to store credentials.
+
 ## Use the panel
 
 The right-hand terminal block is the status of the whole task. The other block

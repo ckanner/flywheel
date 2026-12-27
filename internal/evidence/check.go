@@ -17,13 +17,30 @@ import (
 
 type Failure struct{ ID, Text string }
 type Measurement struct {
+	Grade          *Grade `json:",omitempty"`
 	OK             bool
 	Exit           int
 	Digest, Detail string
 	Failures       map[string]string
+	Missed         []string `json:",omitempty"`
 	Samples        []float64
 	Mean, Spread   float64
 }
+
+func summary(samples []float64) (mean, spread float64) {
+	for _, x := range samples {
+		mean += x / float64(len(samples))
+	}
+	return mean, slices.Max(samples) - slices.Min(samples)
+}
+func (m Measurement) Complete(n int) bool {
+	if !m.OK || m.Exit != 0 || n < 2 || len(m.Samples) != n {
+		return false
+	}
+	mean, spread := summary(m.Samples)
+	return !math.IsInf(mean, 0) && !math.IsInf(spread, 0) && mean == m.Mean && spread == m.Spread
+}
+
 type Before struct {
 	Page, Base string
 	Observed   map[string]Measurement
@@ -78,6 +95,14 @@ func (s Suite) measure(ctx context.Context, tree string, command agreement.Comma
 			return m, nil, err
 		}
 		m.OK, m.Exit, m.Detail, m.Digest = r.Passed(), r.Exit, excerpt(r.Output, 1200), agreement.Digest(r.Output)
+		if r.Grade != nil {
+			m.Grade = r.Grade
+			for _, id := range r.Missed {
+				if !slices.Contains(m.Missed, id) {
+					m.Missed = append(m.Missed, id)
+				}
+			}
+		}
 		if i == 0 {
 			ts = r.Tests
 		} else {
@@ -108,11 +133,8 @@ func (s Suite) measure(ctx context.Context, tree string, command agreement.Comma
 		}
 	}
 	if len(m.Samples) > 0 {
-		for _, x := range m.Samples {
-			m.Mean += x / float64(len(m.Samples))
-		}
-		m.Spread = slices.Max(m.Samples) - slices.Min(m.Samples)
-		if math.IsInf(m.Spread, 0) || math.IsInf(m.Mean, 0) {
+		m.Mean, m.Spread = summary(m.Samples)
+		if !m.Complete(count) {
 			return m, ts, errors.New("数值超出范围")
 		}
 	}
@@ -132,6 +154,9 @@ func (s Suite) Baseline(ctx context.Context, base string) (Before, error) {
 		m, _, e := s.measure(ctx, s.Original, cmd, nil)
 		if e != nil {
 			return b, fmt.Errorf("开工前 %s 没验完 %w", a.ID, e)
+		}
+		if t := cmd.Metric; t != nil && !m.Complete(t.Samples) {
+			return b, fmt.Errorf("%s 开工前没有测完 %d 次，无法确定波动", a.ID, t.Samples)
 		}
 		b.Observed[a.ID] = m
 		if (a.Expect == agreement.NowFails) == m.OK {
@@ -286,10 +311,13 @@ func (s Suite) Check(ctx context.Context) (Checks, error) {
 						continue
 					}
 				}
-				fail(a.ID, fmt.Sprintf("退出码 %d %s", m.Exit, m.Detail))
+				fail(a.ID, fmt.Sprintf("退出码 %d %s", m.Exit, diagnosis(m, ts)))
 			}
 		} else if t := cmd.Metric; t != nil && !t.Meets(m.Mean) {
 			fail(a.ID, fmt.Sprintf("均值 %g 波动 %g，要求 %s %g", m.Mean, m.Spread, t.Relation, t.Threshold))
+		}
+		for _, id := range m.Missed {
+			fail(a.ID+"#"+id, "红线样例未通过")
 		}
 		var tests []Test
 		for _, tc := range a.Cases {
@@ -298,7 +326,13 @@ func (s Suite) Check(ctx context.Context) (Checks, error) {
 				fail(tc.ID, ".fw/cases.json 缺少这条测试对应关系")
 				continue
 			}
-			test, e := s.VerifyCase(value, ts)
+			var test Test
+			var e error
+			if cmd.Metric != nil && cmd.Metric.Suite != "" {
+				test, e = mappedSample(value, ts)
+			} else {
+				test, e = s.VerifyCase(value, ts)
+			}
 			if e != nil {
 				fail(tc.ID, e.Error())
 				continue

@@ -42,7 +42,7 @@ var runtimeMutants = []mutant{
 	{"挂着等的钩子越攒越多", "internal/hook/hook.go", "\tif old != \"\" {\n\t\ttask.Remove(old)\n\t}\n", "\t_ = old\n", "TestOnlyLastHookWaits", [2]string{}, "上一轮的钩子一直没退"},
 	{"父的没了，裁判接着跑", "cmd/fw/main.go", "\t\tproc.WatchParent()\n", "", "Test12OnlyParentKilled", [2]string{}, "等不到：裁判发现父的没了"},
 	// 第一轮返工改的
-	{"检查没过只比编号，不比错在哪", "cmd/fw/jobs.go", `i.ID += "\x00" + i.Text`, `_ = i.Text`, "TestP03SameCheckNewError", [2]string{}, "新开了 2 个会话"},
+	{"检查没过只比编号，不比错在哪", "cmd/fw/jobs.go", `i.ID += "\x00" + checkIdentity(i, readings)`, `_ = i.Text`, "TestP03SameCheckNewError", [2]string{}, "新开了 2 个会话"},
 	{"客户端起不来就一直重开", "cmd/fw/events.go", `if seat.Early >= 3 {`, `if false {`, "TestP02ClientDiesAtStart", [2]string{}, "等不到：停下来找你"},
 	{"接过上一件事留下的信箱", "internal/proc/mailbox.go", `m.Box, m.Issue = "有信", "有通信文件，却没有信箱登记。"`, `m.Box = "空的"`, "TestP01LeftoverReceipt", [2]string{}, "等不到：停在信箱上"},
 	{"环境不清就交给检查和客户端", "internal/hook/seat.go", `if strings.HasPrefix(k, "FW_") ||`, `if true ||`, "TestP06JobEnvironment", [2]string{}, "拿到了"},

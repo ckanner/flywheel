@@ -130,6 +130,21 @@ func (j *runner) readReceipt(d *facts, out string) error {
 	}
 	switch record.Stage {
 	case "check":
+		if record.Checks == nil {
+			return errors.New("缺少检查明细")
+		}
+		order, e := flow.Load(task.Home, task.ID, task.Config)
+		if e != nil {
+			return e
+		}
+		page, e := order.Page()
+		if e != nil {
+			return e
+		}
+		d.Measurements, e = readings(page.ForSegment(j.Gate.Segment), order.Project, order.Before, *record.Checks)
+		if e != nil {
+			return e
+		}
 		r.Fails = append([]issue{}, list...)
 	case "review":
 		r.Open = append([]issue{}, list...)

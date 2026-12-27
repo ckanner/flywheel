@@ -51,6 +51,7 @@ class Judge:
         s.check = None                           # 正在查的那一次：(第几次, 份)
         s.open = set(); s.fails = set()          # 还开着的评审意见；最近一次没过的检查
         s.base = None, set(), set()              # 判进展用：上次没过的检查、上次开着的意见、关掉过的意见
+        s.meters = {}
         s.upgraded = False; s.rework = {}        # 返工：编号 -> 你是对着哪一份点的头
         s.ruled = set()                          # 各执一词、你已经定了听评审的
         s.n = 0
@@ -77,6 +78,7 @@ class Judge:
 
     def from_scratch(s):                         # 你插了手，从头比、从头数
         if not ON["user_resets"]: return
+        s.meters = {}
         s.base = None, set(), set(); s.upgraded = False
         if s.letter: s.letter["tries"] = s.letter["lost"] = 0
 
@@ -139,10 +141,12 @@ class Judge:
             s.tell(r["fails"] | r["open"] if ON["told_once"] else s.fails | s.open)
             return s.no_progress() if stuck else "return"
         # 10 全过了
+        cleared(s.meters)
         if ON["pass_counts"]: s.base = None, set(), s.base[1] | s.base[2]      # 全过也是一轮：开着的都算关了，再冒出来就是复发
         s.open = set(); s.fails = set()
         if ON["ruling_closes"]: s.ruled = set()
         if s.seg <= SEGMENTS:
+            s.meters = {}
             s.seg += 1; s.base = None, set(), set(); s.upgraded = False
             if s.seg <= SEGMENTS: s.launch += 1; w.new_session(); s.add(("start", s.seg))
             return "segment"
@@ -153,7 +157,11 @@ class Judge:
         checks, left, closed = s.base
         if r["stage"] == "checks":
             s.fails = set(r["fails"]); s.base = set(r["fails"]), left, closed
+            improved, relapsed = measure_step(s.meters, r.get("readings", []), checks or set())
+            if relapsed: return True
+            if improved: return False
             return ON["same_fail"] and checks is not None and checks <= r["fails"]
+        cleared(s.meters)
         s.fails = set(); s.open = set(r["open"])
         if ON["ruling_closes"]: s.ruled &= s.open                       # 评审说解决了的，你的裁定也跟着撕掉
         gone = left - r["open"]; back = r["open"] & closed
@@ -684,6 +692,27 @@ def mutate():
             print("抓到了  " if bad else "没抓到 ", rule, "：", "；".join(bad) or "-", flush=True)
     print(f"故意改坏 {len(RULES)} 条，抓到 {len(caught)} 条")
     return sorted(caught) != sorted(RULES)
+
+
+def measure_step(book, readings, prior):
+    """5.4 统一成越大越好。只更新实际跑过的项。小步可以累积，波动以内不移起点。"""
+    better = relapse = False
+    for r in readings:
+        name = r["ID"]
+        old, active, seen = book.get(name, (r["Baseline"], set(), set()))
+        bad = set(r.get("Missed") or [])
+        if (seen - active) & bad: relapse = True
+        if r["Score"] > old + r["Noise"]:
+            old = r["Score"]
+            if r["Below"] and name+"\x00metric" in prior: better = True
+        book[name] = old, bad, seen | bad
+    return better, relapse
+
+
+def cleared(book):
+    """检查全部通过后才会出现评审结果。已修好的红线还要记得。"""
+    for name, (old, _, seen) in book.items():
+        book[name] = old, set(), seen
 
 
 def resegment(segments, current, launch, todo):

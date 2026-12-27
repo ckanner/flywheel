@@ -109,6 +109,9 @@ func (o Order) Page() (agreement.Page, error) {
 	if e = o.checkExaminers(p); e != nil {
 		return p, e
 	}
+	if _, e = o.numbers("", p); e != nil {
+		return p, e
+	}
 	if e = o.Before.Confirm(p, o.Base, o.Decisions); e != nil {
 		return p, e
 	}

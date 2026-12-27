@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -30,7 +31,10 @@ type Target struct {
 	Relation  string
 	Threshold float64
 	Samples   int
+	Suite     string `json:",omitempty"`
 }
+
+var SuiteID = regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString
 
 func (m *Target) Meets(v float64) bool {
 	if m == nil {
@@ -77,6 +81,9 @@ func (p Project) Validate() error {
 			return fmt.Errorf("项目检查 %q 缺少唯一命令或超时无效", key)
 		}
 		used[c.Run] = true
+		if t := c.Metric; t != nil && t.Suite != "" && (!SuiteID(t.Suite) || c.Report != "" || t.Relation != ">=" || t.Threshold <= 0) {
+			return fmt.Errorf("%s 样例评分需要有效题集、正的最低分，不能另配报告", key)
+		}
 		if c.Report != "" && !Local(c.Report) {
 			return fmt.Errorf("%s 的测试报告路径无效", key)
 		}

@@ -25,6 +25,7 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
+	Measurements  []gate.Reading      `json:",omitempty"`
 	MapPause      string              `json:",omitempty"`
 	Carry         *atlas.Carry        `json:",omitempty"`
 	OriginChecked bool                `json:",omitempty"`
@@ -721,7 +722,7 @@ func (j *runner) apply(e *event) string {
 		if s.Stage == "review" && d.Result != nil {
 			s.OpenReview = 0
 		}
-		j.finish(d.Result, w, zeroIfNil(d.Moment))
+		j.finish(d.Result, d.Measurements, w, zeroIfNil(d.Moment))
 		s.JobWarning = d.Problem
 		if d.WriteFail && d.Result == nil && s.Stage != "verify" {
 			holdAt(s, "jobs", true, zeroIfNil(d.Moment))

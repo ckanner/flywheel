@@ -42,6 +42,38 @@ fw ctl state T1
 
 先看返回的约定和基线结果，再把 `Revision` 赋给 `revision`。对 `Order.Before.Questions` 里的每一项分别加上 `--fix A1` 或符合条件的 `--leave A0`。分支或约定变过需重新准备。约定写法见[文件和命令](../files.md)。
 
+## 量数值或按样例打分
+
+在已确认的 `project.toml` 里设目标。测量命令重复 2 至 100 次，每次输出一个有限数值。耗时等越小越好的指标用 `relation = "<="`。要核对具体测试的数值命令还要配置 `report`，由命令生成 JUnit 报告。批准页面显示目标、开工前均值和波动。
+
+给文本样例打分时，把原件放在仓库和工作副本之外，避免客户端读到。用练习数据，使用与任务相同的 `FW_HOME` 从标准输入导入。
+
+```sh
+fw samples import <<'EOF'
+{"cases":[
+  {"id":"C1","input":"red\n","expect":"RED\n","private":false,"required":false},
+  {"id":"C2","input":"blue\n","expect":"BLUE\n","private":true,"required":true}
+]}
+EOF
+```
+
+将结果中的 `id` 填进配置的 `suite`，把命令换成项目里的实际命令。
+
+```toml
+[check.case]
+run = "/bin/sh upper.sh"
+timeout = 60
+[check.case.metric]
+relation = ">="
+threshold = 2.0
+samples = 3
+suite = "replace-with-the-returned-id"
+```
+
+约定写 `- A1 [检查，量数值] /bin/sh upper.sh （R1）`，下面用 `A1.1` 描述公开样例。在 `.fw/cases.json` 里将它对应到 `suite#C1`。第 1 版约定的目标和公开题放在 `.fw/agreement/metrics-1.json`，完整题集由裁判单独读取。
+
+每题都在新副本中运行，从标准输入读题。退出码为零且标准输出和错误输出合并后逐字节符合预期才得一分，换行也要相同。平均总分要达标，所有红线题每次都要答对。退出码非零算检查失败。题集改变、超时、开工前测量不完整都不能放行。题集只用于验收，请勿存放凭据。
+
 ## 看面板
 
 右边的飞轮终端格显示整件事的状态。另一格是开发客户端自己的终端，独立检查时仍可在那里插话。数字选中，回车提交，有 `0` 时可以另写一句。Esc 取消。按 `p` 暂停或继续，`y` 跳到开发会话，`z` 放大或缩回，`?` 看所有操作。鼠标和翻页键都可以浏览。按 `x` 停止要再确认一次。页面换版时，旧的确认失效。

@@ -140,7 +140,7 @@ func (o Order) SignedID() string {
 	return ""
 }
 func (o Order) attach(home string) error {
-	if o.Design == nil {
+	if o.Design == nil && !hasMetric(o.Project) {
 		return nil
 	}
 	parent := filepath.Join(o.Tree, ".fw", "agreement")
@@ -153,6 +153,12 @@ func (o Order) attach(home string) error {
 		if st, e := os.Lstat(path); e != nil || !st.IsDir() {
 			return errors.New("约定目录已变化")
 		}
+	}
+	if e := o.attachNumbers(home, parent); e != nil {
+		return e
+	}
+	if o.Design == nil {
+		return nil
 	}
 	root := filepath.Join(parent, "design-"+o.Design.Choice.ID)
 	if err := o.Design.Bundle.Copy(home, root); err != nil {
