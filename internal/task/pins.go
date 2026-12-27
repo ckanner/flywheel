@@ -38,11 +38,14 @@ func PinTree(code string) {
 		Check(fmt.Errorf("无效的候选对象号 %q", code))
 	}
 	name := pinDir() + code
-	old := ownPins()[name]
-	if old == "" {
-		old = strings.Repeat("0", len(code))
+	// A pause can interrupt Git while the ref is locked. Revalidating an
+	// existing direct pin is read-only, even if a writer left a lock. The
+	// format in ownPins rejects symbolic refs and mismatched objects.
+	if ownPins()[name] == code {
+		git("", "", "cat-file", "-e", code)
+		return
 	}
-	git("", "", "update-ref", "--no-deref", name, code, old)
+	git("", "", "update-ref", "--no-deref", name, code, strings.Repeat("0", len(code)))
 }
 
 // 只扫这件任务里名称和对象号都对得上的树。即使列完以后被改指也不能误删。

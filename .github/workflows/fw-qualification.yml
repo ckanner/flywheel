@@ -7,7 +7,7 @@ on:
       group:
         description: Verification group
         type: choice
-        options: [all, failure, repeat, race, models, features]
+        options: [all, failure, repeat, race, models, features, busy]
         default: all
       arch:
         description: macOS architecture for the entire group
@@ -26,7 +26,7 @@ env:
 
 jobs:
   plan:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[fw-failure]') || contains(github.event.head_commit.message, '[fw-models]') || contains(github.event.head_commit.message, '[fw-race]') || contains(github.event.head_commit.message, '[fw-repeat]') || contains(github.event.head_commit.message, '[fw-features]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[fw-failure]') || contains(github.event.head_commit.message, '[fw-models]') || contains(github.event.head_commit.message, '[fw-race]') || contains(github.event.head_commit.message, '[fw-repeat]') || contains(github.event.head_commit.message, '[fw-features]') || contains(github.event.head_commit.message, '[fw-busy]')
     runs-on: ubuntu-latest
     outputs:
       # Always record and replay an interruption path on the same platform.
@@ -51,8 +51,10 @@ jobs:
           }
           group, msg = os.getenv("GROUP"), os.getenv("MESSAGE", "")
           selected = [job for name, jobs in groups.items() if group in ("all",name) or not group and f"[fw-{name}]" in msg for job in jobs]
+          if (group == "busy" or not group and "[fw-busy]" in msg) and "busy" not in selected:
+              selected.append("busy")
           if not selected:
-              raise SystemExit("Choose failure, repeat, models, race or features")
+              raise SystemExit("Choose failure, repeat, models, race, features or busy")
           with open(os.environ["GITHUB_OUTPUT"],"a") as out:
               print("matrix="+json.dumps(selected),file=out)
           PY

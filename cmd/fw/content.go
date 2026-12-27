@@ -85,6 +85,11 @@ func (j *runner) sweepPins() {
 		return
 	}
 	keep := map[string]bool{j.Delivered: true}
+	// A pause cancels a check, not the candidate it was checking. Keep
+	// the current pin until the next observation supersedes it.
+	if !j.Stopped && !j.Gate.Done {
+		keep[j.currentView().Code] = true
+	}
 	if j.Parked != nil {
 		keep[j.Parked.Code] = true
 	}

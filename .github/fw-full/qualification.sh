@@ -41,7 +41,11 @@ trap 'rm -f "$FW_HEARTBEAT"; wait "$watcher" || true' EXIT
 
 run_group() {
   local pkg=$1 pattern=$2 file="$out/$3.log"
-  go test -count=1 -timeout 320m -parallel 4 -v "$pkg" -run "$pattern" | tee "$file"
+  # Each busy yard deliberately runs two process churners during stop.
+  # Do not schedule four such yards at once on a four-core runner.
+  local workers=4
+  if [[ $job == busy ]]; then workers=2; fi
+  go test -count=1 -timeout 320m -parallel "$workers" -v "$pkg" -run "$pattern" | tee "$file"
   grep -q '^--- PASS: Test' "$file"
   if grep -q '^--- SKIP: Test' "$file"; then
     echo 'A selected top-level test was skipped' >&2
