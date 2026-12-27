@@ -435,7 +435,11 @@ func (j *runner) recoverGroups() string {
 	var end time.Time
 	if j.Stopped {
 		end = time.Now().Add(stopWait)
-		defer task.RetryReads(end)()
+		// The same inaccessible work mailbox is consulted before queries,
+		// workers and each seat. Do not let their read retries consume the
+		// time needed to signal the client and wait for its guard. Identity
+		// checks still run at every boundary. tryMail has its own retries.
+		defer task.RetryReads(end.Add(-proc.ExitWait))()
 		j.report("jobs", j.sweepQueries(end))
 		j.stopReminder(end)
 		j.report("jobs", proc.StopJobs(j.job, end))
