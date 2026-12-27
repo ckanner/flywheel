@@ -39,7 +39,7 @@ var runtimeMutants = []mutant{
 	{"写不出合格的结果也收", "cmd/fw/jobs.go", "func (r result) check(stage string) error {\n", "func (r result) check(stage string) error {\n\tif stage != \"\" {\n\t\treturn nil\n\t}\n", "Test36BrokenCheck", [2]string{}, "等不到：停下来找你"},
 	{"换会话时不关旧的", "cmd/fw/judge.go", `r.Terminate(end); err != nil`, `error(nil); err != nil`, "Test32NoProgress", [2]string{}, "等不到：在等 "},
 	{"锁漏给了子进程", "cmd/fw/main.go", `unix.CloseOnExec(3)`, `_ = unix.CloseOnExec`, "Test13BothKilled", [2]string{}, "run.lock 漏给了子进程"},
-	{"挂着等的钩子越攒越多", "internal/hook/hook.go", "\t\tif old != \"\" {\n\t\t\ttask.Remove(old)\n\t\t}\n", "\t\t_ = old\n", "TestOnlyLastHookWaits", [2]string{}, "上一轮的钩子一直没退"},
+	{"挂着等的钩子越攒越多", "internal/hook/hook.go", "\tif old != \"\" {\n\t\ttask.Remove(old)\n\t}\n", "\t_ = old\n", "TestOnlyLastHookWaits", [2]string{}, "上一轮的钩子一直没退"},
 	{"父的没了，裁判接着跑", "cmd/fw/main.go", "\t\tproc.WatchParent()\n", "", "Test12OnlyParentKilled", [2]string{}, "等不到：裁判发现父的没了"},
 	// 第一轮返工改的
 	{"检查没过只比编号，不比错在哪", "cmd/fw/jobs.go", `i.ID += "\x00" + i.Text`, `_ = i.Text`, "TestP03SameCheckNewError", [2]string{}, "新开了 2 个会话"},
@@ -152,7 +152,7 @@ var runtimeMutants = []mutant{
 	{"一律发 SIGQUIT", "internal/e2e/lab_test.go", `if k.Proc.P_sigcatch&(1<<(unix.SIGQUIT-1)) != 0 {`, `if k != nil {`, "TestQuitLeavesNoCrashReport", [2]string{}, "发的信号它不理"},
 	{"列不出来当成一格都没有", "internal/host/rex.go", `!= nil || rows == nil {`, `!= nil {`, "TestIncompletePaneLists", [2]string{}, "列表是 null：报错 <nil>"},
 	{"起稳也算早退，办完了信也停", "cmd/fw/events.go", `if e.Kind == "healthy" {`, `if false {`, "TestClientReopensWithProgressKeepGoing", [2]string{}, "每次之间都办完了一封信"},
-	{"等信的钩子写不进去，不说是哪个文件", "internal/hook/hook.go", "\t\ttask.Save(p, w)\n", "\t\tif proc.Protect(func() { task.Save(p, w) }) != nil {\n\t\t\tfmt.Fprintln(os.Stderr, \"等信的登记写不进去\")\n\t\t\tos.Exit(1)\n\t\t}\n", "TestHookSaysWhichFileItCannotWrite", [2]string{}, "没说是哪个文件、为什么"},
+	{"等信的钩子写不进去，不说是哪个文件", "internal/hook/hook.go", "\ttask.Save(p, w)\n", "\tif proc.Protect(func() { task.Save(p, w) }) != nil {\n\t\tfmt.Fprintln(os.Stderr, \"等信的登记写不进去\")\n\t\tos.Exit(1)\n\t}\n", "TestHookSaysWhichFileItCannotWrite", [2]string{}, "没说是哪个文件、为什么"},
 	{"输的那一格早没了，还是每眼都全量列格", "internal/host/pane.go", `h.lostAfter = time.Now().Add(3 * time.Second)`, `h.lostAfter = time.Time{}`, "TestLoserThatIsGoneCostsNoFullListing", [2]string{}, "眼把别的会话也列了一遍"},
 	{"你关掉的那一格，看不见了也不记、不停", "cmd/fw/judge.go", "\t\t\tj.record(kind, facts{ID: role, Moment: &m})\n", "\t\t\tif v[id] {\n\t\t\t\tj.record(kind, facts{ID: role, Moment: &m})\n\t\t\t}\n", "TestClosingMeansPauseWhateverTheUndo/dev，能撤销2秒",
 		[2]string{"if id := j.h.Blocks[role]; !reopen && id != \"\" && !j.h.HasBlock(id) {", "if id := j.h.Blocks[role]; false && id != \"\" {"}, "等不到：停在那儿等你"},

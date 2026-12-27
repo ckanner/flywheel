@@ -204,7 +204,7 @@ var outerMutants = map[string][][3]string{
 	},
 	// 下面九处是评审时改坏的，那时的对拍只抓到两处。
 	"换启动号不退旧请求": {
-		{"events.go", "	if launch != g.Launch {\n\t\tj.retireRequests(d)\n", "	if launch != g.Launch {\n"},
+		{"events.go", "\n\t\tj.retireRequests(d)\n", "\n"},
 		// 起新客户端以前还会把盘上的两份再记一次作废，两道一起拆才改得坏
 		{"events.go", "		if d.QuestionFile != nil {\n\t\t\ts.UsedFiles[", "		if false {\n\t\t\ts.UsedFiles["},
 		{"events.go", "		if d.DisputeFile != nil {\n\t\t\ts.UsedFiles[", "		if false {\n\t\t\ts.UsedFiles["},
