@@ -258,7 +258,9 @@ class Outer:
         o.odd.discard(p); o.cur[p] = end = len(o.log.get(p, []))
         if BREAK == "whole": o.cur[p] = 0; return
         if o.turn and o.turn["born"] is None and BREAK == "ownstart": o.leave_behind()
-        if o.turn: BREAK != "silent" and o.mind.append(("lost", None)); return      # 它停没停，从这份记录里看不出来了：提醒一句，这一轮结掉就撤
+        if o.turn:      # 它停没停，从这份记录里看不出来了：提醒一句，这一轮结掉就撤。换以前已经见到它写了结束、只在等宽限的，不提醒：等满就结
+            if BREAK != "silent" and (not o.turn["end"] or BREAK == "saidanyway"): o.mind.append(("lost", None))
+            return
         o.first = True
         for k, ids in list(o.unheard.items()):
             if ids and k not in o.closed and k[:2] == (o.gen, o.sid) and BREAK != "adopt" and o.own(k[2], end): o.unheard.pop(k); [o.bad("start", id) for id in ids]

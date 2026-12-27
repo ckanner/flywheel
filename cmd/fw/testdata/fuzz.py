@@ -886,6 +886,8 @@ def _rewrite(model):
         j = _begin(model); _say(j, "start", 8, alive=heard == "还等着", now=True); j.rewrite("s1", [["start", 21, None], ["start", 8, None]]); j.resume([]); j.look()
         yield "正干着的一轮，开始%s，记录换了内容：还在忙" % heard, _busy(j), ("busy", ("s1", 8)); yield "合并不收", j.act("merge"), False
         j.line("s1", "end", 8, "done"); j.look(); j.over(); yield "后来写的结束读得到", j.session, "idle"
+    j = _begin(model); _say(j, "start", 8, now=True); j.line("s1", "start", 8, None); j.line("s1", "end", 8, "done"); j.look(); yield "摆成了：写了结束，停下还没来，在等宽限", _busy(j), ("grace", ("s1", 8))
+    j.rewrite("s1", [["start", 21, None]]); j.resume([]); j.look(); yield "写了结束的一轮正等宽限，记录换了内容：照旧等满，不挂“再说一句”", (_busy(j), j.hint), (("grace", ("s1", 8)), False); j.over(); yield "等满就结", j.session, "idle"
     j = _begin(model); j.line("s1", "start", 6, None); j.look(); j.rewrite("s1", []); _say(j, "start", 7, length=0, now=True); yield "只从记录看见的一轮，记录变短了：记着的行号作废，新的一轮照开", _busy(j), ("busy", ("s1", 7))
     j = _begin(model); _say(j, "start", 6, now=True); j.line("s1", "start", 6, None); _say(j, "start", 6, now=True); _say(j, "stop", 6, now=True); j.line("s1", "start", 7, None); j.look(); yield "摆成了：另开的一轮，没有自己的开始", _busy(j), ("busy", ("s1", 7))
     j.rewrite("s1", [["start", 21, None], ["start", 7, None]]); j.resume([]); j.look(); yield "没有自己的开始的一轮正干着，记录换了内容：还在忙，说一句怎么办", (_busy(j), j.hint), (("busy", ("s1", 7)), True); j.tick(); yield "过一秒，合并也不收", j.act("merge"), False
