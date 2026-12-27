@@ -116,6 +116,11 @@ func archiveAction(a []string) error {
 	}
 	ctx := context.Background()
 	switch a[0] {
+	case "attach-design":
+		if len(a) != 3 {
+			return errOldPanel
+		}
+		return bindArt(a[2])
 	case "capture":
 		if len(a) != 2 {
 			return errors.New("用法 fw capture 任务号")

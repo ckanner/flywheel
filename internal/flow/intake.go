@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/design"
 	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/project"
 	"github.com/ckanner/flywheel/internal/seat"
@@ -37,6 +38,11 @@ func (p Prepare) Begin(ctx context.Context, request, planner, developer string, 
 	request = strings.TrimSpace(request)
 	if request == "" || len(request) > 64<<10 || !utf8.ValidString(request) || strings.ContainsRune(request, 0) {
 		return spec, errors.New("请写一句要做的事，最长 64 KiB")
+	}
+	if p.DesignID != "" {
+		if _, e := design.Load(p.Home, p.DesignID); e != nil {
+			return spec, e
+		}
 	}
 	cfg, e := seat.LoadConfig(p.Home)
 	if e != nil {
@@ -88,7 +94,13 @@ func (p Prepare) Begin(ctx context.Context, request, planner, developer string, 
 	if e = os.MkdirAll(b.DraftDir(), 0700); e != nil {
 		return spec, e
 	}
-	instructions := planning
+	instructions := planning + designPlanning
+	if p.DesignID != "" {
+		if e = b.BindDesign(p.Home, p.DesignID); e != nil {
+			return spec, e
+		}
+		instructions += "\n用户已带来稿件 " + p.DesignID + "。只读参考目录 .fw/design-" + p.DesignID + "。\n"
+	}
 	if developer == "agy" {
 		instructions += "\n用户指定 Gemini，只能开发日常档。判断超出日常时先向用户说明原因并商量换人，不要为了开工降低难度。\n"
 	}
@@ -152,6 +164,7 @@ func LoadBrief(home, id string, s task.Spec) (Brief, error) {
 // reviewer, baseline runner or developer. Material for additional deliverables
 // is included here, not referenced by mutable paths.
 type Draft struct {
+	Design     *design.Choice     `json:",omitempty"`
 	Changes    []agreement.Change `json:",omitempty"`
 	Brief, Raw string
 }
@@ -176,6 +189,9 @@ func (b Brief) ReadDraft() (Draft, error) {
 			return Draft{}, fmt.Errorf("改动表格式不符 %w", err)
 		}
 	}
+	if e = b.draftArt(&d); e != nil {
+		return Draft{}, e
+	}
 	return d, nil
 }
 func (b Brief) Ready() bool {
@@ -190,7 +206,19 @@ func (b Brief) Ready() bool {
 	// A stale signal from the last round must not submit a partial edit.
 	draft, e := os.Lstat(b.DraftDir() + "/task.md")
 	signalFile, err := os.Lstat(b.DraftDir() + "/ready.json")
-	return e == nil && err == nil && draft.Mode().IsRegular() && signalFile.Mode().IsRegular() && !signalFile.ModTime().Before(draft.ModTime())
+	if e != nil || err != nil || !draft.Mode().IsRegular() || !signalFile.Mode().IsRegular() || signalFile.ModTime().Before(draft.ModTime()) {
+		return false
+	}
+	for _, name := range []string{"design.json", "changes.json"} {
+		info, err := os.Lstat(filepath.Join(b.DraftDir(), name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || signalFile.ModTime().Before(info.ModTime()) {
+			return false
+		}
+	}
+	return true
 }
 func (b Brief) Validate(d Draft) (agreement.Page, error) {
 	if d.Brief != b.Digest() {
@@ -202,6 +230,9 @@ func (b Brief) Validate(d Draft) (agreement.Page, error) {
 	}
 	if len(p.Questions) > 0 {
 		return p, errors.New("还有待选项，请商量后再送审")
+	}
+	if (p.Design == "不用") != (d.Design == nil) || d.Design != nil && !hashID(d.Design.ID) {
+		return p, errors.New("缺少本版稿件或约定与稿件不符")
 	}
 	if e = b.validateRevision(p, d); e != nil {
 		return p, e

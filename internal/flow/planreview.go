@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/design"
 	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/seat"
 	"github.com/ckanner/flywheel/internal/task"
@@ -34,6 +35,7 @@ type PlanReply struct {
 	Advice []string  `json:"advice"`
 }
 type PlanReport struct {
+	Design         *design.Sheet `json:",omitempty"`
 	Fault          *task.Failure `json:",omitempty"`
 	Input          PlanInput
 	Calls          []Call
@@ -140,6 +142,15 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	}
 	contextData := map[string]any{"request": b.Request, "project": b.Base.Project, "due": planDue(p), "previous": previous.Blocks}
 	instructions := planInstructions
+	art, e := s.reviewDesign(ctx, b, d, p, cfg, previous, &r)
+	if e != nil || len(r.Blocks) > 0 {
+		return r, e
+	}
+	if art != nil {
+		contextData["design"] = art
+		s.order.Design = art
+		instructions += "\n先核对设计稿与受众、要求和实际接口是否相配，缺失状态、采纳或拒绝建议的理由和操作对照都要检查。只交设计稿时直接在稿上验，不要求开发与应用操作。"
+	}
 	if b.Amendment != "" {
 		contextData["old"] = b.Base.Raw
 		contextData["answers"] = b.Base.Answers
@@ -158,6 +169,11 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 		if err != nil {
 			return r, err
 		}
+		for _, seen := range r.Calls {
+			if seen.Role == "design" && seen.Door == req.Client.Door && seen.Session == req.Session {
+				return r, errors.New("审稿和约定评审必须用不同会话")
+			}
+		}
 		r.Answer, e = seat.DecodeAnswer[PlanReply](raw)
 		if e == nil {
 			r.Blocks, e = planAnswer(p, r.Answer)
@@ -170,15 +186,16 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	if e != nil || len(r.Blocks) > 0 {
 		return r, e
 	}
-	if p.Output != "代码" {
+	if p.Output != "代码" && p.Output != "设计稿" {
 		return r, errors.New("这份约定不交代码，不能开始开发")
 	}
 	o := b.Base
+	o.Design = art
 	o.Raw, o.ReviewID = d.Raw, digest(r)
 	if b.Amendment != "" {
 		o.Parent, o.Version, o.Changes = b.Base.Digest(), b.Base.Version+1, d.Changes
 		o.Automatic, o.Decisions, o.Permission = false, nil, agreement.Permission{}
-	} else {
+	} else if p.Output == "代码" {
 		o.Developer, o.Reviewer, e = cfg.Pair(p.Difficulty, b.Developer)
 		if e != nil {
 			return r, e
@@ -206,11 +223,23 @@ func (b Brief) Proposal(home string, r PlanReport, automatic bool, level string)
 	}
 	check := r
 	check.Revision = ""
-	if o.ReviewID != digest(check) || (Draft{Brief: r.Input.Brief, Raw: o.Raw, Changes: o.Changes}).Digest() != r.Input.Draft || o.Root != b.Base.Root || o.Base != b.Base.Base || o.Commit != b.Base.Commit || digest(o.Project) != digest(b.Base.Project) {
+	if o.ReviewID != digest(check) || (Draft{Brief: r.Input.Brief, Raw: o.Raw, Changes: o.Changes, Design: o.designChoice()}).Digest() != r.Input.Draft || o.Root != b.Base.Root || o.Base != b.Base.Base || o.Commit != b.Base.Commit || digest(o.Project) != digest(b.Base.Project) {
 		return none, errors.New("待批准的版本没有对应的评审")
 	}
 	p, e := agreement.Parse(o.Raw)
 	if e != nil {
+		return none, e
+	}
+	if e = o.Design.Validate(p); e != nil {
+		return none, e
+	}
+	if (r.Design == nil) != (o.Design == nil) || r.Design != nil && digest(*r.Design) != digest(o.Design.Sheet) {
+		return none, errors.New("未审当前设计稿")
+	}
+	if p.Output == "设计稿" && (level != "" || automatic) {
+		return none, errors.New("只交稿，等待签收")
+	}
+	if e = o.verifyArt(home); e != nil {
 		return none, e
 	}
 	if blocks, e := planAnswer(p, r.Answer); e != nil || len(blocks) > 0 {

@@ -71,7 +71,7 @@ func Amend(ctx context.Context, home, id string, spec task.Spec, request string)
 		if e = os.MkdirAll(b.DraftDir(), 0700); e != nil {
 			return b, e
 		}
-		for name, data := range map[string][]byte{"request.txt": []byte(b.Request), "instructions.md": []byte(planning + revisionPrompt), "project.json": task.JSON(old.Project)} {
+		for name, data := range map[string][]byte{"request.txt": []byte(b.Request), "instructions.md": []byte(planning + designPlanning + revisionPrompt), "project.json": task.JSON(old.Project)} {
 			if e = writeOnce(b.PlanTree()+"/.fw", name, data); e != nil {
 				return b, e
 			}
@@ -110,7 +110,10 @@ func (b Brief) validateRevision(p agreement.Page, d Draft) error {
 	if e != nil {
 		return e
 	}
-	if prior.Hash == p.Hash {
+	if p.Output != prior.Output {
+		return errors.New("修订不能更改交付物类型")
+	}
+	if prior.Hash == p.Hash && digest(d.Design) == digest(b.Base.designChoice()) {
 		return errors.New("尚未修订约定")
 	}
 	return agreement.ConfirmChanges(prior, p, d.Changes)
@@ -171,6 +174,9 @@ func (b Brief) installRevision(ctx context.Context, home string, v Proposal, g G
 	}
 	spec, e := o.Spec()
 	if e != nil {
+		return none, e
+	}
+	if e = o.attach(home); e != nil {
 		return none, e
 	}
 	if _, e = Seal(home, o); e != nil {

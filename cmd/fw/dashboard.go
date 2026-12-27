@@ -214,6 +214,17 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 	p.State, p.ID, p.Title, p.Tag, p.Step = panel.Working, id, cmp.Or(spec.Name, page.Title), "做出来 · "+page.Size, 3
 	p.Status = cmp.Or(s.Line, "正在接手任务")
 	p.Hint = cmp.Or(s.Warning, s.HookProblem)
+	if key := o.SignedID(); key != "" {
+		p.Full, p.Step, p.State, p.Tag = true, 5, panel.Delivered, "已签收"
+		p.Status = "设计稿已签收 · 未启动开发"
+		p.Detail = "接着做时在 fw start 加 --design " + key
+		designSections(p, o.Design)
+		v.button("z", "放大", "zoom")
+		v.button("?", "更多")
+		viewKeys(&v, false)
+		v.Status = host.ProgramStatus("done", "", p.Status, -1)
+		return v
+	}
 	state, kind := "working", ""
 	switch {
 	case s.StopComplete:

@@ -66,8 +66,9 @@ type Verdict struct {
 }
 
 type Report struct {
-	Directions                        []string `json:",omitempty"`
-	Format                            string   `json:",omitempty"`
+	References                        map[string]string `json:",omitempty"`
+	Directions                        []string          `json:",omitempty"`
+	Format                            string            `json:",omitempty"`
 	Candidate, Mode, Operator, Reader string
 	Authors                           []string
 	Steps                             []Step
@@ -153,6 +154,9 @@ func (r Report) Validate(dir string) error {
 			return fmt.Errorf("%s 缺少独立判断、引文或理由", o.ID)
 		}
 		if r.Visual() {
+			if ref := r.References[m.ID]; ref != "" && !strings.Contains(m.Why, ref) {
+				return fmt.Errorf("%s 需在理由中逐字指出并排对照的稿件 %s", m.ID, ref)
+			}
 			if quote != o.Artifact {
 				return fmt.Errorf("%s 判读没有指出实际截图", o.ID)
 			}

@@ -21,6 +21,7 @@ type Proposal struct {
 	Revision string
 }
 type Prepare struct {
+	DesignID                               string
 	Home, User, ID, Root, Raw, ProjectPath string
 	Developer, Reviewer                    task.Client
 	CheckPlanner                           func(task.Client) error
@@ -116,6 +117,12 @@ func measure(ctx context.Context, home, user string, o Order, page agreement.Pag
 	if e := page.CheckProject(o.Project); e != nil {
 		return Proposal{}, e
 	}
+	if err := o.Design.Validate(page); err != nil {
+		return Proposal{}, err
+	}
+	if page.Output == "设计稿" {
+		return propose(home, o)
+	}
 	suite := evidence.Suite{Page: page, Project: o.Project, Original: original, Lab: evidence.Lab{Home: home, User: user, Dir: filepath.Dir(o.Tree), Hidden: []string{o.Root + "/.git"}}}
 	before, e := suite.Baseline(ctx, o.Base)
 	if e != nil {
@@ -128,7 +135,7 @@ func measure(ctx context.Context, home, user string, o Order, page agreement.Pag
 	return propose(home, o)
 }
 func propose(home string, o Order) (Proposal, error) {
-	if o.Developer.Door == "agy" && o.Developer.Agent == nil {
+	if o.SignedID() == "" && o.Developer.Door == "agy" && o.Developer.Agent == nil {
 		src, err := (project.Git{Dir: o.Root}).Run(context.Background(), "ls-tree", "-z", o.Base, "--", task.AgentPath)
 		if err != nil {
 			return Proposal{}, err
@@ -199,6 +206,19 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 	if p.Order.Digest() != p.Revision {
 		return none, errors.New("请核对当前版本")
 	}
+	if e := o.verifyArt(home); e != nil {
+		return none, e
+	}
+	if o.SignedID() != "" {
+		if !registered || len(choices) != 0 {
+			return none, errors.New("只在签收页确认稿件")
+		}
+		spec, err := o.Spec()
+		if err == nil {
+			_, err = Seal(home, o)
+		}
+		return spec, err
+	}
 	repo := project.Git{Dir: o.Root}
 	current, e := repo.Resolve(ctx, o.Project.Git.From)
 	if e != nil {
@@ -243,6 +263,9 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 		}
 	} else if err != nil || !registered || !st.IsDir() {
 		return none, errors.New("批准前工作树里出现了 .fw，未写入约定")
+	}
+	if err := o.attach(home); err != nil {
+		return none, err
 	}
 	if err := writeOnce(o.Tree+"/.fw", "task.md", []byte(o.Raw)); err != nil {
 		return none, err

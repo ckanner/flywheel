@@ -1,8 +1,12 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"os/exec"
 	"slices"
@@ -400,10 +404,12 @@ func approvedLoop(t *testing.T, mode string) {
 	}
 }
 
-func TestDiscussAndApprove(t *testing.T) { discuss(t, false, false) }
-func TestDiscussAutomatic(t *testing.T)  { discuss(t, true, false) }
-func TestDiscussAmend(t *testing.T)      { discuss(t, true, true) }
-func discuss(t *testing.T, auto, amend bool) {
+func TestDiscussAndApprove(t *testing.T)     { discuss(t, false, false) }
+func TestDiscussAutomatic(t *testing.T)      { discuss(t, true, false) }
+func TestDiscussAmend(t *testing.T)          { discuss(t, true, true) }
+func TestDiscussSignDesign(t *testing.T)     { discussDeliverable(t, false, false, true) }
+func discuss(t *testing.T, auto, amend bool) { discussDeliverable(t, auto, amend, false) }
+func discussDeliverable(t *testing.T, auto, amend, art bool) {
 	l := newLab(t, "claude", host())
 	script, err := os.ReadFile("testdata/approval_client.py")
 	l.ok(err)
@@ -452,6 +458,28 @@ func discuss(t *testing.T, auto, amend bool) {
 
 	l.write(l.home+"/fixture.md", page)
 	args := []string{"start", l.task, "--repo", ".", "--project", l.dir + "/project.toml", "--request", "显示正确的词"}
+	var imported struct{ ID string }
+	if art {
+		source := l.dir + "/export"
+		l.ok(os.Mkdir(source, 0700))
+		l.write(source+"/design.json", `{"source":"stitch","audience":"写作练习者","goal":"显示正确的词","entry":"word.html","pages":[{"id":"P1","title":"单词","empty":"a.png","working":"b.png","error":"c.png","done":"d.png"}]}`)
+		l.write(source+"/word.html", "<!doctype html><button>Word</button>")
+		for i, n := range []string{"a", "b", "c", "d"} {
+			im := image.NewRGBA(image.Rect(0, 0, 56, 56))
+			im.Set(i, i, color.White)
+			var data bytes.Buffer
+			l.ok(png.Encode(&data, im))
+			l.write(source+"/"+n+".png", data.String())
+		}
+		l.ok(json.Unmarshal(invoke(true, "design", "import", source), &imported))
+		if len(imported.ID) != 64 {
+			l.fail("没有稿号")
+		}
+		only := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(page, "交：代码", "交：设计稿"), "大小：小", "大小：中"), "样子：不用 不含界面", "样子：要出稿")
+		only = only[:strings.Index(only, "- A1")] + "- A1 [评审] 读得清单词 （R1）\n"
+		l.write(l.home+"/fixture.md", only)
+		args = append(args, "--design", imported.ID)
+	}
 	if auto {
 		args = append(args, "--unattended")
 		args[len(args)-2] += " revise"
@@ -473,6 +501,29 @@ func discuss(t *testing.T, auto, amend bool) {
 			return v.Plan.Phase == phase && (phase != task.Chatting || v.Plan.Version != "" && v.Plan.Turn == "")
 		})
 		return get()
+	}
+	if art {
+		v := await(task.Chatting)
+		invoke(true, "ctl", "submit", l.task, v.Plan.Version)
+		q := await(task.PlanWaiting).Plan
+		invoke(false, "ctl", "tier", l.task, q.Report, "难")
+		invoke(false, "ctl", "approve", l.task, "stale")
+		l.killJudge()
+		invoke(true, "ctl", "approve", l.task, q.Report)
+		s := await(task.PlanApproved)
+		if !s.Finished() || s.Plan.Signed != imported.ID || s.Plan.Calls != 2 || s.Plan.Automatic || s.Rounds != 0 {
+			l.fail("wrong receipt %+v", s.Plan)
+		}
+		l.killJudge()
+		invoke(false, "ctl", "merge", l.task, "1")
+		if !get().Finished() || get().Plan.Signed != imported.ID || read(root+"/code.txt") != "开工" {
+			l.fail("失去签收")
+		}
+		if _, e := os.Lstat(l.tree + "/.fw"); !os.IsNotExist(e) {
+			t.Fatal("opened a developer")
+		}
+		invoke(true, "design", "show", imported.ID)
+		return
 	}
 	if !auto {
 		p := await(task.Chatting).Plan

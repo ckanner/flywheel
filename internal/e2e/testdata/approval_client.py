@@ -27,11 +27,26 @@ def review():
         assert "--conversation" not in sys.argv and "--sandbox" in sys.argv
     else:
         assert "--json" in sys.argv and "--output-schema" in sys.argv
+    if Path(".fw/input.json").exists():
+        art = json.loads(Path(".fw/input.json").read_text())
+        assert art["manifest"]["source"] == "stitch"
+        assert Path(".fw/proof/design-c.png").is_file()
+        assert "resume" not in sys.argv and not gemini
+        note = dict(id="P1", interaction="checked", copy="readable", api="possible", suggestions=[])
+        Path(arg("-o")).write_text(json.dumps(dict(pages=[note])))
+        print(json.dumps(dict(type="thread.started", thread_id="visual-review")))
+        print(json.dumps(dict(type="turn.completed", usage={"input_tokens": 10})))
+        return
     page = json.loads(Path(".fw/review.json").read_text())
     if "request" in page:
         assert "Word" in Path(".fw/task.md").read_text()
         assert "open" not in page
         quotes = {"范围":"碰到：code.txt", "取舍":"显示正确的词", "R1":"存入正确的单词", "A1":"检查", "A2":"单词完整"}
+        if "design" in page:
+            assert "resume" not in sys.argv
+            assert page["design"]["Sheet"]["Reviewer"] == "codex"
+            quotes.pop("A2")
+            quotes["A1"] = "读得清单词"
         assert set(page["due"]) == set(quotes)
         if "amendment" in page:
             assert "resume" in sys.argv and "revised" in page["old"]
@@ -136,6 +151,10 @@ def develop():
                 else:
                     assert "范围" in feedback["feedback"]
                     raw = raw.replace("# Word", "# Word revised")
+            if "交：设计稿" in raw:
+                [folder] = Path(".fw").glob("design-*")
+                key = folder.name.removeprefix("design-")
+                Path(".fw/draft/design.json").write_text(json.dumps(dict(id=key, compare=[], responses=[])))
             Path(".fw/draft/task.md").write_text(raw)
             Path(".fw/draft/ready.json").write_text('{"ready":true}')
             send("Stop")

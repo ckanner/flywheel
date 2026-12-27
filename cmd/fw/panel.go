@@ -41,6 +41,8 @@ func (j *runner) panel() {
 		s.Line = "已停止"
 	case s.Stopped:
 		s.Line = "正在停止"
+	case s.Plan != nil && s.Plan.Signed != "":
+		s.Line = "已签收设计稿 · " + s.Plan.Signed
 	case s.Report != nil:
 		s.Line = s.Report.Title + " · " + s.Report.Summary
 	case g.Done:

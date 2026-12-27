@@ -174,9 +174,9 @@ func approvalPage(v *livePage, q *task.PlanState, o flow.Order, page agreement.P
 	if len(questions.Rows) > 0 {
 		p.Sections = append(p.Sections, questions)
 	}
-	if o.Version == 1 {
+	if o.Version == 1 && page.Output != "设计稿" {
 		v.selectValue("t", "开发难度", cmp.Or(q.Level, page.Difficulty), []string{"日常", "默认", "难"}, "tier", q.Report)
-	} else {
+	} else if o.Version > 1 {
 		diff := panel.Section{Title: fmt.Sprintf("第 %d 版改动", o.Version)}
 		for _, x := range o.Changes {
 			diff.Rows = append(diff.Rows, panel.Row{Text: x.From + " " + x.How, Right: x.To})
@@ -192,6 +192,16 @@ func approvalPage(v *livePage, q *task.PlanState, o flow.Order, page agreement.P
 		checks.Rows = append(checks.Rows, panel.Row{Text: "建议 " + x})
 	}
 	p.Sections = append(p.Sections, checks)
+	designSections(p, o.Design)
+	if page.Output == "设计稿" {
+		p.Tag = "签收设计稿"
+		p.Detail = "只签收这版稿件，结束后可凭稿号继续做"
+		v.button("a", "签收", "approve", q.Report)
+		if q.Turn != "" {
+			p.Actions[0].Disabled = "规划会话正在工作"
+		}
+		return
+	}
 	team := panel.Section{Title: "开工以后", RightSide: true}
 	for _, x := range []struct {
 		title string

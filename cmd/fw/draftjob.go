@@ -135,6 +135,7 @@ func (j *runner) finishDraft(b flow.Brief, p *task.PlanState) (*task.Build, erro
 		if (b.Amendment == "" && o.Version != j.Gate.Contract) || o.Automatic != p.Automatic || o.ReviewID == "" || v.Build.Brief != b.Digest() {
 			return nil, errors.New("批准与任务不符")
 		}
+		p.Signed = o.SignedID()
 		p.Phase, p.Problem = task.PlanApproved, ""
 		return &v.Build, nil
 	}

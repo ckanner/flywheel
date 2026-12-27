@@ -77,6 +77,9 @@ func (s *run) execute(ctx context.Context) error {
 		return err
 	}
 	s.order = o
+	if err = o.verifyArt(s.Home); err != nil {
+		return err
+	}
 	p, err := o.Page()
 	if err != nil {
 		return err

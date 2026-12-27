@@ -200,3 +200,32 @@ Once code review passes, Codex supplies the steps. The runner executes them and 
 Use `mode = "browser"` for a web app served at / and retain ready. Use `mode = "desktop"` for an isolated foreground desktop program and omit ready. When the Rex panel asks for interaction, run `fw capture T1` and give the result to the local Codex desktop client with the required tools. The CLI cannot finish this step alone. Use only a disposable application with no access to day-to-day windows.
 
 Follow the steps in order. Before entering results, capture the whole browser tab including the top marker, or just the dedicated desktop application. Submit the action, observation and Base64 screenshot. Keep the link private. It expires after 20 minutes. The marker detects stale screenshots but cannot authenticate a desktop account. Delivery requires actual captures and an independent verdict.
+
+## Bring a design into the discussion
+
+Use a trusted export from Claude Design or Stitch, or use an existing mockup. If the tool lives in the browser, give it the brief, export the prototype and add a UTF-8 `design.json` to the directory. The following example shows a new page.
+
+```json
+{
+  "source": "stitch",
+  "audience": "People reviewing a request",
+  "goal": "Check the amount before submitting",
+  "entry": "index.html",
+  "assets": ["styles.css"],
+  "pages": [{
+    "id": "P1", "title": "Amount",
+    "empty": "blank.png", "working": "busy.png",
+    "error": "error.png", "done": "amount.png"
+  }]
+}
+```
+
+```sh
+fw design import ./export
+fw design show "$design_id"
+fw start T17 --repo . --design "$design_id" --request "Check the amount"
+```
+
+Use the full `id` from the import as `design_id`. To add a design later, run `fw design bind T17 "$design_id"` during discussion and tell the planner the ID. The archive contains only the listed local files in one directory. The importer never runs HTML or JavaScript. Inspect the actual prototype and verify its provenance before approving it. For `claude-design` or `stitch` supply an HTML entry and all four PNG or JPEG states. For `existing` supply at least the completed state. If states are missing, add them or explicitly use `fw design import ./export --keep-style` to preserve the current styling. For a redesign include `rules`, two or three page IDs in `samples` and a `before` image per page.
+
+Design review comes first. The planner must explain how each suggestion was handled. Check the original and the replies together before pressing `a`. For design alone use `交：设计稿` and `样子：要出稿`. Signing completes the task. Reuse the ID in a later `fw start`. For implementation, each pictured state needs its own step under `[操作，和稿并排比]`. The evidence reader sees both the original and the actual screenshot. Automatic approval stays off for all design work.

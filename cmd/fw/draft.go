@@ -44,6 +44,7 @@ func startConversation(id, dir string, args []string) error {
 	scope := f.String("path", "", "限制审查的相对路径")
 	author := f.String("author", "", "human、claude、codex 或 agy")
 	cfg := f.String("project", "", "确认过的项目配置")
+	art := f.String("design", "", "已导入的稿号")
 	planner := f.String("planner", "", "规划客户端")
 	dev := f.String("developer", "", "开发客户端")
 	auto := f.Bool("unattended", false, "做出来，别停")
@@ -60,6 +61,9 @@ func startConversation(id, dir string, args []string) error {
 			return e
 		}
 		*request = string(b)
+	}
+	if *mode != "build" && *art != "" {
+		return errors.New("只有做出来允许绑定稿件")
 	}
 	if *mode != "build" && *auto {
 		return errors.New("免停只能由你直接选择做出来")
@@ -88,7 +92,7 @@ func startConversation(id, dir string, args []string) error {
 		}
 	}
 	host.FromEnv().CheckVersion()
-	p := flow.Prepare{Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ProjectPath: *cfg, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
+	p := flow.Prepare{Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ProjectPath: *cfg, DesignID: *art, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
 	s, e := p.Begin(context.Background(), *request, *planner, *dev, *auto)
 	if e != nil {
 		return e
@@ -197,8 +201,10 @@ func (j *runner) planControl(m task.Message) (*task.PlanState, error) {
 		if _, e = o.Page(); e != nil {
 			return nil, e
 		}
-		if e = checkClients(o.Developer, o.Reviewer); e != nil {
-			return nil, e
+		if o.SignedID() == "" {
+			if e = checkClients(o.Developer, o.Reviewer); e != nil {
+				return nil, e
+			}
 		}
 		p.Phase, p.Automatic = task.PlanInstalling, false
 	default:

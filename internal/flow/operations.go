@@ -85,6 +85,9 @@ func (o Order) examination(p agreement.Page, spec task.Spec, n int, code string)
 	}
 	compare := slices.ContainsFunc(steps, func(s exercise.Step) bool { return s.Compare })
 	r = exercise.Report{Candidate: code, Mode: o.Project.App.Interface(compare), Steps: steps, Authors: authors, Operator: x.Operator.Door, Reader: reader.Door}
+	if compare {
+		r.References = o.Design.ReferenceNames(steps)
+	}
 	if !r.Independent() {
 		return r, reader, errors.New("验收判读方参与过开发，需要你看证据")
 	}
@@ -130,7 +133,7 @@ func (r Record) CheckOperations(o Order, spec task.Spec, in Input) error {
 		return nil
 	}
 	if len(wanted.Steps) == 0 || t == nil || t.Candidate != wanted.Candidate || t.Mode != wanted.Mode || t.Operator != wanted.Operator || t.Reader != wanted.Reader ||
-		!slices.Equal(t.Steps, wanted.Steps) || !slices.Equal(t.Authors, wanted.Authors) || !t.Independent() || len(t.Marks) != len(t.Steps) || len(t.Observations) != len(t.Steps) {
+		digest(t.References) != digest(wanted.References) || !slices.Equal(t.Steps, wanted.Steps) || !slices.Equal(t.Authors, wanted.Authors) || !t.Independent() || len(t.Marks) != len(t.Steps) || len(t.Observations) != len(t.Steps) {
 		return errors.New("操作证据与批准的候选、人员、方式或步骤不一致")
 	}
 	var used, judged bool
@@ -266,7 +269,21 @@ func (s *run) interpret(ctx context.Context, r exercise.Report, reader task.Clie
 	if err != nil {
 		return err
 	}
-	_, err = operationAnswer(ctx, s, reader, "verdict", interpreting, r, files, func(v exercise.Verdict) error {
+	how := interpreting
+	if len(r.References) > 0 {
+		if s.order.Design == nil {
+			return errors.New("缺少批准的稿件")
+		}
+		images, e := s.order.Design.Bundle.Pictures(s.Home)
+		if e != nil {
+			return e
+		}
+		for name, data := range images {
+			files[name] = data
+		}
+		how += "\n按 References 逐步将本次截图与 .fw/proof/ 下指定稿件并排对照。两个文件用 / 分隔时，一起对照改前与改后。why 逐字包含该步的完整 References 值，逐项说明布局、状态和文案的可见差异及是否达标。quote 仍为本次截图文件名。"
+	}
+	_, err = operationAnswer(ctx, s, reader, "verdict", how, r, files, func(v exercise.Verdict) error {
 		r.Marks = v.Marks
 		return r.Validate(l.Out)
 	})

@@ -14,12 +14,14 @@ import (
 	"strings"
 
 	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/design"
 	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/seat"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
 type Order struct {
+	Design                                      *design.Signed     `json:",omitempty"`
 	Examiners                                   *Examiners         `json:",omitempty"`
 	Limits                                      *task.Limits       `json:",omitempty"`
 	Origin                                      string             `json:",omitempty"`
@@ -51,6 +53,15 @@ func (o Order) Page() (agreement.Page, error) {
 	}
 	if (o.Version == 1) != (o.Parent == "") || o.Parent != "" && !hashID(o.Parent) {
 		return p, errors.New("上次批准的版本缺失或编号不符")
+	}
+	if err := o.Design.Validate(p); err != nil {
+		return p, err
+	}
+	if p.Output == "设计稿" {
+		if o.Version != 1 || o.Automatic || o.Examiners != nil || len(o.Decisions) > 0 || len(p.Questions) > 0 || !hashID(o.ReviewID) {
+			return p, errors.New("只交稿须独立审稿后由你签收")
+		}
+		return p, nil
 	}
 	if (o.Developer.Door == "agy") != (o.Developer.Agent != nil) || o.Developer.Door == "agy" && p.Difficulty != "日常" || o.Reviewer.Agent != nil {
 		return p, errors.New("开发端的项目钩子与档位不符")

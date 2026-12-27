@@ -127,3 +127,32 @@ isolated = true
 网页用 `mode = "browser"`，首页为 /，保留 ready。独立桌面练习程序用 `mode = "desktop"`，去掉 ready。等 Rex 面板提示时运行 `fw capture T1`，把输出交给本机有操作工具的 Codex 桌面端。命令行不能独自完成这一步。仅限可以在隔离环境运行的应用，不授权访问日常窗口。
 
 按页面顺序操作。网页每步先截含顶部标记的完整标签页，桌面模式只截本次应用。填入动作、观察和截图的 Base64 后提交。入口 20 分钟后过期，不要分享。标记可以发现旧图，无法认证桌面端使用了哪个账号。没有实际截图和独立判读不会通过。
+
+## 把设计稿带进讨论
+
+新稿用 Claude Design 或 Stitch。终端调不到时，把规划整理的要求交给官方网页，导出原型。已有的稿也可以直接用。在同一个目录放入 UTF-8 的 `design.json`。例如一张新页面可以这样写。
+
+```json
+{
+  "source": "stitch",
+  "audience": "核对申请的读者",
+  "goal": "提交前确认金额",
+  "entry": "index.html",
+  "assets": ["styles.css"],
+  "pages": [{
+    "id": "P1", "title": "金额",
+    "empty": "blank.png", "working": "busy.png",
+    "error": "error.png", "done": "amount.png"
+  }]
+}
+```
+
+```sh
+fw design import ./export
+fw design show "$design_id"
+fw start T17 --repo . --design "$design_id" --request "核对金额"
+```
+
+把导入结果的完整 `id` 作为 `design_id`。也可以在讨论中用 `fw design bind T17 "$design_id"`，告诉规划会话稿号。归档只收同目录清单里的文件。导入不会执行 HTML 或脚本。请先核对稿件来源，在实际原型上操作后再签收。`claude-design` 和 `stitch` 要有 HTML 入口和四个状态的 PNG 或 JPEG。`existing` 至少给完成图，缺的状态可以补齐，也可以主动用 `fw design import ./export --keep-style` 选择沿用现有样式。整片改版再写 `rules`，用 `samples` 列两到三个样板页编号，并给每一页配 `before` 改前图。
+
+先审稿。规划逐条说明采不采纳、为什么。把原件和答复一起看过，按 `a` 确认。只要稿用 `交：设计稿` 和 `样子：要出稿`。签收即结束，之后可用原稿号另开 `fw start`。要做代码时，[操作，和稿并排比] 下的每一步对应一个有图的状态。判读方同时看原稿与实机截图。有稿的任务都等你批准。

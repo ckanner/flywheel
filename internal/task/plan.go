@@ -14,6 +14,7 @@ const (
 // PlanState never holds an executable, a mutable path, or the contents of a
 // review. Those are loaded from the immutable brief and signed-off report.
 type PlanState struct {
+	Signed                                                              string   `json:",omitempty"`
 	Change                                                              string   `json:",omitempty"`
 	Removed                                                             []string `json:",omitempty"`
 	Phase, Version, Report, Revision, ChoiceID, Problem, Feedback, Turn string
