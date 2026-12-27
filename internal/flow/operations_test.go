@@ -86,7 +86,7 @@ func TestOperationsNeedIndependentStepEvidence(t *testing.T) {
 			if q.Client.Door != "agy" {
 				t.Fatal(q.Client)
 			}
-			got, err := os.ReadFile(q.Tree + "/.fw/proof/A3.1.bin")
+			got, err := os.ReadFile(q.Tree + "/.fw/proof/A3.1.txt")
 			if err != nil || string(got) != "result=1\n" {
 				t.Fatal(string(got), err)
 			}
@@ -133,7 +133,7 @@ func TestOperationsNeedIndependentStepEvidence(t *testing.T) {
 	if accepted(r, j.Key[2]) || len(r.Failures()) != 1 || !strings.Contains(r.Failures()[0].Text, "result=1") {
 		t.Fatal("failed operation accepted")
 	}
-	path := filepath.Join(j.Out, "proof", "A3.1.bin")
+	path := filepath.Join(j.Out, "proof", "A3.1.txt")
 	check(t, os.WriteFile(path, []byte("replaced"), 0600))
 	if j.DeliveryProof(j.Dir, j.Key[2]) == nil {
 		t.Fatal("evidence changed after adoption")

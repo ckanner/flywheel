@@ -162,3 +162,37 @@ func TestListenerPIDRequiresOneProcess(t *testing.T) {
 		}
 	}
 }
+
+func TestEvidenceIsReadableWithoutChangingBytes(t *testing.T) {
+	for _, v := range []struct{ data, suffix string }{
+		{"成功\n\t\r\n", ".txt"}, {"header\x00data", ".bin"}, {"\xff", ".bin"}, {"", ".txt"},
+	} {
+		l, r := fixture(t, "http")
+		if e := os.Mkdir(l.Out, 0700); e != nil {
+			t.Fatal(e)
+		}
+		if e := r.collect(l.Out, "GET /", "", 200, []byte(v.data)); e != nil {
+			t.Fatal(e)
+		}
+		o := &r.Observations[0]
+		if o.Artifact != "A1.1"+v.suffix {
+			t.Fatal(o.Artifact)
+		}
+		got, e := r.Evidence(l.Out)
+		if e != nil || string(got[o.Artifact]) != v.data {
+			t.Fatal(e, got)
+		}
+		name := "A1.1.bin"
+		if v.suffix == ".bin" {
+			name = "A1.1.txt"
+		}
+		if e := os.Rename(filepath.Join(l.Out, o.Artifact), filepath.Join(l.Out, name)); e != nil {
+			t.Fatal(e)
+		}
+		o.Artifact = name
+		_, e = r.Evidence(l.Out)
+		if (e != nil) != (v.suffix == ".bin") {
+			t.Fatal("legacy text and mislabeled binary", o, e)
+		}
+	}
+}

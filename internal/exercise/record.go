@@ -81,12 +81,20 @@ func (r Report) Visual() bool { return r.Mode == "browser" || r.Mode == "desktop
 func (r Report) Independent() bool {
 	return len(r.Authors) > 0 && r.Operator == "codex" && (r.Reader == "agy" || r.Reader == "claude") && !slices.Contains(r.Authors, r.Reader)
 }
-func (r Report) Artifact(step Step) string {
+
+// Some read-only clients refuse .bin even for plain text. The extension
+// describes the original bytes. Never re-encode, trim or escape the proof.
+func textOutput(data []byte) bool { return utf8.Valid(data) && !bytes.ContainsRune(data, 0) }
+
+func (r Report) artifact(step Step, text bool) string {
 	if r.Visual() {
 		if r.Format == "jpeg" {
 			return step.ID + ".jpg"
 		}
 		return step.ID + ".png"
+	}
+	if text {
+		return step.ID + ".txt"
 	}
 	return step.ID + ".bin"
 }
@@ -109,12 +117,16 @@ func (r Report) Evidence(dir string) (map[string][]byte, error) {
 	total := 0
 	for i, step := range r.Steps {
 		obs := r.Observations[i]
-		if !validStep(step.ID) || step.ID != obs.ID || obs.Artifact != r.Artifact(step) || files[obs.Artifact] != nil || strings.TrimSpace(obs.Action) == "" || strings.TrimSpace(obs.Seen) == "" || len(obs.Action) > 65536 || len(obs.Seen) > 65536 {
+		if !validStep(step.ID) || step.ID != obs.ID || obs.Artifact != r.artifact(step, true) && obs.Artifact != r.artifact(step, false) || files[obs.Artifact] != nil || strings.TrimSpace(obs.Action) == "" || strings.TrimSpace(obs.Seen) == "" || len(obs.Action) > 65536 || len(obs.Seen) > 65536 {
 			return nil, fmt.Errorf("%s 缺少本次操作或所见", step.ID)
 		}
 		data, err := evidence.Read(dir, obs.Artifact, Limit)
 		if err != nil || agreement.Digest(string(data)) != obs.Digest {
 			return nil, fmt.Errorf("%s 的凭据缺失或发生变化", step.ID)
+		}
+		// Older receipts used .bin for all CLI and HTTP outputs.
+		if !r.Visual() && obs.Artifact == r.artifact(step, true) && !textOutput(data) {
+			return nil, fmt.Errorf("%s 的凭据不是纯文本", step.ID)
 		}
 		total += len(data)
 		if total > 64<<20 {
@@ -187,12 +199,12 @@ func (r *Report) collect(dir, action, seen string, code int, data []byte) error 
 		if r.Mode == "http" {
 			seen = fmt.Sprintf("HTTP %d", code)
 		}
-		if utf8.Valid(data) && !bytes.ContainsRune(data, 0) {
+		if textOutput(data) {
 			view := data[:min(8192, len(data))]
 			seen += "\n" + strings.ToValidUTF8(string(view), "�")
 		}
 	}
-	o := Observation{ID: step.ID, Action: action, Seen: seen, Status: code, Artifact: r.Artifact(step), Digest: agreement.Digest(string(data))}
+	o := Observation{ID: step.ID, Action: action, Seen: seen, Status: code, Artifact: r.artifact(step, textOutput(data)), Digest: agreement.Digest(string(data))}
 	f, e := os.OpenFile(filepath.Join(dir, o.Artifact), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
 		return e
