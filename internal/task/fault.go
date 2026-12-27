@@ -434,3 +434,25 @@ func Writing(step, path string) error {
 	}
 	return nil
 }
+
+// A waiting hook notices its leader's exit on a 50ms poll. During an
+// interruption trace, allow it to release its registration naturally before
+// the guard sweeps the group. The real sweep and group checks still run.
+func WaitForHookExit(role string) {
+	if role != "dev" {
+		return
+	}
+	if _, e := os.Stat(Home + "/pace-interruptions"); e != nil {
+		return
+	}
+	for end := time.Now().Add(160 * time.Millisecond); time.Now().Before(end) && !Orphaned(); {
+		if _, e := os.Stat(Home + "/killed"); !os.IsNotExist(e) {
+			return
+		}
+		entries, e := os.ReadDir(Dir + "wait")
+		if e != nil || len(entries) == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

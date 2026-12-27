@@ -135,6 +135,7 @@ func Guard(role string) {
 	for leader.Alive() {
 		time.Sleep(20 * time.Millisecond)
 	}
+	task.WaitForHookExit(role)
 	task.Check(cleanRecord(leader, path, time.Now().Add(ExitWait)))
 }
 

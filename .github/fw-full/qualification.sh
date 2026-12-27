@@ -44,7 +44,10 @@ run_group() {
   # Each busy yard deliberately runs two process churners during stop.
   # Do not schedule four such yards at once on a four-core runner.
   local workers=4
-  if [[ $job == busy ]]; then workers=2; fi
+  case "$job" in
+    busy|kill-short-*) workers=2 ;;
+    kill-long-*) workers=3 ;;
+  esac
   go test -count=1 -timeout 320m -parallel "$workers" -v "$pkg" -run "$pattern" | tee "$file"
   grep -q '^--- PASS: Test' "$file"
   if grep -q '^--- SKIP: Test' "$file"; then

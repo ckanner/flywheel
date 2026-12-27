@@ -17,9 +17,10 @@ import (
 // delay this observer. Never change the clock, insert an event, consume a
 // request, or choose the outcome of a client, a job or a kill.
 type faultSchedule struct {
-	checked, active bool
-	waited          string
-	turn            string
+	checked, active, ready, slow bool
+	last                         int
+	waited                       string
+	turn                         string
 }
 
 func (s *faultSchedule) enabled() bool {
@@ -27,6 +28,10 @@ func (s *faultSchedule) enabled() bool {
 		s.checked = true
 		_, e := os.Stat(task.Home + "/pace-interruptions")
 		s.active = e == nil
+		if s.active {
+			_, err := os.Stat(task.Home + "/slow-rescan")
+			s.slow = err == nil
+		}
 	}
 	if !s.active {
 		return false
@@ -102,4 +107,38 @@ func (s *faultSchedule) afterRead(j *runner, next int64) {
 	s.turn = j.Turn
 	s.awaitInput(350 * time.Millisecond)
 	s.awaitTick(next)
+}
+
+// Let the real "open" request reach the existing readiness responder before
+// the first poll. The responder still has to check the actual generation.
+func (s *faultSchedule) readyWait() time.Duration {
+	if !s.ready && s.enabled() {
+		return 265 * time.Millisecond
+	}
+	return time.Millisecond
+}
+func (s *faultSchedule) afterReady() {
+	if s.ready || !s.enabled() {
+		return
+	}
+	s.ready = true
+	for end := time.Now().Add(45 * time.Millisecond); time.Now().Before(end) && s.enabled() && !task.Orphaned(); {
+		entries, e := os.ReadDir(task.Dir + "in/probe")
+		if e != nil || len(entries) == 0 {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// In a retry run, allow a genuinely idle interval following a passing
+// review. Keep accepting probes and control input. A late periodic progress
+// write can then be reached even on a host where the check cost most of the
+// quiet period. No deadline, event, clock reading or kill criterion changes.
+func (s *faultSchedule) afterPoll(j *runner, next int64) int64 {
+	if !s.slow || j.Rounds <= s.last || !s.enabled() || j.Stopped || j.Gate.Paused || j.Gate.Done || !j.awaitingQuiet(facts{}, j.currentView()) {
+		return next
+	}
+	s.last = j.Rounds
+	return max(next, task.Awake()+task.QuietWait().Milliseconds()+300)
 }

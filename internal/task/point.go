@@ -4,4 +4,5 @@ package task
 
 const HookEnv = ""
 
-func Point(string) {}
+func Point(string)           {}
+func WaitForHookExit(string) {}

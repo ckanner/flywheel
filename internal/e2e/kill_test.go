@@ -700,6 +700,11 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 		how.span = in
 		l := newLab(t, door, host())
 		setup(l)
+		// After three misses, try a slow rescan as well. The original
+		// reference and all positions, identities and checks stay fixed.
+		if try >= 3 && try < 8 && host() == "none" {
+			l.write(l.home+"/slow-rescan", "")
+		}
 		l.armInstance(inst, how)
 		l.persist(long)
 		if !l.killed() { // 没杀到也是完整的一遍：结果和残留照样核对，再换一块场地

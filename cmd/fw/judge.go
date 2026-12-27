@@ -278,7 +278,8 @@ func judge(parent int, status *proc.Judge) {
 					if slices.Contains(j.Held, "startup") {
 						why = j.StartupLine
 					}
-					status.Answer(proc.Answer{Ready: true, Phase: why}, time.Millisecond)
+					status.Answer(proc.Answer{Ready: true, Phase: why}, schedule.readyWait())
+					schedule.afterReady()
 					status.Enter("轮询")
 					j.tick()
 				}
@@ -291,7 +292,7 @@ func judge(parent int, status *proc.Judge) {
 					j.look("对话记录", func() { j.readTranscriptTo(j.currentView(), j.broken.Path, j.broken.Offset) })
 				}
 			}
-			next = j.nextLook()
+			next = schedule.afterPoll(j, j.nextLook())
 		}
 		// 等信箱时已能收件。open 可以报告进度，find 仍要等认领的答复。
 		why := cmp.Or(mailDisplay(j.State, j.Mailbox), j.Problem)
