@@ -567,6 +567,14 @@ func await(m task.Message, restart func()) {
 			}
 		}
 	}
+	if m.Op == "stop" {
+		var note string
+		if err := proc.Protect(func() { note = proc.OrphanNotice() }); err != nil {
+			issue = err.Error()
+		} else if note != "" {
+			issue = note
+		}
+	}
 	var detail strings.Builder
 	if issue != "" {
 		fmt.Fprintln(&detail, issue)

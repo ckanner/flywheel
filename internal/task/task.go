@@ -32,7 +32,7 @@ type Spec struct {
 	Reopen                        int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
-	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job, Startup, Quiet int }
+	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job, Startup, Quiet, Orphan int }
 }
 
 func Init(role, id string) {
@@ -55,7 +55,7 @@ func Init(role, id string) {
 	Config.MS.Git, Config.MS.Rex = defaultGitMS, defaultRexMS
 	Config.MS.Judge, Config.MS.Seat = defaultJudgeMS, defaultSeatMS
 	Config.MS.Run, Config.MS.Ready, Config.MS.Wake = defaultRunMS, defaultReadyMS, defaultWakeMS
-	Config.MS.Quiet = defaultQuietMS
+	Config.MS.Quiet, Config.MS.Orphan = defaultQuietMS, defaultOrphanMS
 }
 
 // 监管和投递停止不能依赖规格完好。由裁判正式读规格时报告错误。
@@ -660,6 +660,7 @@ type State struct {
 	Stopped, StopComplete, Cleanup       bool
 	JobWarning, Mailbox                  string
 	BeforeCleanup                        string          `json:",omitempty"`
+	LastOrphan                           string          `json:",omitempty"`
 	QueryWarning                         string          `json:",omitempty"`
 	MailProof                            json.RawMessage `json:",omitempty"`
 	ReleaseWarning                       string          `json:",omitempty"`

@@ -146,6 +146,14 @@ func judge(parent int, status *proc.Judge) {
 		status.Enter(proc.Stopped)
 		return
 	}
+	// 只有持有 run.lock 的新裁判可以追加交接记录。重放后按代号去重。
+	for _, path := range task.Files("reaped") {
+		var msg string
+		if task.Read(path, &msg) {
+			j.record("orphan.reap", facts{ID: filepath.Base(path), Problem: msg})
+			task.Remove(path)
+		}
+	}
 	j.record("restart", facts{})
 	// 待办的停止会按自己的总期限收组，不先替它扫一遍。
 	if j.Stopped || j.mailOp != "stop" {

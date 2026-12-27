@@ -19,19 +19,20 @@ import (
 )
 
 const (
-	defaultPollMS  = 1000
-	defaultGraceMS = 60000
-	defaultLostMS  = 60000
-	defaultHookMS  = 10000
-	defaultJudgeMS = 600000
-	defaultRunMS   = 5000
-	defaultReadyMS = 10000
-	defaultWakeMS  = 120000
-	defaultSeatMS  = 30000
-	defaultGitMS   = 30000
-	defaultRexMS   = 8000
-	defaultQuietMS = 5000
-	defaultReopen  = 5
+	defaultPollMS   = 1000
+	defaultGraceMS  = 60000
+	defaultLostMS   = 60000
+	defaultHookMS   = 10000
+	defaultJudgeMS  = 600000
+	defaultRunMS    = 5000
+	defaultOrphanMS = 30000
+	defaultReadyMS  = 10000
+	defaultWakeMS   = 120000
+	defaultSeatMS   = 30000
+	defaultGitMS    = 30000
+	defaultRexMS    = 8000
+	defaultQuietMS  = 5000
+	defaultReopen   = 5
 )
 
 func ReopenLimit() int {
@@ -57,6 +58,7 @@ func (s Spec) StartupWait(fallback time.Duration) time.Duration {
 }
 
 func (s Spec) JudgeWait() time.Duration { return commandWait(s.MS.Judge, defaultJudgeMS) }
+func OrphanWait() time.Duration         { return commandWait(Config.MS.Orphan, defaultOrphanMS) }
 func RunWait() time.Duration            { return commandWait(Config.MS.Run, defaultRunMS) }
 func ReadyWait() time.Duration          { return commandWait(Config.MS.Ready, defaultReadyMS) }
 func WakeWait() time.Duration           { return commandWait(Config.MS.Wake, defaultWakeMS) }

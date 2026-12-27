@@ -515,6 +515,8 @@ func (j *runner) apply(e *event) string {
 		delete(s.HeldAt, "mailbox")
 		j.closeTurnOnStop(false, e.At, d, w)
 		s.StopComplete = true
+	case "orphan.reap":
+		s.LastOrphan = d.ID
 	case "query.spared":
 		s.QueryWarning = d.Problem
 	case "cleanup.retry":

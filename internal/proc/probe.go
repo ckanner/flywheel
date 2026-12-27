@@ -255,14 +255,15 @@ func (j *Judge) Answer(a Answer, wait time.Duration) {
 	}
 }
 
-// 交接期限从最后一次确认仍在收尾算起，不从磁盘上的启动时间算。
+// 收尾的应答可以续交接期，但不能推迟孤儿的总期限。
 type handover struct {
 	next, end time.Time
+	stop      bool
 }
 
 func newHandover() handover {
 	now := time.Now()
-	return handover{now.Add(task.RunWait() / 5), now.Add(task.RunWait())}
+	return handover{next: now, end: now.Add(task.RunWait())}
 }
 
 func (w *handover) waiting(r RunRecord) bool {
@@ -270,12 +271,28 @@ func (w *handover) waiting(r RunRecord) bool {
 	if now.Before(w.next) {
 		return true
 	}
+	left, orphan := checkOrphan(r)
+	if orphan && left == 0 {
+		w.next = now.Add(20 * time.Millisecond)
+		w.end = now.Add(task.RunWait())
+		return true
+	}
+	if w.stop {
+		if orphan {
+			w.next = now.Add(min(200*time.Millisecond, left))
+		}
+		return orphan
+	}
 	if !now.Before(w.end) {
 		return false
 	}
 	w.next = now.Add(min(task.RunWait()/5, w.end.Sub(now)))
 	if a := r.ask(min(probeWait(), w.end.Sub(now))); a.JudgeGen != "" && a.Phase == Closing {
-		*w = newHandover()
+		w.end = time.Now().Add(task.RunWait())
+		w.next = time.Now().Add(task.RunWait() / 5)
+	}
+	if orphan && w.next.After(now.Add(left)) {
+		w.next = now.Add(left)
 	}
 	return time.Now().Before(w.end)
 }
@@ -283,20 +300,23 @@ func (w *handover) waiting(r RunRecord) bool {
 // 停机专用进程发现已有父进程时，把请求留给它处理。
 func takeRun(wait bool) (*os.File, error) {
 	path := task.Dir + "run.lock"
-	if !wait {
-		return Lock(path, time.Time{})
-	}
-	task.Config.MS.Run = task.OptionalSpec().MS.Run
+	spec := task.OptionalSpec()
+	task.Config.MS.Run, task.Config.MS.Orphan = spec.MS.Run, spec.MS.Orphan
 	w := newHandover()
+	w.stop = !wait
 	for {
 		lock, err := Lock(path, w.next)
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			return lock, err
 		}
 		var again bool
-		if Protect(func() { again = w.waiting(Registration()) }) != nil {
+		if issue := Protect(func() { again = w.waiting(Registration()) }); issue != nil {
 			// 登记有误也不能放弃原本的交接时间。
-			return Lock(path, w.end)
+			lock, err := Lock(path, w.end)
+			if err != nil {
+				return nil, fmt.Errorf("无法确认上一任裁判：%w", issue)
+			}
+			return lock, nil
 		}
 		if !again {
 			return Lock(path, time.Time{})

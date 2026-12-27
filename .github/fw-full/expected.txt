@@ -12,12 +12,8 @@ e2e skip TestTwoStopsAtOnceBothAskYouToLook
 
 e2e red TestEveryoneNamesTheDeliveredOne
 e2e red TestLeftoverRefIsSweptOnRecovery
-e2e red TestOrphanDeadlineIgnoresTheWallClock
 e2e red TestPauseDoesNotWaitForContentRefresh
-e2e red TestReapedOrphanLockIsStillRespected
 e2e red TestSlowContentCheckIsSaid
-e2e red TestStopOutwaitsTheStuckOrphan
-e2e red TestStuckOrphanIsReplaced
 
 unit skip TestFuzzPart
 unit skip TestInsideTheSandbox
