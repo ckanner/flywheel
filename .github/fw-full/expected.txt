@@ -10,44 +10,22 @@ e2e skip TestRecountAfterStopLeavesNoPaneUnsaid
 e2e skip TestRestoredPaneWaitsPastRunDeadline
 e2e skip TestTwoStopsAtOnceBothAskYouToLook
 
-e2e red TestDisputedOutputIsNotCollected
 e2e red TestDoubtfulGroupIsSparedAndSaid
 e2e red TestEveryoneNamesTheDeliveredOne
-e2e red TestFailedQueuesAreKeptByCount
-e2e red TestFindAnswersAfterOneUnreadableLook
-e2e red TestHookLooksThreeTimes
 e2e red TestJudgeTakesOverFromDeadGuard
-e2e red TestKeepDefaultsToEight
 e2e red TestLeftoverRefIsSweptOnRecovery
 e2e red TestMergedButNotEmptyIsSaid
-e2e red TestNamedOutputIsNotCollected
-e2e red TestNegativeKeepIsRefused
-e2e red TestNothingGrowsWithEveryRound
-e2e red TestOneUnreadableLookIsNoVerdict
 e2e red TestOrphanDeadlineIgnoresTheWallClock
 e2e red TestPauseDoesNotWaitForContentRefresh
-e2e red TestPausedCopyLeavesNothing
 e2e red TestQueryIsBookedBeforeItRuns
 e2e red TestQueryKidOutlivesItsLeader
 e2e red TestQueryRecordOfSomeoneElseIsSpared
-e2e red TestQueuedKnockLooksAgain
 e2e red TestReapedOrphanLockIsStillRespected
-e2e red TestReleaseCommandSweepsOldMailboxes
-e2e red TestReleasedMailboxesAreKeptByCount
-e2e red TestShortLivedProcessesLookThreeTimes
 e2e red TestSlowContentCheckIsSaid
-e2e red TestStopLeavesNoScraps
-e2e red TestStopLooksAgain
 e2e red TestStopOutwaitsTheStuckOrphan
-e2e red TestStuckLeftoverDoesNotBlockStop
-e2e red TestStuckLeftoverDoesNotBlockWork
 e2e red TestStuckOrphanIsReplaced
-e2e red TestThreeUnreadableLooksStop
 e2e red TestUncollectedQueryIsNotForgotten
 e2e red TestUnknownQueryRecordIsKeptAndSaid
-e2e red TestUnreadableFailureRecordParksTheParent
-e2e red TestUnreadableLeftoversAreSaid
-e2e red TestWaitingHookLooksAgain
 
 unit skip TestFuzzPart
 unit skip TestInsideTheSandbox
@@ -61,30 +39,22 @@ unit skip TestSleeps
 unit skip TestSlowSecondStep
 unit skip TestToolMailAgainstBefore
 
-unit red TestAbandonedRetireDoesNotStopJudge
 unit red TestAbandonedTranscriptKeepsTheTurnInHand
 unit red TestAckAndReworkReadContentToo
-unit red TestBadReceiptLeftBehindIsCollected
 unit red TestContentRefreshEveryMinuteByDefault
 unit red TestEditAfterFinalReadDeliversTheFrozenOne
 unit red TestFailedContentRefreshOnlyWarns
-unit red TestFindAfterWinnerOfMovedLoserExits
 unit red TestFrozenCopyIsWhatWasSeen
 unit red TestHugeCopyStopsForYou
 unit red TestHugeRepositoryStopsForYou
-unit red TestHungOpenIsNamedNotKilled
 unit red TestJudgeLoopGoesOnWhenTranscriptReturns
-unit red TestLogSizeIsShown
 unit red TestLongTranscriptIsCheckedInPieces
-unit red TestLostReceiptIsNotReopenedOnItsOwn
 unit red TestMergeNeedsTheFrozenOneKept
 unit red TestMergeReadsContentNotFileTimes
 unit red TestMissedEditIsFoundByContentRefresh
-unit red TestNextWinnerClosesTheLoser
 unit red TestOldPositionWithoutDigestIsAccepted
 unit red TestOneDecisionReadsContentOnce
 unit red TestPageNeverStandsOnStaleContent
-unit red TestPaneIssuedButNeverSavedIsCollected
 unit red TestPipeInPlaceOfAFileIsNotWaitedFor
 unit red TestRefIsDroppedOnlyIfStillTheOldOne
 unit red TestReplacedTranscriptDoesNotMerge
@@ -92,11 +62,49 @@ unit red TestReplacedTranscriptHasWayOut
 unit red TestResumeFromBeforeTheStopDoesNotCount
 unit red TestReturningToChangedTranscriptIsNoticed
 unit red TestSessionFuzzesTheProgram
-unit red TestSilentPaneSaysWhatToDo
 unit red TestSkippedPartOfTranscriptIsCheckedToo
 unit red TestStartHeardWhileCheckingIsLookedForAfterwards
-unit red TestStateTooBigKeepsLastWhole
-unit red TestUnconfirmedPaneWaitsForYou
 unit red TestUserGitSettingsDoNotHideEdits
+
+# 下面三组挪到第 1a-2 步做，在 1a-1 里一直是红的，交付时也是。使用者 2026-12-26 定（原则六、八），2026-12-25 定（系统读不了）。
+
+# 系统读不了，不当结论
+e2e red TestFindAnswersAfterOneUnreadableLook
+e2e red TestHookLooksThreeTimes
+e2e red TestOneUnreadableLookIsNoVerdict
+e2e red TestQueuedKnockLooksAgain
+e2e red TestShortLivedProcessesLookThreeTimes
+e2e red TestStopLooksAgain
+e2e red TestThreeUnreadableLooksStop
+e2e red TestUnreadableFailureRecordParksTheParent
+e2e red TestWaitingHookLooksAgain
+
+# 原则六：开关格
+unit red TestAbandonedRetireDoesNotStopJudge
+unit red TestBadReceiptLeftBehindIsCollected
+unit red TestFindAfterWinnerOfMovedLoserExits
+unit red TestHungOpenIsNamedNotKilled
+unit red TestLostReceiptIsNotReopenedOnItsOwn
+unit red TestNextWinnerClosesTheLoser
+unit red TestPaneIssuedButNeverSavedIsCollected
+unit red TestSilentPaneSaysWhatToDo
+unit red TestUnconfirmedPaneWaitsForYou
 unit red TestWinnerClosesLoserThatMoved
 unit red TestWinnerClosesOnlyConfirmedLoser
+
+# 原则八：只增不减的东西
+e2e red TestDisputedOutputIsNotCollected
+e2e red TestFailedQueuesAreKeptByCount
+e2e red TestKeepDefaultsToEight
+e2e red TestNamedOutputIsNotCollected
+e2e red TestNegativeKeepIsRefused
+e2e red TestNothingGrowsWithEveryRound
+e2e red TestPausedCopyLeavesNothing
+e2e red TestReleaseCommandSweepsOldMailboxes
+e2e red TestReleasedMailboxesAreKeptByCount
+e2e red TestStopLeavesNoScraps
+e2e red TestStuckLeftoverDoesNotBlockStop
+e2e red TestStuckLeftoverDoesNotBlockWork
+e2e red TestUnreadableLeftoversAreSaid
+unit red TestLogSizeIsShown
+unit red TestStateTooBigKeepsLastWhole
