@@ -275,6 +275,23 @@ func Sync(ctx context.Context, wait time.Duration, name string, args []string, s
 	start := time.Now()
 	ctx, cancel := waiting(ctx, wait, name)
 	defer cancel()
+	// The stage already has a registered process group. In particular, do
+	// not detach git while it is materializing a historical candidate.
+	if Role == "stage" {
+		out, diag := boundedOutput{left: 32 << 20, cancel: cancel}, boundedOutput{left: 64 << 10, cancel: cancel}
+		c := exec.CommandContext(ctx, name, args...)
+		c.Stdout, c.Stderr, c.WaitDelay = &out, &diag, time.Second
+		if setup != nil {
+			setup(c)
+		}
+		if err := c.Run(); err != nil {
+			return nil, fmt.Errorf("%s %w %s", name, err, diag.buf.String())
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return out.buf.Bytes(), nil
+	}
 	b, err := Run(ctx, name, args, setup)
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = fmt.Errorf("超时，耗时 %s：%w", time.Since(start).Round(time.Millisecond), err)
@@ -308,6 +325,22 @@ func Launch(ctx context.Context, name string, args []string, setup func(*exec.Cm
 
 // 子进程退出后，后代仍可能握着管道的写端。不再等它时把同组后代一起收掉。
 func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
+	return runGroup(ctx, name, args, setup, nil)
+}
+
+// RunForExit is for standalone checks, before a task has a registered
+// worker. A command exit code is data. A failed start, interrupted read,
+// timeout or failure to drain the command group remains an error.
+func RunForExit(ctx context.Context, name string, args []string, setup func(*exec.Cmd)) (int, error) {
+	exit := 0
+	_, err := runGroup(ctx, name, args, setup, &exit)
+	if err != nil {
+		return -1, err
+	}
+	return exit, nil
+}
+
+func runGroup(ctx context.Context, name string, args []string, setup func(*exec.Cmd), status *int) ([]byte, error) {
 	callerCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -404,6 +437,12 @@ func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd))
 			err = fmt.Errorf("等待组长 %d 退出超时", leader.PID)
 		}
 		return nil, fmt.Errorf("%s：%w", name, err)
+	}
+	if status != nil {
+		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() >= 0 {
+			*status = exit.ExitCode()
+			err = nil
+		}
 	}
 	var parts []error
 	if out.left < 0 || diag.left < 0 {

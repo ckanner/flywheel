@@ -1,6 +1,7 @@
 package seat
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"github.com/ckanner/flywheel/internal/sandbox"
@@ -72,6 +73,14 @@ func (r Request) base() Command {
 	}
 	env = append(env, "HOME="+r.User)
 	return Command{Args: slices.Clone(r.Client.Command), Env: env, Files: map[string][]byte{}}
+}
+
+// A resumed seat can have new protected siblings. Never overwrite the
+// previous policy, and never reuse it when the access rules changed.
+func (r Request) settings(c Command, b []byte) string {
+	file := filepath.Join(r.Dir, fmt.Sprintf("settings-%x.json", sha256.Sum256(b)))
+	c.Files[file] = b
+	return file
 }
 
 func (r Request) hook(door string) string {

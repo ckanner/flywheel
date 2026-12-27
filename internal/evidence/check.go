@@ -212,7 +212,24 @@ func (s Suite) VerifyCase(name string, ts Tests) (Test, error) {
 	}
 	x := ts[test]
 	if x.Outcome != Pass {
-		return Test{}, fmt.Errorf("找不到唯一的通过记录 %s，结果 %q", test, x.Outcome)
+		detail := fmt.Sprintf("找不到唯一的通过记录 %s，结果 %q", test, x.Outcome)
+		if x.Outcome == "" {
+			var hints []string
+			for name, t := range ts {
+				if t.Outcome != Pass || len(name) > 120 || strings.ContainsAny(name, "\n\r\x00") {
+					continue
+				}
+				first, _, _ := strings.Cut(name, "/")
+				if first != "" && strings.Contains(string(body), first) {
+					hints = append(hints, name)
+				}
+			}
+			slices.Sort(hints)
+			if len(hints) > 0 {
+				detail += "。文件中能找到且本次通过的测试名包括 " + fmt.Sprintf("%q", hints[:min(len(hints), 8)]) + "，核对含义后按实际名称填写"
+			}
+		}
+		return Test{}, errors.New(detail)
 	}
 	if x.File != "" {
 		if strings.TrimPrefix(x.File, "./") != file {

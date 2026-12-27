@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
@@ -50,6 +51,12 @@ func main() {
 	}()
 	startBorn, startBoot = task.Stamp()
 	a := os.Args[1:]
+	if len(a) > 0 && (a[0] == "prepare" || a[0] == "approve") {
+		if e := manual(a); e != nil {
+			panic(hook.Exit{Code: 1, Reason: e.Error()})
+		}
+		return
+	}
 	if len(a) == 2 && a[0] == "connect" {
 		connect(a[1])
 		return
@@ -193,6 +200,8 @@ func main() {
 		panic(hook.Exit{Code: 1, Reason: "请用 " + task.Ctl("find", id, task.Home)})
 	}
 	switch role {
+	case "stage":
+		task.Check(stage(a[2:]))
 	case "job":
 		proc.Job(a[2:])
 	case "run":
@@ -411,6 +420,7 @@ func create(path string) {
 	b, e := task.ReadFile(path, 16<<20)
 	task.Must(e)
 	task.Must(task.DecodeInput(b, &task.Config))
+	task.Check(validateSpec())
 	if task.Config.Keep < 0 {
 		panic("keep 不能为负数")
 	}
@@ -437,6 +447,14 @@ func create(path string) {
 	h.Register()
 	task.BindInstance("open", "")
 	task.Put(task.Dir+"spec.json", b, 0600)
+	if task.Config.Order != "" {
+		o, err := flow.Load(task.Home, task.ID, task.Config)
+		task.Check(err)
+		dir := task.Dir + "contract/" + task.Num(o.Version) + "/"
+		task.Mk(dir)
+		task.Put(dir+"task.md", []byte(o.Raw), 0600)
+		task.Save(dir+"approved.json", o)
+	}
 	if err := renameExclusive(filepath.Clean(task.Dir), filepath.Clean(final)); err != nil {
 		if task.Current() {
 			err = errors.Join(err, os.RemoveAll(task.Dir))

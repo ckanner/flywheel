@@ -26,6 +26,9 @@ func (r Request) codexConfig(interactive bool) string {
 [features]
 hooks = %t
 plugins = false
+apps = false
+browser_use = false
+computer_use = false
 memories = false
 network_proxy = true
 [projects.%q]

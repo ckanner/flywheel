@@ -30,7 +30,15 @@ type Client struct {
 	Effort       string `json:",omitempty"`
 	CaptureHooks bool   `json:",omitempty"`
 }
+
+// Certificate points to a single immutable receipt adopted by the judge.
+type Certificate struct {
+	Stage, Order, Instance, Key, Dir, SHA string
+	Pins                                  []string `json:",omitempty"`
+}
 type Spec struct {
+	Order                         string `json:",omitempty"`
+	Base                          string `json:",omitempty"`
 	Main                          string `json:",omitempty"`
 	Name, Tree                    string
 	Segments                      int
@@ -640,14 +648,15 @@ type Ruling struct {
 }
 
 type State struct {
-	Outputs     map[string]string `json:"outputs,omitempty"`
-	EventsBytes int64             `json:"events_bytes,omitempty"`
-	Delivered   string            `json:",omitempty"`
-	PlanWarning string            `json:",omitempty"`
-	HookProblem string            `json:",omitempty"`
-	HookAsked   []string          `json:",omitempty"`
-	Unread      []string          `json:",omitempty"`
-	Rulings     []Ruling          `json:",omitempty"`
+	Reports     map[string]Certificate `json:"reports,omitempty"`
+	Outputs     map[string]string      `json:"outputs,omitempty"`
+	EventsBytes int64                  `json:"events_bytes,omitempty"`
+	Delivered   string                 `json:",omitempty"`
+	PlanWarning string                 `json:",omitempty"`
+	HookProblem string                 `json:",omitempty"`
+	HookAsked   []string               `json:",omitempty"`
+	Unread      []string               `json:",omitempty"`
+	Rulings     []Ruling               `json:",omitempty"`
 
 	Seq        int               `json:"seq"`
 	Gate       *gate.State       `json:"gate"`

@@ -55,6 +55,9 @@ func Mail(s *task.State, l *gate.Letter) {
 			desc := s.Texts[i.Kind+" "+i.ID]
 			if i.Kind == "start" {
 				desc = "按约定完成 " + task.Config.Name
+				if task.Config.Order != "" {
+					desc += "。先读 .fw/task.md。只在当前工作树里做第 " + task.Num(l.Key.Segment) + " 段，保留其他段。不要提交、推送、修改约定、收件箱、客户端或 Git 设置。完成代码和测试后，只把本段约定列出的 A1.1 这样的检查用例编号映射到真实通过的测试，测试名逐字使用报告的 name 或输出中显示的名字。不要为 A1 或评审项编造编号。没有用例就填空对象。写入 .fw/cases.json，格式如 {\"A1.1\":\"tests/file#TestName\"}。最后按信末要求写回执。"
+				}
 			}
 			if i.Kind == "fix" || i.Kind == "ruled" {
 				id, detail, check := strings.Cut(i.ID, "\x00")

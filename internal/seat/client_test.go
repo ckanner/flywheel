@@ -117,3 +117,55 @@ func TestNativeUserItem(t *testing.T) {
 		t.Fatal(got, turn, err)
 	}
 }
+
+func TestResumeProtectsNewSiblingsWithoutOverwritingAnEditedPolicy(t *testing.T) {
+	for _, door := range []string{"claude", "agy", "codex"} {
+		t.Run(door, func(t *testing.T) {
+			r := testRequest(t, door)
+			r.Tree = filepath.Join(r.Home, "work/T/tree")
+			if err := os.MkdirAll(r.Tree, 0700); err != nil {
+				t.Fatal(err)
+			}
+			init, err := r.Start(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = r.Prepare(init); err != nil {
+				t.Fatal(err)
+			}
+			extra := filepath.Join(r.Home, "work/other")
+			if err = os.MkdirAll(extra, 0700); err != nil {
+				t.Fatal(err)
+			}
+			r.Session = "same"
+			fresh, err := r.Start(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = r.Prepare(fresh); err != nil {
+				t.Fatal(err)
+			}
+			if len(fresh.Files) != 1 {
+				t.Fatal("missing policy")
+			}
+			for path, b := range fresh.Files {
+				if init.Files[path] != nil || !bytes.Contains(b, []byte(extra)) {
+					t.Fatal("stale access rules")
+				}
+				if err = os.WriteFile(path, []byte("edit"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if r.Prepare(fresh) == nil {
+					t.Fatal("accepted changed policy")
+				}
+				raw, e := os.ReadFile(path)
+				if e != nil || string(raw) != "edit" {
+					t.Fatal("policy edited", e)
+				}
+			}
+			if err = r.Prepare(init); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

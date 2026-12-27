@@ -22,39 +22,41 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
-	Output       string           `json:",omitempty"`
-	Cursor       *task.Cursor     `json:",omitempty"`
-	Gen          task.Generation  `json:",omitempty"`
-	Letter       int              `json:",omitempty"`
-	Knock        int              `json:",omitempty"`
-	Items        []gate.Item      `json:",omitempty"`
-	Code         string           `json:",omitempty"`
-	Table        string           `json:",omitempty"`
-	Receipt      int              `json:",omitempty"`
-	Lost         bool             `json:",omitempty"`
-	HookExpired  bool             `json:",omitempty"`
-	Progress     int              `json:",omitempty"`
-	Retry        string           `json:",omitempty"`
-	Dead         []string         `json:",omitempty"`
-	ID           string           `json:",omitempty"`
-	Mail         *mailTrouble     `json:",omitempty"`
-	Problem      string           `json:",omitempty"`
-	WriteFail    bool             `json:",omitempty"`
-	BadReceipt   string           `json:",omitempty"`
-	Broken       *badLine         `json:",omitempty"`
-	Refusal      string           `json:",omitempty"`
-	Message      *task.Message    `json:",omitempty"`
-	Result       *result          `json:",omitempty"`
-	Question     *task.Request    `json:",omitempty"`
-	Dispute      *task.Request    `json:",omitempty"`
-	QuestionFile *task.FileID     `json:",omitempty"`
-	DisputeFile  *task.FileID     `json:",omitempty"`
-	BadFile      *task.FileID     `json:",omitempty"`
-	Moment       *task.Moment     `json:",omitempty"`
-	Unread       string           `json:",omitempty"`
-	Source       string           `json:",omitempty"`
-	ChatSize     *int64           `json:",omitempty"`
-	Session      *sessionStepData `json:",omitempty"`
+	Certificate  *task.Certificate `json:",omitempty"`
+	HoldStage    bool              `json:",omitempty"`
+	Output       string            `json:",omitempty"`
+	Cursor       *task.Cursor      `json:",omitempty"`
+	Gen          task.Generation   `json:",omitempty"`
+	Letter       int               `json:",omitempty"`
+	Knock        int               `json:",omitempty"`
+	Items        []gate.Item       `json:",omitempty"`
+	Code         string            `json:",omitempty"`
+	Table        string            `json:",omitempty"`
+	Receipt      int               `json:",omitempty"`
+	Lost         bool              `json:",omitempty"`
+	HookExpired  bool              `json:",omitempty"`
+	Progress     int               `json:",omitempty"`
+	Retry        string            `json:",omitempty"`
+	Dead         []string          `json:",omitempty"`
+	ID           string            `json:",omitempty"`
+	Mail         *mailTrouble      `json:",omitempty"`
+	Problem      string            `json:",omitempty"`
+	WriteFail    bool              `json:",omitempty"`
+	BadReceipt   string            `json:",omitempty"`
+	Broken       *badLine          `json:",omitempty"`
+	Refusal      string            `json:",omitempty"`
+	Message      *task.Message     `json:",omitempty"`
+	Result       *result           `json:",omitempty"`
+	Question     *task.Request     `json:",omitempty"`
+	Dispute      *task.Request     `json:",omitempty"`
+	QuestionFile *task.FileID      `json:",omitempty"`
+	DisputeFile  *task.FileID      `json:",omitempty"`
+	BadFile      *task.FileID      `json:",omitempty"`
+	Moment       *task.Moment      `json:",omitempty"`
+	Unread       string            `json:",omitempty"`
+	Source       string            `json:",omitempty"`
+	ChatSize     *int64            `json:",omitempty"`
+	Session      *sessionStepData  `json:",omitempty"`
 }
 
 func mapCursor(c *task.Cursor, path func(string) string) *task.Cursor {
@@ -615,6 +617,12 @@ func (j *runner) apply(e *event) string {
 			}
 			s.Outputs[s.Stage] = d.Output
 		}
+		if d.HoldStage {
+			s.JobWarning, s.Problem = d.Problem, d.Problem
+			holdAt(s, "jobs", true, zeroIfNil(d.Moment))
+			break
+		}
+		task.Check(adopt(s, d))
 		j.finish(d.Result, w, zeroIfNil(d.Moment))
 		s.JobWarning = d.Problem
 		if d.WriteFail && d.Result == nil && s.Stage != "verify" {

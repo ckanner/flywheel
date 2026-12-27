@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/host"
@@ -156,7 +157,14 @@ func (j *runner) start(t task.Snapshot) {
 	j.result("铺检查副本", nil)
 	task.Mk(out)
 	env := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_SEGMENT="+task.Num(g.Segment), "FW_CONTRACT="+task.Num(g.Contract), "FW_TREE="+t.Code, "FW_CASES="+tree+"/.fw/cases.json", "FW_OUT="+out)
-	if s.Stage == "verify" || s.Stage == "appeal" {
+	if c.Order != "" {
+		i := j.flowInput()
+		if !i.Valid() {
+			task.Check(errors.New("检查任务身份无效"))
+		}
+		task.Save(out+"/input.json", i)
+		cmd = []string{task.Self, "stage", task.ID, s.Stage, i.Identity()}
+	} else if s.Stage == "verify" || s.Stage == "appeal" {
 		env = append(env, "FW_ISSUE="+s.Dispute.Issue, "FW_EVIDENCE="+s.Dispute.Evidence)
 	}
 	handed = true
@@ -181,6 +189,9 @@ func (j *runner) releaseJob() string {
 				j.report("jobs", err)
 			}
 		} else if job.Kind != "queue" {
+			if task.Config.Order != "" && !task.Orphaned() && (job.Kind == "review" || job.Kind == "appeal") {
+				j.report("jobs", flow.CleanReview(task.Home, task.ID, task.Instance()))
+			}
 			return filepath.Join(filepath.Dir(job.Out), "tree")
 		}
 	}
@@ -196,7 +207,9 @@ func (j *runner) completed() *facts {
 	ok, err := job.Result()
 	var d facts
 	d.Output = strings.TrimPrefix(job.Out, task.Dir)
-	if ok {
+	if ok && task.Config.Order != "" {
+		err = task.Try(func() { task.Check(j.readReceipt(&d, job.Out)) })
+	} else if ok {
 		var r result
 		path := job.Out + "/result.json"
 		err = task.Try(func() {
@@ -379,6 +392,12 @@ func removeCopies(end time.Time, status *proc.Judge) string {
 		}
 		if err := proc.Protect(func() { removeTree(task.Dir + p) }); err != nil {
 			left = append(left, p+"（"+err.Error()+"）")
+		}
+	}
+	// This also runs with the task lock after recovering a killed worker.
+	if !task.Orphaned() && task.Current() && task.Instance() != "" && (end.IsZero() || time.Now().Before(end)) {
+		if err := flow.CleanReview(task.Home, task.ID, task.Instance()); err != nil {
+			left = append(left, err.Error())
 		}
 	}
 	if len(left) == 0 {

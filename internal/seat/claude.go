@@ -3,7 +3,6 @@ package seat
 import (
 	"crypto/rand"
 	"fmt"
-	"path/filepath"
 
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -24,7 +23,6 @@ func (r Request) claude(interactive bool) Command {
 	c := r.base()
 	hide, lock := r.hidden(), r.locked()
 	c.Env = append(c.Env, "DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "CLAUDE_CODE_MAX_RETRIES=3")
-	file := filepath.Join(r.Dir, "settings.json")
 	sources, mode := "", "dontAsk"
 	settings := map[string]any{}
 	if interactive {
@@ -58,7 +56,7 @@ func (r Request) claude(interactive bool) Command {
 		}
 		c.Args = append(c.Args, "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
 	}
-	c.Files[file] = task.JSON(settings)
+	file := r.settings(c, task.JSON(settings))
 	c.Args = append(c.Args, "--setting-sources", sources, "--settings", file, "--permission-mode", mode, "--no-chrome")
 	if r.Client.Model != "" {
 		c.Args = append(c.Args, "--model", r.Client.Model)

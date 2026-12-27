@@ -3,8 +3,10 @@ package evidence
 import (
 	"context"
 	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/task"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -76,5 +78,20 @@ func TestIncompleteRun(t *testing.T) {
 	defer cancel()
 	if _, _, e := Capture(ctx, dir, []string{}, []string{"/bin/sleep", "5"}, nil, 30); e == nil {
 		t.Fatal("timeout ignored")
+	}
+}
+
+func TestBaselineOwnsChildAfterShellExit(t *testing.T) {
+	l, src := labFor(t)
+	r, e := l.Run(t.Context(), src, agreement.Command{Run: "/bin/sleep 15 </dev/null >/dev/null 2>&1 & echo $!; exit 9"}, nil)
+	if e != nil || r.Exit != 9 {
+		t.Fatal(r, e)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(r.Output))
+	if err != nil || pid < 2 {
+		t.Fatalf("missing child pid %q", r.Output)
+	}
+	if task.Lookup(pid).Born != 0 {
+		t.Fatal("baseline left a running child")
 	}
 }

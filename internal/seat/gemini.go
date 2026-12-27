@@ -10,7 +10,6 @@ type gemini struct{}
 
 func (r Request) agy(interactive bool) Command {
 	c := r.base()
-	file := filepath.Join(r.Dir, "settings.json")
 	var deny []string
 	for _, p := range r.hidden() {
 		deny = append(deny, "read_file("+p+")")
@@ -21,10 +20,10 @@ func (r Request) agy(interactive bool) Command {
 	if !interactive {
 		deny = append(deny, "write_file(*)")
 	}
-	c.Files[file] = task.JSON(map[string]any{
+	file := r.settings(c, task.JSON(map[string]any{
 		"enableTerminalSandbox": true, "toolPermission": "proceed-in-sandbox",
 		"permissions": map[string]any{"allow": []string{"read_url(*)"}, "deny": deny},
-	})
+	}))
 	c.Args = append(c.Args, "--no-server", "--sandbox", "--settings", file)
 	if r.Client.Model != "" {
 		c.Args = append(c.Args, "--model", r.Client.Model)

@@ -175,6 +175,10 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 		}, *d, w)
 		s.Reopen = a[0]
 	case "merge":
+		if task.Config.Order != "" {
+			d.Refusal = "请从交付页核对批准并交付"
+			return false
+		}
 		if len(a) != 1 || sessionProjection(s) != "idle" || !g.Merge(id, w) {
 			return false
 		}
@@ -234,6 +238,10 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 			})
 		}
 	case "contract":
+		if task.Config.Order != "" {
+			d.Refusal = "请先重新批准约定"
+			return false
+		}
 		if len(a) != 2 && (len(a) != 4 || a[2] != "--drop") {
 			return false
 		}

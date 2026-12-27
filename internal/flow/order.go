@@ -1,0 +1,161 @@
+// Package flow connects approved inputs to the judge's registered jobs.
+// It cannot change a live task or adopt its own result.
+package flow
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/evidence"
+	"github.com/ckanner/flywheel/internal/seat"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+type Order struct {
+	Task, Root, Tree, Commit, Base, Target, Raw string
+	Project                                     agreement.Project
+	Before                                      evidence.Before
+	Decisions                                   map[string]string
+	Permission                                  agreement.Permission
+	Automatic                                   bool
+	Version                                     int
+	Parent                                      string
+	Developer, Reviewer                         task.Client
+}
+
+func (o Order) Digest() string { return agreement.Digest(string(task.JSON(o))) }
+func (o Order) Page() (agreement.Page, error) {
+	p, e := agreement.Parse(o.Raw)
+	if e != nil {
+		return p, e
+	}
+	if e = p.CheckProject(o.Project); e != nil {
+		return p, e
+	}
+	if o.Version < 1 || !evidence.ObjectID(o.Base) || !evidence.ObjectID(o.Commit) || o.Task == "" || !filepath.IsAbs(o.Root) || !filepath.IsAbs(o.Tree) || o.Root == o.Tree || o.Target == "" {
+		return p, errors.New("批准需要版本、任务、基线、独立工作树和交付分支")
+	}
+	if (o.Version == 1) != (o.Parent == "") || o.Parent != "" && !hashID(o.Parent) {
+		return p, errors.New("上次批准的版本缺失或编号不符")
+	}
+	if o.Developer.Door == o.Reviewer.Door {
+		return p, errors.New("开发和评审必须来自不同的提供方")
+	}
+	for _, c := range []task.Client{o.Developer, o.Reviewer} {
+		if _, err := seat.For(c.Door); err != nil {
+			return p, err
+		}
+		if !c.Native || len(c.Command) != 1 || strings.TrimSpace(c.Command[0]) == "" {
+			return p, errors.New("缺少原生客户端")
+		}
+	}
+	if e = o.Before.Confirm(p, o.Base, o.Decisions); e != nil {
+		return p, e
+	}
+	if len(p.Questions) > 0 {
+		return p, errors.New("还有待选项，先修订约定")
+	}
+	if o.Automatic && (o.Version != 1 || len(o.Before.Questions) != 0 || len(o.Decisions) != 0 || !p.CanStart(o.Project, o.Permission)) {
+		return p, errors.New("这份约定需要先批准")
+	}
+	return p, nil
+}
+func (o Order) Spec() (task.Spec, error) {
+	p, err := o.Page()
+	if err != nil {
+		return task.Spec{}, err
+	}
+	return task.Spec{Order: o.Digest(), Base: o.Base, Main: o.Root, Tree: o.Tree, Name: p.Title, Segments: max(1, len(p.Segments)), Dev: o.Developer}, nil
+}
+
+var hashID = regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString
+
+func writeOnce(dir, name string, raw []byte) error {
+	if len(raw) > task.JSONLimit {
+		return errors.New("结果过大，未写入")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".new-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(raw); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	path := filepath.Join(dir, name)
+	if err = os.Link(f.Name(), path); os.IsExist(err) {
+		old, e := evidence.Read(dir, name, task.JSONLimit)
+		if e == nil && bytes.Equal(old, raw) {
+			return nil
+		}
+		return fmt.Errorf("%s 已存在，内容不符", path)
+	}
+	return err
+}
+func Seal(home string, o Order) (string, error) {
+	if _, err := o.Page(); err != nil {
+		return "", err
+	}
+	id := o.Digest()
+	return id, writeOnce(filepath.Join(home, "orders"), id+".json", task.JSON(o))
+}
+func Load(home, taskID string, spec task.Spec) (Order, error) {
+	var o Order
+	if !hashID(spec.Order) {
+		return o, errors.New("批准编号无效")
+	}
+	raw, err := evidence.Read(filepath.Join(home, "orders"), spec.Order+".json", task.JSONLimit)
+	if err != nil {
+		return o, err
+	}
+	if agreement.Digest(string(raw)) != spec.Order || json.Unmarshal(raw, &o) != nil {
+		return o, errors.New("批准文件已改变")
+	}
+	actual, e := o.Spec()
+	if e != nil {
+		return o, e
+	}
+	if o.Task != taskID || actual.Order != spec.Order || actual.Base != spec.Base || actual.Tree != spec.Tree || actual.Main != spec.Main || actual.Segments != spec.Segments || actual.Name != spec.Name || !bytes.Equal(task.JSON(actual.Dev), task.JSON(spec.Dev)) {
+		return o, errors.New("任务规格和批准不符")
+	}
+	return o, nil
+}
+
+type Input struct {
+	Order, Instance, Stage string
+	Key                    []string
+	Reports                map[string]task.Certificate
+	Dispute                *task.Request `json:",omitempty"`
+}
+
+func (i Input) Identity() string         { return strings.Join(i.Key, "/") }
+func (i Input) Slot(stage string) string { return i.Key[0] + "/" + i.Key[1] + "/" + stage }
+func (i Input) Valid() bool {
+	if !slices.Contains([]string{"check", "review", "verify", "appeal"}, i.Stage) || !hashID(i.Order) || !task.ValidInstance(i.Instance) || len(i.Key) != 5 || !evidence.ObjectID(i.Key[2]) || !hashID(i.Key[3]) {
+		return false
+	}
+	if !positive(i.Key[0]) || !positive(i.Key[1]) || i.Key[4] == "" {
+		return false
+	}
+	return (i.Stage == "check" || i.Stage == "review") && positive(i.Key[4]) && i.Dispute == nil || (i.Stage == "appeal" || i.Stage == "verify") && i.Dispute != nil && i.Dispute.ID != "" && i.Dispute.Issue != ""
+}
+
+var positive = regexp.MustCompile(`^[1-9][0-9]*$`).MatchString

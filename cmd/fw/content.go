@@ -85,6 +85,7 @@ func (j *runner) sweepPins() {
 		return
 	}
 	keep := map[string]bool{j.Delivered: true}
+	j.protectReports(keep)
 	if w := j.Gate.Wait; w != nil && w.Key != nil {
 		keep[w.Key.Code] = true
 	}

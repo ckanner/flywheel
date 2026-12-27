@@ -16,6 +16,7 @@ import (
 
 	"github.com/ckanner/flywheel/internal/agreement"
 	"github.com/ckanner/flywheel/internal/sandbox"
+	"github.com/ckanner/flywheel/internal/task"
 )
 
 const OutputLimit = 8 << 20
@@ -112,6 +113,21 @@ func Capture(ctx context.Context, dir string, env, args []string, stdin []byte, 
 	c.WaitDelay = time.Second
 	if stdin != nil {
 		c.Stdin = bytes.NewReader(stdin)
+	}
+	// A stage is already owned by the judge. Standalone sandbox checks
+	// need an owner as well, even when their program leaves a child behind.
+	if args[0] == "/usr/bin/sandbox-exec" && task.Role != "stage" {
+		code, e := task.RunForExit(ctx, args[0], args[1:], func(cmd *exec.Cmd) {
+			cmd.Dir, cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = dir, env, c.Stdin, &out, &out
+			cmd.WaitDelay = time.Second
+		})
+		if e != nil {
+			return -1, nil, e
+		}
+		if out.lost {
+			return -1, nil, fmt.Errorf("输出超过 %d 字节，不采用截断结果", limit)
+		}
+		return code, out.Bytes(), nil
 	}
 	e := c.Run()
 	if ctx.Err() != nil {

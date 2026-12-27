@@ -215,6 +215,25 @@ func Job(args []string) {
 	<-c.Done
 }
 
+// InJob permits the internal stage command only in the current registered
+// group, including the short interval before the worker saves "running".
+func InJob(kind, out, key string) error {
+	names, err := task.List("jobs")
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		r, e := readJob(name)
+		if e != nil {
+			return e
+		}
+		if (r.Phase == "worker" || r.Phase == "running") && r.Kind == kind && r.Out == out && r.Key == key &&
+			r.Leader.PID == syscall.Getpgrp() && r.Worker.PID == os.Getppid() && r.Worker.Alive() && r.Leader.Alive() && r.judgeAlive() {
+			return task.CheckInstance(false)
+		}
+	}
+	return errors.New("检查必须由本次任务登记的进程启动")
+}
 func (r JobRecord) judgeAlive() bool {
 	var j Judge
 	return task.Read(task.Dir+"judge.json", &j) && j.Gen.Matches(task.Generation(r.JudgeGen)) && j.Alive()
