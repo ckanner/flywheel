@@ -24,6 +24,7 @@ const (
 
 // Entry is one admitted finding of the scope.
 type Entry struct {
+	ReproKept    bool   `json:"repro-kept,omitempty"`
 	ID           string `json:"id"`
 	Lane         string `json:"lane"`
 	Finding      Finding
@@ -153,6 +154,7 @@ const (
 	ReturnWithdrawNoReason  = "withdrawn-without-reason"
 	ReturnStillOpenNoReason = "still-open-without-unresolved"
 	ReturnStillOpenNoProof  = "still-open-without-evidence"
+	ReturnResolutionNoProof = "resolved-without-evidence"
 	ReturnMutationStale     = "mutation-not-applicable"
 	ReturnSuspectedRename   = "suspected-rename"
 	ReturnIDReused          = "id-reused-while-open"
@@ -300,7 +302,7 @@ func (l *Ledger) Review(in ReviewInput) ReviewResult {
 			// required (decided by the user on 2026-12-07).
 		case c.Status == StatusStillOpen && strings.TrimSpace(c.Unresolved) == "":
 			back(e.ID, ReturnStillOpenNoReason, "say which point of the original finding is still unresolved; if all of it is fixed and you see a different problem, report this one resolved and raise the other under a new ID")
-		case c.Status == StatusStillOpen && !stillOpenProof(c.Evidence, e.Lane):
+		case c.Status == StatusStillOpen && !carriedProof(c.Evidence, laneCtx(e.Lane)):
 			back(e.ID, ReturnStillOpenNoProof, "a still-open report needs this round's evidence")
 		}
 		switch {
@@ -308,7 +310,20 @@ func (l *Ledger) Review(in ReviewInput) ReviewResult {
 		case e.TestStrength:
 			l.closeTestStrength(e, c, ok, &out, laneCtx(e.Lane), back)
 		case ok && c.Status == StatusResolved:
-			out.Final = EntryClosed
+			ctx := laneCtx(e.Lane)
+			switch {
+			case e.ReproKept:
+				out.Close = keptClosure(e, ctx)
+				if out.Close.Status == CloseClosed {
+					out.Final = EntryClosed
+				} else {
+					out.EngineOverrode = true
+				}
+			case !carriedProof(c.Evidence, ctx):
+				back(e.ID, ReturnResolutionNoProof, "quote the current candidate and explain the fix")
+			default:
+				out.Final = EntryClosed
+			}
 		}
 		if out.Final == "" {
 			out.Final = StatusStillOpen // still open, or provisional while the receipt goes back
@@ -419,18 +434,26 @@ func unverifiedChecks(res ReviewResult) []Unverifiable {
 	return out
 }
 
-// stillOpenProof: a still-open report carries this round's evidence; for code
-// it is a quote of the current lines (plan.md 5.2 rule 2).
-func stillOpenProof(ev []Evidence, lane string) bool {
-	for _, e := range ev {
-		if lane != KindCode && lane != KindContract {
-			return true
-		}
-		if e.Kind == EvidenceFileLines && strings.TrimSpace(e.Quote) != "" {
-			return true
-		}
+// Check every cited item against this candidate, including when a reviewer
+// changes its mind. Never close an issue solely on a reported status.
+func carriedProof(ev []Evidence, c *AdmitContext) bool {
+	reason, _ := CheckEvidence(Finding{Evidence: ev}, c)
+	return reason == ""
+}
+
+func keptClosure(e *Entry, c *AdmitContext) *CloseResult {
+	r := e.Finding.Repro
+	if r == nil || c.RunKept == nil {
+		return &CloseResult{Status: CloseUnverifiable, Unverifiable: &Unverifiable{Cmd: e.ID, Output: "missing regression runner or original test"}}
 	}
-	return false
+	b := c.RunKept(e.ID, *r)
+	if !b.Ran {
+		return &CloseResult{Status: CloseUnverifiable, Unverifiable: unverifiable(r.Cmd, b)}
+	}
+	if !b.Passed {
+		return &CloseResult{Status: CloseStillOpen, Note: b.Output}
+	}
+	return &CloseResult{Status: CloseClosed}
 }
 
 // renameCandidates lists earlier findings with the same target and criterion
@@ -591,6 +614,7 @@ func (l *Ledger) apply(carried []CarriedOutcome, news []NewOutcome, changes map[
 		}
 		e.Lane, e.Finding, e.Status, e.OpenedRound = n.Lane, n.Finding, EntryOpen, r.N
 		e.TestStrength, e.TestDefect = n.Admission.TestStrength, n.Admission.TestDefect
+		e.ReproKept = n.Admission.ReproKept || n.Admission.Via == ViaRepro
 		e.Latest, e.LastClose, e.WithdrawReason, e.Mutation = nil, nil, "", nil
 		if n.Finding.Mutation != nil {
 			m := *n.Finding.Mutation

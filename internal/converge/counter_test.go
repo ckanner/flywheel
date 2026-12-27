@@ -152,9 +152,14 @@ func TestContractLaneCounterexample(t *testing.T) {
 	c.RoundN, c.Kind = 2, KindContract
 	g := Finding{ID: "K2", Severity: SeverityBlocker, Target: Target{Kind: TargetContractCheck, Section: "P1/A2"}, Basis: Basis{CriterionID: "P1/A2"},
 		Evidence: []Evidence{fileEv("src/a.ts", 1, 1, "line one")}}
+	if a := AdmitFinding(g, c); reason(a) != ReasonNoBasis {
+		t.Errorf("contract-check with an acceptance instead of a test case: %+v", a)
+	}
+	g.Basis.CriterionID, g.Target.Section = "P1/A1.1", "P1/A1.1"
 	if a := AdmitFinding(g, c); reason(a) != ReasonNoMutation {
 		t.Errorf("contract-check without mutation: %+v", a)
 	}
+	g.Basis.CriterionID = "P1/A2"
 	// A protected-script finding that is not a check path needs a repro.
 	c.IsCheckPath = func(string) bool { return false }
 	g.Target = Target{Kind: TargetFile, Path: "contract.json"}

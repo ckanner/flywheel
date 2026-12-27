@@ -40,6 +40,7 @@ const (
 	EvidenceArtifactSection = "artifact-section"
 	EvidenceCommandOutput   = "command-output"
 	EvidenceScreenshot      = "screenshot"
+	EvidenceCollectedFile   = "collected-file"
 )
 
 // Carried statuses a reviewer may report (plan.md 5.2 rule 2).

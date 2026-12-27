@@ -118,7 +118,7 @@ func TestLedgerLanesAndRounds(t *testing.T) {
 	caught = append(caught, "t1")
 	r3 := l.Review(input(ReviewReceipt{Round: 3, Carried: []CarriedStatus{
 		stillOpen("T-1", "the clamp is still untested"),
-		{ID: "K-1", Status: StatusResolved},
+		{ID: "K-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}},
 	}}, &caught, nil))
 	if r3.Decisions[KindCode].Action != ActionPass || r3.Decisions[KindContract].Action != ActionPass || !l.Passed() {
 		t.Errorf("round 3: %+v passed=%v", r3.Decisions, l.Passed())
@@ -140,7 +140,7 @@ func TestKeyCaseEngineOverrulesStillOpen(t *testing.T) {
 	l, _ := firstRound(t, &caught)
 	caught = append(caught, "t1")
 	r := l.Review(input(ReviewReceipt{Round: 2, Carried: []CarriedStatus{
-		{ID: "F-1", Status: StatusResolved},
+		{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}},
 		stillOpen("T-1", "the negative control throws before the tick it should exercise"),
 		stillOpen("K-1", "still missing"),
 	}}, &caught, nil))
@@ -224,7 +224,7 @@ func TestKeyCaseChangedLinesNotFiles(t *testing.T) {
 	offLine := blocker("N-2")
 	offLine.Basis = Basis{DefectClass: "data", Mechanism: "drops the last row"}
 	r := l.Review(input(ReviewReceipt{Round: 2, Carried: []CarriedStatus{
-		{ID: "F-1", Status: StatusResolved}, {ID: "T-1", Status: StatusResolved}, {ID: "K-1", Status: StatusResolved},
+		{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}, {ID: "T-1", Status: StatusResolved}, {ID: "K-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}},
 	}, Findings: []Finding{onLine, offLine}}, &caught, map[string]Changes{KindCode: ch}))
 	if r.Returned {
 		t.Fatalf("returned: %+v", r.Reasons)
@@ -250,7 +250,9 @@ func codes(rs []ReturnReason) string {
 }
 
 func TestLedgerReturns(t *testing.T) {
-	ok := func(id string) CarriedStatus { return CarriedStatus{ID: id, Status: StatusResolved} }
+	ok := func(id string) CarriedStatus {
+		return CarriedStatus{ID: id, Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}
+	}
 	rename := blocker("F-9")
 	distinct := blocker("F-9")
 	distinct.DistinctFrom = "F-1"
@@ -288,7 +290,7 @@ func TestLedgerStaleMutation(t *testing.T) {
 	var caught []string
 	l, _ := firstRound(t, &caught)
 	l.Entry("T-1").Mutation.Patch = patch("src/a.ts", "noapply")
-	base := []CarriedStatus{{ID: "F-1", Status: StatusResolved}, {ID: "K-1", Status: StatusResolved}}
+	base := []CarriedStatus{{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}, {ID: "K-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}}
 	r := l.Review(input(ReviewReceipt{Round: 2, Carried: append(base, CarriedStatus{ID: "T-1", Status: StatusResolved})}, &caught, nil))
 	if codes(r.Reasons) != "mutation-not-applicable:T-1" || r.Carried[1].Close.Status != CloseReturnToReviewer {
 		t.Errorf("stale: %q %+v", codes(r.Reasons), r.Carried[1])
@@ -335,13 +337,13 @@ func TestLedgerWithdrawRecurrenceAndReuse(t *testing.T) {
 	// Round 3: T-1 closes; F-1 is raised again under the same ID: a
 	// withdrawn ID re-raised is a new finding, not a recurrence.
 	r = l.Review(input(ReviewReceipt{Round: 3, Carried: []CarriedStatus{
-		{ID: "T-1", Status: StatusResolved}, {ID: "K-1", Status: StatusResolved},
+		{ID: "T-1", Status: StatusResolved}, {ID: "K-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}},
 	}, Findings: []Finding{blocker("F-1")}}, &caught, map[string]Changes{KindCode: {Lines: map[string][]LineRange{"src/a.ts": {{2, 2}}}}}))
 	if !reflect.DeepEqual(r.Rounds[KindCode].NewAdmitted, []string{"F-1"}) || len(r.Rounds[KindCode].Recurred) != 0 {
 		t.Errorf("re-raised withdrawn: %+v", r.Rounds[KindCode])
 	}
 	// Round 4: F-1 closes. Round 5: it comes back: recurrence.
-	l.Review(input(ReviewReceipt{Round: 4, Carried: []CarriedStatus{{ID: "F-1", Status: StatusResolved}}}, &caught, nil))
+	l.Review(input(ReviewReceipt{Round: 4, Carried: []CarriedStatus{{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}}}, &caught, nil))
 	r = l.Review(input(ReviewReceipt{Round: 5, Findings: []Finding{blocker("F-1")}}, &caught, map[string]Changes{KindCode: {Lines: map[string][]LineRange{"src/a.ts": {{2, 2}}}}}))
 	code := r.Rounds[KindCode]
 	if !reflect.DeepEqual(code.Recurred, []string{"F-1"}) || r.Decisions[KindCode].Pattern != PatternRecurrence {
@@ -365,7 +367,7 @@ func TestLedgerStillOpenProofByLane(t *testing.T) {
 	if r := l.Review(in); r.Returned || r.Decisions[KindPlan].Pattern != PatternNoClose {
 		t.Errorf("plan still-open with a section is enough: %+v", r)
 	}
-	if stillOpenProof(nil, KindPlan) || stillOpenProof([]Evidence{{Kind: EvidenceArtifactSection}}, KindCode) {
+	if carriedProof(nil, &AdmitContext{Kind: KindPlan}) || carriedProof([]Evidence{{Kind: EvidenceArtifactSection}}, &AdmitContext{Kind: KindCode}) {
 		t.Error("stillOpenProof")
 	}
 }
@@ -419,7 +421,7 @@ func TestTestStrengthStillOpenNeedsNoExplanation(t *testing.T) {
 	// Not caught: the engine keeps it open; feedback carries the mutation.
 	var caught []string
 	l, _ := firstRound(t, &caught)
-	r := l.Review(input(ReviewReceipt{Round: 2, Carried: []CarriedStatus{{ID: "F-1", Status: StatusResolved}, bare, stillOpen("K-1", "still missing")}}, &caught, nil))
+	r := l.Review(input(ReviewReceipt{Round: 2, Carried: []CarriedStatus{{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}, bare, stillOpen("K-1", "still missing")}}, &caught, nil))
 	if r.Returned || r.Carried[1].Final != StatusStillOpen || r.Carried[1].EngineOverrode {
 		t.Fatalf("uncaught: %q %+v", codes(r.Reasons), r.Carried)
 	}
@@ -431,14 +433,14 @@ func TestTestStrengthStillOpenNeedsNoExplanation(t *testing.T) {
 	caught = nil
 	l, _ = firstRound(t, &caught)
 	caught = append(caught, "t1")
-	r = l.Review(input(ReviewReceipt{Round: 2, Carried: []CarriedStatus{{ID: "F-1", Status: StatusResolved}, bare, stillOpen("K-1", "still missing")}}, &caught, nil))
+	r = l.Review(input(ReviewReceipt{Round: 2, Carried: []CarriedStatus{{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}, bare, stillOpen("K-1", "still missing")}}, &caught, nil))
 	if r.Returned || r.Carried[1].Final != EntryClosed || !r.Carried[1].EngineOverrode || len(r.Advice) != 0 {
 		t.Errorf("caught: %q %+v %+v", codes(r.Reasons), r.Carried, r.Advice)
 	}
 	// Leaving it out of the receipt still returns it.
 	caught = nil
 	l, _ = firstRound(t, &caught)
-	r = l.Review(input(ReviewReceipt{Round: 2, Carried: []CarriedStatus{{ID: "F-1", Status: StatusResolved}, stillOpen("K-1", "still missing")}}, &caught, nil))
+	r = l.Review(input(ReviewReceipt{Round: 2, Carried: []CarriedStatus{{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}, stillOpen("K-1", "still missing")}}, &caught, nil))
 	if codes(r.Reasons) != "carried-missing:T-1" {
 		t.Errorf("missing: %q", codes(r.Reasons))
 	}
@@ -456,7 +458,7 @@ func TestDistinctFromFirstReceiptAndRecorded(t *testing.T) {
 	l, _ := firstRound(t, &caught)
 	caught = append(caught, "t1")
 	line2 := map[string]Changes{KindCode: {Lines: map[string][]LineRange{"src/a.ts": {{2, 2}}}}}
-	base := []CarriedStatus{{ID: "F-1", Status: StatusResolved}, {ID: "T-1", Status: StatusResolved}, {ID: "K-1", Status: StatusResolved}}
+	base := []CarriedStatus{{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}, {ID: "T-1", Status: StatusResolved}, {ID: "K-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}}
 	same := blocker("F-9")
 	same.DistinctFrom = "F-1"
 	stray := blocker("F-8")
@@ -493,7 +495,7 @@ func TestTestStrengthEntryWithoutMutation(t *testing.T) {
 	var caught []string
 	l, _ := firstRound(t, &caught)
 	l.Entry("T-1").Mutation = nil
-	base := []CarriedStatus{{ID: "F-1", Status: StatusResolved}, {ID: "K-1", Status: StatusResolved}}
+	base := []CarriedStatus{{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}, {ID: "K-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}}
 	r := l.Review(input(ReviewReceipt{Round: 2, Carried: append(base, CarriedStatus{ID: "T-1", Status: StatusResolved})}, &caught, nil))
 	if codes(r.Reasons) != "mutation-not-applicable:T-1" || !strings.Contains(r.Reasons[0].Detail, "no mutation is recorded") {
 		t.Errorf("no mutation: %q %+v", codes(r.Reasons), r.Reasons)

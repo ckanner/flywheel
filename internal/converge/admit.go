@@ -1,6 +1,11 @@
 package converge
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
+
+var namedTestCase = regexp.MustCompile(`^(?:[^/]+/)?A[1-9][0-9]*\.[1-9][0-9]*$`).MatchString
 
 // Repo reads files of the candidate under review.
 type Repo interface {
@@ -86,8 +91,12 @@ type AdmitContext struct {
 	IsEngineData   func(p string) bool // the engine's own state, ledger, receipts, logs
 	IsAllowedCheck func(cmd string) bool
 	Screenshots    map[string]bool
+	CollectedFiles map[string]bool
+	// RunKept runs an already admitted regression on the current unpatched
+	// candidate. It may not add or replace any files to get a passing result.
+	RunKept func(id string, r Repro) Baseline
 	// LiveAcceptance: the acceptance scope ran live acceptance, so its
-	// evidence must include a screenshot; without it (a milestone with no
+	// evidence must include a screenshot or collected file; without it (a milestone with no
 	// user interface) file lines with their text or a read-only command's
 	// output stand instead (plan.md 5.1, step1b-wiring D2). The engine fills it.
 	LiveAcceptance  bool
@@ -226,6 +235,9 @@ func AdmitFinding(f Finding, c *AdmitContext) Admission {
 			}
 			return down(ReasonNoBasis, "a test-strength finding must cite a criterion of this packet")
 		}
+		if !namedTestCase(f.Basis.CriterionID) {
+			return down(ReasonNoBasis, "test strength requires a numbered test case, for example A1.2")
+		}
 		if f.Mutation == nil {
 			return down(ReasonNoMutation, "")
 		}
@@ -356,7 +368,7 @@ func requiredEvidence(c *AdmitContext) []string {
 		return []string{EvidenceArtifactSection}
 	case KindAcceptance:
 		if c.LiveAcceptance {
-			return []string{EvidenceScreenshot}
+			return []string{EvidenceScreenshot, EvidenceCollectedFile}
 		}
 		return []string{EvidenceFileLines, EvidenceCommandOutput}
 	}
@@ -413,6 +425,9 @@ func evidenceHolds(e Evidence, c *AdmitContext) bool {
 		return r.Listed && r.Ran && r.Hash != "" && r.Hash == e.OutputHash
 	case EvidenceScreenshot:
 		return e.Path != "" && c.Screenshots[e.Path]
+	case EvidenceCollectedFile:
+		p, ok := CleanPath(e.Path)
+		return ok && p == e.Path && c.CollectedFiles[p]
 	}
 	return false
 }

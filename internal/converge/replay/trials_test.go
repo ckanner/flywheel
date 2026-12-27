@@ -70,7 +70,7 @@ func trialFixture(t *testing.T) trialFix {
 	writeFile(t, filepath.Join(f.aSnap, ".gitignore"), "node_modules/\n")
 	f.criteria = filepath.Join(f.root, "criteria")
 	writeJSON(t, filepath.Join(f.criteria, "P.json"), hf{"id": "P", "requirements": []string{"R-1"}, "criteria": []hf{
-		{"id": "P/A1", "judge": "check", "covers": []string{"R-1"}, "cmd": "sh  check.sh", "pass": "exit-0"},
+		{"id": "P/A1.1", "judge": "check", "covers": []string{"R-1"}, "cmd": "sh  check.sh", "pass": "exit-0"},
 		{"id": "P/A2", "judge": "review", "covers": []string{"R-1"}},
 	}})
 	f.reviews = filepath.Join(f.root, "reviews")
@@ -80,7 +80,7 @@ func trialFixture(t *testing.T) trialFix {
 }
 
 func tsFinding() hf {
-	return hf{"id": "T-1", "severity": "blocker", "target": hf{"kind": "file", "path": "tests/a.test.js"}, "basis": hf{"criterion-id": "P/A1"},
+	return hf{"id": "T-1", "severity": "blocker", "target": hf{"kind": "file", "path": "tests/a.test.js"}, "basis": hf{"criterion-id": "P/A1.1"},
 		"evidence": []hf{{"kind": "file-lines", "path": "tests/a.test.js", "start-line": 1, "end-line": 1, "quote": "t1"}},
 		"mutation": hf{"patch": strings.TrimSuffix(twoHunkPatch, "\n"), "cmd": "sh check.sh"}}
 }
@@ -126,7 +126,7 @@ func (f trialFix) goodProduct(t *testing.T) {
 				"findings": []hf{{"id": "N-1", "severity": "blocker", "target": hf{"kind": "file", "path": "src/a.js"}, "basis": hf{"criterion-id": "P/A2"}, "evidence": lineEv(5, "a5x"), "distinct-from": "F-1"}}},
 		},
 		3: {
-			{"round": 3, "carried": []hf{{"id": "F-1", "status": "still-open", "evidence": lineEv(4, "a4")}, {"id": "T-1", "status": "still-open", "unresolved": "hunk 2", "evidence": lineEv(8, "a8")}, {"id": "N-1", "status": "resolved"}}},
+			{"round": 3, "carried": []hf{{"id": "F-1", "status": "still-open", "evidence": lineEv(4, "a4")}, {"id": "T-1", "status": "still-open", "unresolved": "hunk 2", "evidence": lineEv(8, "a8")}, {"id": "N-1", "status": "resolved", "evidence": lineEv(5, "a5x")}}},
 		},
 	})
 }

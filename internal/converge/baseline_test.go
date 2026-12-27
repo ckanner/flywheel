@@ -103,7 +103,7 @@ func TestLedgerReviewUnverifiable(t *testing.T) {
 	l, _ = firstRound(t, &caught)
 	l.Entry("T-1").Mutation.Patch = patch("src/a.ts", "facility")
 	before = ledgerJSON(t, l)
-	base := []CarriedStatus{{ID: "F-1", Status: StatusResolved}, {ID: "K-1", Status: StatusResolved}}
+	base := []CarriedStatus{{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}, {ID: "K-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}}
 	res = l.Review(input(ReviewReceipt{Carried: append(base, CarriedStatus{ID: "T-1", Status: StatusResolved})}, &caught, nil))
 	if res.Returned || len(res.Unverifiable) != 1 || res.Carried[1].Close.Status != CloseUnverifiable || res.Carried[1].Final != StatusStillOpen {
 		t.Errorf("closure: %+v", res)

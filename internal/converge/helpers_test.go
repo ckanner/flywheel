@@ -41,6 +41,7 @@ func testContract() *Contract {
 		TaskIDs: []string{"R-1", "R-2"},
 		Packets: []Packet{
 			{ID: "P1", Requirements: []string{"R-1", "R-2"}, Criteria: []PacketCriterion{
+				{ID: "P1/A1.1", Judge: JudgeCheck, Covers: []string{"R-1"}, Cmd: "npm test", Pass: "exit-0"},
 				{ID: "P1/A1", Judge: JudgeCheck, Covers: []string{"R-1"}, Cmd: "npm test", Pass: "exit-0"},
 				{ID: "P1/A2", Judge: JudgeReview, Covers: []string{"R-1"}},
 				{ID: "P1/A3", Judge: JudgeUser, Covers: []string{"R-2"}},
@@ -128,7 +129,7 @@ func patch(file, body string) string {
 // controls the runner's answer.
 func testStrength(id, patchBody string) Finding {
 	return Finding{ID: id, Severity: SeverityBlocker, Target: Target{Kind: TargetFile, Path: "tests/a.test.ts"},
-		Basis:    Basis{CriterionID: "P1/A1"},
+		Basis:    Basis{CriterionID: "P1/A1.1"},
 		Evidence: []Evidence{fileEv("tests/a.test.ts", 1, 1, "test one")},
 		Mutation: &Mutation{Patch: patch("src/a.ts", patchBody), Cmd: "npm test"}}
 }

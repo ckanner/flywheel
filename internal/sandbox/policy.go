@@ -35,22 +35,15 @@ func Protected(path string) bool {
 func Profile(work, cache string, hidden []string, writable bool) (string, error) {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n")
-	allow := []string{cache}
-	if writable {
-		allow = append(allow, work)
-	}
-	for _, p := range allow {
-		real, err := filepath.EvalSymlinks(p)
-		if err != nil || !filepath.IsAbs(real) || real == "/" {
-			return "", fmt.Errorf("沙箱目录无效 %q", p)
-		}
-		fmt.Fprintf(&b, "(allow file-write* (subpath %s))\n", strconv.Quote(real))
-	}
 	b.WriteString(`(allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
 (deny network* (local unix-socket) (remote unix-socket))
 (deny process-info* (target others))
 (deny signal (target others))
 `)
+	// A disposable copy can live inside the protected task directory. Deny
+	// ancestors first, then reopen only this copy and its cache. Denies
+	// inside either directory (especially .git) must still win.
+	var later []string
 	for _, dir := range append(slices.Clone(hidden), filepath.Join(work, ".git")) {
 		if dir == "" || !filepath.IsAbs(dir) {
 			return "", fmt.Errorf("保护路径无效 %q", dir)
@@ -58,7 +51,41 @@ func Profile(work, cache string, hidden []string, writable bool) (string, error)
 		if real, e := filepath.EvalSymlinks(dir); e == nil {
 			dir = real
 		}
-		fmt.Fprintf(&b, "(deny file-read* file-write* (subpath %s))\n", strconv.Quote(dir))
+		rule := fmt.Sprintf("(deny file-read* file-write* (subpath %s))\n", strconv.Quote(dir))
+		ancestor := false
+		for _, p := range []string{work, cache} {
+			real, err := filepath.EvalSymlinks(p)
+			if err != nil || !filepath.IsAbs(real) || real == "/" || dir == real {
+				return "", fmt.Errorf("隔离目录与保护路径重合 %s", p)
+			}
+			if strings.HasPrefix(real, filepath.Clean(dir)+"/") {
+				ancestor = true
+			}
+		}
+		if ancestor {
+			b.WriteString(rule)
+		} else {
+			later = append(later, rule)
+		}
+	}
+	for _, p := range []string{work, cache} {
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			return "", err
+		}
+		// getcwd and git's repository discovery stat parents. Grant only
+		// metadata for those exact directories, never their contents.
+		for d := filepath.Dir(real); d != "/"; d = filepath.Dir(d) {
+			fmt.Fprintf(&b, "(allow file-read-metadata (literal %s))\n", strconv.Quote(d))
+		}
+		op := "file-read*"
+		if p == cache || writable {
+			op += " file-write*"
+		}
+		fmt.Fprintf(&b, "(allow %s (subpath %s))\n", op, strconv.Quote(real))
+	}
+	for _, rule := range later {
+		b.WriteString(rule)
 	}
 	return b.String(), nil
 }

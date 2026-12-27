@@ -120,7 +120,7 @@ func TestLedgerTakesEmptyInput(t *testing.T) {
 	if jl.Entry("F-1") == nil || len(jl.Open()) != 1 || len(jl.Feedback(KindCode)) != 1 {
 		t.Error("null entries are skipped")
 	}
-	r = jl.Review(ReviewInput{Receipt: ReviewReceipt{Carried: []CarriedStatus{{ID: "F-1", Status: StatusResolved}}, Findings: []Finding{withQuote()}}, Context: AdmitContext{Repo: testRepo()}})
+	r = jl.Review(ReviewInput{Receipt: ReviewReceipt{Carried: []CarriedStatus{{ID: "F-1", Status: StatusResolved, Evidence: []Evidence{fileEv("src/a.ts", 2, 2, "line two")}}}, Findings: []Finding{withQuote()}}, Context: AdmitContext{Repo: testRepo()}})
 	if r.Returned || jl.Entry("F-1").Status != EntryClosed || r.Rounds[KindCode].N != 1 {
 		t.Errorf("loaded ledger review: %+v", r)
 	}
