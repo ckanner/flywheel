@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,6 +78,10 @@ func TestOperationsNeedIndependentStepEvidence(t *testing.T) {
 			b, err := os.ReadFile(q.Tree + "/.fw/input.json")
 			if err != nil || !strings.Contains(q.Prompt, string(b)) || !strings.Contains(q.Prompt, "A3.1") || strings.Contains(q.Prompt, ".fw/input.json") {
 				t.Fatal("operator needs the approved steps without a shell", err)
+			}
+			var input struct{ FixedStart string }
+			if err := json.Unmarshal(b, &input); err != nil || input.FixedStart != o.Project.App.Start {
+				t.Fatal("operator cannot distinguish the fixed argv prefix", err)
 			}
 			if q.Client.Door != "codex" {
 				t.Fatal(q.Client)
