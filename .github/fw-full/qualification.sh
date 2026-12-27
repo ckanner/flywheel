@@ -94,7 +94,7 @@ case "$job" in
     # Supplemental short feedback. The full suite and race job still run.
     export GOFLAGS="-p=1" GORACE="atexit_sleep_ms=0"
     status=0
-    for pkg in agreement atlas channel design exercise flow issue notice report seat; do
+    for pkg in agreement atlas channel design exercise flow issue lesson notice report seat; do
       file="$out/$pkg.log"
       if ! go test -race -v -count=1 -timeout 20m -parallel 2 "./internal/$pkg" | tee "$file"; then status=1; fi
       if ! grep -q '^--- PASS: Test' "$file" || grep -q '^--- SKIP: Test' "$file"; then status=1; fi

@@ -121,6 +121,21 @@ func archiveAction(a []string) error {
 			return errOldPanel
 		}
 		return bindArt(a[2])
+	case "learn":
+		if len(a) > 4 {
+			return errors.New("用法 fw learn 任务号 [propose | accept 编号 | reject 编号 | forget 编号]")
+		}
+		p, e := readPublished()
+		if e != nil {
+			return e
+		}
+		spec := task.OptionalSpec()
+		spec.Activate(p.CurrentBuild)
+		v, e := learn(ctx, spec, p.State, a[2:])
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(v)
 	case "map":
 		if len(a) != 2 {
 			return errors.New("用法 fw map 任务号")

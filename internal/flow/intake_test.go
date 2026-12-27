@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/lesson"
 	"github.com/ckanner/flywheel/internal/seat"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -159,5 +160,44 @@ func TestPlanReviewCoverage(t *testing.T) {
 	}
 	if _, e = p.Begin(t.Context(), "second", "claude", "", false); e == nil {
 		t.Fatal("overwrote existing draft")
+	}
+}
+
+func TestOnlyConfirmedLessonsEnterNewPlanning(t *testing.T) {
+	ctx := t.Context()
+	p := trial(t, "")
+	o, e := p.inspect(ctx)
+	check(t, e)
+	store := lesson.Store{Home: p.Home, Scope: lesson.Scope(o.Root, o.Origin)}
+	src := lesson.Source{Scope: store.Scope, Task: "T1", Instance: task.Token(), Order: o.Digest(), End: o.Commit, Facts: lesson.Facts(nil).Add(1, "check", "A1", "failed on internal artifact")}
+	view, e := store.Save(lesson.Batch{Source: src, Model: "gemini-helium-medium", Items: []lesson.Suggestion{
+		{Event: 1, Quote: "internal artifact", When: "writing tests", Practice: "include negative inputs"},
+		{Event: 1, Quote: "artifact", When: "refactoring", Practice: "private draft"},
+	}})
+	check(t, e)
+	_, e = store.Choose(src, view.Items[0].ID, "accept")
+	check(t, e)
+	p.ID = "Next"
+	spec, e := p.Begin(ctx, "检查输入边界", "claude", "", false)
+	check(t, e)
+	b, e := LoadBrief(p.Home, p.ID, spec)
+	check(t, e)
+	data, e := os.ReadFile(b.PlanTree() + "/.fw/lessons.json")
+	check(t, e)
+	if len(b.Advice) != 1 || !strings.Contains(string(data), "include negative inputs") || strings.Contains(string(data), "artifact") || strings.Contains(string(data), "private") {
+		t.Fatal(string(data))
+	}
+	_, e = store.Choose(src, view.Items[0].ID, "forget")
+	check(t, e)
+	p.ID = "Later"
+	after, e := p.Begin(ctx, "检查退回", "claude", "", false)
+	check(t, e)
+	b2, e := LoadBrief(p.Home, p.ID, after)
+	check(t, e)
+	if _, e = os.Stat(b2.PlanTree() + "/.fw/lessons.json"); !os.IsNotExist(e) || len(b2.Advice) != 0 {
+		t.Fatal("reused forgotten suggestion")
+	}
+	if _, e = LoadBrief(p.Home, "Next", spec); e != nil {
+		t.Fatal("retroactively changed a running task", e)
 	}
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/ckanner/flywheel/internal/atlas"
 	"github.com/ckanner/flywheel/internal/flow"
+	"github.com/ckanner/flywheel/internal/lesson"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -677,6 +678,9 @@ func discussProject(t *testing.T, auto, amend, art, split, blocks bool) {
 	if read(root+"/code.txt") != "correct" {
 		t.Fatal("approval did not deliver")
 	}
+	if amend {
+		verifyReflection(l, invoke)
+	}
 }
 
 func prepareMap(l *lab, raw string) {
@@ -772,4 +776,43 @@ func approveMap(l *lab, root string, get func() task.State, await func(string) t
 	if entries, e := os.ReadDir(l.home + "/tasks"); e != nil || len(entries) != 3 {
 		l.Fatalf("extra tasks %v %v", e, entries)
 	}
+}
+
+func verifyReflection(l *lab, invoke func(bool, ...string) []byte) {
+	l.Helper()
+	file := l.dir + "/reflect"
+	l.ok(os.WriteFile(file, []byte(`#!/usr/bin/python3 -B
+import json,pathlib,sys
+assert sys.argv[1:7]==["--no-server","--disable-slash-commands","--agent","fw-lessons","--model","gemini-helium-medium"]
+assert "tools: []" in pathlib.Path(".agents/agents/fw-lessons.md").read_text()
+assert not pathlib.Path("code.txt").exists()
+rows=json.loads(sys.argv[-1].splitlines()[-1])
+[item]=[x for x in rows if x["kind"]=="amend"]
+assert item["text"]=="检查完整单词，不含多余空格"
+reply=dict(items=[dict(event=item["event"],quote="不含多余空格",when="输出单词",practice="核对首尾空白")])
+print(json.dumps(dict(status="SUCCESS",conversation_id="lesson",response=json.dumps(reply))))
+`), 0700))
+	l.write(l.home+"/config.toml", fmt.Sprintf("[clients.agy]\nprogram=%q\n", file))
+	var v lesson.View
+	l.ok(json.Unmarshal(invoke(true, "learn", l.task, "propose"), &v))
+	if len(v.Items) != 1 || v.Items[0].State != "pending" {
+		l.Fatal("missing correction", v)
+	}
+	key := v.Items[0].ID
+	l.killJudge()
+	invoke(false, "learn", l.task, "accept", "obsolete")
+	l.ok(json.Unmarshal(invoke(true, "learn", l.task, "accept", key), &v))
+	if v.Items[0].State != "accepted" {
+		l.Fatal(v)
+	}
+	l.ok(os.Remove(file))
+	l.ok(json.Unmarshal(invoke(true, "learn", l.task, "propose"), &v))
+	if v.Items[0].State != "accepted" || v.Items[0].ID != key {
+		l.Fatal("repeated model call or changed advice")
+	}
+	l.ok(json.Unmarshal(invoke(true, "learn", l.task, "forget", key), &v))
+	if v.Items[0].State != "forgotten" {
+		l.Fatal(v)
+	}
+	invoke(false, "learn", l.task, "accept", key)
 }

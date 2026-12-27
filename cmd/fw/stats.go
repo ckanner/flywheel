@@ -27,6 +27,7 @@ func (j *runner) track(e event) {
 		s.Usage = &task.Usage{}
 	}
 	u := s.Usage
+	rememberCorrection(u, e)
 	if e.Data.Runtime != nil {
 		*u = u.Measured(*e.Data.Runtime)
 	}

@@ -146,10 +146,20 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 		}
 		args, e := view.command(i)
 		task.Check(e)
+		if view.mailVersion != "" {
+			i.Version = view.mailVersion
+		}
 		switch args[0] {
 		case "issue-plan", "issue-cancel", "issue-send":
 			result.Note, e = d.issueAction(ctx, p, args)
 			task.Check(e)
+			return
+		case "learn":
+			spec := d.spec
+			spec.Activate(p.CurrentBuild)
+			_, e = learn(ctx, spec, p.State, args[1:])
+			task.Check(e)
+			result.Note = "已更新本项目的经验"
 			return
 		case "repair":
 			result.Note, e = d.repair(ctx, p, args[1])
@@ -189,7 +199,8 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 
 type livePage struct {
 	terminal.Screen
-	bindings map[string][]string
+	mailVersion string
+	bindings    map[string][]string
 }
 
 func (v livePage) command(i terminal.Intent) ([]string, error) {

@@ -324,3 +324,17 @@ fw ctl restore-part T20 KEY B2
 ```
 
 The first two lines are alternatives. Only unstarted or stopped parts can be cancelled. Restoring keeps the previous records and starts a fresh preparation. See the [file contract](../files.md#总图与多次交付) and [verification scope](../steps/5.md), both in Chinese.
+
+### Keep a project lesson
+
+After a local merge with failed checks, returned reviews or user corrections, press `i` and confirm to ask Gemini Helium Medium for up to three suggestions. It gets a limited list of correction excerpts, a fresh working directory and no tools. Excerpts may contain project information. A smooth run offers nothing. A suggestion must cite a real event and quote it exactly. Review both the quote and the proposed practice before using `y` to adopt it or `n` to decline. Each choice applies to just one suggestion.
+
+```sh
+fw learn T20
+fw learn T20 propose
+fw learn T20 accept ITEM_ID
+fw learn T20 reject OTHER_ITEM_ID
+fw learn T20 forget ITEM_ID
+```
+
+Read the item IDs from the response. Repeating `propose` returns the saved batch. Future plans for the same checkout and origin receive confirmed advice as a reference in `.fw/lessons.json`. The excerpts stay in the private ledger. Forgetting stops future use and retains the decision record. Existing agreements and permissions stay unchanged.

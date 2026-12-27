@@ -36,6 +36,9 @@ func (d *dashboard) view(p published) livePage {
 	page, e := o.Page()
 	task.Check(e)
 	v := describePage(p, spec, o, page, task.ID, task.Instance())
+	if p.Gate.Done && !p.Stopped && p.Usage != nil && len(p.Usage.Corrections) > 0 {
+		v.lessons(p.State, o)
+	}
 	if o.Examiners != nil && (p.Stage == "review" || p.Stage == "integrate") {
 		if _, e := flow.LiveWindow(task.Dir, task.Instance()); e == nil {
 			v.Page.Status = "等 Codex 桌面端实际操作"

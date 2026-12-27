@@ -1,10 +1,13 @@
 package task
 
+import "github.com/ckanner/flywheel/internal/lesson"
+
 // Usage is a projection of accepted events. A development turn is counted
 // once even if its log and several hooks describe it. Unobserved model-side
 // retries and token estimates are never inferred.
 type Usage struct {
-	PlanCalls, PlanTurns             int `json:",omitempty"`
+	Corrections                      lesson.Facts `json:",omitempty"`
+	PlanCalls, PlanTurns             int          `json:",omitempty"`
 	Elapsed, WorkMS, WaitMS, QuotaMS int64
 	Mode                             string
 	Turns, Calls, Reviews, Decisions int

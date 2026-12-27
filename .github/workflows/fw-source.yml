@@ -39,6 +39,9 @@ jobs:
       - name: Exercise portable project scheduling and invalidation
         working-directory: internal/atlas
         run: go test -count=1 -race map.go board.go board_test.go
+      - name: Verify advice decisions and project boundaries
+        working-directory: internal/lesson
+        run: go test -count=1 -race lesson.go store.go lesson_test.go
       - name: Cross-compile tests without executing them
         env:
           GOOS: darwin
