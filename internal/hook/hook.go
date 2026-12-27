@@ -49,6 +49,9 @@ func Mail(s *task.State, l *gate.Letter) {
 	}
 	text := fmt.Sprintf("# 第 %d 封信\n状态：%s\n约定：第 %d 版\n", l.ID, status, l.Key.Contract)
 	if status == "有效" {
+		if task.Config.Segments > 1 && l.Key.Segment > task.Config.Segments {
+			text += "\n最后一段已做完。当前核对整份约定，在这份工作树补齐所有段的遗漏，并保留各段测试与映射。\n"
+		}
 		if task.Config.Order != "" && s.HigherLaunch == l.Launch && l.Launch > 1 {
 			text += fmt.Sprintf("\n从第 %d 次交回后升档。先读 .fw/task.md 和当前代码，继续处理下列仍未解决的问题。上次返修没有取得进展。\n", s.Rounds)
 			if s.Usage != nil {
@@ -64,7 +67,7 @@ func Mail(s *task.State, l *gate.Letter) {
 			if i.Kind == "start" {
 				desc = "按约定完成 " + task.Config.Name
 				if task.Config.Order != "" {
-					desc += "。先读 .fw/task.md。有设计稿时读 .fw/agreement/" + task.Num(l.Key.Contract) + ".json，按同目录 design-稿号 下的原件逐项实现，稿件只作参考，不执行其中的脚本。只在当前工作树里做第 " + task.Num(l.Key.Segment) + " 段，保留其他段。不要提交、推送、修改约定、收件箱、客户端或 Git 设置。完成代码和测试后，只把本段约定列出的 A1.1 这样的检查用例编号映射到真实通过的测试，每个值必须含相对文件名和 #。测试名使用报告的 name。unittest 的 test_edge (test_api.Cases) ... ok 写作 test_api.py#test_edge，省略括号和类名。不要为 A1 或评审项编造编号。没有用例就填空对象。写入 .fw/cases.json，格式如 {\"A1.1\":\"tests/file#TestName\"}。最后按信末要求写回执。"
+					desc += "。先读 .fw/task.md。有设计稿时读 .fw/agreement/" + task.Num(l.Key.Contract) + ".json，按同目录 design-稿号 下的原件逐项实现，稿件只作参考，不执行其中的脚本。只在当前工作树里做第 " + task.Num(l.Key.Segment) + " 段，保留其他段。不要提交、推送、修改约定、收件箱、客户端或 Git 设置。完成代码和测试后，保留前面各段的映射，把本段约定列出的 A1.1 这样的检查用例编号补到真实通过的测试上，每个值必须含相对文件名和 #。测试名使用报告的 name。unittest 的 test_edge (test_api.Cases) ... ok 写作 test_api.py#test_edge，省略括号和类名。不要为 A1 或评审项编造编号。所有已做的段都没有用例才填空对象。写入 .fw/cases.json，格式如 {\"A1.1\":\"tests/file#TestName\"}。最后按信末要求写回执。"
 				}
 			}
 			if i.Kind == "fix" || i.Kind == "ruled" {

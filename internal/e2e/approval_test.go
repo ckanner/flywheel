@@ -409,7 +409,11 @@ func TestDiscussAutomatic(t *testing.T)      { discuss(t, true, false) }
 func TestDiscussAmend(t *testing.T)          { discuss(t, true, true) }
 func TestDiscussSignDesign(t *testing.T)     { discussDeliverable(t, false, false, true) }
 func discuss(t *testing.T, auto, amend bool) { discussDeliverable(t, auto, amend, false) }
+func TestDiscussSegments(t *testing.T)       { discussScenario(t, false, false, false, true) }
 func discussDeliverable(t *testing.T, auto, amend, art bool) {
+	discussScenario(t, auto, amend, art, false)
+}
+func discussScenario(t *testing.T, auto, amend, art, split bool) {
 	l := newLab(t, "claude", host())
 	script, err := os.ReadFile("testdata/approval_client.py")
 	l.ok(err)
@@ -459,6 +463,13 @@ func discussDeliverable(t *testing.T, auto, amend, art bool) {
 	l.write(l.home+"/fixture.md", page)
 	args := []string{"start", l.task, "--repo", ".", "--project", l.dir + "/project.toml", "--request", "显示正确的词"}
 	var imported struct{ ID string }
+	if split {
+		l.write(l.home+"/config.toml", fmt.Sprintf("[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n[clients.agy]\nprogram = %q\n", exe, exe, exe))
+		args = append(args, "--large")
+		l.write(l.home+"/split", "yes")
+		raw := strings.NewReplacer("大小：小", "大小：大 需要两次独立交接", "碰到：code.txt", "碰到：code.txt label.txt", "## 验收", "- R2 给单词添加标签\n## 验收").Replace(page)
+		l.write(l.home+"/fixture.md", raw+"- A3 [评审] 标签符合要求（R2）\n## 分段\n- S1 单词（R1）\n- S2 标签（R2）\n")
+	}
 	if art {
 		source := l.dir + "/export"
 		l.ok(os.Mkdir(source, 0700))
@@ -501,6 +512,41 @@ func discussDeliverable(t *testing.T, auto, amend, art bool) {
 			return v.Plan.Phase == phase && (phase != task.Chatting || v.Plan.Version != "" && v.Plan.Turn == "")
 		})
 		return get()
+	}
+	if split {
+		p := await(task.Chatting).Plan
+		invoke(true, "ctl", "submit", l.task, p.Version)
+		l.poll("另一稿对照", func() bool {
+			v := get()
+			if len(v.Held) > 0 || v.Plan.Phase == task.PlanHeld {
+				l.fail("comparison hold %+v", v.Plan)
+			}
+			return v.Plan.Phase == task.Chatting && v.Plan.Version != p.Version && v.Plan.Version != "" && v.Plan.Turn == ""
+		})
+		invoke(true, "ctl", "submit", l.task, get().Plan.Version)
+		q := await(task.PlanWaiting).Plan
+		invoke(true, "ctl", "approve", l.task, q.Report)
+		await(task.PlanApproved)
+		n := l.untilWait("deliver")
+		v := get()
+		if v.CurrentBuild == nil || v.CurrentBuild.Segments != 2 || v.Gate.Segment != 3 || v.Gate.Launch != 2 || v.Rounds != 4 || v.Plan.Automatic || v.Plan.Calls != 2 {
+			l.fail("segment turnover %+v", v)
+		}
+		for _, key := range []string{"1/1/review", "2/1/review", "3/1/review"} {
+			if v.Reports[key].Order != v.CurrentBuild.Order {
+				t.Fatal(key)
+			}
+		}
+		if read(root+"/code.txt") != "开工" || read(l.tree+"/label.txt") != "complete" {
+			t.Fatal("incorrect candidate")
+		}
+		l.killJudge()
+		invoke(true, "ctl", "merge", l.task, task.Num(n))
+		l.until("whole", func(v status) bool { return v.Gate.Done })
+		if read(root+"/code.txt") != "correct" || read(root+"/label.txt") != "complete" {
+			t.Fatal("missing segment after restart")
+		}
+		return
 	}
 	if art {
 		v := await(task.Chatting)

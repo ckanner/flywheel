@@ -31,6 +31,11 @@ jobs:
           go mod verify
           test -z "$(gofmt -l cmd internal plugins)"
           python3 -m unittest discover -s .github/fw-full -p 'test_*.py'
+      - name: Compare project decisions with the Python model
+        working-directory: internal/gate
+        run: |
+          python3 -B testdata/project_proof.py
+          go test -count=1 -race gate.go project.go project_test.go
       - name: Cross-compile tests without executing them
         env:
           GOOS: darwin

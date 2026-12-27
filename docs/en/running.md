@@ -283,3 +283,17 @@ Select the feeds in `$FW_HOME/channels.json`. Remove any unused feed. For alerts
 Run `fw listen --check` to check local paths, configuration and adapter identity without connecting. Choose your Rex server and run `fw listen --start` to open the 飞轮 session. A plain `fw listen` inside Rex stays in the current pane. Stop intake with Ctrl+C. Existing tasks remain. For restart support install the Rex rules as described above. `fw listen --status` shows the stored position, gaps, pending events and lost claims. A disconnected machine can only catch up within the hub's retention period.
 
 The listener opens an investigation on an eligible alert. Recovery and replies in its thread return to the same task. A confirmed report can update that card, an interruption can flag it for human attention. No claim means no update. Issue intake requires a hub that emits `github.issue`. Flywheel fetches the live discussion with `gh` and checks assignment or a configured label before opening an investigation. Comments never count as an approval. Replies, closing issues and starting repairs still need you. See the [verification record](../steps/4.md) (Chinese).
+
+### One delivery across multiple sessions
+
+Use `fw start` with `--large` to start with the large-task planner. The planner determines size after reading the code. For a large task, explain the size and list the segments after the acceptance criteria. Each requirement belongs to exactly one segment. Each segment must have at least one criterion of its own.
+
+```markdown
+## 分段
+- S1 解析输入（R1）
+- S2 显示结果（R2，R3）
+```
+
+Gemini Carbon drafts a second proposal in a separate copy of the baseline with the original request and project settings. The planner records the choice and tradeoffs in `.fw/draft/comparison.json` and resubmits the agreement. With `--alternate codex`, GPT supplies the alternative and Gemini reviews. All three authorship and review roles require different providers. When there is only one viable direction, include `不出另一稿：` with the reason for the reviewer. You approve the entire agreement.
+
+Each segment starts a new developer session with previous work and test mappings intact. Checks from earlier segments run again. Cross-segment criteria become due in the last segment they touch. The final developer stays available while an independent review checks every requirement and criterion against cited lines of the candidate. Gaps, stubs and partial implementations go back for correction. Delivery reopens the segment receipts. Revisions require approval and rechecking from the first segment without discarding the existing work.

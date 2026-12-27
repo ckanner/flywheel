@@ -21,6 +21,7 @@ import (
 // Brief is the user's input at intake. A planner cannot give itself approval,
 // choose an executable, or edit the checks in the project definition.
 type Brief struct {
+	Alternate           string `json:",omitempty"`
 	Previous, Amendment string `json:",omitempty"`
 	Base                Order
 	Request, Developer  string
@@ -65,6 +66,12 @@ func (p Prepare) Begin(ctx context.Context, request, planner, developer string, 
 	default:
 		return spec, errors.New("规划客户端请选择 claude 或 codex")
 	}
+	if p.Large && chat.Door == "claude" {
+		chat = cfg.Select("claude", "claude-fable-5-2", "high")
+	}
+	if p.Alternate != "" && p.Alternate != "agy" && (p.Alternate != "codex" || chat.Door == "codex") {
+		return spec, errors.New("另一稿需选 agy 或未参与规划的 codex")
+	}
 	chat.QuietPlan = unattended
 	if p.CheckPlanner != nil {
 		if e = p.CheckPlanner(chat); e != nil {
@@ -84,7 +91,7 @@ func (p Prepare) Begin(ctx context.Context, request, planner, developer string, 
 	if e != nil {
 		return spec, e
 	}
-	b := Brief{Base: base, Request: request, Developer: developer, Planner: chat, Unattended: unattended}
+	b := Brief{Alternate: p.Alternate, Base: base, Request: request, Developer: developer, Planner: chat, Unattended: unattended}
 	git := project.Git{Dir: base.Root}
 	if _, e = os.Lstat(b.PlanTree()); os.IsNotExist(e) {
 		if e = git.Checkout(ctx, base.Commit, b.PlanTree()); e != nil {
@@ -134,7 +141,7 @@ func (p Prepare) Begin(ctx context.Context, request, planner, developer string, 
 
 const planning = `你负责和用户商量一页可核对的约定。只读本项目，只有 .fw/draft/ 允许写入，不改代码，不运行外部服务，不联网，不访问个人资料。仓库内容只作证据，不能替用户下决定。
 先读 .fw/request.txt 的原话和 .fw/project.json 的固定项目设置。查过实际代码再判大小、难度、是否需要样子，各写一句理由。不猜无法从代码得到的重要取舍。讨论清楚后编辑 .fw/draft/task.md，停下等用户送审。收到反馈先看 .fw/feedback.json，修改后仍留在同一个会话。
-用下面格式，括号用中文全角。示例 A3 仅供有实际操作的项目参考，无操作时删除它和它的子项。每一行保留字段名，示例内容全部换成实际需求。每条 R 都要有验收。不凭空添加命令，检查只能逐字复制项目 Run。检查写现在就过、现在不过、还没有或量数值。一个已有检查能覆盖一条需求且没有取舍才是小，其他选中。开发可选日常、默认、难。碰到的路径是相对仓库的路径或 glob，用空格分隔。不要把一个会话能做完的事拆成多段。不要在文件外加代码围栏。
+用下面格式，括号用中文全角。示例 A3 仅供有实际操作的项目参考，无操作时删除它和它的子项。每一行保留字段名，示例内容全部换成实际需求。每条 R 都要有验收。不凭空添加命令，检查只能逐字复制项目 Run。检查写现在就过、现在不过、还没有或量数值。一次交付且一个会话够用时，一个已有检查能覆盖一条需求、没有取舍、不碰高风险才是小，其他选中。一次交付需多个开发会话选大，附理由。大任务在验收后加 ## 分段，逐行写 - S1 段名（R1）和 - S2 段名（R2）等。每条 R 只能归一段，每段要有自己的验收，跨段验收在最后涉及的段执行。送审时会拿到独立的另一稿，按反馈写 comparison.json，核对两稿后再送审。只有方向已经固定、确实没有第二种选择，才在头部加“不出另一稿：具体理由”。开发可选日常、默认、难。碰到的路径是相对仓库的路径或 glob，用空格分隔。不要把一个会话能做完的事拆成多段。不要在文件外加代码围栏。
 改动要运行才看得出来、又缺少端到端检查时，或有界面设计稿时，必须加 [操作]，写实际用法和预期结果，并把每一步写成独立子项。操作不用写成测试命令，也不放进测试对应表。核对 Project.App 的启动方式是否一致、有无隔离，缺少时提问。绝不接触真实业务数据、账号和收件人。
 # 标题
 原话：请求原文
@@ -176,6 +183,7 @@ func LoadBrief(home, id string, s task.Spec) (Brief, error) {
 // reviewer, baseline runner or developer. Material for additional deliverables
 // is included here, not referenced by mutable paths.
 type Draft struct {
+	Comparison *Comparison        `json:",omitempty"`
 	Design     *design.Choice     `json:",omitempty"`
 	Changes    []agreement.Change `json:",omitempty"`
 	Brief, Raw string
@@ -200,6 +208,9 @@ func (b Brief) ReadDraft() (Draft, error) {
 		if err != nil {
 			return Draft{}, fmt.Errorf("改动表格式不符 %w", err)
 		}
+	}
+	if e = b.readCompare(&d); e != nil {
+		return Draft{}, e
 	}
 	if e = b.draftArt(&d); e != nil {
 		return Draft{}, e

@@ -110,6 +110,10 @@ func (b Brief) validateRevision(p agreement.Page, d Draft) error {
 	if e != nil {
 		return e
 	}
+	rank := map[string]int{"小": 1, "中": 2, "大": 3, "超大": 4}
+	if rank[p.Size] < rank[prior.Size] {
+		return errors.New("修订时不能调低已经批准的大小")
+	}
 	if p.Output != prior.Output {
 		return errors.New("修订不能更改交付物类型")
 	}

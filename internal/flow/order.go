@@ -21,6 +21,7 @@ import (
 )
 
 type Order struct {
+	Compared                                    *Compared          `json:",omitempty"`
 	FromReport                                  *task.ReportLink   `json:",omitempty"`
 	Design                                      *design.Signed     `json:",omitempty"`
 	Examiners                                   *Examiners         `json:",omitempty"`
@@ -44,6 +45,9 @@ func (o Order) Digest() string { return agreement.Digest(string(task.JSON(o))) }
 func (o Order) Page() (agreement.Page, error) {
 	p, e := agreement.Parse(o.Raw)
 	if e != nil {
+		return p, e
+	}
+	if e = o.Compared.check(p); e != nil {
 		return p, e
 	}
 	if e = p.CheckProject(o.Project); e != nil {

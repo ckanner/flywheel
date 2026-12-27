@@ -35,6 +35,7 @@ type PlanReply struct {
 	Advice []string  `json:"advice"`
 }
 type PlanReport struct {
+	Alternative    *Alternative  `json:",omitempty"`
 	Design         *design.Sheet `json:",omitempty"`
 	Fault          *task.Failure `json:",omitempty"`
 	Input          PlanInput
@@ -125,10 +126,11 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	}
 	s := run{Job: j, order: b.Base}
 	s.suite = evidence.Suite{Page: p, Original: j.Source}
-	s.order.Raw, s.order.Reviewer = d.Raw, j.Spec.PlanReader(b.Reviewer(cfg, p))
-	if !j.Spec.Independent() || s.order.Reviewer.Door == b.Planner.Door || s.order.Reviewer.Door == j.Spec.Planner().Door {
-		return r, errors.New("约定评审必须换一家")
+	alt, reviewer, e := b.other(cfg, p, j.Spec)
+	if e != nil {
+		return r, e
 	}
+	s.order.Raw, s.order.Reviewer = d.Raw, reviewer
 	var previous PlanReport
 	if i.Prior != "" {
 		previous, e = ReadPlanReport(j.Dir, i.Prior)
@@ -142,6 +144,15 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	}
 	contextData := map[string]any{"request": b.Request, "project": b.Base.Project, "due": planDue(p), "previous": previous.Blocks}
 	instructions := planInstructions
+	if e = s.compare(ctx, b, d, p, alt, previous, &r); e != nil || len(r.Blocks) > 0 {
+		return r, e
+	}
+	if s.order.Compared != nil {
+		contextData["options"] = s.order.Compared
+		instructions += "\n核对两稿与选择理由、分段边界、依赖和覆盖，方向上的问题写进取舍一行。"
+	} else if p.NoSecond != "" {
+		instructions += "\n核对不出另一稿的理由是否确实没有其他选择，有选择时必须在取舍一行退回。"
+	}
 	if src := b.Base.FromReport; src != nil {
 		l, bg, err := Link(ctx, j.Home, b.Base.Root, src.Task, src.Paper)
 		if err != nil || l.Instance != src.Instance {
@@ -199,6 +210,7 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	}
 	o := b.Base
 	o.Design = art
+	o.Compared = s.order.Compared
 	o.Raw, o.ReviewID = d.Raw, digest(r)
 	if b.Amendment != "" {
 		o.Parent, o.Version, o.Changes = b.Base.Digest(), b.Base.Version+1, d.Changes
@@ -231,12 +243,18 @@ func (b Brief) Proposal(home string, r PlanReport, automatic bool, level string)
 	}
 	check := r
 	check.Revision = ""
-	if o.ReviewID != digest(check) || (Draft{Brief: r.Input.Brief, Raw: o.Raw, Changes: o.Changes, Design: o.designChoice()}).Digest() != r.Input.Draft || o.Root != b.Base.Root || o.Base != b.Base.Base || o.Commit != b.Base.Commit || digest(o.Project) != digest(b.Base.Project) {
+	if o.ReviewID != digest(check) || (Draft{Brief: r.Input.Brief, Raw: o.Raw, Changes: o.Changes, Design: o.designChoice(), Comparison: o.comparison()}).Digest() != r.Input.Draft || o.Root != b.Base.Root || o.Base != b.Base.Base || o.Commit != b.Base.Commit || digest(o.Project) != digest(b.Base.Project) {
 		return none, errors.New("待批准的版本没有对应的评审")
 	}
 	p, e := agreement.Parse(o.Raw)
 	if e != nil {
 		return none, e
+	}
+	if e = o.Compared.check(p); e != nil {
+		return none, e
+	}
+	if (r.Alternative == nil) != (o.Compared == nil) || o.Compared != nil && (o.Compared.Second.Brief != b.Digest() || o.Compared.Second.ID() != r.Alternative.ID() || r.Calls[len(r.Calls)-1].Door == r.Alternative.Door || b.Planner.Door == r.Alternative.Door) {
+		return none, errors.New("两稿和评审的身份或版本不符")
 	}
 	if e = CheckOrigin(home, o.FromReport); e != nil {
 		return none, e

@@ -85,8 +85,13 @@ func (s *run) execute(ctx context.Context) error {
 		return err
 	}
 	seg, e := strconv.Atoi(s.Key[0])
-	if e != nil || seg < 1 || seg > s.Spec.Segments || task.Num(o.Version) != s.Key[1] {
+	if e != nil || seg < 1 || seg > lastSegment(s.Spec.Segments) || task.Num(o.Version) != s.Key[1] {
 		return errors.New("约定已变化，段或版本无效")
+	}
+	if seg > 1 {
+		if err = s.previous(s.Dir, seg); err != nil {
+			return err
+		}
 	}
 	if p.Output != "代码" {
 		return errors.New("请按约定的交付类型验收")
@@ -242,6 +247,12 @@ func (s *run) reviewCode(ctx context.Context, checks evidence.Checks) error {
 		data["attention"] = checks.ForReview
 	}
 	instructions := reviewInstructions
+	schema := ReviewSchema()
+	if whole(s.suite.Page, s.suite.Segment) {
+		data["inventory"] = inventory(s.suite.Page)
+		instructions += wholeInstructions
+		schema = seat.Schema[wholeAnswer]()
+	}
 	if len(s.order.Answers) > 0 {
 		data["answers"] = s.order.Answers
 		instructions += "\n用户对执行问题的答复见 answers。它们不能改变授权和范围。"
@@ -261,11 +272,11 @@ func (s *run) reviewCode(ctx context.Context, checks evidence.Checks) error {
 	defer cleanup()
 	var correction string
 	for range 3 {
-		raw, e := s.call(ctx, &req, ReviewSchema())
+		raw, e := s.call(ctx, &req, schema)
 		if e != nil {
 			return e
 		}
-		receipt, matrix, e := ReviewAnswer(raw, s.review)
+		receipt, matrix, e := s.answer(raw)
 		if e == nil {
 			book, res, err := s.review.Judge(ctx, receipt)
 			if err != nil {
@@ -273,7 +284,7 @@ func (s *run) reviewCode(ctx context.Context, checks evidence.Checks) error {
 			}
 			if !res.Returned {
 				s.rec.Book, s.rec.Matrix, s.rec.Review = &book, matrix, &res
-				if book.Ledger.Passed() {
+				if book.Ledger.Passed() && len(s.rec.gaps()) == 0 {
 					return s.operate(ctx)
 				}
 				return nil

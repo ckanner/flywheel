@@ -159,6 +159,11 @@ func approvalPage(v *livePage, q *task.PlanState, o flow.Order, page agreement.P
 	p := &v.Page
 	p.Title = page.Title
 	p.Tag = "批准 · " + page.Size
+	if x := o.Compared; x != nil {
+		p.Sections = append(p.Sections, textSection("另一稿 · "+x.Second.Model, x.Second.Option.Approach+"\n"+strings.Join(x.Second.Option.Delivery, "\n")+"\n风险 "+strings.Join(x.Second.Option.Risks, "，")+"\n验收 "+strings.Join(x.Second.Option.Checks, "，")), textSection("取舍 · "+x.Decision.Choice, x.Decision.Tradeoff))
+	} else if page.NoSecond != "" {
+		p.Sections = append(p.Sections, textSection("不出另一稿", page.NoSecond))
+	}
 	p.Detail = fmt.Sprintf("第 %d 次送审 · %s · %s → %s", q.Round, shortCode(q.Version), o.Project.Git.From, o.Target)
 	questions := panel.Section{Title: "开工前检查"}
 	var missing []string

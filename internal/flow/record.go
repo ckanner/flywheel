@@ -19,6 +19,7 @@ import (
 // Keep large receipts out of events. A matching event retains their digest and
 // the exact trees needed for subsequent reviews, appeals and delivery.
 type Record struct {
+	Coverage                    []Fulfillment    `json:",omitempty"`
 	Trial                       *exercise.Report `json:",omitempty"`
 	Fault                       *task.Failure    `json:",omitempty"`
 	Objection                   string           `json:",omitempty"`
@@ -155,7 +156,7 @@ func (i Input) Prior(dir, stage string) (Record, bool, error) {
 	return r, true, e
 }
 func (r Record) Failures() []evidence.Failure {
-	var out []evidence.Failure
+	out := r.gaps()
 	if r.Trial != nil {
 		out = append(out, r.Trial.Failed()...)
 	}

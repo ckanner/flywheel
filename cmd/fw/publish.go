@@ -49,7 +49,7 @@ func (j *runner) publicIntent(d *facts) error {
 	if o.Origin == "" || o.Origin != repo.Origin(ctx) {
 		return errors.New("批准时的 origin 缺失、已更改或不支持")
 	}
-	if err = j.integrationProof(t, task.Transfer{Code: t.Code}).DeliveryProof(task.Dir, t.Code); err != nil {
+	if err = j.integrationProof(t, task.Transfer{Code: t.Code}).FinalProof(task.Dir, t.Code, page); err != nil {
 		return err
 	}
 	if err = flow.CheckOrigin(task.Home, o.FromReport); err != nil {

@@ -38,6 +38,8 @@ func checkClients(dev task.Client, others ...task.Client) error {
 func startConversation(id, dir string, args []string) error {
 	f := flag.NewFlagSet("fw start", flag.ContinueOnError)
 	root := f.String("repo", ".", "仓库")
+	large := f.Bool("large", false, "按大任务启动规划")
+	second := f.String("alternate", "", "另一稿的提供方")
 	mode := f.String("kind", "build", "build、investigate、review、decide")
 	link := f.String("issue", "", "GitHub issue 链接")
 	material := f.String("material", "", "接收进程已经保存的材料编号")
@@ -143,7 +145,7 @@ func startConversation(id, dir string, args []string) error {
 		}
 	}
 	host.FromEnv().CheckVersion()
-	p := flow.Prepare{Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ReportTask: *fromReport, ReportRevision: *revision, ProjectPath: *cfg, DesignID: *art, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
+	p := flow.Prepare{Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ReportTask: *fromReport, ReportRevision: *revision, ProjectPath: *cfg, DesignID: *art, Large: *large, Alternate: *second, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
 	s, e := p.Begin(context.Background(), *request, *planner, *dev, *auto)
 	if e != nil {
 		return e
@@ -277,6 +279,7 @@ func (j *runner) planEvent(d facts) {
 		c := *d.Build
 		if p.Change != "" {
 			j.changedPlan(p)
+			j.Gate.Resegment(c.Segments)
 		}
 		j.CurrentBuild = &c
 		task.Config.Activate(j.CurrentBuild)

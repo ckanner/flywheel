@@ -7,7 +7,7 @@ on:
       group:
         description: Verification group
         type: choice
-        options: [all, failure, repeat, race, models]
+        options: [all, failure, repeat, race, models, features]
         default: all
   push:
     branches: [flywheel-rex, flywheel-rex-ci]
@@ -21,7 +21,7 @@ env:
 
 jobs:
   plan:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[fw-failure]') || contains(github.event.head_commit.message, '[fw-models]') || contains(github.event.head_commit.message, '[fw-race]') || contains(github.event.head_commit.message, '[fw-repeat]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[fw-failure]') || contains(github.event.head_commit.message, '[fw-models]') || contains(github.event.head_commit.message, '[fw-race]') || contains(github.event.head_commit.message, '[fw-repeat]') || contains(github.event.head_commit.message, '[fw-features]')
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
@@ -40,11 +40,12 @@ jobs:
               "repeat": [f"repeat-{i}" for i in range(1,6)],
               "models": ["mutants", "sessions"],
               "race": ["race"],
+              "features": ["features"],
           }
           group, msg = os.getenv("GROUP"), os.getenv("MESSAGE", "")
           selected = [job for name, jobs in groups.items() if group in ("all",name) or not group and f"[fw-{name}]" in msg for job in jobs]
           if not selected:
-              raise SystemExit("Choose failure, repeat, models or race")
+              raise SystemExit("Choose failure, repeat, models, race or features")
           with open(os.environ["GITHUB_OUTPUT"],"a") as out:
               print("matrix="+json.dumps(selected),file=out)
           PY

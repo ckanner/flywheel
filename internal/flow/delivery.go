@@ -33,7 +33,7 @@ func (i Input) DeliveryProof(dir, code string) error {
 }
 
 func accepted(r Record, code string) bool {
-	return (r.Trial == nil || r.Trial.Candidate == code && len(r.Trial.Failed()) == 0) && r.Book != nil && r.Book.Candidate == code && r.Book.Ledger != nil && r.Book.Ledger.Passed() && r.Review != nil && r.Review.Error == "" && !r.Review.Returned && len(r.Review.Unverifiable) == 0 && len(r.Matrix) > 0 && len(r.Calls) > 0
+	return len(r.gaps()) == 0 && (r.Trial == nil || r.Trial.Candidate == code && len(r.Trial.Failed()) == 0) && r.Book != nil && r.Book.Candidate == code && r.Book.Ledger != nil && r.Book.Ledger.Passed() && r.Review != nil && r.Review.Error == "" && !r.Review.Returned && len(r.Review.Unverifiable) == 0 && len(r.Matrix) > 0 && len(r.Calls) > 0
 }
 
 func (i Input) Integrated(dir string) error {
@@ -51,7 +51,7 @@ func (i Input) Integrated(dir string) error {
 }
 
 func (s *run) verifyIntegration(ctx context.Context) error {
-	if err := s.DeliveryProof(s.Dir, s.Transfer.Code); err != nil {
+	if err := s.FinalProof(s.Dir, s.Transfer.Code, s.suite.Page); err != nil {
 		return err
 	}
 	if s.request(s.Source).Session == "" {

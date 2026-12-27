@@ -39,9 +39,18 @@ def review():
         return
     page = json.loads(Path(".fw/review.json").read_text())
     if "request" in page:
+        if gemini:
+            assert Path(".fw/task.md").read_text()==""
+            option = dict(approach="先添加标签",delivery=["标签","单词"],risks=["先后顺序"],checks=["核对单词与标签"])
+            print(json.dumps(dict(status="SUCCESS",conversation_id="alternate",response=option)))
+            return
         assert "Word" in Path(".fw/task.md").read_text()
         assert "open" not in page
         quotes = {"范围":"碰到：code.txt", "取舍":"显示正确的词", "R1":"存入正确的单词", "A1":"检查", "A2":"单词完整"}
+        if "options" in page:
+            assert page["options"]["Second"]["Door"]=="agy"
+            assert page["options"]["Decision"]["choice"]=="原稿"
+            quotes.update(R2="添加标签",A3="标签符合要求")
         if "design" in page:
             assert "resume" not in sys.argv
             assert page["design"]["Sheet"]["Reviewer"] == "codex"
@@ -57,6 +66,26 @@ def review():
         Path(arg("-o")).write_text(json.dumps(dict(rows=rows, advice=["advice"])))
         print(json.dumps(dict(type="thread.started", thread_id="planning-review")))
         print(json.dumps(dict(type="turn.completed", usage={"input_tokens": 10})))
+        return
+    if (home/"split").exists():
+        segment = page["segment"]
+        assert page["due"] == {1:["A1","A2"],2:["A1","A3"],3:["A1","A2","A3"]}[segment]
+        assert Path("code.txt").read_text()=="correct"
+        value = dict(matrix=[dict(id=k, where="code.txt:1", conclusion="checked") for k in page["due"]],carried=[],findings=[])
+        if segment==3:
+            text=Path("label.txt").read_text()
+            assert ("resume" in sys.argv)==(text=="complete")
+            value["coverage"]=[]
+            for k in page["inventory"]:
+                label=k in ("R2","A3")
+                proof=dict(path="label.txt" if label else "code.txt",start=1,end=1,quote=text if label else "correct")
+                state="partial" if k=="R2" and text!="complete" else "done"
+                value["coverage"].append(dict(id=k,state=state,reason="check label",evidence=proof))
+        else:
+            assert "inventory" not in page and "resume" not in sys.argv
+        Path(arg("-o")).write_text(json.dumps(value))
+        print(json.dumps(dict(type="thread.started",thread_id="segment-"+str(segment))))
+        print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=12))))
         return
     old = page["open"] or []
     integration = page.get("integration")
@@ -99,6 +128,9 @@ def develop():
     plan = os.environ["FW_SEAT"] == "plan"
     chat = Path(os.environ["FW_HOME"]) / ("planning.jsonl" if plan else "fixture.jsonl")
     escalate = (Path(os.environ["FW_HOME"]) / "escalate").exists()
+    split = (chat.parent/"split").exists()
+    if split and not plan:
+        chat = chat.with_name("launch-"+os.environ["FW_LAUNCH"]+".jsonl")
     if escalate:
         n = int(os.environ["FW_LAUNCH"])
         assert n in (1, 2)
@@ -143,7 +175,10 @@ def develop():
             raw = Path(os.environ["FW_HOME"],"fixture.md").read_text()
             if "feedback.json" in prompt:
                 feedback = json.loads(Path(".fw/feedback.json").read_text())
-                if "revision" in feedback:
+                if split:
+                    key=re.search(r'"alternative":"([a-f0-9]{64})"',feedback["feedback"])[1]
+                    Path(".fw/draft/comparison.json").write_text(json.dumps(dict(alternative=key,choice="原稿",tradeoff="先定词再定标签")))
+                elif "revision" in feedback:
                     assert "完整" in feedback["request"]
                     raw = raw.replace("# Word", "# Word amended").replace("单词完整", "单词完整并且没有多余空格")
                     changes=[dict(how="改写" if x=="A2" else "没变", **{"from":x,"to":x}) for x in ("R1","A1","A1.1","A2")]
@@ -168,7 +203,17 @@ def develop():
         n = int(name[1])
         letter = Path(name[0]).read_text()
         assert "状态：有效" in letter
-        if "- start " in letter:
+        if split:
+            content="correct"
+            if "- start " in letter:
+                assert "--resume" not in sys.argv
+                if os.environ["FW_LAUNCH"]=="2":
+                    assert Path("code.txt").read_text()=="correct" and "第 2 段" in letter
+                    Path("label.txt").write_text("temp")
+            else:
+                assert "whole.R2" in letter and os.environ["FW_LAUNCH"]=="2",letter
+                Path("label.txt").write_text("complete")
+        elif "- start " in letter:
             assert ".fw/task.md" in letter
             content = "incorrect"
         elif "- contract 2" in letter:

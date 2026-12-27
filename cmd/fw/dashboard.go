@@ -212,6 +212,13 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 		o.Developer, o.Reviewer = spec.Writer(), spec.CodeReader(o.Reviewer)
 	}
 	p.State, p.ID, p.Title, p.Tag, p.Step = panel.Working, id, cmp.Or(spec.Name, page.Title), "做出来 · "+page.Size, 3
+	if g.Segments > 1 {
+		if g.Segment > g.Segments {
+			p.Tag += " · 整体核对"
+		} else {
+			p.Tag += " · 第 " + task.Num(g.Segment) + "/" + task.Num(g.Segments) + " 段"
+		}
+	}
 	p.Status = cmp.Or(s.Line, "正在接手任务")
 	p.Hint = cmp.Or(s.Warning, s.HookProblem)
 	if key := o.SignedID(); key != "" {

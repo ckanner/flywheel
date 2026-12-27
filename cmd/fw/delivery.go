@@ -123,7 +123,7 @@ func (j *runner) mergeApproved(d *facts) (wait bool, err error) {
 		return false, errors.New(prior.Problem)
 	}
 	proof := j.integrationProof(t, task.Transfer{Code: t.Code})
-	if err = proof.DeliveryProof(task.Dir, t.Code); err != nil {
+	if err = proof.FinalProof(task.Dir, t.Code, page); err != nil {
 		return false, err
 	}
 

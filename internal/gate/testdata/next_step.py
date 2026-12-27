@@ -686,5 +686,78 @@ def mutate():
     return sorted(caught) != sorted(RULES)
 
 
+def resegment(segments, current, launch, todo):
+    """改版先照常保留没办完的信，再按新分段从头核实，工作树和旧意见都保留。"""
+    if segments < 2:
+        return current, launch, todo
+    items = [("start", "1")] + [x for x in todo if x[0] != "start"]
+    return 1, launch + 1, items
+
+
+def project_step(m):
+    """总图裁判。输入是持久记录和逐块观测。一次只发一个动作，再从头看。
+    依赖表先在批准处核完整性和环。candidate 是过了检查、还没合的那一份；
+    允许对照它写下一块，不允许在它上面开工。"""
+    parts = m["Parts"]
+    states = {p["ID"]: p["State"] for p in parts}
+    if not m.get("Revision"):
+        return ["map", ""]
+    if m.get("Revision") != m.get("Applied"):
+        return ["adopt", ""]
+    def ready(p, preview=False):
+        return all(states.get(k) == "done" or (preview and states.get(k) == "candidate") for k in p.get("After") or [])
+
+    # 受影响的开发先停。用户按过暂停和总图按过暂停是两个标记。
+    for p in parts:
+        if p["State"] in ("running", "candidate") and not p.get("Held"):
+            if m.get("Paused") or p.get("Changed") or not ready(p):
+                return ["hold", p["ID"]]
+    if m.get("Paused"):
+        return ["wait", ""]
+    # 保留已登记的身份。没能建出任务也只能补建这一个。
+    for p in parts:
+        if p.get("Manual") or p.get("Changed") or not ready(p):
+            continue
+        k, state = p["ID"], p["State"]
+        if state == "approved":
+            return ["reserve", k]
+        if state == "reserved":
+            return ["launch", k]
+        if p.get("Held") and state in ("running", "candidate"):
+            return ["recheck", k]
+
+    # 到了约好的时间，只提醒一次。卡住的依赖不能妨碍无关的块。
+    for p in parts:
+        if p["State"] == "observe" and p.get("Due") and not p.get("Notified") and not p.get("Manual"):
+            return ["remind", p["ID"]]
+    if not m.get("Planning"):
+        for p in parts:
+            if p.get("Manual") or not ready(p, True):
+                continue
+            if p["State"] in ("done", "observe", "stopped", "cancelled"):
+                continue
+            if p.get("Changed"):
+                return ["revise", p["ID"]]
+            if p["State"] == "empty":
+                return ["plan", p["ID"]]
+    for p in parts:
+        if p["State"] in ("stopped", "cancelled"):
+            return ["blocked", p["ID"]]
+    if not parts or any(p["State"] != "done" for p in parts):
+        return ["wait", ""]
+    return [{"": "audit", "passed": "finish", "missing": "repair"}.get(m.get("Audit", ""), "wait"), ""]
+
+
+def joint_valid(page, live):
+    """联合批准。先核四个标识，所据候选、总图和下一份约定都不能跳版。"""
+    return all(page.get(k) and page.get(k) == live.get(k)
+               for k in ("Candidate", "Revision", "Next", "Agreement"))
+
+
+def joint_start(page, live, baseline, touched):
+    """合并后再核起点，命令失败、没拿到结果或范围变过都停下。"""
+    return joint_valid(page, live) and baseline is True and touched is False
+
+
 if __name__ == "__main__":
     sys.exit(mutate() if "--mutate" in sys.argv else main(int(sys.argv[1]) if len(sys.argv) > 1 else 20000))

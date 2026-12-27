@@ -21,6 +21,8 @@ type Proposal struct {
 	Revision string
 }
 type Prepare struct {
+	Large                                  bool
+	Alternate                              string
 	ReportTask, ReportRevision             string
 	DesignID                               string
 	Home, User, ID, Root, Raw, ProjectPath string
@@ -100,6 +102,9 @@ func (p Prepare) Prepare(ctx context.Context) (Proposal, error) {
 	page, e := agreement.Parse(p.Raw)
 	if e != nil {
 		return blank, e
+	}
+	if page.Size == "大" {
+		return blank, errors.New("多段任务请用 fw start 先完成方案对照和约定评审")
 	}
 	if page.Output != "代码" || len(page.Questions) != 0 {
 		return blank, errors.New("请提供已逐条确认的代码约定")

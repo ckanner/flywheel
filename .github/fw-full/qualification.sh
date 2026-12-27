@@ -88,6 +88,26 @@ case "$job" in
     run_group ./cmd/fw '^Test(SessionChecksCatchMistakes|OuterMutants)$' sessions
     run_group ./internal/e2e '^TestRuntimeMutants$' runtime
     ;;
+  features)
+    # Supplemental short feedback. The full suite and race job still run.
+    export GOFLAGS="-p=1" GORACE="atexit_sleep_ms=0"
+    status=0
+    for pkg in agreement channel design exercise flow issue notice report seat; do
+      file="$out/$pkg.log"
+      if ! go test -race -v -count=1 -timeout 20m -parallel 2 "./internal/$pkg" | tee "$file"; then status=1; fi
+      if ! grep -q '^--- PASS: Test' "$file" || grep -q '^--- SKIP: Test' "$file"; then status=1; fi
+    done
+    file="$out/journeys.log"
+    if ! go test -race -v -count=1 -timeout 30m -parallel 2 ./internal/e2e -run '^Test(Discuss|Investigate|Approved)'; then
+      status=1
+    fi > "$file" 2>&1
+    cat "$file"
+    for name in DiscussSegments DiscussSignDesign InvestigateAndFollow InvestigateIssueCannotAuthorizeWork ApprovedNeon; do
+      if ! grep -q "^--- PASS: Test$name " "$file"; then status=1; fi
+    done
+    if grep -q '^--- SKIP: Test' "$file"; then status=1; fi
+    if (( status )); then exit 1; fi
+    ;;
   race)
     # 保留整条门禁和每个包的并行子测试。不同包按顺序跑，避免同时
     # 抢终端和进程表。子进程不用在退出前额外等一秒，仍检查数据竞争。

@@ -107,7 +107,7 @@ func (r Record) CheckOperations(o Order, spec task.Spec, in Input) error {
 	if r.Hold != "" {
 		return errors.New("还没有完整验收")
 	}
-	if (r.Stage != "review" && r.Stage != "integrate") || !r.Book.Ledger.Passed() {
+	if r.Stage != "review" && r.Stage != "integrate" {
 		if r.Trial != nil {
 			return errors.New("代码评审未通过前不能采用操作证据")
 		}
@@ -121,8 +121,21 @@ func (r Record) CheckOperations(o Order, spec task.Spec, in Input) error {
 		return err
 	}
 	n, err := strconv.Atoi(in.Key[0])
-	if err != nil || n < 1 || n > spec.Segments {
+	if err != nil || n < 1 || n > lastSegment(spec.Segments) {
 		return errors.New("验收段不符")
+	}
+	if whole(p, n) {
+		if err = coverage(p, r.Coverage, ""); err != nil {
+			return err
+		}
+	} else if len(r.Coverage) != 0 {
+		return errors.New("这一段不能替代整体核对")
+	}
+	if !r.Book.Ledger.Passed() || len(r.gaps()) != 0 {
+		if r.Trial != nil {
+			return errors.New("代码尚未完成，不能采用操作证据")
+		}
+		return nil
 	}
 	wanted, reader, err := o.examination(p, spec, n, in.Key[2])
 	if err != nil {
