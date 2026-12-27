@@ -191,10 +191,23 @@ func StartStop() <-chan error {
 // 只等父进程报到，确认用户关了窗格才返回 false。交回 host.lock 后再问裁判就绪。
 func (h *Host) Wake(force bool) bool {
 	r := proc.Registration()
-	if !r.StopOnly && r.Exit == "" && r.Alive() {
-		if a := r.Ask(); a.Phase != proc.Closing && r == proc.Registration() && r.Alive() {
+	// A startup or failed-stop status can be cleared while the probe is
+	// outstanding. Recheck that same generation instead of waiting for its
+	// healthy, non-closing process to die. Never carry an answer to a new run.
+	until := time.Now().Add(task.RunWait())
+	for !r.StopOnly && r.Exit == "" && r.Alive() {
+		a := r.Ask()
+		current := proc.Registration()
+		if a.Phase == proc.Closing || current.Record != r.Record || current.Gen != r.Gen || current.JudgeGen != r.JudgeGen {
+			break
+		}
+		if current == r && r.Alive() {
 			return true
 		}
+		if !time.Now().Before(until) {
+			task.Check(fmt.Errorf("父进程登记持续变化，未确认是否收尾"))
+		}
+		r = current
 	}
 	r.WaitExit()
 	end := time.Now().Add(task.WakeWait())

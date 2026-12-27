@@ -352,11 +352,22 @@ exec '`+rexApp+`' "$@"
 		}},
 		{name: "18 父进程没了，裁判还握着锁", do: func(l *lab) (int, string) {
 			parent, judge := l.runs()
-			unix.Kill(judge, unix.SIGSTOP)
+			// Stop after the parent has actually disappeared. A stopped
+			// process group becoming orphaned can resume on its own.
+			jb := born(judge)
+			l.write(l.home+"/kill.json", `{"role":"judge","name":"parent-gone","n":1,"do":"stop"}`)
 			l.kill(parent, born(parent))
+			l.poll("旧裁判停在父进程管道关闭之后", func() bool {
+				var v victim
+				k, e := unix.SysctlKinfoProc("kern.proc.pid", judge)
+				return e == nil && k.Proc.P_starttime.Nano() == jb && k.Proc.P_stat == 4 && json.Unmarshal([]byte(read(l.home+"/stopped")), &v) == nil && v.Pid == judge && v.Born == jb
+			})
 			done := l.later("stop", l.task)
 			l.poll("为停止起的那一份来过，拿不到锁", l.stopOnly)
-			unix.Kill(judge, unix.SIGCONT)
+			if born(judge) != jb {
+				l.fail("暂停的旧裁判已退出")
+			}
+			l.ok(unix.Kill(judge, unix.SIGCONT))
 			return done()
 		}},
 		{name: "19 裁判崩了，正隔着时间重起", do: func(l *lab) (int, string) {

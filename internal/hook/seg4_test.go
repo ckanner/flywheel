@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
@@ -67,7 +68,18 @@ esac
 		err = task.Try(func() { Hook("stop") })
 		os.Stdin = stdin
 		f.Close()
+		// The hook can reach its own deadline after observing a failed
+		// attempt and starting the next one. That generation owns the
+		// lock independently. Check its actual final result as well.
 		why := readWake()
+		for end := time.Now().Add(task.HookWait()); why.Phase == "starting" && time.Now().Before(end); {
+			time.Sleep(20 * time.Millisecond)
+			current := readWake()
+			if !current.Gen.Matches(why.Gen) {
+				t.Fatal("叫醒登记被另一趟替换")
+			}
+			why = current
+		}
 		if broken && (err == nil || why.Phase != "failed" || !strings.Contains(why.Reason, "Rex 查询")) {
 			t.Errorf("列不出格子，钩子没说：报错 %v，留下的原因 %q", err, why.Reason)
 		}

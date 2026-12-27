@@ -216,6 +216,7 @@ func (j *runner) replacement(path string) (cur task.Cursor, changed, exists, rea
 	}
 	task.Check(err)
 	defer f.Close()
+	noChatReadAhead(f)
 	info, err := f.Stat()
 	task.Check(err)
 	p := b.replacing

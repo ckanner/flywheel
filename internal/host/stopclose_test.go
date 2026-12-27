@@ -345,3 +345,34 @@ func TestStaleRegistrationIsNotWrittenBack(t *testing.T) {
 		t.Errorf("拿旧登记存盘，答的是 %v，登记成了 %+v", err, now)
 	}
 }
+
+// A recovering parent can clear StopFailed without replacing the active judge
+// while find is asking if the old one is closing.
+func TestWakeAcceptsSameParentAfterClearingStopFailure(t *testing.T) {
+	h := closable(t)
+	task.Config.MS.Run = 800
+	r := proc.RunRecord{Record: proc.Self(), Gen: "parent1", JudgeGen: "child1"}
+	r.StopFailed.At = 1
+	task.Save(task.Dir+"run.json", r)
+	done := make(chan error, 1)
+	go func() { done <- proc.Protect(func() { h.Wake(true) }) }()
+	changed := false
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		select {
+		case e := <-done:
+			if e != nil || !changed || s4Actions() != "" {
+				t.Fatalf("active parent changed its status: changed=%v, error=%v, host actions=%s", changed, e, s4Actions())
+			}
+			return
+		default:
+		}
+		names, e := task.List("in/probe")
+		task.Must(e)
+		if !changed && len(names) > 0 {
+			r.StopFailed.At = 0
+			task.Save(task.Dir+"run.json", r)
+			changed = true
+		}
+	}
+	t.Fatal("healthy parent was treated as exiting")
+}

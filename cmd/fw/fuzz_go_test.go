@@ -60,7 +60,9 @@ var fuzzSeams = [][3]string{
 }`},
 	{"../../internal/task/task.go", "func Awake() int64 {", `func Awake() int64 {
 	n, _ := strconv.ParseInt(os.Getenv("FW_OUTER_AWAKE"), 10, 64)
-	return awake() + n
+	// The model advances simulated uptime explicitly. CI scheduling
+	// and process startup must not silently add extra simulated ticks.
+	return 100000000 + n
 }
 
 func awake() int64 {`},

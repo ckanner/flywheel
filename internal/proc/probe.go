@@ -131,6 +131,7 @@ func WatchParent() {
 	go func() {
 		defer reader.Close()
 		reader.Read(make([]byte, 1))
+		task.Point("parent-gone")
 		close(gone)
 	}()
 }

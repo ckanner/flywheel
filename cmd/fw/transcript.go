@@ -5,16 +5,24 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"fmt"
-	"github.com/ckanner/flywheel/internal/seat"
 	"io"
 	"os"
 	"slices"
 
 	"github.com/ckanner/flywheel/internal/hook"
+	"github.com/ckanner/flywheel/internal/seat"
 	"github.com/ckanner/flywheel/internal/task"
+	"golang.org/x/sys/unix"
 )
 
 // 对话记录的读取、往回翻、压缩尾行与重看。全部只读盘并把行交给 sessionStep。
+
+// APFS can prefetch another full block range after a long sequential
+// scan. Ask it to stop at our budget. The logical byte limit applies even
+// on filesystems that ignore the hint.
+func noChatReadAhead(f *os.File) {
+	_, _ = unix.FcntlInt(f.Fd(), unix.F_RDAHEAD, 0)
+}
 
 func nativeDoor() string {
 	if task.Config.Dev.Native {
@@ -35,6 +43,7 @@ func readBackLines(path string, floor, endOffset, limit int64, matchKnock func(s
 	}
 	task.Check(err)
 	defer f.Close()
+	noChatReadAhead(f)
 	info, err := f.Stat()
 	task.Check(err)
 	end := min(endOffset, info.Size())
@@ -191,6 +200,7 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 	}
 	task.Check(err)
 	defer f.Close()
+	noChatReadAhead(f)
 	info, err := f.Stat()
 	task.Check(err)
 	exists, size = true, info.Size()
@@ -368,6 +378,7 @@ func (j *runner) findTurnStartOffset(path, turn string, fromOff, toOff int64) in
 		return -1
 	}
 	defer f.Close()
+	noChatReadAhead(f)
 	_, err = f.Seek(fromOff, io.SeekStart)
 	if err != nil {
 		return -1
