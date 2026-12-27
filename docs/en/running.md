@@ -322,7 +322,7 @@ fw ctl follow R17 'Check the fallback too'
 
 The investigator gets a text snapshot of a commit. Use `--path` for a smaller scope. The default is Codex with Claude as reader. `--investigator claude` swaps them. A noninteractive query can run an experiment in a disposable offline copy. The worktree and personal settings stay out of the copy. Citations have to match complete lines. A peer checks each one and the inference. A submitted report stays preliminary until that check passes. If a session ends without a report, the runner asks up to twice, then offers resume or a fresh conversation. New information goes back through review.
 
-Use `--fault` to separate impact, cause, final outcome, degradation and monitoring. A resolution message alone cannot prove recovery. The optional local incident adapter requires an explicitly configured alert-triage installation. A missing observation stays unknown. No mitigation is applied.
+Use `--fault` to separate impact, cause, final outcome, degradation and monitoring. A resolution message alone cannot prove recovery. A claim of normal monitoring requires a quoted, timestamped metric or log entry inside the requested window. Empty results and series labels do not count. The optional local incident adapter requires an explicitly configured alert-triage installation. A missing observation stays unknown. No mitigation is applied.
 
 Press `c` on an offered report to discuss a repair, or use `fw start F17 --repo . --from-report R17 --revision "$paper_id" --request 'Fix the limit'` with the full paper ID. Confirm the new agreement yourself. An unconfirmed cause also requires a reproducer against the old version. If the referenced report changes or fails review, the repair stops. Start again from the updated report.
 

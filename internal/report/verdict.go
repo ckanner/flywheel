@@ -142,7 +142,7 @@ func (r Record) Validate(x Finding, files FileReader) error {
 	}
 	if x.NormalSample != "" || x.Telemetry == "normal" {
 		f, ok := r.observation(evidence[x.NormalSample])
-		if !ok || f.External || x.Telemetry != "normal" || f.From == "" || f.To == "" || !slices.Contains([]string{"grafana_query_metrics", "grafana_query_logs", "sample"}, f.Tool) {
+		if !ok || x.Telemetry != "normal" || !f.includesSample(evidence[x.NormalSample].Quote) {
 			return errors.New("正常监控须指向实际时间窗内取到的正常样本，不能只引用恢复通知")
 		}
 	}

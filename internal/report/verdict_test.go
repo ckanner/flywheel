@@ -11,7 +11,7 @@ func snapshot() (Record, Finding, project.Material) {
 	rec := Record{Question: "Was the request healthy?", Commit: strings.Repeat("a", 40), Fault: true, Resolved: true, Facts: []Evidence{
 		{ID: "Q1", Tool: "grafana_query_logs", Query: "service", From: "12:00", To: "12:05", Text: "start\nupstream timeout\nfallback succeeded"},
 		{ID: "Q2", Tool: "thread", Text: "working", External: true},
-		{ID: "Q3", Tool: "grafana_query_metrics", Query: "samples", From: "12:05", To: "12:10", Text: "success=1 latency=0.1"},
+		{ID: "Q3", Tool: "grafana_query_metrics", Query: "samples", From: "2026-01-01T00:00:00Z", To: "2026-01-01T00:10:00Z", Text: `{"series":[{"metric":{"signal":"success"},"samples":[{"tsSec":1767225601,"value":"1"}]}]}`},
 	}}
 	files := project.Material{Files: map[string][]byte{"handler.go": []byte("charge()\nretryAfterTimeout()\nreturn success\n")}}
 	f := Finding{Question: rec.Question, Outcome: Confirmed, Conclusion: "Timeout followed by a successful retry", Unknowns: "frequency", Owner: "client", Affected: "one request", Cause: "upstream timeout", Supports: []string{"E1", "E2"}, RuledOut: []Alternative{{"total failure", "E3", "fallback ran"}}, Final: "success", Process: "retry", Telemetry: "missing", Evidence: []Proof{
@@ -61,7 +61,7 @@ func TestRecoveryDoesNotEraseProcessDegradation(t *testing.T) {
 	x.Outcome = Healthy
 	x.Telemetry = "normal"
 	x.NormalSample = "E5"
-	x.Evidence = append(x.Evidence, Proof{"E5", "@Q3", 1, 1, "success=1 latency=0.1", "now normal"})
+	x.Evidence = append(x.Evidence, Proof{"E5", "@Q3", 1, 1, r.Facts[2].Text, "now normal"})
 	for _, state := range []string{"failed", "slow", "retry", "fallback", "unknown"} {
 		x.Process = state
 		if r.Validate(x, m) == nil {
@@ -101,5 +101,54 @@ func TestRecoveryDoesNotEraseProcessDegradation(t *testing.T) {
 	v.Evidence[0].Valid = false
 	if x.Check(v) == nil {
 		t.Fatal("review contradicts verdict")
+	}
+}
+
+func TestNormalSampleNeedsQuotedObservationInsideWindow(t *testing.T) {
+	r, x, m := snapshot()
+	x.Telemetry = "normal"
+	x.NormalSample = "E5"
+	f := &r.Facts[2]
+	valid := `{"series":[{"samples":[{"tsSec":1767225600.5,"value":"0"}]}]}`
+	empty := `{"seriesCount":0,"series":[]}`
+	log := `{"streams":[{"entries":[{"tsNs":"1767225600000000000","isoTime":"2026-01-01T00:00:00.000Z","line":"request completed"}]}]}`
+	for _, c := range []struct {
+		name, raw  string
+		logs, want bool
+	}{
+		{"no rows", empty, false, false},
+		{"labels only", `{"series":[{"metric":{"value":"1"},"samples":[]}]}`, false, false},
+		{"timestamp only", strings.Replace(valid, `,"value":"0"`, "", 1), false, false},
+		{"NaN", strings.Replace(valid, `"0"`, `"NaN"`, 1), false, false},
+		{"stale", strings.Replace(valid, "1767225600.5", "1767225599.9", 1), false, false},
+		{"future", strings.Replace(valid, "1767225600.5", "1767226200.1", 1), false, false},
+		{"wrong shape", log, false, false},
+		{"metadata", valid, false, false},
+		{"metric", valid, false, true},
+		{"logs", log, true, true},
+		{"empty log", strings.Replace(log, "request completed", "", 1), true, false},
+		{"old log", strings.Replace(log, "2026-", "2025-", 1), true, false},
+		{"request failed", `{"error":"failed"}`, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f.Tool = "grafana_query_metrics"
+			if c.logs {
+				f.Tool = "grafana_query_logs"
+			}
+			f.Text = readable([]byte(c.raw))
+			p := Proof{"E5", "@Q3", 1, strings.Count(f.Text, "\n") + 1, f.Text, "reported as normal"}
+			if c.name == "metadata" {
+				p.End = 2
+				p.Quote = strings.Join(strings.Split(f.Text, "\n")[:2], "\n")
+			}
+			if err := r.Verify(p, m); err != nil {
+				t.Fatal("bad control quotation", err)
+			}
+			v := x
+			v.Evidence = append(x.Evidence, p)
+			if err := r.Validate(v, m); (err == nil) != c.want {
+				t.Fatal("sample decision", err)
+			}
+		})
 	}
 }
