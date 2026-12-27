@@ -17,7 +17,7 @@ type Project struct {
 	Git   struct{ From, Into string }
 	Check map[string]Command
 	Paths struct{ Tests, Risky, Protected, Bring []string }
-	App   struct{ Start, Ready string }
+	App   Application
 	Facts map[string]string
 	Never []string
 }
@@ -139,6 +139,11 @@ func (p Page) CheckProject(project Project) error {
 		}
 	}
 	for _, a := range p.Criteria {
+		if a.Kind == Action && p.Output == "代码" {
+			if err := project.App.Validate(a.Compare); err != nil {
+				return fmt.Errorf("%s %w", a.ID, err)
+			}
+		}
 		if a.Kind != Check {
 			continue
 		}

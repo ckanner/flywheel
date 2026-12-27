@@ -36,7 +36,7 @@ func (p Page) elements() map[string]element {
 	}
 	for _, a := range p.Criteria {
 		es[a.ID] = element{"A", strings.Join([]string{a.Kind, a.Expect, a.Text, fmt.Sprint(a.Compare)}, "\000"), a.Requirements}
-		for _, c := range a.Cases {
+		for _, c := range slices.Concat(a.Cases, a.Steps) {
 			es[c.ID] = element{"case", c.Text, []string{a.ID}}
 		}
 	}

@@ -15,7 +15,7 @@ func ProjectFile(raw []byte) (Project, error) {
 		Git   struct{ From, Into string }
 		Check map[string]Command
 		Paths struct{ Tests, Risky, Protected, Bring []string }
-		App   struct{ Start, Ready string }
+		App   Application
 		Facts map[string]any
 		Never []string
 	}

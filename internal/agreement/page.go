@@ -29,6 +29,7 @@ type Criterion struct {
 	ID, Kind, Expect, Text string
 	Requirements           []string
 	Cases                  []Item
+	Steps                  []Item `json:",omitempty"`
 	Compare                bool
 }
 
@@ -139,13 +140,17 @@ func Parse(raw string) (Page, error) {
 		if section == "验收" {
 			if m := example.FindStringSubmatch(line); m != nil {
 				if last == "" || !strings.HasPrefix(m[1], last+".") || len(ln) == len(strings.TrimLeft(ln, " \t")) {
-					return fail("测试情况要缩进并跟在对应检查后面")
+					return fail("子项要缩进并紧跟对应的检查或操作")
 				}
 				a := &p.Criteria[len(p.Criteria)-1]
-				if a.Kind != Check {
-					return fail("测试情况只属于检查")
+				switch a.Kind {
+				case Check:
+					a.Cases = append(a.Cases, Item{m[1], m[2]})
+				case Action:
+					a.Steps = append(a.Steps, Item{m[1], m[2]})
+				default:
+					return fail("子项只属于检查或操作")
 				}
-				a.Cases = append(a.Cases, Item{m[1], m[2]})
 				continue
 			}
 			m := criterion.FindStringSubmatch(line)
@@ -260,6 +265,12 @@ func (p Page) Validate() error {
 				seen[c.ID] = true
 			}
 		case Action:
+			for _, step := range a.Steps {
+				if seen[step.ID] || strings.TrimSpace(step.Text) == "" {
+					return fmt.Errorf("%s 重复或缺少操作", step.ID)
+				}
+				seen[step.ID] = true
+			}
 			actions = true
 			compare = compare || a.Compare
 		case Human, Review:
