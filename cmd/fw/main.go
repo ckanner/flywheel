@@ -532,6 +532,12 @@ func await(m task.Message, restart func()) {
 			if reply.Reason != "" {
 				panic(hook.Exit{Code: 4, Reason: reply.Reason})
 			}
+			if m.Op == "merge" {
+				var state struct{ Delivered string }
+				if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.Delivered != "" {
+					fmt.Println("已合并", shortCode(state.Delivered))
+				}
+			}
 			return
 		}
 		if !time.Now().Before(end) {
@@ -571,7 +577,7 @@ func await(m task.Message, restart func()) {
 		var s published
 		if task.ReadJSON(task.Dir+"state.json", &s) == nil {
 			for _, line := range strings.Split(s.Warning, "\n") {
-				if strings.HasPrefix(line, "正在核对对话记录") {
+				if strings.HasPrefix(line, "正在核对") {
 					panic(hook.Exit{Code: 5, Reason: line})
 				}
 			}

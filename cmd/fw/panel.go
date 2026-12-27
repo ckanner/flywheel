@@ -22,6 +22,8 @@ var reasons = map[string]string{
 	"nodoor": "信没送到，请帮忙", "noreceipt": "没收到回执，请帮忙", "noprogress": "改了几轮没进展，请定方向",
 }
 
+func shortCode(code string) string { return code[:min(12, len(code))] }
+
 func (j *runner) panel() {
 	s, g := j.State, j.Gate
 	a := g.Wait
@@ -34,7 +36,7 @@ func (j *runner) panel() {
 	case s.Stopped:
 		s.Line = "正在停止"
 	case g.Done:
-		s.Line = "已合并"
+		s.Line = "已合并 " + shortCode(s.Delivered)
 	case s.Mailbox != "":
 		s.Line, s.Needs = s.Mailbox, true
 	case s.Problem != "":
@@ -58,6 +60,9 @@ func (j *runner) panel() {
 	case a != nil:
 		s.Needs = a.Kind != "appeal"
 		s.Line = reasons[a.Kind]
+		if a.Kind == "deliver" && a.Key != nil {
+			s.Line += " " + shortCode(a.Key.Code)
+		}
 		if a.Kind == "stuck" {
 			s.Line = reasons[a.Arg]
 		}

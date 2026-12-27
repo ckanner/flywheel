@@ -114,6 +114,10 @@ func place(name string) string {
 			break
 		}
 		at = append(at, fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line))
+		// 只读枚举与写树共用 Git 入口，按发出枚举的调用标记，不把新增的写入归为轮询。
+		if name == "git" && filepath.Base(f.File) == "tree.go" && strings.Contains(source(f.File, f.Line), `"ls-files"`) {
+			at = append(at, "ls-files")
+		}
 		healthy = healthy || strings.Contains(source(f.File, f.Line), `j.record("healthy"`)
 	}
 	if healthy {
@@ -158,12 +162,12 @@ func source(file string, line int) string {
 	return sources[file][line-1]
 }
 
-// Polling 是只看不写、看几遍每次都不一样的动作：列工作树里的文件（tree.go:54）、列会话、列格子（rex.go:102）。
+// Polling 是只看不写、看几遍每次都不一样的动作：列工作树里的文件（ls-files）、列会话、列格子（rex.go:102）。
 // 记 healthy 的那几步也是，早晚不定。问“在不在”和答话（probe.go）也是：有人来问才有，次数跟着问的人变。写索引、写树、取一份副本、关格都会改东西，不算“看一眼”。
 func Polling(name, at string) bool {
 	switch name {
 	case "git":
-		return strings.HasPrefix(at, "git<tree.go:33<tree.go:54<")
+		return strings.Contains(at, "<ls-files<")
 	case "rex-ls":
 		return true
 	case "rex-block":

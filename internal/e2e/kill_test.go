@@ -262,7 +262,7 @@ func (p point) probing() bool { return strings.Contains(p.place, "<probe.go:") }
 func (p point) polling() bool {
 	switch p.name {
 	case "git":
-		return strings.HasPrefix(p.place, "git<tree.go:33<tree.go:54<")
+		return strings.Contains(p.place, "<ls-files<")
 	case "rex-ls":
 		return true
 	case "rex-block":

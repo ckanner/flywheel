@@ -1,9 +1,11 @@
 package task
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -21,11 +23,21 @@ type Cache struct {
 
 // 只用用户的索引列出跟踪的路径。更新、写树、铺副本都用自己的索引。
 func git(index, input string, args ...string) string {
-	flags := []string{"--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.filemode=true", "-c", "core.trustctime=true", "-c", "core.splitIndex=false"}
+	out, why := gitOutput(index, input, args...)
+	Check(why)
+	return out
+}
+
+func gitOutput(index, input string, args ...string) (string, error) {
+	var diag bytes.Buffer
+	flags := []string{"--no-optional-locks", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.filemode=true", "-c", "core.trustctime=true", "-c", "core.splitIndex=false",
+		"-c", "core.checkStat=default", "-c", "core.untrackedCache=false", "-c", "core.ignoreStat=false", "-c", "core.sparseCheckout=false", "-c", "index.sparse=false"}
 	prepare := func(c *exec.Cmd) {
 		c.Dir, c.Stdin = Config.Tree, strings.NewReader(input)
+		c.Stderr = io.MultiWriter(c.Stderr, &diag)
 		// 启动飞轮时继承的 Git 环境可能指向别的仓库或索引。
 		c.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
+		c.Env = append(c.Env, "LC_ALL=C")
 		if index != "" {
 			c.Env = append(c.Env, "GIT_INDEX_FILE="+index)
 		}
@@ -36,10 +48,48 @@ func git(index, input string, args ...string) string {
 	if err != nil {
 		Check(fmt.Errorf("git %s %s：%w", args[0], Config.Tree, err))
 	}
-	return string(b)
+	// 非 required 的过滤器失败时，Git 会照样退 0，不能把未经过滤的字节算成已核对。
+	for line := range strings.Lines(diag.String()) {
+		if strings.HasPrefix(line, "error:") || strings.HasPrefix(line, "fatal:") {
+			return "", fmt.Errorf("git %s %s：%s", args[0], Config.Tree, strings.TrimSpace(diag.String()))
+		}
+	}
+	return string(b), nil
 }
 
-func (cache *Cache) Tree() Snapshot {
+func (cache *Cache) Tree() Snapshot { return cache.tree(false) }
+
+// 用副索引核对，失败或取消都不能污染普通轮询正在用的那一份。
+func (cache *Cache) Content() Snapshot {
+	if cache.index == "" {
+		// 首次没有可沿用的内容，本就从空索引开始。失败的索引不能混入下一眼。
+		var cold Cache
+		fresh := cold.tree(false)
+		*cache = cold
+		return fresh
+	}
+	work := Cache{index: filepath.Join(indexDir(), "fw-"+Token()), paths: cache.paths}
+	defer func() {
+		if cache.index != work.index {
+			Unlink(work.index)
+		}
+		Unlink(work.index + ".lock")
+	}()
+	if f, err := OpenRead(cache.index); !os.IsNotExist(err) {
+		Check(err)
+		defer f.Close()
+		dst, err := OpenFile(work.index, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		Check(err)
+		_, err = io.Copy(dst, f)
+		Check(errors.Join(err, dst.Close()))
+	}
+	fresh := work.tree(true)
+	Remove(cache.index)
+	*cache = work
+	return fresh
+}
+
+func (cache *Cache) tree(content bool) Snapshot {
 	started := time.Now().Truncate(time.Second)
 	if cache.index == "" {
 		dir := indexDir()
@@ -53,7 +103,7 @@ func (cache *Cache) Tree() Snapshot {
 	// 已跟踪的文件即使被忽略也要看。
 	list := git("", "", "ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard", "--", ".", ":(exclude,icase).fw")
 	paths := map[string]bool{}
-	var names strings.Builder
+	var names, gone strings.Builder
 	check := ScanCheckpoint()
 	for entry := range strings.SplitSeq(list, "\x00") {
 		check()
@@ -62,18 +112,21 @@ func (cache *Cache) Tree() Snapshot {
 			continue
 		}
 		p := entry[2:]
-		if entry[0] != '?' {
+		if content || entry[0] != '?' {
 			st, err := os.Lstat(filepath.Join(Config.Tree, p))
 			if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) || err == nil && st.IsDir() {
 				continue
 			}
 			Must(err)
+			// 索引时间为零时 Git 不做同秒检查。选第一秒，最早的文件从副索引移除后重加。
+			if content && st.ModTime().Unix() <= 1 {
+				gone.WriteString(p + "\x00")
+			}
 		}
 		paths[p] = true
 		names.WriteString(p + "\x00")
 	}
 	// 上次新添的文件可能已被删除或改为忽略。
-	var gone strings.Builder
 	for p := range cache.paths {
 		check()
 		if !paths[p] {
@@ -88,7 +141,18 @@ func (cache *Cache) Tree() Snapshot {
 			Check(chtimes(cache.index, index.ModTime()))
 		}
 	}
+	if content {
+		if _, err := Stat(cache.index); !os.IsNotExist(err) {
+			Check(err)
+			Check(chtimes(cache.index, time.Unix(1, 0)))
+		}
+	}
 	git(cache.index, names.String(), "update-index", "--add", "--replace", "-z", "--stdin")
+	if content {
+		// update-index 已完成本次核对。write-tree 重写缓存树时会再次按时间读“可能同秒”的
+		// 文件，重复触发过滤器。仅在这次写树期间让它看到一个晚于文件时间的副索引。
+		Check(chtimes(cache.index, time.Unix(1<<32-1, 0)))
+	}
 	t := Snapshot{Code: strings.TrimSpace(git(cache.index, "", "write-tree"))}
 	// 有的 Git 只比整秒。让下次扫描对本次扫描开始那一秒及以后改过的文件再比内容。
 	Check(chtimes(cache.index, started))
@@ -129,27 +193,89 @@ func Receipt(n int) bool {
 type Snapshot struct{ Code, Table string }
 
 // 每次检查都有新目录。用树号重建索引，工作树和下一次扫描都不会影响它。
-func (t Snapshot) Freeze(dir string) error {
+func (t Snapshot) Freeze(dir string) error { return t.freeze(dir, false) }
+
+// FreezeForCheck 在启动检查之前额外逐文件核对原始字节；单独恢复历史快照时原工作目录可能已经改了。
+func (t Snapshot) FreezeForCheck(dir string) error { return t.freeze(dir, true) }
+
+func (t Snapshot) freeze(dir string, compare bool) error {
 	index := filepath.Join(dir, ".fw", "index")
 	Mk(filepath.Dir(index))
 	git(index, "", "read-tree", t.Code)
 	// 绝对前缀会让 Git 在原目录被删后沿旧路径重新建目录。先进入本次独占的副本再铺文件。
 	repo := strings.TrimSuffix(git("", "", "rev-parse", "--absolute-git-dir"), "\n")
-	git(index, "", "-C", dir, "--git-dir="+repo, "--work-tree=.", "checkout-index", "--all", "--prefix=./")
+	_, checkoutErr := gitOutput(index, "", "-C", dir, "--git-dir="+repo, "--work-tree=.", "checkout-index", "--all", "--prefix=./")
 	Remove(index)
 	Put(dir+"/.fw/cases.json", []byte(t.Table), 0600)
 	// 外部链接会让检查在副本中读到仍在改动的原件。
 	tree := FS(dir)
 	check := ScanCheckpoint()
-	return fs.WalkDir(tree, ".", func(p string, f fs.DirEntry, err error) error {
+	var a, b [64 << 10]byte
+	walkErr := fs.WalkDir(tree, ".", func(p string, f fs.DirEntry, err error) error {
 		check()
-		if err != nil || f.Type()&os.ModeSymlink == 0 {
+		if err != nil || f.IsDir() || strings.HasPrefix(p, ".fw/") {
 			return err
 		}
+		if f.Type()&os.ModeSymlink == 0 {
+			if compare || checkoutErr != nil {
+				if err := compareCopy(dir, p, a[:], b[:], check); err != nil {
+					return fmt.Errorf("副本 %s：%w", p, err)
+				}
+			}
+			return nil
+		}
 		target, err := fs.ReadLink(tree, p)
+		if err != nil {
+			return err
+		}
+		if compare {
+			orig, e := os.Readlink(filepath.Join(Config.Tree, p))
+			if e != nil || orig != target {
+				return fmt.Errorf("副本链接 %s 与工作目录不一致", p)
+			}
+		}
 		if filepath.IsAbs(target) || !filepath.IsLocal(filepath.Join(filepath.Dir(p), target)) {
 			return fmt.Errorf("链接超出副本范围 %s", p)
 		}
-		return err
+		return nil
 	})
+	return errors.Join(walkErr, checkoutErr)
+}
+
+func compareCopy(dir, p string, a, b []byte, check func()) error {
+	src, err := OpenFile(filepath.Join(Config.Tree, p), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := OpenFile(filepath.Join(dir, p), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	si, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	di, err := dst.Stat()
+	if err != nil {
+		return err
+	}
+	if (si.Mode()^di.Mode())&0100 != 0 {
+		return errors.New("执行权限与工作目录不一致")
+	}
+	for {
+		check()
+		n, x := io.ReadFull(src, a)
+		m, y := io.ReadFull(dst, b)
+		if n != m || !bytes.Equal(a[:n], b[:m]) {
+			return errors.New("原始字节与工作目录不一致，请核对过滤器及并发修改")
+		}
+		if x == y && (x == io.EOF || x == io.ErrUnexpectedEOF) {
+			return nil
+		}
+		if x != nil || y != nil {
+			return errors.Join(x, y)
+		}
+	}
 }

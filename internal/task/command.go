@@ -58,6 +58,7 @@ func (s Spec) StartupWait(fallback time.Duration) time.Duration {
 }
 
 func (s Spec) JudgeWait() time.Duration { return commandWait(s.MS.Judge, defaultJudgeMS) }
+func RefreshWait() time.Duration        { return commandWait(Config.MS.Refresh, 60000) }
 func OrphanWait() time.Duration         { return commandWait(Config.MS.Orphan, defaultOrphanMS) }
 func RunWait() time.Duration            { return commandWait(Config.MS.Run, defaultRunMS) }
 func ReadyWait() time.Duration          { return commandWait(Config.MS.Ready, defaultReadyMS) }

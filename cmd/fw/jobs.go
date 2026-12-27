@@ -136,7 +136,7 @@ func (j *runner) start(t task.Snapshot) {
 	}
 	dir := task.Dir + "rounds/" + task.Num(n) + "/" + s.Stage + "-" + task.Token()
 	tree, out := dir+"/tree", dir+"/out"
-	if err := t.Freeze(tree); err != nil {
+	if err := t.FreezeForCheck(tree); err != nil {
 		removeTree(tree)
 		m := nowMoment()
 		j.record("unreadable", facts{ID: err.Error(), Moment: &m})

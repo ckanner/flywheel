@@ -32,7 +32,7 @@ type Spec struct {
 	Reopen                        int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
-	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job, Startup, Quiet, Orphan int }
+	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job, Startup, Quiet, Orphan, Refresh int }
 }
 
 func Init(role, id string) {
@@ -619,6 +619,7 @@ type Ruling struct {
 }
 
 type State struct {
+	Delivered   string   `json:",omitempty"`
 	PlanWarning string   `json:",omitempty"`
 	HookProblem string   `json:",omitempty"`
 	HookAsked   []string `json:",omitempty"`

@@ -178,6 +178,7 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 		if len(a) != 1 || sessionProjection(s) != "idle" || !g.Merge(id, w) {
 			return false
 		}
+		s.Delivered = w.Code
 		s.LaunchOpen = false
 	case "ack":
 		if len(a) != 2 {

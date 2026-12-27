@@ -148,13 +148,11 @@ func isIrreversibleOp(op string) bool {
 	return op == "merge" || op == "ack" || op == "rework"
 }
 
-func riskyGate(g *gate.State, w gate.Seen) bool {
-	if g == nil {
-		return false
-	}
+func gatePreview(g *gate.State, w gate.Seen) (string, bool) {
 	var copyState gate.State
 	task.Must(json.Unmarshal(task.JSON(g), &copyState))
-	return copyState.Step(w) == "deliver" || copyState.Launch != g.Launch
+	action := copyState.Step(w)
+	return action, action == "deliver" || copyState.Launch != g.Launch
 }
 
 func sessionProjection(s *task.State) string {

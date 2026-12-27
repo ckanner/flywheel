@@ -10,11 +10,6 @@ e2e skip TestRecountAfterStopLeavesNoPaneUnsaid
 e2e skip TestRestoredPaneWaitsPastRunDeadline
 e2e skip TestTwoStopsAtOnceBothAskYouToLook
 
-e2e red TestEveryoneNamesTheDeliveredOne
-e2e red TestLeftoverRefIsSweptOnRecovery
-e2e red TestPauseDoesNotWaitForContentRefresh
-e2e red TestSlowContentCheckIsSaid
-
 unit skip TestFuzzPart
 unit skip TestInsideTheSandbox
 unit skip TestJoinedBetweenLooks
@@ -26,20 +21,6 @@ unit skip TestQuietExitSeesTheNewborn
 unit skip TestSleeps
 unit skip TestSlowSecondStep
 unit skip TestToolMailAgainstBefore
-
-unit red TestAckAndReworkReadContentToo
-unit red TestContentRefreshEveryMinuteByDefault
-unit red TestEditAfterFinalReadDeliversTheFrozenOne
-unit red TestFailedContentRefreshOnlyWarns
-unit red TestFrozenCopyIsWhatWasSeen
-unit red TestMergeNeedsTheFrozenOneKept
-unit red TestMergeReadsContentNotFileTimes
-unit red TestMissedEditIsFoundByContentRefresh
-unit red TestOneDecisionReadsContentOnce
-unit red TestPageNeverStandsOnStaleContent
-unit red TestRefIsDroppedOnlyIfStillTheOldOne
-unit red TestSessionFuzzesTheProgram
-unit red TestUserGitSettingsDoNotHideEdits
 
 # 下面三组挪到第 1a-2 步做，在 1a-1 里一直是红的，交付时也是。使用者 2026-12-26 定（原则六、八），2026-12-25 定（系统读不了）。
 

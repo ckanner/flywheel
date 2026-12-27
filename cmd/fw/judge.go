@@ -50,8 +50,9 @@ type published struct {
 }
 
 type runner struct {
-	scan   chatScan
-	status *proc.Judge
+	content contentScan
+	scan    chatScan
+	status  *proc.Judge
 	*task.State
 	h *host.Host
 	// 只有裁判主循环决定是否收结果，后台只负责执行和收尾。
@@ -1288,13 +1289,16 @@ func (j *runner) page(d *facts) bool {
 	if j.Session != "idle" {
 		return false
 	}
-	t := j.tree()
+	t := j.readContent()
 	j.verifyChat()
 	d.Code, d.Table = t.Code, t.Table
 	// 是否放行由 gate.onPage 判断。这里只为版本过期给出具体的拒绝原因。
 	if page := j.Gate.Wait; page != nil && page.Kind == "deliver" && *page.Key != j.version(t) {
 		d.Refusal = "交付页对应的代码、用例表或约定已变，交付页已失效"
 		return false
+	}
+	if d.Message != nil && d.Message.Op == "merge" && j.Session == "idle" && j.Gate.Wait != nil && j.Gate.Wait.Kind == "deliver" {
+		j.pin(t.Code)
 	}
 	return j.Session == "idle"
 }
@@ -1452,6 +1456,14 @@ func (j *runner) warnings() string {
 	if j.PlanWarning != "" {
 		reasons = append(reasons, j.PlanWarning)
 	}
+	for _, msg := range []string{j.content.checking, j.content.warning, j.content.pinWarning} {
+		if msg != "" {
+			reasons = append(reasons, msg)
+		}
+	}
+	if j.content.changed {
+		reasons = append(reasons, "合并后工作目录又变了，交付的仍是 "+shortCode(j.Delivered))
+	}
 	if j.scan.warning != "" {
 		reasons = append(reasons, j.scan.warning)
 	}
@@ -1483,6 +1495,8 @@ func (j *runner) look(source string, fn func()) bool {
 }
 
 func (j *runner) tick() {
+	j.content.checked = task.Snapshot{}
+	j.content.pinned = ""
 	defer j.chatBatch()()
 	task.PausedPoll = j.Gate.Paused
 	defer func() { task.PausedPoll = false }()
@@ -1498,6 +1512,10 @@ func (j *runner) tick() {
 		return
 	}
 	j.look("轮询", func() { j.poll(v) })
+	if j.Gate.Done {
+		j.deliveredTree()
+	}
+	j.sweepPins()
 	if task.Orphaned() {
 		return
 	}
@@ -1578,7 +1596,7 @@ func (j *runner) poll(v map[string]bool) {
 		if !j.look("信箱", func() { d = j.observe(t) }) {
 			return
 		}
-		t = j.snapshot()
+		t = j.observedTree(result != nil || j.job == nil && s.Stage != "" && !g.Paused && !g.Quota)
 		if t.Code == "" {
 			if g.Paused {
 				j.cancel()
@@ -1650,7 +1668,7 @@ func (j *runner) poll(v map[string]bool) {
 	if s.Cleanup {
 		j.cancel()
 	} else if j.WaitingLock == "" && !g.Paused && !g.Quota && s.Session == "idle" && j.job == nil && j.active(t) {
-		if j.look("对话记录", j.verifyChat) && s.Session == "idle" {
+		if j.confirmCandidate(t) && j.look("对话记录", j.verifyChat) && s.Session == "idle" {
 			j.start(t)
 		}
 	}
@@ -1681,7 +1699,11 @@ func (j *runner) advance(d facts, t task.Snapshot) {
 			!g.Done && !g.Paused && !g.Quota && s.Session == "idle" {
 			w.Dispute = &gate.Dispute{Issue: d.Dispute.Issue, Proof: s.Proof, Contract: d.Dispute.Contract}
 		}
-		if riskyGate(g, w) {
+		action, risky := gatePreview(g, w)
+		if (action == "check" || action == "deliver" || action == "appeal" || action == "segment") && !j.confirmCandidate(t) {
+			return
+		}
+		if risky {
 			if !j.look("对话记录", j.verifyChat) || s.Session != "idle" {
 				return
 			}
