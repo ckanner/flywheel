@@ -16,6 +16,8 @@ import (
 )
 
 type PlanInput struct {
+	SplitFrom                     string `json:",omitempty"`
+	Replaces                      string `json:",omitempty"`
 	Retry                         string `json:",omitempty"`
 	Allowance                     *int   `json:",omitempty"`
 	Instance, Brief, Draft, Prior string
@@ -35,6 +37,7 @@ type PlanReply struct {
 	Advice []string  `json:"advice"`
 }
 type PlanReport struct {
+	MapChanges     []string      `json:",omitempty"`
 	Alternative    *Alternative  `json:",omitempty"`
 	Design         *design.Sheet `json:",omitempty"`
 	Fault          *task.Failure `json:",omitempty"`
@@ -144,6 +147,24 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	}
 	contextData := map[string]any{"request": b.Request, "project": b.Base.Project, "due": planDue(p), "previous": previous.Blocks}
 	instructions := planInstructions
+	if e = b.distribute(ctx, d.Map, i.SplitFrom); e != nil {
+		return r, e
+	}
+	previousMap, diff, err := b.mapChange(j.Home, d.Map, p, i.Replaces)
+	if err != nil {
+		return r, err
+	}
+	if d.Map != nil {
+		r.MapChanges = diff
+		contextData["projects"] = b.projects()
+		contextData["map"] = d.Map
+		if previousMap.Map != nil {
+			contextData["previousMap"] = previousMap.Map
+			contextData["previousTask"] = previousMap.Raw
+			contextData["changes"] = diff
+		}
+		instructions += "\n这是总图，只交付总图和第一块的详细约定。核对每条要求的归属、仓库、接口、依赖、完成条件、首块约定和上一版仍有的义务。用户没有明确排除的不能擅自删掉。多仓库联调须安排在最后一块合并前进行。"
+	}
 	if e = s.compare(ctx, b, d, p, alt, previous, &r); e != nil || len(r.Blocks) > 0 {
 		return r, e
 	}
@@ -154,7 +175,15 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 		instructions += "\n核对不出另一稿的理由是否确实没有其他选择，有选择时必须在取舍一行退回。"
 	}
 	if src := b.Base.FromReport; src != nil {
-		l, bg, err := Link(ctx, j.Home, b.Base.Root, src.Task, src.Paper)
+		repo := b.Base.Root
+		if part := b.Base.Part; part != nil {
+			m, e := MapOrder(j.Home, part.Parent, part.Revision)
+			if e != nil || digest(m.FromReport) != digest(src) {
+				return r, errors.New("总图绑定的报告已变化")
+			}
+			repo = m.Root
+		}
+		l, bg, err := Link(ctx, j.Home, repo, src.Task, src.Paper)
 		if err != nil || l.Instance != src.Instance {
 			return r, errors.New("原版报告已失效")
 		}
@@ -205,14 +234,24 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	if e != nil || len(r.Blocks) > 0 {
 		return r, e
 	}
-	if p.Output != "代码" && p.Output != "设计稿" {
+	if p.Output != "代码" && p.Output != "设计稿" && p.Output != "总图" {
 		return r, errors.New("这份约定不交代码，不能开始开发")
 	}
 	o := b.Base
+	o.Map = d.Map
+	if o.Map != nil {
+		o.SplitFrom = i.SplitFrom
+		o.Parent, o.Version, o.Before, o.Examiners, o.Decisions, o.Initial = "", 1, evidence.Before{}, nil, nil, ""
+		o.Changes = d.Changes
+		o.Automatic, o.Permission = false, agreement.Permission{}
+	}
+	if i.Replaces != "" {
+		o.Parent, o.Version = i.Replaces, previousMap.Version+1
+	}
 	o.Design = art
 	o.Compared = s.order.Compared
 	o.Raw, o.ReviewID = d.Raw, digest(r)
-	if b.Amendment != "" {
+	if b.Amendment != "" && o.Map == nil {
 		o.Parent, o.Version, o.Changes = b.Base.Digest(), b.Base.Version+1, d.Changes
 		o.Automatic, o.Decisions, o.Permission = false, nil, agreement.Permission{}
 	} else if p.Output == "代码" {
@@ -243,12 +282,24 @@ func (b Brief) Proposal(home string, r PlanReport, automatic bool, level string)
 	}
 	check := r
 	check.Revision = ""
-	if o.ReviewID != digest(check) || (Draft{Brief: r.Input.Brief, Raw: o.Raw, Changes: o.Changes, Design: o.designChoice(), Comparison: o.comparison()}).Digest() != r.Input.Draft || o.Root != b.Base.Root || o.Base != b.Base.Base || o.Commit != b.Base.Commit || digest(o.Project) != digest(b.Base.Project) {
+	if o.ReviewID != digest(check) || (Draft{Map: o.Map, Brief: r.Input.Brief, Raw: o.Raw, Changes: o.Changes, Design: o.designChoice(), Comparison: o.comparison()}).Digest() != r.Input.Draft || o.Root != b.Base.Root || o.Base != b.Base.Base || o.Commit != b.Base.Commit || digest(o.Project) != digest(b.Base.Project) {
 		return none, errors.New("待批准的版本没有对应的评审")
 	}
 	p, e := agreement.Parse(o.Raw)
 	if e != nil {
 		return none, e
+	}
+	if e = o.validateMembership(p); e != nil {
+		return none, e
+	}
+	if o.Map != nil {
+		if e = b.checkMap(*o.Map, p); e != nil {
+			return none, e
+		}
+		old, changes, err := b.mapChange(home, o.Map, p, r.Input.Replaces)
+		if o.SplitFrom != r.Input.SplitFrom || err != nil || o.Parent != r.Input.Replaces || o.Version != old.Version+1 || !slices.Equal(changes, r.MapChanges) || level != "" || automatic {
+			return none, errors.New("请核对这一版总图并单独批准")
+		}
 	}
 	if e = o.Compared.check(p); e != nil {
 		return none, e
@@ -277,7 +328,7 @@ func (b Brief) Proposal(home string, r PlanReport, automatic bool, level string)
 	if blocks, e := planAnswer(p, r.Answer); e != nil || len(blocks) > 0 {
 		return none, errors.New("约定评审尚有未解决的意见")
 	}
-	if b.Amendment != "" && (automatic || level != "" || o.Parent != b.Base.Digest() || o.Version != b.Base.Version+1) {
+	if b.Amendment != "" && o.Map == nil && (automatic || level != "" || o.Parent != b.Base.Digest() || o.Version != b.Base.Version+1) {
 		return none, errors.New("修订必须在本次开发会话重新确认")
 	}
 	if level != "" {

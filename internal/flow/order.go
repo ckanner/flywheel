@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/atlas"
 	"github.com/ckanner/flywheel/internal/design"
 	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/seat"
@@ -21,6 +22,9 @@ import (
 )
 
 type Order struct {
+	Settings, SplitFrom, Initial                string             `json:",omitempty"`
+	Map                                         *ProjectMap        `json:",omitempty"`
+	Part                                        *atlas.Link        `json:",omitempty"`
 	Compared                                    *Compared          `json:",omitempty"`
 	FromReport                                  *task.ReportLink   `json:",omitempty"`
 	Design                                      *design.Signed     `json:",omitempty"`
@@ -47,6 +51,9 @@ func (o Order) Page() (agreement.Page, error) {
 	if e != nil {
 		return p, e
 	}
+	if o.Initial != "" && (o.Part == nil || !evidence.ObjectID(o.Initial)) || o.SplitFrom != "" && (o.Map == nil || !evidence.ObjectID(o.SplitFrom)) {
+		return p, errors.New("移交基线或归属不符")
+	}
 	if e = o.Compared.check(p); e != nil {
 		return p, e
 	}
@@ -64,6 +71,15 @@ func (o Order) Page() (agreement.Page, error) {
 	}
 	if err := o.Design.Validate(p); err != nil {
 		return p, err
+	}
+	if err := o.validateMembership(p); err != nil {
+		return p, err
+	}
+	if o.Map != nil {
+		if o.Automatic || o.Examiners != nil || !hashID(o.ReviewID) {
+			return p, errors.New("总图必须经评审后由你确认")
+		}
+		return p, o.Map.Confirm(o.Decisions)
 	}
 	if p.Output == "设计稿" {
 		if o.Version != 1 || o.Automatic || o.Examiners != nil || len(o.Decisions) > 0 || len(p.Questions) > 0 || !hashID(o.ReviewID) {
@@ -148,7 +164,8 @@ func Seal(home string, o Order) (string, error) {
 	id := o.Digest()
 	return id, writeOnce(filepath.Join(home, "orders"), id+".json", task.JSON(o))
 }
-func Load(home, taskID string, spec task.Spec) (Order, error) {
+func approvedOrder(home, rev string) (Order, error) {
+	spec := task.Spec{Order: rev}
 	var o Order
 	if !hashID(spec.Order) {
 		return o, errors.New("批准编号无效")
@@ -159,6 +176,17 @@ func Load(home, taskID string, spec task.Spec) (Order, error) {
 	}
 	if agreement.Digest(string(raw)) != spec.Order || json.Unmarshal(raw, &o) != nil {
 		return o, errors.New("批准文件已改变")
+	}
+	if o.Digest() != rev {
+		return o, errors.New("批准文件含未知字段")
+	}
+	_, e := o.Page()
+	return o, e
+}
+func Load(home, taskID string, spec task.Spec) (Order, error) {
+	o, err := approvedOrder(home, spec.Order)
+	if err != nil {
+		return o, err
 	}
 	actual, e := o.Spec()
 	if e != nil {

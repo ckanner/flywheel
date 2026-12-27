@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/atlas"
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/notice"
@@ -24,6 +25,8 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
+	MapPause      string              `json:",omitempty"`
+	Carry         *atlas.Carry        `json:",omitempty"`
 	OriginChecked bool                `json:",omitempty"`
 	Sample        *task.Sample        `json:",omitempty"`
 	Block         *task.Blocked       `json:",omitempty"`

@@ -69,7 +69,7 @@ func planStage(kind, key, out, tree string) error {
 func (j *runner) draftJob() (kind, key string, in any) {
 	p := j.Plan
 	if p.Phase == task.PlanReview {
-		i := flow.PlanInput{Retry: j.retryKind("draft"), Allowance: j.callsLeft(), Brief: task.Config.Brief, Instance: task.Instance(), Draft: p.Version, Prior: p.Report, Round: p.Round}
+		i := flow.PlanInput{SplitFrom: p.SplitFrom, Replaces: p.Board.Active(), Retry: j.retryKind("draft"), Allowance: j.callsLeft(), Brief: task.Config.Brief, Instance: task.Instance(), Draft: p.Version, Prior: p.Report, Round: p.Round}
 		return "draft", i.Key(), i
 	}
 	if p.Phase == task.PlanInstalling {
@@ -127,10 +127,28 @@ func (j *runner) finishDraft(b flow.Brief, p *task.PlanState) (*task.Build, erro
 		if err != nil {
 			return nil, err
 		}
-		if b.Amendment != "" {
+		if b.Amendment != "" && o.Map == nil {
 			if err = j.bindAmendment(o, b, p); err != nil {
 				return nil, err
 			}
+		}
+		if o.Map != nil {
+			if o.Parent != p.Board.Active() || v.Build.Brief != b.Digest() || o.Automatic {
+				return nil, errOldPanel
+			}
+			page, e := o.Page()
+			if e != nil {
+				return nil, e
+			}
+			board, e := p.Board.Adopt(task.Instance(), o.Digest(), o.Map.Map, page)
+			if e != nil {
+				return nil, e
+			}
+			p.Board, p.Phase, p.Problem, p.Feedback, p.Response, p.Sent = board, task.PlanManaging, "", "", false, false
+			return nil, nil
+		}
+		if p.Board != nil {
+			return nil, errOldPanel
 		}
 		if (b.Amendment == "" && o.Version != j.Gate.Contract) || o.Automatic != p.Automatic || o.ReviewID == "" || v.Build.Brief != b.Digest() {
 			return nil, errors.New("批准与任务不符")
@@ -252,6 +270,10 @@ func (j *runner) sendPlan(b flow.Brief, p *task.PlanState) error {
 }
 
 func (j *runner) pollDraft(v map[string]bool) {
+	if j.Plan.Phase == task.PlanManaging {
+		j.pollMap(v)
+		return
+	}
 	if j.Gate.Paused || j.Gate.Quota || j.Mailbox != "" {
 		if j.job != nil {
 			j.cancel()

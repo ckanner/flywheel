@@ -141,16 +141,26 @@ func (o Order) repairRule(p agreement.Page) error {
 	if l == nil {
 		return nil
 	}
-	if p.Output != "代码" || o.Automatic || l.Task == "" || l.Version < 1 || !hashID(l.Paper) || !task.ValidInstance(l.Instance) || !evidence.ObjectID(l.Commit) || l.Issue != "" && !issueURL(l.Issue) {
+	if (p.Output != "代码" && o.Map == nil && o.Part == nil) || o.Automatic || l.Task == "" || l.Version < 1 || !hashID(l.Paper) || !task.ValidInstance(l.Instance) || !evidence.ObjectID(l.Commit) || l.Issue != "" && !issueURL(l.Issue) {
 		return errors.New("调查转修复要人工批准并绑定原报告")
 	}
-	if l.Possible {
-		for _, a := range p.Criteria {
-			if a.Kind == agreement.Check && a.ID != "A0" && (a.Expect == agreement.Absent || a.Expect == agreement.NowFails) && strings.Contains(p.Raw, "可能") {
-				return nil
+	if l.Possible && o.Part == nil {
+		if o.Map != nil {
+			first, e := agreement.Parse(o.Map.First)
+			if e != nil || len(o.Map.Blocks) == 0 || o.Map.Blocks[0].Repo != "main" || first.Output != "代码" {
+				return errors.New("可能的原因须先在调查仓库独立复现")
 			}
+			return reproduction(first, l.Version)
 		}
-		return fmt.Errorf("第 %d 版只是可能的原因，先写明不确定性和复现检查", l.Version)
+		return reproduction(p, l.Version)
 	}
 	return nil
+}
+func reproduction(p agreement.Page, version int) error {
+	for _, a := range p.Criteria {
+		if a.Kind == agreement.Check && a.ID != "A0" && (a.Expect == agreement.Absent || a.Expect == agreement.NowFails) && strings.Contains(p.Raw, "可能") {
+			return nil
+		}
+	}
+	return fmt.Errorf("第 %d 版只是可能的原因，先写明不确定性和复现检查", version)
 }

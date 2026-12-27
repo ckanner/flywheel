@@ -219,6 +219,9 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 			p.Tag += " · 第 " + task.Num(g.Segment) + "/" + task.Num(g.Segments) + " 段"
 		}
 	}
+	if o.Part != nil {
+		p.Tag += " · " + page.Belongs
+	}
 	p.Status = cmp.Or(s.Line, "正在接手任务")
 	p.Hint = cmp.Or(s.Warning, s.HookProblem)
 	if key := o.SignedID(); key != "" {

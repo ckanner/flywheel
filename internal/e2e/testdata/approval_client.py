@@ -38,6 +38,18 @@ def review():
         print(json.dumps(dict(type="turn.completed", usage={"input_tokens": 10})))
         return
     page = json.loads(Path(".fw/review.json").read_text())
+    if "inventory" in page and "map" in page:
+        assert "resume" not in sys.argv and Path("B1/code.txt").read_text()=="correct"
+        assert Path("B2/label.txt").read_text()=="complete"
+        rows=[]
+        for k in page["inventory"]:
+            label=k in ("R2","A2")
+            proof=dict(path="B2/label.txt" if label else "B1/code.txt",start=1,end=1,quote="complete" if label else "correct")
+            rows.append(dict(id=k,state="done",evidence=proof,reason="checked"))
+        Path(arg("-o")).write_text(json.dumps(dict(coverage=rows)))
+        print(json.dumps(dict(type="thread.started",thread_id="audit")))
+        print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=13))))
+        return
     if "request" in page:
         if gemini:
             assert Path(".fw/task.md").read_text()==""
@@ -47,6 +59,11 @@ def review():
         assert "Word" in Path(".fw/task.md").read_text()
         assert "open" not in page
         quotes = {"范围":"碰到：code.txt", "取舍":"显示正确的词", "R1":"存入正确的单词", "A1":"检查", "A2":"单词完整"}
+        if "map" in page:
+            assert page["map"]["blocks"][0]["id"]=="B1"
+            quotes={"范围":"总图","取舍":"显示正确的词","R1":"存入正确的单词","R2":"添加标签","A1":"单词正确","A2":"标签完整"}
+        elif "第 2 块" in Path(".fw/task.md").read_text():
+            quotes={"范围":"碰到：label.txt","取舍":"显示正确的词","R2":"添加标签","A1":"检查","A2":"标签完整"}
         if "options" in page:
             assert page["options"]["Second"]["Door"]=="agy"
             assert page["options"]["Decision"]["choice"]=="原稿"
@@ -66,6 +83,15 @@ def review():
         Path(arg("-o")).write_text(json.dumps(dict(rows=rows, advice=["advice"])))
         print(json.dumps(dict(type="thread.started", thread_id="planning-review")))
         print(json.dumps(dict(type="turn.completed", usage={"input_tokens": 10})))
+        return
+    if (home/"blocks").exists():
+        assert Path("code.txt").read_text()=="correct"
+        if "第 2 块" in Path(".fw/task.md").read_text():
+            assert Path("label.txt").read_text()=="complete"
+        response=dict(matrix=[dict(id=k,where="code.txt:1",conclusion="checked") for k in page["due"]],carried=[],findings=[])
+        Path(arg("-o")).write_text(json.dumps(response))
+        print(json.dumps(dict(type="thread.started",thread_id="review-part")))
+        print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=12))))
         return
     if (home/"split").exists():
         segment = page["segment"]
@@ -129,6 +155,9 @@ def develop():
     chat = Path(os.environ["FW_HOME"]) / ("planning.jsonl" if plan else "fixture.jsonl")
     escalate = (Path(os.environ["FW_HOME"]) / "escalate").exists()
     split = (chat.parent/"split").exists()
+    blocks=(chat.parent/"blocks").exists()
+    if blocks and not plan:
+        chat=chat.with_name(Path.cwd().parent.name+".jsonl")
     if split and not plan:
         chat = chat.with_name("launch-"+os.environ["FW_LAUNCH"]+".jsonl")
     if escalate:
@@ -175,7 +204,14 @@ def develop():
             raw = Path(os.environ["FW_HOME"],"fixture.md").read_text()
             if "feedback.json" in prompt:
                 feedback = json.loads(Path(".fw/feedback.json").read_text())
-                if split:
+                if blocks:
+                    path=re.search(r"\.fw/draft/parts/([a-f0-9-]+)/",feedback["feedback"])[1]
+                    assert Path(".fw/source-"+path+"/B1/code.txt").read_text()=="correct"
+                    place=Path(".fw/draft/parts",path)
+                    place.mkdir(parents=True,exist_ok=True)
+                    (place/"task.md").write_text((chat.parent/"second.md").read_text())
+                    (place/"ready.json").write_text('{"ready":true}')
+                elif split:
                     key=re.search(r'"alternative":"([a-f0-9]{64})"',feedback["feedback"])[1]
                     Path(".fw/draft/comparison.json").write_text(json.dumps(dict(alternative=key,choice="原稿",tradeoff="先定词再定标签")))
                 elif "revision" in feedback:
@@ -186,6 +222,9 @@ def develop():
                 else:
                     assert "范围" in feedback["feedback"]
                     raw = raw.replace("# Word", "# Word revised")
+            if blocks:
+                Path(".fw/draft/first.md").write_text((chat.parent/"first.md").read_text())
+                Path(".fw/draft/map.md").write_text((chat.parent/"blocks").read_text())
             if "交：设计稿" in raw:
                 [folder] = Path(".fw").glob("design-*")
                 key = folder.name.removeprefix("design-")
@@ -203,7 +242,12 @@ def develop():
         n = int(name[1])
         letter = Path(name[0]).read_text()
         assert "状态：有效" in letter
-        if split:
+        if blocks:
+            content="correct"
+            if "第 2 块" in Path(".fw/task.md").read_text():
+                assert Path("code.txt").read_text()=="correct"
+                Path("label.txt").write_text("complete")
+        elif split:
             content="correct"
             if "- start " in letter:
                 assert "--resume" not in sys.argv
@@ -230,7 +274,8 @@ def develop():
                 assert "升档" in letter and ".fw/task.md" in letter
                 assert "- fix A1" in letter
             content = "incorrect"
-        Path("code.txt").write_text(content)
+        if not blocks or "第 2 块" not in Path(".fw/task.md").read_text():
+            Path("code.txt").write_text(content)
         Path(".fw/cases.json").write_text(json.dumps({"A1.1":"test_word.py#test_word"}))
         Path(".fw/mail/done").mkdir(exist_ok=True)
         with Path(".fw/mail/done/%d.json" % n).open("x") as f:

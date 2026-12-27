@@ -24,6 +24,14 @@ func reason(s *task.State) (string, string) {
 	}
 	if s.Planning() {
 		p := s.Plan
+		if p.Phase == task.PlanManaging && p.Board != nil {
+			for _, x := range p.Board.Parts {
+				if x.State == "observe" && x.Notified {
+					return "plan", p.Board.Revision + "/" + x.ID + "/observe"
+				}
+			}
+			return "plan", p.Board.Key()
+		}
 		if p.Phase == task.PlanWaiting {
 			if p.Change != "" {
 				return "amend", p.Report

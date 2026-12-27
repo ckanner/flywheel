@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/ckanner/flywheel/internal/atlas"
 	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -414,7 +415,11 @@ func TestDiscussSegments(t *testing.T)       { discussScenario(t, false, false, 
 func discussDeliverable(t *testing.T, auto, amend, art bool) {
 	discussScenario(t, auto, amend, art, false)
 }
+func TestDiscussProject(t *testing.T) { discussProject(t, false, false, false, false, true) }
 func discussScenario(t *testing.T, auto, amend, art, split bool) {
+	discussProject(t, auto, amend, art, split, false)
+}
+func discussProject(t *testing.T, auto, amend, art, split, blocks bool) {
 	l := newLab(t, "claude", host())
 	script, err := os.ReadFile("testdata/approval_client.py")
 	l.ok(err)
@@ -464,6 +469,11 @@ func discussScenario(t *testing.T, auto, amend, art, split bool) {
 	l.write(l.home+"/fixture.md", page)
 	args := []string{"start", l.task, "--repo", ".", "--project", l.dir + "/project.toml", "--request", "显示正确的词"}
 	var imported struct{ ID string }
+	if blocks {
+		prepareMap(l, page)
+		args = append(args, "--large")
+		defer stopParts(l)
+	}
 	if split {
 		l.write(l.home+"/config.toml", fmt.Sprintf("[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n[clients.agy]\nprogram = %q\n", exe, exe, exe))
 		args = append(args, "--large")
@@ -513,6 +523,10 @@ func discussScenario(t *testing.T, auto, amend, art, split bool) {
 			return v.Plan.Phase == phase && (phase != task.Chatting || v.Plan.Version != "" && v.Plan.Turn == "")
 		})
 		return get()
+	}
+	if blocks {
+		approveMap(l, root, get, await, invoke)
+		return
 	}
 	if split {
 		p := await(task.Chatting).Plan
@@ -662,5 +676,100 @@ func discussScenario(t *testing.T, auto, amend, art, split bool) {
 	l.until("merged", func(v status) bool { return v.Gate.Done })
 	if read(root+"/code.txt") != "correct" {
 		t.Fatal("approval did not deliver")
+	}
+}
+
+func prepareMap(l *lab, raw string) {
+	first := strings.Replace(raw, "原话：", "属于：T1 第 1 块\n原话：", 1)
+	l.write(l.home+"/first.md", first)
+	second := strings.NewReplacer("第 1 块", "第 2 块", "R1", "R2", "存入正确的单词", "添加标签", "现在不过", "现在就过", "单词完整", "标签完整", "碰到：code.txt test_word.py", "碰到：label.txt", "大小：小", "大小：中").Replace(first)
+	l.write(l.home+"/second.md", second)
+	l.write(l.home+"/fixture.md", `# Word
+原话：显示正确的词
+交：总图
+大小：超大
+不出另一稿：指定两次交付次序
+样子：不用 终端文本
+## 要做
+- R1 存入正确的单词
+- R2 添加标签
+## 验收
+- A1 [评审] 单词正确（R1）
+- A2 [评审] 标签完整（R2）
+`)
+	m := atlas.Map{Goal: "两个提交", Why: "先词再标签", Interfaces: []string{"code.txt"}, Blocks: []atlas.Block{
+		{ID: "B1", Title: "单词", Repo: "main", After: []string{}, Requirements: []string{"R1"}, Completion: "merge"},
+		{ID: "B2", Title: "标签", Repo: "main", After: []string{"B1"}, Requirements: []string{"R2"}, Completion: "merge"},
+	}, Excluded: []string{}}
+	l.write(l.home+"/blocks", "\x60\x60\x60json\n"+string(task.JSON(m))+"\n\x60\x60\x60\n")
+}
+func stopParts(l *lab) {
+	entries, _ := os.ReadDir(l.home + "/tasks")
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "C") {
+			continue
+		}
+		cmd := exec.Command(l.fw, "ctl", "stop", entry.Name())
+		cmd.Env = l.env()
+		cmd.Dir = l.dir
+		if out, e := cmd.CombinedOutput(); e != nil {
+			l.Errorf("child cleanup %v %s", e, out)
+		}
+	}
+}
+func approveMap(l *lab, root string, get func() task.State, await func(string) task.State, invoke func(bool, ...string) []byte) {
+	p := await(task.Chatting).Plan
+	invoke(true, "ctl", "submit", l.task, p.Version)
+	q := await(task.PlanWaiting).Plan
+	invoke(true, "ctl", "approve", l.task, q.Report)
+	await(task.PlanManaging)
+	wait := func(desc string, ok func(*atlas.Board) bool) *atlas.Board {
+		var v *atlas.Board
+		l.poll(desc, func() bool {
+			s := get()
+			v = s.Plan.Board
+			if v == nil || v.Problem != "" || s.Service != nil || len(s.Held) > 0 {
+				l.fail("board %s %+v %v %v", s.Line, v, s.Service, s.Held)
+			}
+			for _, item := range v.Parts {
+				if item.State == "fault" || item.Manual {
+					l.fail("part %+v", item)
+				}
+			}
+			return v.Operation == nil && ok(v)
+		})
+		return v
+	}
+	wait("第一块接手", func(b *atlas.Board) bool { return b.Part("B1").Instance != "" })
+	wait("第一块过检查", func(b *atlas.Board) bool { return b.Part("B1").State == "candidate" })
+	v := wait("交付和下一块的预审", func(b *atlas.Board) bool { return b.Part("B1").State == "candidate" && b.Part("B2").State == "waiting" })
+	if v.Part("B2").Task != "" || read(root+"/code.txt") != "开工" {
+		l.Fatal("premature hand-off")
+	}
+	first := v.Part("B1").Task
+	var printed struct {
+		Key   string       `json:"key"`
+		Board *atlas.Board `json:"board"`
+	}
+	l.ok(json.Unmarshal(invoke(true, "map", l.task), &printed))
+	if printed.Key != v.Key() || printed.Board.Key() != v.Key() {
+		l.Fatal("read-only board did not supply the confirmed key")
+	}
+	l.killJudge()
+	invoke(false, "ctl", "chain", l.task, "stale", "B1", "B2")
+	invoke(true, "ctl", "chain", l.task, v.Key(), "B1", "B2")
+	wait("带着真实起点开第二块", func(b *atlas.Board) bool { return b.Part("B2").Instance != "" })
+	next := wait("有条件开工", func(b *atlas.Board) bool { return b.Part("B1").State == "done" && b.Part("B2").State == "candidate" })
+	if first != next.Part("B1").Task || next.Part("B2").Task != v.Part("B2").Slot || read(root+"/code.txt") != "correct" {
+		l.Fatal("lost reservation")
+	}
+	invoke(false, "ctl", "chain", l.task, v.Key(), "B1", "B2")
+	invoke(true, "ctl", "ship", l.task, next.Key(), "B2")
+	done := wait("整体核对", func(b *atlas.Board) bool { return b.Finished })
+	if done.Audit != "passed" || len(done.Proof) != 64 || read(root+"/label.txt") != "complete" {
+		l.Fatal(done)
+	}
+	if entries, e := os.ReadDir(l.home + "/tasks"); e != nil || len(entries) != 3 {
+		l.Fatalf("extra tasks %v %v", e, entries)
 	}
 }

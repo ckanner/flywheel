@@ -38,7 +38,7 @@ func (b Brief) Install(ctx context.Context, home, dir string, g Grant) (task.Bui
 		return none, errors.New("开发档位或配置已经变化")
 	}
 	var spec task.Spec
-	if b.Amendment != "" {
+	if b.Amendment != "" && p.Order.Map == nil {
 		spec, e = b.installRevision(ctx, home, p, g)
 	} else {
 		spec, e = p.approve(ctx, home, g.Choices, true)
@@ -51,6 +51,12 @@ func (b Brief) Install(ctx context.Context, home, dir string, g Grant) (task.Bui
 		return none, e
 	}
 	archive := filepath.Join(dir, "contract", task.Num(o.Version))
+	if o.Map != nil {
+		archive = filepath.Join(dir, "contract", "maps", task.Num(o.Version))
+	}
+	if e = o.storeMap(archive); e != nil {
+		return none, e
+	}
 	if e = writeOnce(archive, "task.md", []byte(o.Raw)); e != nil {
 		return none, e
 	}

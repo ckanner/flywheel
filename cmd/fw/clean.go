@@ -121,6 +121,25 @@ func archiveAction(a []string) error {
 			return errOldPanel
 		}
 		return bindArt(a[2])
+	case "map":
+		if len(a) != 2 {
+			return errors.New("用法 fw map 任务号")
+		}
+		p, e := readPublished()
+		if e != nil {
+			return e
+		}
+		if p.State == nil || p.Plan == nil || p.Plan.Board == nil {
+			return errors.New("没有已批准的总图")
+		}
+		v := p.Plan.Board
+		order, e := flow.MapOrder(task.Home, a[1], v.Revision)
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"key": v.Key(), "phase": p.Plan.Phase, "map": order.Map.Map, "board": v,
+		})
 	case "capture":
 		if len(a) != 2 {
 			return errors.New("用法 fw capture 任务号")

@@ -37,7 +37,7 @@ func (j *runner) track(e event) {
 		mode = "done"
 	case s.Service != nil && s.Service.Kind == task.Quota:
 		mode = "quota"
-	case s.Gate.Paused || len(s.Held) > 0 || s.Planning() && (s.Plan.Phase == task.PlanWaiting || s.Plan.Phase == task.PlanHeld):
+	case s.Gate.Paused || len(s.Held) > 0 || s.Planning() && (s.Plan.Phase == task.PlanWaiting || s.Plan.Phase == task.PlanHeld || s.Plan.Phase == task.PlanManaging && s.Plan.Board != nil && s.Plan.Board.Operation == nil && s.Plan.Turn == ""):
 		mode = "wait"
 	case s.Gate.Quota:
 		mode = "quota"

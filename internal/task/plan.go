@@ -1,6 +1,10 @@
 package task
 
-import "path/filepath"
+import (
+	"path/filepath"
+
+	"github.com/ckanner/flywheel/internal/atlas"
+)
 
 const (
 	Chatting       = "chat"
@@ -9,14 +13,17 @@ const (
 	PlanInstalling = "install"
 	PlanHeld       = "hold"
 	PlanApproved   = "approved"
+	PlanManaging   = "map"
 )
 
 // PlanState never holds an executable, a mutable path, or the contents of a
 // review. Those are loaded from the immutable brief and signed-off report.
 type PlanState struct {
-	Signed                                                              string   `json:",omitempty"`
-	Change                                                              string   `json:",omitempty"`
-	Removed                                                             []string `json:",omitempty"`
+	SplitFrom                                                           string       `json:",omitempty"`
+	Board                                                               *atlas.Board `json:",omitempty"`
+	Signed                                                              string       `json:",omitempty"`
+	Change                                                              string       `json:",omitempty"`
+	Removed                                                             []string     `json:",omitempty"`
 	Phase, Version, Report, Revision, ChoiceID, Problem, Feedback, Turn string
 	Round, Calls                                                        int
 	Response, Sent, Automatic                                           bool

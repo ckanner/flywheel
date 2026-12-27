@@ -92,6 +92,12 @@ func describePlan(s published, spec task.Spec, b flow.Brief, id, instance string
 		p.Step, p.State = 2, panel.Working
 		p.Detail = fmt.Sprintf("第 %d 次送审 · %s", q.Round, shortCode(q.Version))
 		v.button("p", "暂停", "pause")
+	case q.Phase == task.PlanManaging:
+		state, kind = v.board(s, id, instance)
+		if q.Board.Finished {
+			v.Status = host.ProgramStatus(state, kind, p.Status, -1)
+			return v
+		}
 	case q.Phase == task.PlanWaiting:
 		state, kind, p.Step, p.State, p.Full = "blocked", "permission", 2, panel.Waiting, true
 		r, e := flow.ReadPlanReport(task.Dir, q.Report)
@@ -184,9 +190,9 @@ func approvalPage(v *livePage, q *task.PlanState, o flow.Order, page agreement.P
 	if len(questions.Rows) > 0 {
 		p.Sections = append(p.Sections, questions)
 	}
-	if o.Version == 1 && page.Output != "设计稿" {
+	if o.Version == 1 && page.Output == "代码" {
 		v.selectValue("t", "开发难度", cmp.Or(q.Level, page.Difficulty), []string{"日常", "默认", "难"}, "tier", q.Report)
-	} else if o.Version > 1 {
+	} else if o.Version > 1 && o.Map == nil {
 		diff := panel.Section{Title: fmt.Sprintf("第 %d 版改动", o.Version)}
 		for _, x := range o.Changes {
 			diff.Rows = append(diff.Rows, panel.Row{Text: x.From + " " + x.How, Right: x.To})
@@ -213,6 +219,44 @@ func approvalPage(v *livePage, q *task.PlanState, o flow.Order, page agreement.P
 		p.Sections = append(p.Sections, textSection(fmt.Sprintf("调查 %s · 第 %d 版", src.Task, src.Version), status+"\n"+src.Paper+"\n"+src.Issue))
 	}
 	designSections(p, o.Design)
+	if o.Map != nil {
+		m := o.Map
+		p.Detail = fmt.Sprintf("总图第 %d 版 · %d 块 · 第一块单独复查起点", o.Version, len(m.Blocks))
+		p.Sections = append(p.Sections, textSection("总图 · "+m.Goal, m.Why+"\n接口 "+strings.Join(m.Interfaces, "、")))
+		for _, x := range m.Blocks {
+			p.Sections = append(p.Sections, textSection(x.ID+" "+x.Title+" · "+x.Repo, strings.Join(x.Requirements, "、")+" · 等 "+cmp.Or(strings.Join(x.After, "、"), "无")+" · "+map[string]string{"merge": "合并", "design": "签收", "observe": fmt.Sprintf("合并后观察 %d 天 %s", x.Days, x.What)}[x.Completion]))
+		}
+		if o.SplitFrom != "" {
+			moved := panel.Section{Title: "已有改动 · " + shortCode(o.SplitFrom)}
+			for _, x := range m.Allocations {
+				moved.Rows = append(moved.Rows, panel.Row{Text: x.Path, Right: x.Block})
+			}
+			p.Sections = append(p.Sections, moved)
+		}
+		if len(r.MapChanges) > 0 {
+			p.Sections = append(p.Sections, textSection("本次变更", strings.Join(r.MapChanges, "\n")))
+		}
+		p.Sections = append(p.Sections, textSection("第一块", m.First))
+		for _, id := range m.Excluded {
+			p.Sections = append(p.Sections, textSection("提议不做 "+id, cmp.Or(q.Choices[id], "待确认")))
+			if q.Choices[id] == "" && len(p.Choices) < 9 {
+				v.selectValue(strconv.Itoa(len(p.Choices)+1), id+" 不做", "未选", []string{"不做"}, "exclude", q.Report, id)
+			}
+		}
+		v.Confirm["a"] = "确认各块依赖和分工？"
+		label := "批准总图"
+		if o.Version == 1 {
+			label = "批准总图及首块"
+			v.Confirm["a"] = "首块原约定复审通过且基线无待选时，直接开工？"
+		}
+		v.button("a", label, "approve", q.Report)
+		if err := m.Confirm(q.Choices); err != nil {
+			p.Actions[0].Disabled = err.Error()
+		} else if q.Turn != "" {
+			p.Actions[0].Disabled = "规划会话正在工作"
+		}
+		return
+	}
 	if page.Output == "设计稿" {
 		p.Tag = "签收设计稿"
 		p.Detail = "只签收这版稿件，结束后可凭稿号继续做"

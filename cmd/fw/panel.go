@@ -77,6 +77,8 @@ func (j *runner) panel() {
 	case j.Planning():
 		s.Line = "正在聊约定"
 		switch s.Plan.Phase {
+		case task.PlanManaging:
+			s.Line, s.Needs = boardLine(s.Plan.Board)
 		case task.PlanReview:
 			s.Line = "正在评审约定"
 		case task.PlanWaiting:

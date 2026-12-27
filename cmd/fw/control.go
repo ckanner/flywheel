@@ -46,6 +46,17 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 	if s.Stopped {
 		return m.Op == "stop"
 	}
+	if s.Parked != nil && m.Op != "stop" && m.Op != "retire" {
+		d.Refusal = "这一块已移交，请查看总图"
+		return false
+	}
+	if m.Op == "map-park" {
+		if d.Carry == nil || !g.Paused || s.MapHold == "" || len(a) != 1 || a[0] != s.MapHold || m.View == "" {
+			return false
+		}
+		s.Parked = d.Carry
+		return true
+	}
 	if studyOp(m.Op) {
 		if d.Study == nil || s.Study == nil || s.Stopped || task.Config.Inquiry == nil || task.Config.Inquiry.Study == nil {
 			return false
@@ -73,7 +84,7 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 		j.planEvent(*d)
 		return true
 	}
-	if j.Planning() && !slices.Contains([]string{"stop", "pause", "resume", "quota", "reopen", "retire"}, m.Op) {
+	if j.Planning() && !slices.Contains([]string{"stop", "pause", "map-pause", "resume", "quota", "reopen", "retire"}, m.Op) {
 		return false
 	}
 	var id int
@@ -99,7 +110,10 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 		s.LaunchOpen = false
 	case "retire":
 		j.retire = true
-	case "pause":
+	case "pause", "map-pause":
+		if m.Op == "map-pause" && (len(a) != 1 || m.View == "" || g.Paused || !strings.HasPrefix(a[0], "map:") || len(a[0]) != 68) {
+			return false
+		}
 		out := j.runSessionStep(&sessionStepData{
 			Event: sessionEvent{Kind: "pause", Born: at},
 			Obs:   obs,
@@ -108,7 +122,19 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 			d.Refusal = "早就按过继续了"
 			return false
 		}
+		s.MapHold = ""
+		if m.Op == "map-pause" {
+			s.MapHold = a[0]
+		}
 	case "resume":
+		if d.MapPause != "" {
+			if !g.Paused || s.MapHold != "" {
+				return false
+			}
+			s.MapHold = d.MapPause
+			return true
+		}
+		s.MapHold = ""
 		if d.OriginChecked && canLiftHold(s, "origin", at) {
 			holdAt(s, "origin", false, at)
 		}

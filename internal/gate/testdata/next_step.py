@@ -737,7 +737,11 @@ def project_step(m):
             if p["State"] in ("done", "observe", "stopped", "cancelled"):
                 continue
             if p.get("Changed"):
-                return ["revise", p["ID"]]
+                if ready(p):
+                    return ["revise", p["ID"]]
+                # A candidate can inform a preview. Moving in-flight changes
+                # needs a real base and must not block unrelated planning.
+                continue
             if p["State"] == "empty":
                 return ["plan", p["ID"]]
     for p in parts:

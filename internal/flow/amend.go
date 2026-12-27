@@ -80,6 +80,9 @@ func Amend(ctx context.Context, home, id string, spec task.Spec, request string)
 			return b, e
 		}
 	}
+	if len(b.Sites) == 0 && old.Settings != "" {
+		b.Sites = map[string]Site{"main": {Root: old.Root, Config: old.Settings, Project: old.Project}}
+	}
 	b.Previous, b.Amendment = spec.Brief, request
 	b.Base, b.Developer, b.Unattended = old, old.Developer.Door, false
 	if e = writeOnce(filepath.Join(home, "drafts", id), b.Digest()+".brief", task.JSON(b)); e != nil {
@@ -91,7 +94,7 @@ func Amend(ctx context.Context, home, id string, spec task.Spec, request string)
 func (b Brief) FeedbackFor(version, note string) []byte {
 	v := map[string]any{"version": version, "feedback": note}
 	if b.Amendment != "" {
-		v["revision"] = revisionPrompt
+		v["revision"] = revisionPrompt + " 如果确需改为多次交付，另写 .fw/draft/split.json，逐个文件分配已有改动，格式 [{\"path\":\"相对路径\",\"block\":\"B2\"}]，没有改动也要写空列表。" + b.mapInstructions()
 		v["prior"] = b.Base.Raw
 		v["answers"] = b.Base.Answers
 		v["request"] = b.Amendment
@@ -114,7 +117,7 @@ func (b Brief) validateRevision(p agreement.Page, d Draft) error {
 	if rank[p.Size] < rank[prior.Size] {
 		return errors.New("修订时不能调低已经批准的大小")
 	}
-	if p.Output != prior.Output {
+	if p.Output != prior.Output && !(prior.Output == "代码" && p.Output == "总图" && b.Base.Part == nil) {
 		return errors.New("修订不能更改交付物类型")
 	}
 	if prior.Hash == p.Hash && digest(d.Design) == digest(b.Base.designChoice()) {

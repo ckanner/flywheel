@@ -297,3 +297,30 @@ Use `fw start` with `--large` to start with the large-task planner. The planner 
 Gemini Carbon drafts a second proposal in a separate copy of the baseline with the original request and project settings. The planner records the choice and tradeoffs in `.fw/draft/comparison.json` and resubmits the agreement. With `--alternate codex`, GPT supplies the alternative and Gemini reviews. All three authorship and review roles require different providers. When there is only one viable direction, include `不出另一稿：` with the reason for the reviewer. You approve the entire agreement.
 
 Each segment starts a new developer session with previous work and test mappings intact. Checks from earlier segments run again. Cross-segment criteria become due in the last segment they touch. The final developer stays available while an independent review checks every requirement and criterion against cited lines of the candidate. Gaps, stubs and partial implementations go back for correction. Delivery reopens the segment receipts. Revisions require approval and rechecking from the first segment without discarding the existing work.
+
+### Deliver in separate parts
+
+Ask the planner for a project map and the first agreement when the work needs multiple deliveries. The primary repository has the alias `main`. Confirm each additional repository with `fw project` before adding up to 15 aliases with `--also name=path`. Each needs its own Git starting point. In Rex, for example, run
+
+```sh
+fw start T20 --repo . --large --also web=../web --request 'Deliver in two parts. Merge the export API, then connect and exercise the download button'
+```
+
+Confirm every exclusion individually. The first part may start from the initial approval when its reviewed agreement still matches and there are no extra choices. Each child has separate development and review records. Later agreements are written after inspecting upstream candidates. A design sign-off, new failures or outstanding choices require confirmation.
+
+* Press `j` to confirm the manual checks, merge locally and conditionally approve the next agreement, or `m` to merge only. Pushing still needs a separate decision. The next part repeats its preflight on the actual base. Rework, overlapping changes or new problems require a fresh look.
+* Press `a` to approve a single part or accept a design. Use `r` to return a pending agreement. An observation period starts when Flywheel sees the merge receipt. Use `w` once it expires and you have actually checked the outcome. The program cannot verify production health on your behalf.
+* Use `n` under More to revise the map and approve it again. Affected work pauses. Once dependencies land, Flywheel keeps the old task, transfers its changes onto the new base and requests a fresh review. Release your own manual pauses in the child. A repository mismatch, scope change or conflict blocks the transfer. Unrelated work can continue.
+* When splitting work in progress, assign every changed file to a part. Deferred files stay in the original snapshot. Include cross-repository integration checks in the final part's operations. A final review compares the combined deliveries with the entire map. Assign a gap to a new part or explicitly exclude it.
+
+`fw map T20` prints a read-only JSON snapshot with dependencies, task numbers, state and a `key`. When several parts are waiting, target one by name. Replace `KEY` with the value you just reviewed. Read it again after each action.
+
+```sh
+fw ctl chain T20 KEY B1 B2
+fw ctl ship T20 KEY B1
+fw ctl part T20 KEY B2
+fw ctl cancel-part T20 KEY B2
+fw ctl restore-part T20 KEY B2
+```
+
+The first two lines are alternatives. Only unstarted or stopped parts can be cancelled. Restoring keeps the previous records and starts a fresh preparation. See the [file contract](../files.md#总图与多次交付) and [verification scope](../steps/5.md), both in Chinese.

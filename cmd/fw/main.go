@@ -51,7 +51,7 @@ func main() {
 	}()
 	startBorn, startBoot = task.Stamp()
 	a := os.Args[1:]
-	if len(a) > 0 && (a[0] == "capture" || a[0] == "offer" || a[0] == "clean" || a[0] == "show" || a[0] == "clean-pane") {
+	if len(a) > 0 && (a[0] == "map" || a[0] == "capture" || a[0] == "offer" || a[0] == "clean" || a[0] == "show" || a[0] == "clean-pane") {
 		if e := archiveAction(a); e != nil {
 			panic(hook.Exit{Code: 1, Reason: e.Error()})
 		}
@@ -327,7 +327,11 @@ func main() {
 				if warning != nil {
 					defer fmt.Fprintln(os.Stderr, warning)
 				}
-				await(task.Message{Op: op, Args: seen}, nil)
+				version := ""
+				if op == "resume" {
+					version = os.Getenv(panelEnv)
+				}
+				await(task.Message{Op: op, Args: seen, View: version}, nil)
 			}
 			if op == "resume" {
 				for _, id := range seen {

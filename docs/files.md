@@ -887,3 +887,29 @@ calls = 400
 大任务先送审。第二份提案只看原始请求、项目配置、起点和本次修订要求。`comparison.json` 包含 `alternative`（评审反馈里的完整编号）、`choice`（原稿、另一稿或结合）、`tradeoff`（取舍）。任何一份改变都要重新确认。手写 `fw prepare` 不接受多段任务。
 
 N 大于一时，前 N 次按段核对，N+1 表示整体。每段用自己的检查号、候选树、对应表、评审意见和版本收据。最后一个开发会话继续接收整体核对的退回。整体评审另交 `coverage`，每条 R 和 A 恰好一行，含 `id`、`state`（done、partial、missing、stub）、`evidence`（path、start、end、quote）和 `reason`。引文由程序核对，是否完整由独立评审判断。只有所有行都是 done 且其他检查也通过，才有交付页。
+
+## 总图与多次交付
+
+`fw start` 的 `--also web=../web` 可重复使用，启动时核对仓库根和各自的项目配置。作品里只能引用已确认的别名。规划仍在 `.fw/draft` 下工作。
+
+* 总约定 `task.md` 写 `交：总图`、`大小：超大`、`样子：不用 总图不改界面`。列出需求与整体验收，不写改动范围。和大任务一样需对照另一稿或说明具体原因。`first.md` 是第一块的普通约定。每块要写 `属于：T20 第 1 块` 这样的归属，保留总图的需求编号。
+* `map.md` 仅含一个标为 `json` 的代码块，内容格式见下例。每个需求恰好有一个归属。2 到 64 块，第一块可以立即规划。其余 `after` 允许并行、汇合，不能绕圈。`completion` 取值为 `merge`、`design` 或 `observe`。观察需指定 `what` 和 1 到 3650 天，其他方式这两项为空字符串和零。
+* 原来在做代码的，随 `changes.json` 交 `split.json`，例如 `[{"path":"lib.go","block":"B1"}]`。从原基线到裁判固定的树，每个改动路径恰好出现一次。保留的改动只允许放到同仓库里。每次开工前在独立索引上合成并重查。已有问题以新起点实测为准。
+* `contract/maps/<版本号>` 保留总图、约定和批准记录。基于前块的材料放在 `.fw/source-<票号>`，规划回答在 `.fw/draft/parts/<票号>/`，写完 `task.md` 和设计等附件后最后提交 `ready.json`，内容 `{"ready":true}`。源材料中的命令没有执行权限。
+* `fw map T20` 的 `key` 绑定当时看到的整份状态。`fw ctl` 接 `part|ship|watch|cancel-part|restore-part|retry-part` 和任务号、确认值、块号。`part-fix` 另加验收号和基线选择，`part-revise` 另加修改意见。`chain` 加前后两个块号。`retry-map` 只要任务号和确认值，`replan` 再加改动说明。总图批准之前，`fw ctl exclude T20 报告号 R3 不做` 单独确认一条排除项。
+* 联合批准记录当前候选、总图版本、后块任务号、后块约定摘要。先登记再启动，已建成但没收到回复时只认同一份任务。总图的暂停与手动暂停分开。移交旧任务时核对身份、批准文件、改动树和待办。旧回执不能当作新检查结果。最终验收读取合并后各目标分支当前内容或签收稿，对所有未排除条目逐项取证。
+
+```json
+{
+  "goal": "下载导出结果",
+  "why": "先稳定接口再接客户端",
+  "interfaces": ["GET /export"],
+  "blocks": [
+    {"id":"B1","title":"接口","repo":"main","after":[],"requirements":["R1"],"completion":"merge","what":"","days":0},
+    {"id":"B2","title":"客户端","repo":"web","after":["B1"],"requirements":["R2"],"completion":"observe","what":"下载请求能完成","days":3}
+  ],
+  "excluded": []
+}
+```
+
+[中文用法](zh-CN/running.md#分多次交付) · [English](en/running.md#deliver-in-separate-parts) · [验证范围](steps/5.md)

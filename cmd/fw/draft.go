@@ -38,6 +38,15 @@ func checkClients(dev task.Client, others ...task.Client) error {
 func startConversation(id, dir string, args []string) error {
 	f := flag.NewFlagSet("fw start", flag.ContinueOnError)
 	root := f.String("repo", ".", "仓库")
+	also := map[string]string{}
+	f.Func("also", "总图可用的其他仓库，别名=目录，可重复", func(arg string) error {
+		k, v, ok := strings.Cut(arg, "=")
+		if !ok || k == "" || v == "" || also[k] != "" {
+			return errors.New("仓库须按 别名=目录 指定，不能重复")
+		}
+		also[k] = v
+		return nil
+	})
 	large := f.Bool("large", false, "按大任务启动规划")
 	second := f.String("alternate", "", "另一稿的提供方")
 	mode := f.String("kind", "build", "build、investigate、review、decide")
@@ -104,6 +113,9 @@ func startConversation(id, dir string, args []string) error {
 		}
 		*mode = pick
 	}
+	if *mode != "build" && len(also) > 0 {
+		return errors.New("只有总图使用额外仓库")
+	}
 	if *mode == "investigate" {
 		if *dev != "" || *planner != "" || *base != "" || *author != "" {
 			return errors.New("调查只读，不指定开发和比较基线")
@@ -145,7 +157,7 @@ func startConversation(id, dir string, args []string) error {
 		}
 	}
 	host.FromEnv().CheckVersion()
-	p := flow.Prepare{Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ReportTask: *fromReport, ReportRevision: *revision, ProjectPath: *cfg, DesignID: *art, Large: *large, Alternate: *second, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
+	p := flow.Prepare{Also: also, Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ReportTask: *fromReport, ReportRevision: *revision, ProjectPath: *cfg, DesignID: *art, Large: *large, Alternate: *second, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
 	s, e := p.Begin(context.Background(), *request, *planner, *dev, *auto)
 	if e != nil {
 		return e
@@ -158,10 +170,10 @@ func startConversation(id, dir string, args []string) error {
 }
 
 func submitPlan(p *task.PlanState, version string) {
-	*p = task.PlanState{Version: version, Round: p.Round + 1, Calls: p.Calls, Phase: task.PlanReview, Report: p.Report, Turn: p.Turn}
+	*p = task.PlanState{Board: p.Board, Version: version, Round: p.Round + 1, Calls: p.Calls, Phase: task.PlanReview, Report: p.Report, Turn: p.Turn}
 }
 func planningOp(op string) bool {
-	return slices.Contains([]string{"submit", "revise", "approve", "baseline", "tier"}, op)
+	return isMapControl(op) || slices.Contains([]string{"submit", "revise", "approve", "baseline", "tier", "exclude"}, op)
 }
 func (j *runner) planControl(m task.Message) (*task.PlanState, error) {
 	if !j.Planning() || j.Stopped || j.Gate.Done || j.Gate.Paused || j.Gate.Quota || len(m.Args) == 0 {
@@ -176,6 +188,9 @@ func (j *runner) planControl(m task.Message) (*task.PlanState, error) {
 		return nil, e
 	}
 	args := m.Args
+	if p.Phase == task.PlanManaging || isMapControl(m.Op) {
+		return j.mapControl(b, p, m)
+	}
 	if m.Op == "submit" {
 		if len(args) != 1 || p.Turn != "" {
 			return nil, errors.New("规划会话正在处理这一轮")
@@ -190,7 +205,17 @@ func (j *runner) planControl(m task.Message) (*task.PlanState, error) {
 		if e = b.Freeze(task.Dir, d); e != nil {
 			return nil, e
 		}
+		var code string
+		if b.Amendment != "" && d.Map != nil {
+			if e = task.Try(func() { code = j.readContent().Code; j.pin(code) }); e != nil {
+				return nil, e
+			}
+			if p.SplitFrom != "" && p.Board != nil && code != p.SplitFrom {
+				return nil, errors.New("原来的改动已变化，先核对移交")
+			}
+		}
 		submitPlan(&p, d.Digest())
+		p.SplitFrom = code
 		return &p, nil
 	}
 	if args[0] != p.Report || p.Report == "" {
@@ -226,6 +251,15 @@ func (j *runner) planControl(m task.Message) (*task.PlanState, error) {
 	}
 	p.ChoiceID = v.Revision
 	switch m.Op {
+	case "exclude":
+		if len(args) != 3 || args[2] != "不做" || o.Map == nil || !slices.Contains(o.Map.Excluded, args[1]) {
+			return nil, errOldPanel
+		}
+		p.Choices = maps.Clone(p.Choices)
+		if p.Choices == nil {
+			p.Choices = map[string]string{}
+		}
+		p.Choices[args[1]] = args[2]
 	case "tier":
 		if len(args) != 2 {
 			return nil, errOldPanel
@@ -254,7 +288,28 @@ func (j *runner) planControl(m task.Message) (*task.PlanState, error) {
 		if _, e = o.Page(); e != nil {
 			return nil, e
 		}
-		if o.SignedID() == "" {
+		if o.Map != nil {
+			if o.SplitFrom != "" {
+				var code string
+				if e = task.Try(func() { code = j.readContent().Code }); e != nil {
+					return nil, e
+				}
+				if code != o.SplitFrom {
+					return nil, errors.New("原候选已改变，请重新核对每块归属")
+				}
+			}
+			if o.Parent != p.Board.Active() {
+				return nil, errOldPanel
+			}
+			page, err := o.Page()
+			if err != nil {
+				return nil, err
+			}
+			if _, err = p.Board.Adopt(task.Instance(), o.Digest(), o.Map.Map, page); err != nil {
+				return nil, err
+			}
+		}
+		if o.Map == nil && o.SignedID() == "" {
 			if e = checkClients(o.Developer, o.Reviewer); e != nil {
 				return nil, e
 			}
@@ -272,6 +327,14 @@ func (j *runner) planEvent(d facts) {
 		task.Check(errors.New("规划事件顺序不符"))
 	}
 	p := *d.Plan
+	if p.Phase == task.PlanManaging {
+		if p.Board == nil || p.Board.Revision == "" || j.Plan.Board.Active() != p.Board.Active() && j.Plan.Phase != task.PlanInstalling {
+			task.Check(errors.New("缺少总图批准记录"))
+		}
+		if j.Plan.Board.Key() != p.Board.Key() {
+			j.MarkProgress("map:" + p.Board.Key())
+		}
+	}
 	if p.Phase == task.PlanApproved {
 		if d.Build == nil || d.Build.Order == "" || j.Plan.Phase != task.PlanInstalling {
 			task.Check(errors.New("缺少批准"))

@@ -7,7 +7,7 @@ import (
 
 func (q Inquiry) Digest() string { return fmt.Sprintf("%x", sha256.Sum256(JSON(q))) }
 func (s *State) Finished() bool {
-	return s.FinishedStudy() || s.Report != nil || s.Plan != nil && s.Plan.Phase == PlanApproved && s.Plan.Signed != "" || s.Gate != nil && s.Gate.Done
+	return s.FinishedStudy() || s.Report != nil || s.Plan != nil && (s.Plan.Phase == PlanApproved && s.Plan.Signed != "" || s.Plan.Board != nil && s.Plan.Board.Finished) || s.Gate != nil && s.Gate.Done
 }
 
 // Inquiry pins an immutable set of inputs. It does not provide a writable

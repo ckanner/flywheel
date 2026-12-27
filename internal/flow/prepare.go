@@ -21,6 +21,7 @@ type Proposal struct {
 	Revision string
 }
 type Prepare struct {
+	Also                                   map[string]string
 	Large                                  bool
 	Alternate                              string
 	ReportTask, ReportRevision             string
@@ -35,6 +36,32 @@ func (p Prepare) begin(ctx context.Context) (Order, error) {
 	if !filepath.IsAbs(p.Home) || !filepath.IsAbs(p.User) || !filepath.IsLocal(p.ID) || p.ID == "." || filepath.Base(p.ID) != p.ID || strings.ContainsAny(p.ID, " \t\n\r") {
 		return blank, errors.New("任务编号或目录无效")
 	}
+	o, e := p.inspect(ctx)
+	if e != nil {
+		return blank, e
+	}
+	tree, commit, repo := o.Tree, o.Commit, project.Git{Dir: o.Root}
+	if _, e = os.Lstat(filepath.Join(p.Home, "tasks", p.ID)); !os.IsNotExist(e) {
+		return blank, errors.New("任务编号已使用")
+	}
+	if _, e = os.Lstat(tree); os.IsNotExist(e) {
+		if e = repo.Checkout(ctx, commit, tree); e != nil {
+			return blank, e
+		}
+	} else if e = repo.Verify(ctx, commit, tree); e != nil {
+		return blank, e
+	}
+	if e = clean(ctx, tree); e != nil {
+		return blank, e
+	}
+	if _, e = os.Lstat(tree + "/.fw"); !os.IsNotExist(e) {
+		return blank, errors.New("基线或副本占用了 .fw，须先处理")
+	}
+	return o, nil
+}
+
+func (p Prepare) inspect(ctx context.Context) (Order, error) {
+	var blank Order
 	runtimeConfig, e := seat.LoadConfig(p.Home)
 	if e != nil {
 		return blank, e
@@ -78,23 +105,7 @@ func (p Prepare) begin(ctx context.Context) (Order, error) {
 	}
 	prefix := filepath.Join(p.Home, "work", p.ID)
 	tree := prefix + "/tree"
-	if _, e = os.Lstat(filepath.Join(p.Home, "tasks", p.ID)); !os.IsNotExist(e) {
-		return blank, errors.New("任务编号已使用")
-	}
-	if _, e = os.Lstat(tree); os.IsNotExist(e) {
-		if e = repo.Checkout(ctx, commit, tree); e != nil {
-			return blank, e
-		}
-	} else if e = repo.Verify(ctx, commit, tree); e != nil {
-		return blank, e
-	}
-	if e = clean(ctx, tree); e != nil {
-		return blank, e
-	}
-	if _, e = os.Lstat(tree + "/.fw"); !os.IsNotExist(e) {
-		return blank, errors.New("基线或副本占用了 .fw，须先处理")
-	}
-	return Order{Limits: &limits, Origin: repo.Origin(ctx), Task: p.ID, Root: repo.Dir, Tree: tree, Commit: commit, Base: base, Target: pr.Git.Into, Project: pr, Version: 1, Developer: p.Developer, Reviewer: p.Reviewer}, nil
+	return Order{Settings: cfg, Limits: &limits, Origin: repo.Origin(ctx), Task: p.ID, Root: repo.Dir, Tree: tree, Commit: commit, Base: base, Target: pr.Git.Into, Project: pr, Version: 1, Developer: p.Developer, Reviewer: p.Reviewer}, nil
 }
 
 func (p Prepare) Prepare(ctx context.Context) (Proposal, error) {
@@ -106,7 +117,7 @@ func (p Prepare) Prepare(ctx context.Context) (Proposal, error) {
 	if page.Size == "大" {
 		return blank, errors.New("多段任务请用 fw start 先完成方案对照和约定评审")
 	}
-	if page.Output != "代码" || len(page.Questions) != 0 {
+	if page.Belongs != "" || page.Output != "代码" || len(page.Questions) != 0 {
 		return blank, errors.New("请提供已逐条确认的代码约定")
 	}
 	o, e := p.begin(ctx)
@@ -132,7 +143,7 @@ func measure(ctx context.Context, home, user string, o Order, page agreement.Pag
 	if err := o.Design.Validate(page); err != nil {
 		return Proposal{}, err
 	}
-	if page.Output == "设计稿" {
+	if page.Output == "设计稿" || page.Output == "总图" {
 		return propose(home, o)
 	}
 	suite := evidence.Suite{Page: page, Project: o.Project, Original: original, Lab: evidence.Lab{Home: home, User: user, Dir: filepath.Dir(o.Tree), Hidden: []string{o.Root + "/.git"}}}
@@ -147,7 +158,7 @@ func measure(ctx context.Context, home, user string, o Order, page agreement.Pag
 	return propose(home, o)
 }
 func propose(home string, o Order) (Proposal, error) {
-	if o.SignedID() == "" && o.Developer.Door == "agy" && o.Developer.Agent == nil {
+	if o.Map == nil && o.SignedID() == "" && o.Developer.Door == "agy" && o.Developer.Agent == nil {
 		src, err := (project.Git{Dir: o.Root}).Run(context.Background(), "ls-tree", "-z", o.Base, "--", task.AgentPath)
 		if err != nil {
 			return Proposal{}, err
@@ -215,7 +226,7 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 	if err != nil {
 		return none, err
 	}
-	if p.Order.Digest() != p.Revision {
+	if p.Order.Digest() != p.Revision || o.Part != nil && !registered {
 		return none, errors.New("请核对当前版本")
 	}
 	if e := CheckOrigin(home, o.FromReport); e != nil {
@@ -223,6 +234,17 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 	}
 	if e := o.verifyArt(home); e != nil {
 		return none, e
+	}
+	if o.Map != nil {
+		if !registered {
+			return none, errors.New("请在总图的批准页确认")
+		}
+		o.Decisions = choices
+		spec, err := o.Spec()
+		if err == nil {
+			_, err = Seal(home, o)
+		}
+		return spec, err
 	}
 	if o.SignedID() != "" {
 		if !registered || len(choices) != 0 {
@@ -245,8 +267,13 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 	if e = repo.Verify(ctx, o.Commit, o.Tree); e != nil {
 		return none, e
 	}
+	w := project.Git{Dir: o.Tree}
+	installed := false
 	if e = cleanWork(ctx, o.Tree, o.Developer.Agent); e != nil {
-		return none, e
+		if o.Initial == "" || !registered || !w.IsPortion(ctx, o.Base, o.Initial) {
+			return none, e
+		}
+		installed = true
 	}
 	o.Decisions = choices
 	spec, e := o.Spec()
@@ -256,7 +283,6 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 	// Validate every local transfer before touching the checkout. In
 	// particular never put these bytes into an order or a Git object.
 	local := map[string][]byte{}
-	w := project.Git{Dir: o.Tree}
 	total := 0
 	for _, name := range o.Project.Paths.Bring {
 		if !agreement.Local(name) || !w.Ignored(ctx, name) {
@@ -278,6 +304,14 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 		}
 	} else if err != nil || !registered || !st.IsDir() {
 		return none, errors.New("批准前工作树里出现了 .fw，未写入约定")
+	}
+	if o.Initial != "" && !installed {
+		if e = w.ApplyPortion(ctx, o.Base, o.Initial); e != nil {
+			return none, e
+		}
+		if !w.IsPortion(ctx, o.Base, o.Initial) {
+			return none, errors.New("移交后内容与批准不符，已保留副本")
+		}
 	}
 	if err := o.attach(home); err != nil {
 		return none, err

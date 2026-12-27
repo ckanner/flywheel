@@ -14,6 +14,11 @@ on:
         description: 要测的提交（完整的 40 位）或分支名；不写就是触发时选的那条分支
         required: false
         default: ""
+      arch:
+        description: macOS architecture for all five shards
+        type: choice
+        options: [intel, arm64]
+        default: intel
 
 permissions:
   contents: read
@@ -29,7 +34,9 @@ env:
 jobs:
   test:
     name: shard ${{ matrix.shard }}
-    runs-on: macos-latest
+    # Use a standard Intel host during arm64 capacity constraints. The
+    # portable source job still builds all macOS arm64 tests and commands.
+    runs-on: ${{ inputs.arch == 'arm64' && 'macos-latest' || 'macos-26-intel' }}
     timeout-minutes: 90
     strategy:
       fail-fast: false

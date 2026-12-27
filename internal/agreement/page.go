@@ -14,6 +14,7 @@ import (
 )
 
 type Page struct {
+	Belongs                                                                           string `json:",omitempty"`
 	Raw, Hash, Title, Original, Output, Size, Design, DesignWhy, Difficulty, NoSecond string
 	Scope, Protected, Questions, NonGoals                                             []string
 	Requirements, Exclusions                                                          []Item
@@ -110,6 +111,8 @@ func Parse(raw string) (Page, error) {
 			keys[key] = true
 			val, why := splitValue(v)
 			switch key {
+			case "属于":
+				p.Belongs = v
 			case "原话":
 				p.Original = v
 			case "交":

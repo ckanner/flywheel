@@ -1240,6 +1240,11 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	if j.publishing() && (isPageOp(m.Op) || m.Op == "amend") {
 		d.Refusal = "上次远端操作还在核对"
 	}
+	if d.Refusal == "" && (m.Op == "map-pause" || m.Op == "map-park" || task.Config.Order != "" && (m.Op == "merge" || m.Op == "resume" || m.Op == "amend")) {
+		if e := j.checkParent(&d); e != nil {
+			d.Refusal = planReason(e)
+		}
+	}
 	if studyOp(m.Op) && d.Refusal == "" {
 		p, e := j.studyControl(m)
 		if e != nil {
@@ -1291,7 +1296,7 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 			}
 		}
 	}
-	if m.Op == "resume" && !j.Stopped && !j.Gate.Done {
+	if m.Op == "resume" && !j.Stopped && !j.Gate.Done && d.MapPause == "" && d.Refusal == "" {
 		if slices.Contains(j.Held, "origin") {
 			if e := flow.CheckOrigin(task.Home, task.Config.FromReport); e != nil {
 				d.Refusal = e.Error()

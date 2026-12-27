@@ -73,7 +73,10 @@ func (m MapView) Step() (string, string) {
 				continue
 			}
 			if p.Changed {
-				return "revise", p.ID
+				if ready(p, false) {
+					return "revise", p.ID
+				}
+				continue
 			}
 			if p.State == "empty" {
 				return "plan", p.ID

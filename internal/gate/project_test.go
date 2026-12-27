@@ -13,7 +13,7 @@ func TestProjectStepLockstep(t *testing.T) {
 		t.Fatal(e)
 	}
 	rows := bytes.Split(bytes.TrimSpace(b), []byte("\n"))
-	if len(rows) != 2427 {
+	if len(rows) != 2429 {
 		t.Fatal("incomplete campaign", len(rows))
 	}
 	var observed = map[string]bool{}

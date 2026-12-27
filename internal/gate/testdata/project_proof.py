@@ -69,6 +69,12 @@ def scripts():
     c["Manual"] = False
     step(m, ("recheck", "c"))
     c["Changed"] = True
+    a["State"] = "candidate"
+    step(m, ("wait", ""))
+    m["Parts"].append(dict(ID="d", State="empty"))
+    step(m, ("plan", "d"))
+    m["Parts"].pop()
+    a["State"] = "done"
     step(m, ("revise", "c"))
     c.update(Held=False, State="done", Changed=False)
     step(m, ("audit", ""))
@@ -133,6 +139,8 @@ def campaign(n):
                 assert (act == "launch") == (p["State"] == "reserved")
             else:
                 assert not m["Planning"] and set(upstream) <= {"done", "candidate"}
+                if act == "revise":
+                    assert set(upstream) <= {"done"}
 
 
 if __name__ == "__main__":

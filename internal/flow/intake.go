@@ -21,8 +21,9 @@ import (
 // Brief is the user's input at intake. A planner cannot give itself approval,
 // choose an executable, or edit the checks in the project definition.
 type Brief struct {
-	Alternate           string `json:",omitempty"`
-	Previous, Amendment string `json:",omitempty"`
+	Sites               map[string]Site `json:",omitempty"`
+	Alternate           string          `json:",omitempty"`
+	Previous, Amendment string          `json:",omitempty"`
 	Base                Order
 	Request, Developer  string
 	Unattended          bool
@@ -87,11 +88,19 @@ func (p Prepare) Begin(ctx context.Context, request, planner, developer string, 
 		return spec, e
 	}
 	p.Developer, p.Reviewer = dev, rev
+	sites, e := p.sites(ctx)
+	if e != nil {
+		return spec, e
+	}
 	base, e := p.begin(ctx)
 	if e != nil {
 		return spec, e
 	}
-	b := Brief{Alternate: p.Alternate, Base: base, Request: request, Developer: developer, Planner: chat, Unattended: unattended}
+	sites["main"], e = p.mainSite(base)
+	if e != nil {
+		return spec, e
+	}
+	b := Brief{Sites: sites, Alternate: p.Alternate, Base: base, Request: request, Developer: developer, Planner: chat, Unattended: unattended}
 	git := project.Git{Dir: base.Root}
 	if _, e = os.Lstat(b.PlanTree()); os.IsNotExist(e) {
 		if e = git.Checkout(ctx, base.Commit, b.PlanTree()); e != nil {
@@ -113,7 +122,7 @@ func (p Prepare) Begin(ctx context.Context, request, planner, developer string, 
 	if e != nil {
 		return spec, e
 	}
-	instructions := planning + designPlanning + background
+	instructions := planning + designPlanning + background + b.mapInstructions()
 	if p.DesignID != "" {
 		if e = b.BindDesign(p.Home, p.DesignID); e != nil {
 			return spec, e
@@ -183,6 +192,7 @@ func LoadBrief(home, id string, s task.Spec) (Brief, error) {
 // reviewer, baseline runner or developer. Material for additional deliverables
 // is included here, not referenced by mutable paths.
 type Draft struct {
+	Map        *ProjectMap        `json:",omitempty"`
 	Comparison *Comparison        `json:",omitempty"`
 	Design     *design.Choice     `json:",omitempty"`
 	Changes    []agreement.Change `json:",omitempty"`
@@ -199,6 +209,9 @@ func (b Brief) ReadDraft() (Draft, error) {
 		return Draft{}, errors.New("task.md 不是有效文字")
 	}
 	d := Draft{Brief: b.Digest(), Raw: string(raw)}
+	if e = b.readMap(&d); e != nil {
+		return Draft{}, e
+	}
 	if b.Amendment != "" {
 		v, err := evidence.Read(b.DraftDir(), "changes.json", 1<<20)
 		if err != nil {
@@ -232,7 +245,7 @@ func (b Brief) Ready() bool {
 	if e != nil || err != nil || !draft.Mode().IsRegular() || !signalFile.Mode().IsRegular() || signalFile.ModTime().Before(draft.ModTime()) {
 		return false
 	}
-	for _, name := range []string{"design.json", "changes.json"} {
+	for _, name := range []string{"design.json", "changes.json", "comparison.json", "map.md", "first.md", "split.json"} {
 		info, err := os.Lstat(filepath.Join(b.DraftDir(), name))
 		if os.IsNotExist(err) {
 			continue
@@ -256,6 +269,19 @@ func (b Brief) Validate(d Draft) (agreement.Page, error) {
 	}
 	if (p.Design == "不用") != (d.Design == nil) || d.Design != nil && !hashID(d.Design.ID) {
 		return p, errors.New("缺少本版稿件或约定与稿件不符")
+	}
+	o := b.Base
+	o.Map = d.Map
+	if e = o.validateMembership(p); e != nil {
+		return p, e
+	}
+	if d.Map != nil {
+		if o.Part != nil {
+			return p, errors.New("请通过上级总图重排，块不能再嵌套总图")
+		}
+		if e = b.checkMap(*d.Map, p); e != nil {
+			return p, e
+		}
 	}
 	if e = b.validateRevision(p, d); e != nil {
 		return p, e

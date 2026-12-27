@@ -85,6 +85,12 @@ func (j *runner) sweepPins() {
 		return
 	}
 	keep := map[string]bool{j.Delivered: true}
+	if j.Parked != nil {
+		keep[j.Parked.Code] = true
+	}
+	if j.Plan != nil && j.Plan.SplitFrom != "" {
+		keep[j.Plan.SplitFrom] = true
+	}
 	j.protectReports(keep)
 	if j.Public != nil {
 		keep[j.Public.End] = true

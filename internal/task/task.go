@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/atlas"
 	"github.com/ckanner/flywheel/internal/gate"
 	"golang.org/x/sys/unix"
 )
@@ -42,6 +43,7 @@ type Certificate struct {
 	Pins                                  []string `json:",omitempty"`
 }
 type Spec struct {
+	SignedPart                    string      `json:",omitempty"`
 	FromReport                    *ReportLink `json:",omitempty"`
 	Team                          *Team       `json:",omitempty"`
 	Inquiry                       *Inquiry    `json:",omitempty"`
@@ -666,6 +668,8 @@ type Ruling struct {
 }
 
 type State struct {
+	Parked       *atlas.Carry           `json:",omitempty"`
+	MapHold      string                 `json:",omitempty"`
 	Study        *Investigation         `json:",omitempty"`
 	Rotation     *Build                 `json:",omitempty"`
 	Notice       *Notice                `json:",omitempty"`
@@ -858,6 +862,9 @@ func New() *State {
 	if Config.Brief != "" {
 		plan = &PlanState{Phase: Chatting}
 		segments = 1
+	}
+	if Config.SignedPart != "" {
+		plan = &PlanState{Phase: PlanApproved, Signed: Config.SignedPart}
 	}
 	if segments == 1 {
 		segments = 0

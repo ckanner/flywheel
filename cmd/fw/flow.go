@@ -58,6 +58,9 @@ func stage(args []string) error {
 	if kind == "publish" {
 		return publishStage(key, out, tree)
 	}
+	if kind == "part" {
+		return partStage(key, out, tree)
+	}
 	if kind == "draft" || kind == "approve" {
 		return planStage(kind, key, out, tree)
 	}
@@ -178,6 +181,9 @@ func (j *runner) protectReports(keep map[string]bool) {
 	}
 }
 func validateSpec() error {
+	if task.Config.SignedPart != "" && (task.Config.Order == "" || task.Config.Brief != "" || task.Config.Inquiry != nil) {
+		return errors.New("签收任务缺少批准")
+	}
 	if task.Config.Inquiry != nil {
 		return flow.ValidateInquiry(task.Home, task.ID, task.Config)
 	}
@@ -203,6 +209,15 @@ func validateSpec() error {
 	}
 	if len(slices.Concat(task.Config.Check, task.Config.Review, task.Config.Appeal, task.Config.Verify)) != 0 {
 		return errors.New("已批准的任务不能另外指定检查或评审程序")
+	}
+	if o.Map != nil {
+		return errors.New("总图没有开发任务")
+	}
+	if task.Config.SignedPart != "" {
+		if o.Part == nil || o.SignedID() != task.Config.SignedPart {
+			return errors.New("签收稿件不符")
+		}
+		return nil
 	}
 	page, e := task.ReadFile(task.Work("task.md"), 1<<20)
 	if e != nil {
