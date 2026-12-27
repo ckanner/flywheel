@@ -365,10 +365,20 @@ func removeCopies(end time.Time, status *proc.Judge) string {
 	return leftoverCopies(left...)
 }
 
+func (j *runner) sweepQueries(end time.Time) error {
+	if err := proc.CheckOriginal(); err != nil {
+		return err
+	}
+	return task.SweepQueries(end, func(msg string) {
+		j.record("query.spared", facts{Problem: msg})
+	})
+}
+
 func (j *runner) recoverGroups() {
 	var end time.Time
 	if j.Stopped {
 		end = time.Now().Add(stopWait)
+		j.report("jobs", j.sweepQueries(end))
 		j.report("jobs", proc.StopJobs(j.job, end))
 		j.job = nil
 		// 先把信号发完，删副本不能占掉后面座位的清理时间。
@@ -389,6 +399,7 @@ func (j *runner) recoverGroups() {
 		}
 	} else {
 		sweepEnd := time.Now().Add(proc.ExitWait)
+		j.report("jobs", j.sweepQueries(sweepEnd))
 		jobs, seat := proc.Sweep(sweepEnd)
 		retrySeats := slices.Contains(j.Held, "seat") && j.Mailbox == ""
 		j.report("seat", seat)

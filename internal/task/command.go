@@ -271,6 +271,7 @@ func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd))
 	defer cancel()
 	out, diag := boundedOutput{left: 32 << 20, cancel: cancel}, boundedOutput{left: 64 << 10, cancel: cancel}
 	var leader Record
+	var ticket string
 	cmd, err := Launch(ctx, name, args, func(c *exec.Cmd) {
 		c.Stdout, c.Stderr = &out, &diag
 		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -278,6 +279,14 @@ func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd))
 			setup(c)
 		}
 	}, func(c *exec.Cmd) error {
+		path, read, write, err := gateQuery(c)
+		if err != nil {
+			return err
+		}
+		if write != nil {
+			defer write.Close()
+			defer read.Close()
+		}
 		if err := c.Start(); err != nil {
 			return err
 		}
@@ -298,6 +307,14 @@ func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd))
 				lerr = fmt.Errorf("无法核对进程 %d", c.Process.Pid)
 			}
 			return errors.Join(lerr, killErr)
+		}
+		if write != nil {
+			if err := admitQuery(path, leader, write); err != nil {
+				write.Close()
+				_ = c.Wait()
+				return err
+			}
+			ticket = path
 		}
 		return nil
 	})
@@ -332,6 +349,11 @@ func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd))
 				waited = true
 			default:
 			}
+		}
+	}
+	if ticket != "" && drainErr == nil && waited {
+		if e := Unlink(ticket); e != nil && !os.IsNotExist(e) {
+			drainErr = e
 		}
 	}
 	if !waited {

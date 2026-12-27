@@ -150,14 +150,24 @@ func session(pids []int) (int, error) {
 	return sid, nil
 }
 
+var errStaleGroup = errors.New("进程组身份已经失效")
+
 func (r Record) drain(end time.Time) error {
+	err := r.drainChecked(end)
+	if errors.Is(err, errStaleGroup) {
+		return nil
+	}
+	return err
+}
+
+func (r Record) drainChecked(end time.Time) error {
 	if r.PID <= 1 || r.Born == 0 || r.PID == unix.Getpgrp() {
 		return fmt.Errorf("无法核对进程组 %d", r.PID)
 	}
 	// 开机前的组号可能已经复用。校时会挪动开机时间，边界留一秒不发信号。
 	// 旧身份失效，不是收空了。
 	if r.Born <= bootTime()+int64(time.Second) {
-		return nil
+		return errStaleGroup
 	}
 	end = time.Now().Add(min(ExitWait, time.Until(end)))
 	attempted := false
@@ -194,7 +204,7 @@ func (r Record) drain(end time.Time) error {
 		now := Lookup(r.PID)
 		if now.Born != 0 && now.Born != r.Born {
 			// 组长的号已经是别人的了：旧身份失效，不是收空了。
-			return nil
+			return errStaleGroup
 		}
 		if now.Born == 0 {
 			var sid int
@@ -202,7 +212,7 @@ func (r Record) drain(end time.Time) error {
 				// 查到别的会话可能是成员刚退、号给了别人，重列确认还是同一个人再放手。
 				if sid == strangerSID && slices.ContainsFunc(members, func(m Record) bool { return slices.Contains(stranger, m) }) {
 					// 确认是别人的组：旧身份失效，不是收空了。
-					return nil
+					return errStaleGroup
 				}
 				if strangerSID != 0 && time.Now().After(end) {
 					return fmt.Errorf("组 %d 清理超时，剩余进程 %v：无法核对成员会话", r.PID, live)

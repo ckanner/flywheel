@@ -644,6 +644,7 @@ type State struct {
 	Problem, Proof, Stage, Reopen        string
 	Stopped, StopComplete, Cleanup       bool
 	JobWarning, Mailbox                  string
+	QueryWarning                         string          `json:",omitempty"`
 	MailProof                            json.RawMessage `json:",omitempty"`
 	ReleaseWarning                       string          `json:",omitempty"`
 	Seats                                map[string]*SeatStart

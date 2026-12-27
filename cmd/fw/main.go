@@ -21,6 +21,19 @@ var startBorn, startBoot = int64(0), ""
 
 func number(s string) int { n, _ := strconv.Atoi(s); return n }
 func main() {
+	if len(os.Args) >= 4 && os.Args[1] == "query" {
+		gate := os.NewFile(3, "放行")
+		if n, _ := gate.Read(make([]byte, 1)); n != 1 {
+			os.Exit(1)
+		}
+		gate.Close()
+		path, err := exec.LookPath(os.Args[3])
+		if err == nil {
+			err = unix.Exec(path, os.Args[3:], os.Environ())
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(127)
+	}
 	startBorn, startBoot = task.Stamp()
 	defer func() {
 		if e := recover(); e != nil {

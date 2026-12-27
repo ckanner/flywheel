@@ -10,22 +10,16 @@ e2e skip TestRecountAfterStopLeavesNoPaneUnsaid
 e2e skip TestRestoredPaneWaitsPastRunDeadline
 e2e skip TestTwoStopsAtOnceBothAskYouToLook
 
-e2e red TestDoubtfulGroupIsSparedAndSaid
 e2e red TestEveryoneNamesTheDeliveredOne
 e2e red TestJudgeTakesOverFromDeadGuard
 e2e red TestLeftoverRefIsSweptOnRecovery
 e2e red TestMergedButNotEmptyIsSaid
 e2e red TestOrphanDeadlineIgnoresTheWallClock
 e2e red TestPauseDoesNotWaitForContentRefresh
-e2e red TestQueryIsBookedBeforeItRuns
-e2e red TestQueryKidOutlivesItsLeader
-e2e red TestQueryRecordOfSomeoneElseIsSpared
 e2e red TestReapedOrphanLockIsStillRespected
 e2e red TestSlowContentCheckIsSaid
 e2e red TestStopOutwaitsTheStuckOrphan
 e2e red TestStuckOrphanIsReplaced
-e2e red TestUncollectedQueryIsNotForgotten
-e2e red TestUnknownQueryRecordIsKeptAndSaid
 
 unit skip TestFuzzPart
 unit skip TestInsideTheSandbox

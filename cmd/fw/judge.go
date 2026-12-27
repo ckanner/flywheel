@@ -933,6 +933,12 @@ func (j *runner) clearNotice() {
 }
 
 func (j *runner) find() (string, bool) {
+	if !j.Cleanup {
+		if err := j.sweepQueries(time.Now().Add(proc.ExitWait)); err != nil {
+			j.report("jobs", err)
+			return "找回未能收完进程：" + err.Error(), true
+		}
+	}
 	if j.Gate.Done {
 		return "", true
 	}
@@ -1362,6 +1368,9 @@ func (j *runner) warnings() string {
 	}
 	if j.PlanWarning != "" {
 		reasons = append(reasons, j.PlanWarning)
+	}
+	if j.QueryWarning != "" {
+		reasons = append(reasons, j.QueryWarning)
 	}
 	if j.JobWarning != "" {
 		reasons = append(reasons, j.JobWarning)

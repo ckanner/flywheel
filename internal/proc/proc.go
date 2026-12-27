@@ -77,10 +77,13 @@ func Sweep(end time.Time) (jobs, seat error) {
 	if err := CheckOriginal(); err != nil {
 		return nil, err
 	}
+	if task.Role == "run" {
+		jobs = task.SweepQueries(end, nil)
+	}
 	for _, role := range []string{"dev", "plan"} {
 		seat = errors.Join(seat, GroupFree(role, false, end))
 	}
-	return SweepJobs(end), seat
+	return errors.Join(jobs, SweepJobs(end)), seat
 }
 
 func Starting(role string, launch int, id task.Generation) bool {
