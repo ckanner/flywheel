@@ -207,7 +207,11 @@ func listen(args []string) error {
 	inspect := len(args) == 1 && args[0] == "--check"
 	var sdk sre.Config
 	var hubStream channel.Stream
+	owner := channel.LocalOnCall()
 	if rules.Alerts != nil {
+		if e = owner.CheckOwner(); e != nil {
+			return e
+		}
 		sdk, e = sre.Load(task.Home)
 		if e != nil {
 			return e
@@ -275,7 +279,7 @@ func listen(args []string) error {
 		if name == "hub" {
 			stream, d.GitHub = hubStream, ghissue.CLI
 			if rules.Alerts != nil {
-				d.Hub = sdk
+				d.Hub = channel.ExclusiveAlerts{Hub: sdk, Owner: owner}
 			}
 		} else {
 			d.Lark = rules.Lark

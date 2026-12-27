@@ -887,6 +887,8 @@ calls = 400
 
 ### 接收和认领
 
+`fw oncall` 只列值班快照中 `triageState=completed` 且关联 github.com Issue 的条目，按规范链接去重。编号绑定 `episodeId` 和目标链接。`fw start --oncall` 再读一次快照，选项失效则拒绝，从 GitHub 取的材料走 Issue 调查流程。监听告警时，启动前和每次新认领前都检查同机的 `daemon.lock`。发现值班插件仍在运行就拒绝接手，读 Issue 不受影响。锁检查不能识别其他机器上的接收进程，认领最终由中枢裁决。
+
 `fw listen` 在选定的 Rex 服务里接收中枢推送。命令和私有配置见[操作指南](zh-CN/running.md#在-rex-里自动接收)。同一个 `FW_HOME` 只允许一个接收器。`--check` 不连接中枢，也无法证明登录、回写权限或其他接收器已停用。
 
 - 中枢连接带 `boot_id` 与 `after_seq`。先收 `hello`。事件源是 `episode.event`、`thread.reply`，以及可选的 `github.issue`（`bootId`、`seq`、`deliveryId`、`url`）。启动编号变了才从头补收。同一启动内出现跳号计入 Missing。

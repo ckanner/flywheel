@@ -338,6 +338,17 @@ fw issue R18 close
 
 Refresh brings new information into the same investigation. Reply and close each show a preview. To execute, review the account, destination and the full message, then repeat the same command with `--apply` and its preview ID. On the report page open more actions and select reply or close. Each action has a separate confirmation. If the account, discussion or report changes, preview again. After an ambiguous send, check GitHub. Flywheel will not resubmit the same operation.
 
+### Continue from a completed on-call incident
+
+If `meclaw-oncall` owns alert intake and thread replies, leave `alerts` disabled in Flywheel. To investigate an issue linked to a completed incident, run these commands in Rex. Set `key` to the selection code from the first command.
+
+```sh
+fw oncall
+fw start R19 --repo . --oncall "$key"
+```
+
+The list reads only `~/.local/state/meclaw-oncall/episodes.json` or the snapshot under `MECLAW_ONCALL_STATE_DIR`. It does not need the daemon token, include incident text or run another listener. Starting a task verifies the selection again and fetches the issue with `gh` for a read-only investigation. Keep using the on-call plugin for incidents without a linked issue.
+
 ### Automatic intake in Rex
 
 Automatic intake is off by default. Pasting an issue URL works independently. To subscribe only to GitHub issues, enable the repository, replay and a dedicated read key on the hub first. Set `$FW_HOME/channels.json` as follows. The alert tools are optional for this feed.

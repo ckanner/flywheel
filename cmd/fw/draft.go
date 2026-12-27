@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/channel"
 	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/host"
@@ -52,6 +53,7 @@ func startConversation(id, dir string, args []string) error {
 	second := f.String("alternate", "", "另一稿的提供方")
 	mode := f.String("kind", "build", "build、investigate、review、decide")
 	link := f.String("issue", "", "GitHub issue 链接")
+	oncall := f.String("oncall", "", "已处理告警关联的 issue 编号，见 fw oncall")
 	incoming := f.String("chat-material", "", "讨论所据的外部消息编号")
 	material := f.String("material", "", "接收进程已经保存的材料编号")
 	fault := f.Bool("fault", false, "按故障核对结论")
@@ -73,6 +75,16 @@ func startConversation(id, dir string, args []string) error {
 	}
 	if f.NArg() != 0 {
 		return errors.New("用法 fw start 任务号 --repo 仓库 --project 项目配置 --request 原话 [--unattended]")
+	}
+	if *oncall != "" {
+		if *link != "" {
+			return errors.New("请只选一条值班记录或一个 issue 链接")
+		}
+		url, err := channel.LocalOnCall().Resolve(*oncall)
+		if err != nil {
+			return err
+		}
+		*link = url
 	}
 	if e := selectRoot(context.Background(), f, root, *folder); e != nil {
 		return e
