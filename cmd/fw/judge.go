@@ -51,6 +51,7 @@ type published struct {
 }
 
 type runner struct {
+	callsChecked  bool
 	watch         quietWatch
 	planNext      int64
 	observedTurns map[string]bool
@@ -1714,6 +1715,9 @@ func (j *runner) poll(v map[string]bool) {
 			return
 		}
 		j.finishPublic()
+	}
+	if !s.Cleanup && j.job == nil && !j.callsChecked && task.Config.Limits != nil {
+		j.reconcileCalls()
 	}
 	if s.Finished() || s.Cleanup {
 		return

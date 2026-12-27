@@ -112,3 +112,29 @@ func (j *runner) callsLeft() *int {
 	available := task.Config.Limits.Filled().Remaining(j.Granted, j.Usage.Spent()).Calls
 	return &available
 }
+
+// Only a registered, serial worker may consume this starting balance.
+// Interactive seats are already counted by their generation and turn.
+func (j *runner) callEnv(env []string) []string {
+	base := 0
+	if j.Usage != nil {
+		base = j.Usage.Calls
+	}
+	j.callsChecked = false
+	return append(env, "FW_CALL_BASE="+strconv.Itoa(base))
+}
+
+func (j *runner) reconcileCalls() {
+	if j.job != nil {
+		return
+	}
+	n, err := task.ReservedCalls()
+	task.Check(err)
+	if j.Usage != nil {
+		n -= j.Usage.Calls
+	}
+	if n > 0 {
+		j.record("call.recovered", facts{Attempted: n})
+	}
+	j.callsChecked = true
+}

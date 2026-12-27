@@ -100,7 +100,7 @@ func (j *runner) startDraft(kind, key string, input any) error {
 	vars := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
 	cmd := []string{task.Self, "stage", task.ID, kind, key}
 	handed = true
-	j.job = proc.Start(kind, cmd, tree, out, vars, key)
+	j.job = proc.Start(kind, cmd, tree, out, j.callEnv(vars), key)
 	return nil
 }
 func (j *runner) finishDraft(b flow.Brief, p *task.PlanState) (*task.Build, error) {

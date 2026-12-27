@@ -65,6 +65,9 @@ func (r Request) invoke(ctx context.Context, c Command) (Reply, error) {
 	cmd := exec.CommandContext(ctx, c.Args[0], c.Args[1:]...)
 	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = c.Env, r.Tree, &out, &diag
 	cmd.WaitDelay = 2 * time.Second
+	if err := task.ReserveCall(); err != nil {
+		return z, err
+	}
 	e := cmd.Run()
 	if ctx.Err() != nil {
 		return z, ctx.Err()

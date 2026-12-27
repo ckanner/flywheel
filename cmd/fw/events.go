@@ -249,7 +249,7 @@ func (j *runner) record(kind string, d facts) string {
 	if j.LastRetry != "" && j.LastRetry != beforeRetry {
 		e.Data.Retry = j.LastRetry
 	}
-	always := kind == "unread" || kind == "hook.bad" || kind == "readable" || kind == "dispute.replaced" || kind == "boundary" || (kind == "missing" && d.Problem != "")
+	always := kind == "call.recovered" || kind == "unread" || kind == "hook.bad" || kind == "readable" || kind == "dispute.replaced" || kind == "boundary" || (kind == "missing" && d.Problem != "")
 	if always || !bytes.Equal(before, task.JSON(j.State)) {
 		if kind == "step" && action != "" {
 			e.Kind = "gate." + action
@@ -416,6 +416,11 @@ func (j *runner) apply(e *event) string {
 	}
 	action := ""
 	switch e.Kind {
+	case "call.recovered":
+		if d.Attempted <= 0 {
+			task.Check(errors.New("缺少后台调用次数"))
+		}
+		// Usage is projected by track after the event is committed.
 	case "notice.intent", "notice.result":
 		if n := s.Notice; n != nil && task.Num(n.Since) == d.ID {
 			if e.Kind == "notice.intent" {

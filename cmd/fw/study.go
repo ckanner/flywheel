@@ -83,7 +83,7 @@ func (j *runner) pollStudy() {
 		task.Mk(out)
 		task.Save(out+"/input.json", in)
 		env := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
-		j.job = proc.Start(stage, []string{task.Self, "stage", task.ID, stage, key}, tree, out, env, key)
+		j.job = proc.Start(stage, []string{task.Self, "stage", task.ID, stage, key}, tree, out, j.callEnv(env), key)
 		return
 	}
 	if j.job.Kind != stage || j.job.Key != key {

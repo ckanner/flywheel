@@ -178,6 +178,7 @@ func (j *runner) start(t task.Snapshot) {
 		}
 		task.Save(out+"/input.json", i)
 		cmd = []string{task.Self, "stage", task.ID, s.Stage, i.Identity()}
+		env = j.callEnv(env)
 	} else if s.Stage == "verify" || s.Stage == "appeal" {
 		env = append(env, "FW_ISSUE="+s.Dispute.Issue, "FW_EVIDENCE="+s.Dispute.Evidence)
 	}
