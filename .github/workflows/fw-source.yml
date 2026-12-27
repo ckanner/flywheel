@@ -1,0 +1,43 @@
+name: fw source
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [flywheel-rex-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fw-source-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: Compile for macOS and check test accounting
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Verify dependencies and formatting
+        run: |
+          go mod verify
+          test -z "$(gofmt -l cmd internal plugins)"
+          python3 -m unittest discover -s .github/fw-full -p 'test_*.py'
+      - name: Cross-compile tests without executing them
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+          CGO_ENABLED: "0"
+        run: |
+          go build ./...
+          go vet ./...
+          mkdir -p "$RUNNER_TEMP/fw-test-binaries"
+          go test -c -o "$RUNNER_TEMP/fw-test-binaries/" ./...
