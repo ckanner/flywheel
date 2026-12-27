@@ -19,7 +19,9 @@ func (d *dashboard) view(p published) livePage {
 	spec := d.spec
 	spec.Activate(p.CurrentBuild)
 	if spec.Inquiry != nil && spec.Inquiry.Study != nil {
-		return describeStudy(p, spec)
+		v := describeStudy(p, spec)
+		d.issueButtons(&v, p)
+		return v
 	}
 	if spec.Inquiry != nil {
 		return describeInquiry(p, spec)

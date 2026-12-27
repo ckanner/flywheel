@@ -39,6 +39,7 @@ func startConversation(id, dir string, args []string) error {
 	f := flag.NewFlagSet("fw start", flag.ContinueOnError)
 	root := f.String("repo", ".", "仓库")
 	mode := f.String("kind", "build", "build、investigate、review、decide")
+	link := f.String("issue", "", "GitHub issue 链接")
 	fault := f.Bool("fault", false, "按故障核对结论")
 	investigator := f.String("investigator", "", "只读调查客户端")
 	ref := f.String("ref", "", "评审的本地分支或完整提交，默认 HEAD")
@@ -59,12 +60,27 @@ func startConversation(id, dir string, args []string) error {
 	if f.NArg() != 0 {
 		return errors.New("用法 fw start 任务号 --repo 仓库 --project 项目配置 --request 原话 [--unattended]")
 	}
-	if *request == "" {
+	if *request == "" && *link == "" {
 		b, e := io.ReadAll(io.LimitReader(os.Stdin, (64<<10)+1))
 		if e != nil {
 			return e
 		}
 		*request = string(b)
+	}
+	if pasted := pastedIssue(*request); pasted != "" {
+		if *link != "" && pasted != pastedIssue(*link) {
+			return errors.New("请一次只查一条 issue")
+		}
+		*link, *request = pasted, ""
+	}
+	if *link != "" {
+		if *mode != "build" && *mode != "decide" && *mode != "choose" && *mode != "investigate" {
+			return errors.New("请用弄清楚查 issue")
+		}
+		*mode = "investigate"
+		if *request == "" {
+			*request = issueQuestion
+		}
 	}
 	if (*fromReport != "" || *revision != "") && (*mode != "build" || *auto || *fromReport == id) {
 		return errors.New("需要单独开启修复讨论并确认原报告")
@@ -86,7 +102,15 @@ func startConversation(id, dir string, args []string) error {
 		if *dev != "" || *planner != "" || *base != "" || *author != "" {
 			return errors.New("调查只读，不指定开发和比较基线")
 		}
-		return beginStudy(id, dir, *root, flow.SearchRequest{Request: *request, Ref: *ref, Scope: *scope, Fault: *fault, Investigator: *investigator})
+		in := flow.SearchRequest{Request: *request, Ref: *ref, Scope: *scope, Fault: *fault, Investigator: *investigator}
+		if *link != "" {
+			m, e := fromIssue(context.Background(), *link)
+			if e != nil {
+				return e
+			}
+			in.Initial = &m
+		}
+		return beginStudy(id, dir, *root, in)
 	}
 	if *fault || *investigator != "" {
 		return errors.New("调查参数只用于弄清楚")

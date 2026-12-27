@@ -243,3 +243,15 @@ The investigator gets a text snapshot of a commit. Use `--path` for a smaller sc
 Use `--fault` to separate impact, cause, final outcome, degradation and monitoring. A resolution message alone cannot prove recovery. The optional local incident adapter requires an explicitly configured alert-triage installation. A missing observation stays unknown. No mitigation is applied.
 
 Press `c` on an offered report to discuss a repair, or use `fw start F17 --repo . --from-report R17 --revision "$paper_id" --request 'Fix the limit'` with the full paper ID. Confirm the new agreement yourself. An unconfirmed cause also requires a reproducer against the old version. If the referenced report changes or fails review, the repair stops. Start again from the updated report.
+
+### Investigate a GitHub issue
+
+Paste a github.com issue URL as the request in Rex, or run `fw start R18 --repo . --issue "$url"`. The local `gh` client reads the issue, comments and linked pull requests. Resolve authentication in that client. Treat all discussion as outside material, including comments written by you. Only your separate approval of a repair permits development. Its PR mentions the issue without closing it.
+
+```sh
+fw issue R18 refresh
+fw issue R18 reply --text 'I reproduced the problem.'
+fw issue R18 close
+```
+
+Refresh brings new information into the same investigation. Reply and close each show a preview. To execute, review the account, destination and the full message, then repeat the same command with `--apply` and its preview ID. On the report page open more actions and select reply or close. Each action has a separate confirmation. If the account, discussion or report changes, preview again. After an ambiguous send, check GitHub. Flywheel will not resubmit the same operation.

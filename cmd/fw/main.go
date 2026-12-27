@@ -72,6 +72,12 @@ func main() {
 		}
 		return
 	}
+	if len(a) > 0 && a[0] == "issue" {
+		if e := issueEntry(a[1:]); e != nil {
+			panic(hook.Exit{Code: 1, Reason: e.Error()})
+		}
+		return
+	}
 	if len(a) > 0 && a[0] == "project" {
 		if e := projectSetup(a[1:]); e != nil {
 			panic(hook.Exit{Code: 1, Reason: e.Error()})

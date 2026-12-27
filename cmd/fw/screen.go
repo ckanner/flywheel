@@ -13,6 +13,7 @@ import (
 
 	"github.com/ckanner/flywheel/internal/agreement"
 	"github.com/ckanner/flywheel/internal/host"
+	ghissue "github.com/ckanner/flywheel/internal/issue"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
 	"github.com/ckanner/flywheel/internal/terminal"
@@ -72,9 +73,10 @@ type bulletin struct {
 	when time.Time
 }
 type dashboard struct {
-	spec   task.Spec
-	origin string
-	notice atomic.Pointer[bulletin]
+	spec     task.Spec
+	origin   string
+	notice   atomic.Pointer[bulletin]
+	outbound atomic.Pointer[ghissue.Preview]
 }
 
 func runScreen(spec task.Spec, h *host.Host) proc.Screen {
@@ -145,6 +147,10 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 		args, e := view.command(i)
 		task.Check(e)
 		switch args[0] {
+		case "issue-plan", "issue-cancel", "issue-send":
+			result.Note, e = d.issueAction(ctx, p, args)
+			task.Check(e)
+			return
 		case "repair":
 			result.Note, e = d.repair(ctx, p, args[1])
 			task.Check(e)
