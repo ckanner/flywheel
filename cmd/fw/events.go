@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -22,6 +23,7 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
+	Delivery     *task.Delivery    `json:",omitempty"`
 	Certificate  *task.Certificate `json:",omitempty"`
 	HoldStage    bool              `json:",omitempty"`
 	Output       string            `json:",omitempty"`
@@ -384,6 +386,20 @@ func (j *runner) apply(e *event) string {
 	}
 	action := ""
 	switch e.Kind {
+	case "delivery.repage":
+		p := *d.Delivery
+		if !g.Repage(p.Page, w) {
+			task.Check(errors.New("无法重新核对交付页"))
+		}
+		p.Page = g.Wait.ID
+		s.Delivery = &p
+	case "delivery.plan":
+		s.Delivery = d.Delivery
+		if d.Delivery.Status == task.Integrating {
+			s.Stage = "integrate"
+		}
+	case "integrate.result":
+		j.finishIntegration(d, w)
 	case "mailbox":
 		s.Mailbox, s.MailProof = "", nil
 		if d.Mail != nil {
@@ -437,6 +453,9 @@ func (j *runner) apply(e *event) string {
 		s.LaunchOpen = !s.Stopped && !g.Done
 		s.Stage = ""
 		s.LastGate.Stir = 0
+		if s.Delivery != nil && s.Delivery.Status == task.Integrating && deliveryPage(s) {
+			s.Stage = "integrate"
+		}
 		if j.pendingDispute() && s.Proof == "" {
 			s.Stage = "verify"
 		}
@@ -574,6 +593,9 @@ func (j *runner) apply(e *event) string {
 		}
 		holdAt(s, "read", true, zeroIfNil(d.Moment))
 	case "cancel":
+		if s.Stage == "integrate" {
+			s.Delivery = nil
+		}
 		// 等候属于规格。只换后台评审所看的版本，仍答同一次申诉。
 		if s.Stage == "appeal" && g.Wait != nil && g.Wait.Kind == "appeal" {
 			key := j.version(task.Snapshot{Code: d.Code, Table: d.Table})

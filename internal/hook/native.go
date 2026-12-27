@@ -2,6 +2,8 @@ package hook
 
 import (
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/ckanner/flywheel/internal/proc"
@@ -14,8 +16,27 @@ func request(c task.Client, role string, n int, id, note string) seat.Request {
 	return seat.Request{Client: c, Tree: task.Config.Tree, Main: task.Config.Main, Home: task.Home,
 		User: os.Getenv("HOME"), Dir: clientDir(role, n), Binary: task.Self, Role: role, Session: id, Prompt: note}
 }
-func native(c task.Client, role string, n int, id, note string) ([]string, []string) {
+
+var sessionUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// SessionStart and UserPromptSubmit can both precede Claude's first disk
+// write. Only reclaim that same issued UUID when no transcript has ever
+// been observed and no completed work could disappear on restart.
+func unwritten(s *task.State) bool {
+	if s == nil || s.ObservedChat || s.Gate == nil || s.Gate.Launch != 1 || s.Rounds != 0 || s.Usage == nil || s.Usage.Turns > 1 || len(s.Chats) != 1 || !sessionUUID.MatchString(s.Thread) || filepath.Base(s.Transcript) != s.Thread+".jsonl" || !filepath.IsAbs(s.Transcript) {
+		return false
+	}
+	cur, ok := s.Chats[s.Transcript]
+	if !ok || cur.Path != s.Transcript || cur.Offset != 0 || cur.Line != 0 || cur.Partial || cur.Digest != "" || cur.ResetGen != "" || cur.NativeTurn != "" {
+		return false
+	}
+	_, err := os.Lstat(s.Transcript)
+	return os.IsNotExist(err)
+}
+
+func native(c task.Client, role string, n int, id, note string, s *task.State) ([]string, []string) {
 	req := request(c, role, n, id, note)
+	req.Unwritten = c.Door == "claude" && role == "dev" && s.Thread == id && unwritten(s)
 	if c.Door == "codex" {
 		task.Check(req.CheckHooks())
 	}

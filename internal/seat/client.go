@@ -14,6 +14,7 @@ import (
 
 // Request contains trusted, absolute locations. None of it is taken from the letter.
 type Request struct {
+	Unwritten                                 bool // first Claude session ID was issued before its transcript existed
 	Client                                    task.Client
 	Tree, Main, Home, User, Dir, Binary, Role string
 	Session, Prompt                           string

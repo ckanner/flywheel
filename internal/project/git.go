@@ -3,16 +3,19 @@
 package project
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/sandbox"
+	"github.com/ckanner/flywheel/internal/task"
 )
 
 type Git struct{ Dir string }
@@ -21,7 +24,16 @@ func (g Git) call(ctx context.Context, stdin []byte, env []string, args ...strin
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	cmd := []string{"/usr/bin/git", "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.sparseCheckout=false", "-c", "submodule.recurse=false"}
-	vars := append(sandbox.Environment(os.TempDir()), "LC_ALL=C")
+	vars := append(sandbox.Environment(os.TempDir()), "LC_ALL=C", "GIT_NO_REPLACE_OBJECTS=1")
+	if task.Role == "judge" || task.Role == "wake" {
+		out, err := task.Sync(ctx, 2*time.Minute, cmd[0], append(cmd[1:], args...), func(c *exec.Cmd) {
+			c.Dir, c.Env, c.Stdin = g.Dir, append(vars, env...), bytes.NewReader(stdin)
+		})
+		if err != nil {
+			return "", fmt.Errorf("git %s %w", args[0], err)
+		}
+		return string(out), nil
+	}
 	n, b, e := evidence.Capture(ctx, g.Dir, append(vars, env...), append(cmd, args...), stdin, evidence.OutputLimit)
 	if e != nil {
 		return "", fmt.Errorf("git %s %w", args[0], e)

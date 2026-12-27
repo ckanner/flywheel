@@ -16,6 +16,12 @@ func (j *runner) track(e event) {
 		return
 	}
 	s := j.State
+	if m := e.Data.Message; m != nil && m.Session != "" && m.Session == s.Thread && m.ChatSize != nil && *m.ChatSize > 0 {
+		s.ObservedChat = true
+	}
+	if c := e.Data.Cursor; c != nil && c.Offset > 0 {
+		s.ObservedChat = true
+	}
 	if s.Usage == nil {
 		s.Usage = &task.Usage{}
 	}

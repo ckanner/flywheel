@@ -169,3 +169,19 @@ func TestResumeProtectsNewSiblingsWithoutOverwritingAnEditedPolicy(t *testing.T)
 		})
 	}
 }
+
+func TestOnlyAbsentFirstInteractiveTranscriptUsesSameID(t *testing.T) {
+	r := testRequest(t, "claude")
+	r.Session = "e67fad78-b1ca-4e42-a418-72b957c580f7"
+	for _, x := range []struct {
+		unwritten    bool
+		schema, flag string
+	}{{true, "", "--session-id"}, {false, "", "--resume"}, {true, "{}", "--resume"}} {
+		r.Unwritten = x.unwritten
+		c, e := r.Start([]byte(x.schema))
+		i := slices.Index(c.Args, x.flag)
+		if e != nil || i < 0 || i+1 >= len(c.Args) || c.Args[i+1] != r.Session || slices.Contains(c.Args, "--resume") && slices.Contains(c.Args, "--session-id") {
+			t.Fatalf("%s %v", x.flag, e)
+		}
+	}
+}

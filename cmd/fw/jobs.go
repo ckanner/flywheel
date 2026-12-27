@@ -108,6 +108,9 @@ func (j *runner) jobKey() []string {
 	var key gate.Key
 	var id string
 	switch j.Stage {
+	case "integrate":
+		key, id = *g.Wait.Key, j.Delivery.Head
+		key.Code = j.Delivery.Tree
 	case "check", "review":
 		key, id = g.Check.Key, task.Num(g.Check.N)
 	case "verify":
@@ -128,6 +131,8 @@ func (j *runner) start(t task.Snapshot) {
 	s, g, c := j.State, j.Gate, task.Config
 	n, cmd := s.Seq, c.Verify
 	switch s.Stage {
+	case "integrate":
+		t.Code, n = s.Delivery.Tree, g.Wait.ID
 	case "check":
 		n, cmd = g.Check.N, c.Check
 	case "review":
@@ -144,7 +149,11 @@ func (j *runner) start(t task.Snapshot) {
 			removeTree(tree)
 		}
 	}()
-	if err := t.FreezeForCheck(tree); err != nil {
+	freeze := t.FreezeForCheck
+	if s.Stage == "integrate" {
+		freeze = t.FreezeIntegrated
+	}
+	if err := freeze(tree); err != nil {
 		if task.ReadIssue(err) {
 			// 每一眼的副本名都不同，同一次检查不能因此永远只有第一次失败。
 			j.result("铺检查副本", &os.PathError{Op: "铺" + s.Stage + "副本", Path: task.Dir + "rounds/", Err: err})
@@ -189,7 +198,7 @@ func (j *runner) releaseJob() string {
 				j.report("jobs", err)
 			}
 		} else if job.Kind != "queue" {
-			if task.Config.Order != "" && !task.Orphaned() && (job.Kind == "review" || job.Kind == "appeal") {
+			if task.Config.Order != "" && !task.Orphaned() && (job.Kind == "review" || job.Kind == "appeal" || job.Kind == "integrate") {
 				j.report("jobs", flow.CleanReview(task.Home, task.ID, task.Instance()))
 			}
 			return filepath.Join(filepath.Dir(job.Out), "tree")
@@ -313,6 +322,8 @@ func (j *runner) finish(r *result, w gate.Seen, at task.Moment) {
 func (j *runner) active(t task.Snapshot) bool {
 	g := j.Gate
 	switch j.Stage {
+	case "integrate":
+		return deliveryPage(j.State) && j.Delivery.Status == task.Integrating && *g.Wait.Key == j.version(t)
 	case "check", "review":
 		return g.Check != nil && g.Check.Key == j.version(t)
 	case "appeal":

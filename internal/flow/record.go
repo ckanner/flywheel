@@ -55,6 +55,11 @@ func (r Record) Valid(i Input) error {
 		if r.Checks != nil && r.Checks.Items != nil && r.Book == nil {
 			return nil
 		}
+	case "integrate":
+		if r.Checks == nil || r.Checks.Items == nil || len(r.Checks.Fails) > 0 || r.Book == nil || r.Book.Ledger == nil || !r.Book.Ledger.Passed() {
+			break
+		}
+		fallthrough
 	case "review":
 		if r.Review != nil && !r.Review.Returned && r.Review.Error == "" && len(r.Review.Unverifiable) == 0 && r.Book != nil && r.Book.Ledger != nil && r.Book.Candidate == i.Key[2] && len(r.Calls) > 0 && len(r.Matrix) > 0 {
 			return nil

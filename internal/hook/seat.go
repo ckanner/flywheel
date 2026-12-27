@@ -132,7 +132,7 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 		note = Note(s.Gate.Letter)
 	}
 	if client.Native {
-		args, variables = native(client, role, n, id, note)
+		args, variables = native(client, role, n, id, note, s)
 	} else {
 		file := clientDir(role, n) + "/hooks.json"
 		task.Save(file, settings(client.Door))

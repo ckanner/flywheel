@@ -171,6 +171,9 @@ func judge(parent int, status *proc.Judge) {
 	if task.Orphaned() {
 		return
 	}
+	if j.mailOp != "stop" {
+		task.Check(j.recoverDelivery())
+	}
 	task.PollReads()
 	lock := status.TakeInbox()
 	if lock == nil {
@@ -1192,6 +1195,19 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	if why, decided := j.Decisions[name]; decided {
 		return why, true
 	}
+	if m.Op == "merge" && task.Config.Order != "" && !j.Stopped && !j.Gate.Done {
+		if err := j.recoverDelivery(); err != nil {
+			j.requestWait = err.Error()
+			return "", false
+		}
+		if reply, ok := j.Decisions[name]; ok {
+			return reply, true
+		}
+		if j.Stage == "integrate" && deliveryPage(j.State) && !j.Gate.Paused && j.Problem == "" {
+			j.requestWait = "正在核对合成版本"
+			return "", false
+		}
+	}
 	d := facts{ID: name, Message: &m}
 	if m.Op == "retire" {
 		switch {
@@ -1233,6 +1249,18 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 		}
 		if !ready && d.Refusal == "" {
 			d.Refusal = "交付页暂不可用，会话未空闲或窗格未就绪"
+		}
+	}
+	if m.Op == "merge" && task.Config.Order != "" && !j.Gate.Done && d.Refusal == "" {
+		wait, err := j.mergeApproved(&d)
+		if wait {
+			if err != nil {
+				j.requestWait = err.Error()
+			}
+			return "", false
+		}
+		if err != nil {
+			d.Refusal = err.Error()
 		}
 	}
 	if task.Orphaned() {

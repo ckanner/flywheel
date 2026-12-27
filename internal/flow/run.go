@@ -101,7 +101,16 @@ func (s *run) execute(ctx context.Context) error {
 			return err
 		}
 	}
-	changed, err := evidence.Diff(ctx, o.Tree, o.Base, s.Key[2])
+	source := s.Key[2]
+	if s.Stage == "integrate" {
+		if s.Transfer.From != o.Commit || s.Transfer.Branch != o.Target {
+			return errors.New("合成的起点或目标分支不符")
+		}
+		source = s.Transfer.Code
+	}
+	// Scope covers the developer's own change. Upstream paths may lie
+	// outside that scope and must still be shown to the reviewer.
+	changed, err := evidence.Diff(ctx, o.Tree, o.Base, source)
 	if err != nil {
 		return err
 	}
@@ -154,6 +163,9 @@ func (s *run) execute(ctx context.Context) error {
 	if s.Stage == "appeal" {
 		return s.appeal(ctx)
 	}
+	if s.Stage == "integrate" {
+		return s.verifyIntegration(ctx)
+	}
 	priorCheck, ok, err := s.Prior(s.Dir, "check")
 	if err != nil {
 		return err
@@ -202,7 +214,12 @@ func (s *run) reviewCode(ctx context.Context, checks evidence.Checks) error {
 	if len(checks.ForReview) > 0 {
 		data["attention"] = checks.ForReview
 	}
-	req, cleanup, err := s.workspace(data, reviewInstructions)
+	instructions := reviewInstructions
+	if s.Stage == "integrate" {
+		data["integration"] = map[string]any{"prior": s.Transfer.Code, "head": s.Transfer.Head, "merged": s.Transfer.Tree}
+		instructions += "\n这是同一任务合入目标分支的复查。只判断目标分支的改动和本任务是否相互影响，逐条给出合成版本的判断和证据。"
+	}
+	req, cleanup, err := s.workspace(data, instructions)
 	if err != nil {
 		return err
 	}

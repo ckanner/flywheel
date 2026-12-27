@@ -129,6 +129,10 @@ func (j *runner) deliveredTree() {
 		}
 		return
 	}
-	j.content.changed = t.Code != j.Delivered
+	base := j.Delivered
+	if j.Delivery != nil && j.Delivery.Status == task.Applied {
+		base = j.Delivery.Code
+	}
+	j.content.changed = t.Code != base
 	j.content.warning = ""
 }

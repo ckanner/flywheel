@@ -99,8 +99,21 @@ func (v *livePage) waitFor(s *task.State, o flow.Order, page agreement.Page) str
 			p.Actions[0].Disabled = "先确认返工 " + strings.Join(waiting, "、")
 		} else if s.Session != "idle" {
 			p.Actions[0].Disabled = "开发会话还在忙"
-		} else {
-			p.Actions[0].Disabled = "请等待交付检查"
+		}
+		if deliveryPage(s) {
+			d := s.Delivery
+			p.Detail = fmt.Sprintf("%s → %s · 合成内容 %s", shortCode(d.From), shortCode(d.Head), shortCode(d.Tree))
+			switch d.Status {
+			case task.Integrating:
+				p.State, p.Status = panel.Working, "目标分支有改动，正在重新检查和复查"
+				p.Actions[0].Disabled = "复查还未完成"
+			case task.Reviewed:
+				if len(waiting) == 0 {
+					p.Status = "合成版本已验过，请再看这一份"
+				}
+			case task.Refused:
+				p.Status = d.Problem
+			}
 		}
 		v.button("r", "返工", "rework", id)
 		v.Inputs["r"] = "说哪里不对"
@@ -194,6 +207,10 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 		p.State = panel.Working
 	case g.Done:
 		p.Step, p.State, state = 5, panel.Delivered, "done"
+		if d := s.Delivery; d != nil && d.Status == task.Applied {
+			p.Status = "已合并到 " + d.Branch
+			p.Detail = shortCode(d.From) + " → " + shortCode(d.End)
+		}
 	case g.Paused || len(s.Held) > 0 || s.Problem != "" || s.Mailbox != "" || s.Cleanup:
 		p.State, state, kind = panel.Paused, "blocked", "question"
 		p.Detail = cmp.Or(s.Problem, s.JobWarning, s.StartupLine)
@@ -213,6 +230,10 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 	case g.Quota:
 		p.State = panel.Quota
 		v.button("p", "额度已恢复", "quota", "back")
+	case s.Stage == "integrate" && deliveryPage(s.State):
+		p.Step, p.Status = 4, "正在重新检查和评审合成版本"
+		p.Detail = shortCode(s.Delivery.Code) + " → " + shortCode(s.Delivery.Tree)
+		v.button("p", "暂停", "pause")
 	case g.Wait != nil && g.Wait.Kind != "appeal":
 		kind = v.waitFor(s.State, o, page)
 		state = "blocked"

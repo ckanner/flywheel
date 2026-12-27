@@ -65,7 +65,11 @@ func (r Request) claude(interactive bool) Command {
 		c.Args = append(c.Args, "--effort", r.Client.Effort)
 	}
 	if r.Session != "" {
-		c.Args = append(c.Args, "--resume", r.Session)
+		flag := "--resume"
+		if interactive && r.Role == "dev" && r.Unwritten {
+			flag = "--session-id"
+		}
+		c.Args = append(c.Args, flag, r.Session)
 	}
 	return c
 }

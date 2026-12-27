@@ -31,7 +31,7 @@ func pageVersion(instance, order string, s *task.State) string {
 		return ""
 	}
 	g := s.Gate
-	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.HeldAt, s.HookAsked, s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Reports, s.Unread})))
+	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.HeldAt, s.HookAsked, s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Delivery, s.Reports, s.Unread})))
 }
 func readPublished() (published, error) {
 	var p published

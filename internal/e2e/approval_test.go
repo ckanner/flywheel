@@ -15,15 +15,21 @@ import (
 
 // Check the real seat, job registration, stage command and replay across
 // process boundaries. Only the official client processes are substituted.
-func TestApprovedNativeLoop(t *testing.T) {
+func TestApprovedNativeLoop(t *testing.T)       { approvedLoop(t, "direct") }
+func TestApprovedIntegration(t *testing.T)      { approvedLoop(t, "integrate") }
+func TestApprovedReconfirmation(t *testing.T)   { approvedLoop(t, "again") }
+func TestApprovedLostMergeReceipt(t *testing.T) { approvedLoop(t, "restart") }
+
+func approvedLoop(t *testing.T, mode string) {
 	l := newLab(t, "claude", host())
 	script, err := os.ReadFile("testdata/approval_client.py")
 	l.ok(err)
 	exe := l.dir + "/client-fixture"
 	l.ok(os.WriteFile(exe, script, 0700))
+	root := l.tree
 	git := func(args ...string) string {
 		c := exec.Command("/usr/bin/git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgSign=false"}, args...)...)
-		c.Dir = l.tree
+		c.Dir = root
 		b, e := c.CombinedOutput()
 		if e != nil {
 			t.Fatalf("%v %s %v", args, b, e)
@@ -49,7 +55,11 @@ func TestApprovedNativeLoop(t *testing.T) {
 `
 	l.write(l.home+"/config.toml", fmt.Sprintf("[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n", exe, exe))
 	l.write(l.dir+"/project.toml", "[git]\nfrom='main'\ninto='main'\n[check.all]\nrun='"+command+"'\n[paths]\ntests=['test_*.py']\n")
-	l.write(l.dir+"/task.md", page)
+	raw := page
+	if mode == "again" {
+		raw += "- A3 [你看] 核对单词与上游组合 （R1）\n"
+	}
+	l.write(l.dir+"/task.md", raw)
 	invoke := func(ok bool, args ...string) []byte {
 		t.Helper()
 		cmd := exec.CommandContext(t.Context(), l.fw, args...)
@@ -137,6 +147,58 @@ func TestApprovedNativeLoop(t *testing.T) {
 	cmd.Env = append(l.env(), "FW_OUT="+dir+cert.Dir)
 	if b, e := cmd.CombinedOutput(); e == nil || !strings.Contains(string(b), "登记") {
 		t.Fatalf("unregistered stage %s %v", b, e)
+	}
+	if mode == "integrate" || mode == "again" {
+		l.write(root+"/other", "new")
+		git("add", "other")
+		git("commit", "-qm", "advance")
+	}
+	before := git("rev-parse", "main")
+	id := s.Gate.Wait.ID
+	if mode == "restart" {
+		l.arm("judge", "delivery-applied", 1)
+	}
+	if mode == "direct" {
+		name := dir + cert.Dir + "/receipt.json"
+		orig := read(name)
+		l.write(name, orig+" ")
+		if code, msg := l.ctl("merge", task.Num(id)); code == 0 || !strings.Contains(msg, "收据") || git("rev-parse", "main") != before {
+			l.fail("篡改的收据没有被拒绝 %d %s", code, msg)
+		}
+		l.write(name, orig)
+	}
+	code, msg := l.ctl("merge", task.Num(id))
+	if mode == "again" {
+		s = l.until("新交付页", func(v status) bool { return v.wait() == "deliver" && v.Gate.Wait.ID != id || len(v.Held) > 0 })
+		if code == 0 || s.wait() != "deliver" || git("rev-parse", "main") != before {
+			l.fail("新版本未经确认合入 %d %s", code, msg)
+		}
+		if c, _ := l.ctl("merge", task.Num(id)); c == 0 {
+			l.fail("旧的确认仍然有效")
+		}
+		code, msg = l.ctl("merge", task.Num(s.Gate.Wait.ID))
+	}
+	if mode == "restart" {
+		l.wasKilled()
+	} else if code != 0 && code != 5 {
+		l.fail("合并 %d %s", code, msg)
+	}
+	l.until("已合并", func(s status) bool { return s.Gate.Done })
+	var final task.State
+	l.ok(task.ReadJSON(dir+"state.json", &final))
+	p := final.Delivery
+	if p == nil || p.Status != task.Applied || p.From != o.Commit || p.Head != before || p.End != git("rev-parse", "main") || p.Tree != git("rev-parse", "main^{tree}") || git("show", "-s", "--format=%P", p.End) != before || read(root+"/code.txt") != "correct" || final.Delivered != p.Tree || git("status", "--porcelain") != "" {
+		l.fail("交付记录与提交不符 %+v", p)
+	}
+	if p.NeedsCheck() != (mode == "again" || mode == "integrate") {
+		l.fail("复查不符 %+v", p)
+	}
+	if p.NeedsCheck() {
+		merged, e := flow.Restore(dir, final.Reports["1/1/integrate"])
+		l.ok(e)
+		if merged.Checks == nil || !merged.Book.Ledger.Passed() || merged.Book.Candidate != p.Tree || len(merged.Calls) != 1 || merged.Calls[0].Session != "review" {
+			l.fail("没有在原会话复查合成版本 %+v", merged)
+		}
 	}
 	l.settled()
 }

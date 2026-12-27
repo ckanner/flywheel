@@ -18,12 +18,16 @@ def review():
     assert "--json" in sys.argv and "--output-schema" in sys.argv
     page = json.loads(Path(".fw/review.json").read_text())
     old = page["open"] or []
-    assert len(old) == (1 if "resume" in sys.argv else 0)
+    integration = page.get("integration")
+    assert len(old) == (1 if "resume" in sys.argv and not integration else 0)
     value = dict(matrix=[dict(id=k, where="code.txt:1", conclusion="checked") for k in page["due"]],
                  carried=[], findings=[])
     line = Path("code.txt").read_text()
     proof = dict(path="code.txt", start=1, end=1, quote=line)
-    if old:
+    if integration:
+        assert "resume" in sys.argv and line == "correct" and Path("other").read_text() == "new"
+        assert "other" in page["changed"] and integration["merged"] != integration["prior"]
+    elif old:
         assert line == "correct" and old[0]["id"] == "F1"
         value["carried"].append(dict(id="F1", status="resolved", reason="correct", evidence=[proof], patch="", command=""))
     else:

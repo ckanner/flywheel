@@ -140,6 +140,7 @@ func Load(home, taskID string, spec task.Spec) (Order, error) {
 }
 
 type Input struct {
+	Transfer               *task.Transfer `json:",omitempty"`
 	Order, Instance, Stage string
 	Key                    []string
 	Reports                map[string]task.Certificate
@@ -149,10 +150,15 @@ type Input struct {
 func (i Input) Identity() string         { return strings.Join(i.Key, "/") }
 func (i Input) Slot(stage string) string { return i.Key[0] + "/" + i.Key[1] + "/" + stage }
 func (i Input) Valid() bool {
-	if !slices.Contains([]string{"check", "review", "verify", "appeal"}, i.Stage) || !hashID(i.Order) || !task.ValidInstance(i.Instance) || len(i.Key) != 5 || !evidence.ObjectID(i.Key[2]) || !hashID(i.Key[3]) {
+	if !slices.Contains([]string{"check", "review", "verify", "appeal", "integrate"}, i.Stage) || !hashID(i.Order) || !task.ValidInstance(i.Instance) || len(i.Key) != 5 || !evidence.ObjectID(i.Key[2]) || !hashID(i.Key[3]) {
 		return false
 	}
 	if !positive(i.Key[0]) || !positive(i.Key[1]) || i.Key[4] == "" {
+		return false
+	}
+	if p := i.Transfer; i.Stage == "integrate" {
+		return p != nil && i.Dispute == nil && p.NeedsCheck() && i.Key[2] == p.Tree && i.Key[4] == p.Head && evidence.ObjectID(p.Head) && evidence.ObjectID(p.Code)
+	} else if p != nil {
 		return false
 	}
 	return (i.Stage == "check" || i.Stage == "review") && positive(i.Key[4]) && i.Dispute == nil || (i.Stage == "appeal" || i.Stage == "verify") && i.Dispute != nil && i.Dispute.ID != "" && i.Dispute.Issue != ""

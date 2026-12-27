@@ -127,6 +127,9 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		}
 		f := p.lock(role, time.Now().Add(time.Second))
 		defer f.Close()
+		if role == "run" && os.Getenv("FW_REDUCE_MOTION") == "1" {
+			cmd = append(cmd, "--env", "FW_REDUCE_MOTION=1")
+		}
 		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none",
 			"--env", "FW_HOME="+task.Home, "--env", "REX_SERVER="+h.Server,
 			"--env", task.InstanceEnv(), "--json", "--")

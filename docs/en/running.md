@@ -40,3 +40,18 @@ The usage summary counts observed development turns once and includes replies
 recorded in accepted stage receipts. It cannot measure retries internal to a
 provider. Time is elapsed wall time split by task state, with quota waits
 tracked separately.
+
+## Merge locally
+
+Press `m` on the delivery page and confirm, or run `fw ctl merge T1 <page-number>`.
+The judge reopens the check and review receipts, reads the candidate again and
+previews the merge. If the resulting files differ, all checks run again and
+the same reviewer inspects the interaction with upstream changes. A task with
+rework confirmations or human checks then needs a new confirmation. A long
+review can outlive the command's wait. Follow the panel before retrying.
+
+A successful update adds one squash commit to the approved local branch.
+A branch with the same content needs no new commit. A conflicting checkout
+stays available for you to resolve. The task worktree remains on disk. Nothing
+is pushed by a local merge. Git uses repository-local identity settings or
+the local Flywheel identity and creates an unsigned commit.

@@ -176,13 +176,21 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 		s.Reopen = a[0]
 	case "merge":
 		if task.Config.Order != "" {
-			d.Refusal = "请从交付页核对批准并交付"
-			return false
+			p := d.Delivery
+			if p == nil || p.Status != task.Applied || s.Delivery == nil || s.Delivery.Status != task.Applying ||
+				p.Request != d.ID || s.Delivery.Request != d.ID || s.Delivery.Transfer != p.Transfer || p.Code != w.Code || p.Page != id {
+				d.Refusal = "没有这一页的 Git 交付回执"
+				return false
+			}
 		}
 		if len(a) != 1 || sessionProjection(s) != "idle" || !g.Merge(id, w) {
 			return false
 		}
 		s.Delivered = w.Code
+		if d.Delivery != nil {
+			s.Delivery = d.Delivery
+			s.Delivered = d.Delivery.Tree
+		}
 		s.LaunchOpen = false
 	case "ack":
 		if len(a) != 2 {

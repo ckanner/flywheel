@@ -650,16 +650,18 @@ type Ruling struct {
 }
 
 type State struct {
-	Usage       *Usage                 `json:"usage,omitempty"`
-	Reports     map[string]Certificate `json:"reports,omitempty"`
-	Outputs     map[string]string      `json:"outputs,omitempty"`
-	EventsBytes int64                  `json:"events_bytes,omitempty"`
-	Delivered   string                 `json:",omitempty"`
-	PlanWarning string                 `json:",omitempty"`
-	HookProblem string                 `json:",omitempty"`
-	HookAsked   []string               `json:",omitempty"`
-	Unread      []string               `json:",omitempty"`
-	Rulings     []Ruling               `json:",omitempty"`
+	ObservedChat bool                   `json:",omitempty"`
+	Delivery     *Delivery              `json:",omitempty"`
+	Usage        *Usage                 `json:"usage,omitempty"`
+	Reports      map[string]Certificate `json:"reports,omitempty"`
+	Outputs      map[string]string      `json:"outputs,omitempty"`
+	EventsBytes  int64                  `json:"events_bytes,omitempty"`
+	Delivered    string                 `json:",omitempty"`
+	PlanWarning  string                 `json:",omitempty"`
+	HookProblem  string                 `json:",omitempty"`
+	HookAsked    []string               `json:",omitempty"`
+	Unread       []string               `json:",omitempty"`
+	Rulings      []Ruling               `json:",omitempty"`
 
 	Seq        int               `json:"seq"`
 	Gate       *gate.State       `json:"gate"`

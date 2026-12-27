@@ -16,6 +16,10 @@ import (
 
 func (j *runner) flowInput() flow.Input {
 	i := flow.Input{Order: task.Config.Order, Instance: task.Instance(), Stage: j.Stage, Key: j.jobKey(), Reports: j.Reports}
+	if j.Stage == "integrate" {
+		p := j.Delivery.Transfer
+		i.Transfer = &p
+	}
 	if j.Stage == "appeal" || j.Stage == "verify" {
 		d := j.Dispute
 		i.Dispute = &d
@@ -76,6 +80,10 @@ func (j *runner) readReceipt(d *facts, out string) error {
 		d.Problem = record.Hold
 		return nil
 	}
+	if record.Stage == "integrate" {
+		d.Certificate = &cert
+		return nil
+	}
 	r := result{Proof: record.Proof, Kept: record.Kept}
 	var list []issue
 	for _, f := range record.Failures() {
@@ -119,6 +127,10 @@ func (j *runner) protectReports(keep map[string]bool) {
 		return
 	}
 	keep[task.Config.Base] = true
+	if deliveryPage(j.State) {
+		keep[j.Delivery.Tree] = true
+		keep[j.Delivery.End] = true
+	}
 	for _, c := range j.Reports {
 		for _, p := range c.Pins {
 			if p != "" {
