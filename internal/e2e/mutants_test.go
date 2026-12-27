@@ -132,7 +132,7 @@ var runtimeMutants = []mutant{
 	{"裁判存盘不比较", "internal/host/rex.go", `if string(task.JSON(Load())) != h.saved {`, `if false {`, "TestStaleRegistrationIsNotWrittenBack", [2]string{}, "拿旧登记存盘"},
 	{"开格之前不看停没停", "internal/host/open.go", "\t\tcheck(p)\n\t\t_, failed", "\t\t_, failed", "TestBlockedOpenLeavesNoUnknownPane", [2]string{}, "Rex 收到的是"},
 	{"开格、叫醒都不看停没停", "internal/host/open.go", "func CheckOpening() {\n", "func CheckOpening() {\n\tif task.ID != \"\" {\n\t\treturn\n\t}\n", "TestNoPaneOpensWhileStopping", [2]string{}, "正在停止，开格答的是"},
-	{"停机专用的当成普通父进程", "internal/host/open.go", `if !r.StopOnly && r.Exit`, `if r.Exit`, "TestWakeDoesNotMistakeTheStopperForARun", [2]string{}, "找回没有开飞轮那一格"},
+	{"停机专用的当成普通父进程", "internal/host/open.go", `for !r.StopOnly && r.Exit`, `for r.Exit`, "TestWakeDoesNotMistakeTheStopperForARun", [2]string{}, "找回没有开飞轮那一格"},
 	{"拦下的那一次开格照样算没确认", "internal/host/open.go", `p.Phase = "closed"`, `p.Phase = "opening"`, "TestBlockedOpenLeavesNoUnknownPane", [2]string{}, "停完说的是"},
 	{"现状读不了就当没停妥", "internal/proc/supervisor.go", `return err == nil && s.StopComplete, err`, `return err == nil && s.StopComplete, nil`, "TestUnknownStopDoesNotReviveTheTask", [2]string{}, "该说到 state.json"},
 	{"拿到运行锁不看停妥没有", "internal/proc/proc.go", "\tif done {\n", "\tif done && false {\n", "TestQueuedRunDoesNotReviveAStoppedTask", [2]string{}, "一声没说"},
