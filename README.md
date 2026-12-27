@@ -1,18 +1,27 @@
-# 飞轮
+# Flywheel
 
-你说一句话，飞轮把事做完。窗口交给 Rex，干活交给 Claude Code、Codex、Antigravity 自己的命令行，
-飞轮只当裁判：记约定、跑检查、核对意见，决定放行还是退回。
+[简体中文](README.zh-CN.md)
 
-这个分支在重新盖，现在只有最底下一块：把话送进会话，断了能接着来。还不能日常用，旧版在 `main` 分支。
+Flywheel runs a task in Rex on macOS. You approve what to build and how to check it.
+The development client works in its own Git worktree. A Go process checks each
+candidate, asks a different client for a review and returns unresolved findings to
+the developer. The panel in Rex shows the current decision and the evidence.
 
-## 构建和测试
+This branch is under validation. A successful build alone does not establish
+compatibility with your installed client versions, accounts or terminal.
 
-要 macOS、Go 1.27 以上、Python 3。
+## Build and verify
+
+Use Go 1.27 or newer, Python 3 and Git on macOS. Use an isolated Rex server
+for live terminal tests. Point `REX_SERVER` at that server explicitly. Never
+run the test suite against a personal session.
 
 ```bash
 go build -o bin/fw ./cmd/fw
 go vet ./...
-go test -race ./...
+FW_HOST=none FW_E2E_HOST=none go test -race -timeout 180m ./...
 ```
 
-每一步做了什么、怎么验的、哪些没过，见 [docs/steps/](docs/steps/)。文件和命令的约定见 [docs/files.md](docs/files.md)。
+Read [the operator guide](docs/en/running.md) before starting a task.
+The [file and command reference](docs/files.md) and [validation records](docs/steps/)
+are in Chinese.

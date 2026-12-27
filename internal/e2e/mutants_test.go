@@ -92,7 +92,7 @@ var runtimeMutants = []mutant{
 	}`, "TestWakeLeavesNoSecondPane/moved", [2]string{}, "旧格没关就开了新的"},
 	// 第五轮返工改的：谁能起、连哪个 Rex
 	{"过期的开格编号照样起", "internal/proc/proc.go", "\t\tif !Starting(\"run\", 0, g) {\n\t\t\ttask.ExpiredPane()\n\t\t}\n", "\t\tStarting(\"run\", 0, g)\n", "TestRunOfAnEarlierPaneWritesNothing", [2]string{}, "过期的编号，没说该怎么办"},
-	{"拿到运行锁以后不再核对", "internal/proc/proc.go", "} else if current() {\n\t\tsupervise(lock, stop)", "} else if true || current() {\n\t\tsupervise(lock, stop)", "TestRunReplacedWhileWaitingForTheLock", [2]string{}, "它还接手了"},
+	{"拿到运行锁以后不再核对", "internal/proc/proc.go", "} else if current() {\n\t\tsupervise(lock, stop, screen)", "} else if true || current() {\n\t\tsupervise(lock, stop, screen)", "TestRunReplacedWhileWaitingForTheLock", [2]string{}, "它还接手了"},
 	{"开格的命令不带编号", "internal/host/open.go", `append(cmd, string(p.Gen))...`, `cmd...`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "开不了：1 开窗后等待"},
 	{"没登记服务也照样连", "internal/host/pane.go", `h.Mode == "" || h.Mode != "none" && h.Server == ""`, `h.Mode == ""`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{"internal/host/rex.go\n" + `if h.Server == "" {`, `if false {`}, "记下的服务是空的"},
 	{"叫 rex 时不写明连哪个", "internal/host/rex.go", `c.Env = append(task.ChildEnv(false), "REX_SERVER="+h.Server)`, `c.Env = os.Environ()`, "TestTaskUsesTheServerItWasOpenedOn", [2]string{}, "没指明场地自己的服务"},

@@ -50,6 +50,7 @@ type published struct {
 }
 
 type runner struct {
+	observedTurns map[string]bool
 	oversize      string
 	logNote       string
 	retentionNote string

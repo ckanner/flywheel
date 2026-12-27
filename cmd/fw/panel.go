@@ -24,6 +24,12 @@ var reasons = map[string]string{
 
 func shortCode(code string) string { return code[:min(12, len(code))] }
 
+func finalizing(s *task.State) bool {
+	g := s.Gate
+	return g.Last != nil && g.Last.Stage == "pass" && g.Check == nil && g.Wait == nil && s.Session == "idle" && len(g.Todo) == 0 &&
+		(g.Letter == nil || g.Letter.State == "done") && s.Stage == "" && !s.Stopped && !g.Done
+}
+
 func (j *runner) panel() {
 	s, g := j.State, j.Gate
 	a := g.Wait
@@ -66,6 +72,8 @@ func (j *runner) panel() {
 		if a.Kind == "stuck" {
 			s.Line = reasons[a.Arg]
 		}
+	case finalizing(s):
+		s.Line = "正在复核交付版本"
 	case s.Stage != "":
 		s.Line = fmt.Sprintf("第 %d 次交回 · %s", s.Rounds, map[string]string{"check": "检查中", "review": "评审中", "verify": "核对中"}[s.Stage])
 	default:

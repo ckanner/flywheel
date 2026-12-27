@@ -135,7 +135,13 @@ func reportOtherRun(g task.Generation) {
 // 停机专用的父进程没有窗格，只能接手已经投递的停止请求。
 func StopRun() task.Generation { return task.Generation("--stop=" + task.Instance()) }
 
-func Run(g task.Generation) {
+// Screen is started only in the elected run process. Both callbacks must
+// be bounded even if the terminal goes away while the child is running.
+type Screen func() (notice func(string), close func())
+
+func Run(g task.Generation) { RunWithScreen(g, nil) }
+
+func RunWithScreen(g task.Generation, screen Screen) {
 	current := task.PendingStop
 	stop := strings.HasPrefix(string(g), "--stop=")
 	if stop {
@@ -170,6 +176,6 @@ func Run(g task.Generation) {
 	if done {
 		fmt.Fprintln(os.Stderr, Stopped)
 	} else if current() {
-		supervise(lock, stop)
+		supervise(lock, stop, screen)
 	}
 }

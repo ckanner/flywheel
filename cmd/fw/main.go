@@ -205,16 +205,24 @@ func main() {
 	case "job":
 		proc.Job(a[2:])
 	case "run":
+		var screen proc.Screen
 		if !stopRun {
-			task.Config.MS.Rex = task.OptionalSpec().MS.Rex
-			host.Load().CheckBlock(task.Generation(a[2]))
+			spec := task.OptionalSpec()
+			task.Config.MS.Rex = spec.MS.Rex
+			h := host.Load()
+			h.CheckBlock(task.Generation(a[2]))
+			screen = runScreen(spec, h)
 		}
-		proc.Run(task.Generation(a[2]))
+		proc.RunWithScreen(task.Generation(a[2]), screen)
 	case "wake":
 		hook.RunWake(task.Generation(a[2]), func(born int64, boot string) string {
 			return find(host.Load(), wakeHeld(), born, boot)
 		})
 	case "ctl":
+		screen, failure := checkPanelVersion(os.Getenv(panelEnv))
+		if failure != nil {
+			panic(hook.Exit{Code: 4, Reason: failure.Error()})
+		}
 		var retryingStop bool
 		if op == "find" || op == "resume" {
 			var r proc.RunRecord
@@ -263,7 +271,9 @@ func main() {
 			var seen []string
 			if op == "resume" {
 				var st task.State
-				if task.ReadJSON(task.Dir+"state.json", &st) == nil {
+				if screen != nil {
+					seen = screen.HookAsked
+				} else if task.ReadJSON(task.Dir+"state.json", &st) == nil {
 					seen = st.HookAsked
 				}
 			}

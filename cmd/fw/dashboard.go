@@ -1,0 +1,244 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/flow"
+	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/panel"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+func (v *livePage) button(key, label string, args ...string) {
+	v.Page.Actions = append(v.Page.Actions, panel.Button{Key: key, Text: label})
+	if len(args) > 0 {
+		v.bindings[key] = args
+	}
+}
+func (v *livePage) more(key, label string, args ...string) {
+	v.More = append(v.More, panel.Button{Key: key, Text: label})
+	v.bindings[key] = args
+}
+func (v *livePage) choice(key, text, note string, chosen bool, args ...string) {
+	r := panel.Row{Key: key, Text: text, Note: note, Selected: chosen}
+	if chosen {
+		r.Right = "推荐"
+	}
+	v.Page.Choices = append(v.Page.Choices, r)
+	v.bindings[key] = args
+}
+func (v *livePage) fault(why string) {
+	v.Page.Status, v.Page.Detail, v.Page.State = "裁判已停，请检查", why, panel.Broken
+	v.Page.Choices, v.Page.Actions, v.More, v.Page.Now = nil, nil, nil, nil
+	v.bindings = map[string][]string{}
+	v.button("p", "重试", "resume")
+	v.button("x", "停止", "stop")
+	v.Status = host.ProgramStatus("error", "", why, -1)
+}
+func (v *livePage) waitFor(s *task.State, o flow.Order, page agreement.Page) string {
+	p, g := &v.Page, s.Gate
+	a := g.Wait
+	id := strconv.Itoa(a.ID)
+	p.State = panel.Waiting
+	switch a.Kind {
+	case "question":
+		q := s.Question
+		p.Status, p.Detail = q.Question, q.Why
+		for i, option := range q.Options {
+			key := strconv.Itoa(i + 1)
+			v.choice(key, option.Text, option.Effect, q.Recommend != "" && q.Recommend == option.Key, "answer", id, option.Key)
+		}
+		v.Inputs["0"] = "说一句别的"
+		v.button("0", "其他", "answer", id)
+	case "dispute":
+		p.Detail = s.Texts["review "+a.Arg] + "\n" + s.Dispute.Evidence
+		v.choice("1", "听开发", "", false, "decide", id, "dev")
+		v.choice("2", "听评审", "", false, "decide", id, "review")
+	case "stuck":
+		v.choice("1", "接着做", "", false, "decide", id, "keep")
+		v.choice("2", "换会话", "带着原来的约定开一份新的", false, "decide", id, "fresh")
+		v.choice("3", "先停下", "", false, "pause")
+		v.button("0", "补一句", "decide", id, "keep")
+		v.Inputs["0"] = "说一句话后继续"
+	case "deliver":
+		p.Full, p.Step, p.State = true, 4, panel.Verified
+		if a.Key == nil {
+			v.fault("找不到这次交付的代码")
+			return ""
+		}
+		p.Status = "验过了，等你确认交付"
+		p.Detail = fmt.Sprintf("第 %d 版约定 · %s → %s", g.Contract, shortCode(a.Key.Code), o.Target)
+		var waiting []string
+		for _, rid := range slices.Sorted(maps.Keys(g.Rework)) {
+			old := g.Rework[rid]
+			if old != nil && *old == *a.Key {
+				continue
+			}
+			waiting = append(waiting, rid)
+			text := s.Texts["rework "+rid]
+			if old != nil {
+				text += "（上一版点过）"
+			}
+			if len(waiting) == 1 {
+				p.State, p.Status = panel.Waiting, "返工 "+rid+" 行了吗？"
+				p.Detail = text
+				v.choice("1", "行了", "只对这次交付有效", false, "ack", id, rid)
+				v.choice("2", "还不行", "写下还差什么", false, "rework", id)
+				v.Inputs["2"] = "还差什么？"
+			}
+		}
+		v.button("m", "合并", "merge", id)
+		v.Confirm["m"] = "合并到 " + o.Target + "，压成一个提交？"
+		if len(waiting) > 0 {
+			p.Actions[0].Disabled = "先确认返工 " + strings.Join(waiting, "、")
+		} else if s.Session != "idle" {
+			p.Actions[0].Disabled = "开发会话还在忙"
+		} else {
+			p.Actions[0].Disabled = "请等待交付检查"
+		}
+		v.button("r", "返工", "rework", id)
+		v.Inputs["r"] = "说哪里不对"
+		human := panel.Section{Title: "要你看", RightSide: true}
+		for _, c := range page.Criteria {
+			if c.Kind == agreement.Human {
+				human.Rows = append(human.Rows, panel.Row{State: panel.Waiting, Text: c.ID + " " + c.Text})
+			}
+		}
+		if len(human.Rows) > 0 {
+			p.Sections = append(p.Sections, human)
+			if len(waiting) == 0 {
+				p.Status = fmt.Sprintf("验过了，看 %d 条就能交付", len(human.Rows))
+			}
+		}
+		for _, file := range s.Unread {
+			p.Sections = append(p.Sections, panel.Section{Title: "尚未处理", Rows: []panel.Row{{Text: file, State: panel.Waiting}}})
+		}
+		if len(waiting) == 0 {
+			return "permission"
+		}
+	default:
+		p.State = panel.Working
+		return ""
+	}
+	if len(p.Choices) > 0 {
+		p.Actions = append([]panel.Button{{Key: "enter", Text: "选定", Primary: true}}, p.Actions...)
+	}
+	return "question"
+}
+
+func (v *livePage) work(s *task.State, o flow.Order, page agreement.Page) {
+	p := &v.Page
+	if s.Stage != "" {
+		check, review := panel.Working, panel.Next
+		if s.Stage != "check" {
+			check, review = panel.Verified, panel.Working
+		}
+		p.Now = []panel.Row{{Text: "检查", State: check}, {Text: "评审", State: review, Right: o.Reviewer.Door}}
+	} else if w := s.Gate.Wait; w == nil && finalizing(s) {
+		p.Now = []panel.Row{{Text: "检查", State: panel.Verified}, {Text: "评审", State: panel.Verified}, {Text: "交付前复核", State: panel.Working}}
+	} else if w == nil {
+		p.Now = []panel.Row{{Text: "开发", Right: o.Developer.Door, State: panel.Working}}
+		if l := s.Gate.Letter; l != nil {
+			for _, it := range l.Items {
+				if it.Kind == "fix" || it.Kind == "ruled" {
+					id, _, isCheck := strings.Cut(it.ID, "\x00")
+					key := "review " + id
+					if isCheck {
+						key = "check " + id
+					}
+					if len(p.Sections) == 0 {
+						p.Sections = append(p.Sections, panel.Section{Title: "正在返修"})
+					}
+					text, _, _ := strings.Cut(cmp.Or(s.Texts[key], id), "，证据 ")
+					text, _, _ = strings.Cut(text, "\n")
+					p.Sections[0].Rows = append(p.Sections[0].Rows, panel.Row{Text: id + " " + text, State: panel.Returned})
+				}
+			}
+		}
+	}
+	for _, c := range page.Criteria {
+		r := panel.Row{Text: c.ID + " " + c.Text, Right: c.Kind}
+		switch {
+		case c.Kind == agreement.Human:
+			r.State = panel.Waiting
+		case s.Gate.Done || finalizing(s) || s.Gate.Wait != nil && s.Gate.Wait.Kind == "deliver":
+			r.State = panel.Verified
+		case s.Stage == "review" && c.Kind == agreement.Check:
+			r.State = panel.Verified
+		case s.Stage == "check" && c.Kind == agreement.Check || s.Stage == "review" && c.Kind == agreement.Review:
+			r.State = panel.Working
+		}
+		p.Checks = append(p.Checks, r)
+	}
+}
+func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page, id, instance string) livePage {
+	v := livePage{bindings: map[string][]string{}}
+	v.Version = pageVersion(instance, spec.Order, s.State)
+	v.Inputs = map[string]string{}
+	v.Confirm = map[string]string{"x": "停止任务并关闭相关会话？"}
+	p, g := &v.Page, s.Gate
+	p.State, p.ID, p.Title, p.Tag, p.Step = panel.Working, id, cmp.Or(spec.Name, page.Title), "做出来 · "+page.Size, 3
+	p.Status = cmp.Or(s.Line, "正在接手任务")
+	p.Hint = cmp.Or(s.Warning, s.HookProblem)
+	state, kind := "working", ""
+	switch {
+	case s.StopComplete:
+		p.State, state = panel.Paused, "idle"
+	case s.Stopped:
+		p.State = panel.Working
+	case g.Done:
+		p.Step, p.State, state = 5, panel.Delivered, "done"
+	case g.Paused || len(s.Held) > 0 || s.Problem != "" || s.Mailbox != "" || s.Cleanup:
+		p.State, state, kind = panel.Paused, "blocked", "question"
+		p.Detail = cmp.Or(s.Problem, s.JobWarning, s.StartupLine)
+		if s.Problem != "" || s.Cleanup || s.Mailbox != "" {
+			p.State, state = panel.Broken, "error"
+		}
+		if len(s.Held) > 1 {
+			p.Sections = append(p.Sections, panel.Section{Title: "还在等", Rows: heldRows(s.Held[1:])})
+		}
+		for _, role := range []string{"dev", "plan"} {
+			if slices.Contains(s.Held, role) {
+				v.button("o", "重开会话", "reopen", role)
+				break
+			}
+		}
+		v.button("p", "继续", "resume")
+	case g.Quota:
+		p.State = panel.Quota
+		v.button("p", "额度已恢复", "quota", "back")
+	case g.Wait != nil && g.Wait.Kind != "appeal":
+		kind = v.waitFor(s.State, o, page)
+		state = "blocked"
+		if p.State == panel.Broken {
+			return v
+		}
+	default:
+		p.Status += "，不用你管"
+		v.button("p", "暂停", "pause")
+	}
+	if !s.Stopped && !g.Done {
+		if p.State == panel.Working || p.State == panel.Verified {
+			v.work(s.State, o, page)
+		}
+		v.button("z", "放大", "zoom")
+		v.button("?", "更多")
+		v.more("y", "跳到开发会话", "focus")
+		v.more("x", "停止", "stop")
+	}
+	v.Status = host.ProgramStatus(state, kind, p.Status, -1)
+	return v
+}
+func heldRows(reasonsHeld []string) []panel.Row {
+	var rows []panel.Row
+	for _, key := range reasonsHeld {
+		rows = append(rows, panel.Row{Text: cmp.Or(reasons[key], key), State: panel.Paused})
+	}
+	return rows
+}

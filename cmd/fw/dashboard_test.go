@@ -1,0 +1,107 @@
+package main
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/flow"
+	"github.com/ckanner/flywheel/internal/gate"
+	"github.com/ckanner/flywheel/internal/panel"
+	"github.com/ckanner/flywheel/internal/task"
+	"github.com/ckanner/flywheel/internal/terminal"
+)
+
+func TestDashboardVersionAndVisibleChoices(t *testing.T) {
+	s := task.New()
+	s.Gate.Wait = &gate.Wait{Kind: "question", ID: 3}
+	s.Question = task.Request{Question: "选哪一个？", Recommend: "keep"}
+	s.Question.Options = append(s.Question.Options, struct{ Key, Kind, Text, Effect string }{"keep", "ok", "保留", "不丢数据"})
+	o := flow.Order{Target: "main"}
+	p := agreement.Page{Title: "补上说明", Size: "小", Criteria: []agreement.Criterion{{ID: "A1", Kind: agreement.Human, Text: "核对"}}}
+	view := func() livePage {
+		return describePage(published{State: s}, task.Spec{Order: "order"}, o, p, "T1", "task-1")
+	}
+	a := view()
+	cmd := func(v livePage, k, text string, want ...string) {
+		t.Helper()
+		b, e := v.command(terminal.Intent{Version: v.Version, Key: k, Text: text})
+		if len(want) == 0 && e == nil || !reflect.DeepEqual(b, want) {
+			t.Errorf("%q: %v %v", k, b, e)
+		}
+	}
+	if !strings.Contains(a.Status, "state=blocked") || !a.Page.Choices[0].Selected {
+		t.Fatal(a)
+	}
+	cmd(a, "1", "", "answer", "3", "keep")
+	cmd(a, "0", "补充", "answer", "3", "补充")
+	cmd(a, "0", "")
+	cmd(a, "1", "extra")
+	s.Seq++
+	s.Line = "刷新"
+	if a.Version != view().Version {
+		t.Fatal("diagnostic refresh discarded a valid choice")
+	}
+	s.HookAsked = []string{"seen"}
+	b := view()
+	if _, e := b.command(terminal.Intent{Version: a.Version, Key: "1"}); e == nil {
+		t.Fatal("stale command")
+	}
+	if pageVersion("task-2", "order", s) == b.Version || pageVersion("task-1", "other", s) == b.Version {
+		t.Fatal("identity mismatch")
+	}
+	s.Gate.Wait = &gate.Wait{Kind: "deliver", ID: 6, Key: &gate.Key{Code: "a"}}
+	s.Gate.Rework = map[string]*gate.Key{"rw": nil}
+	c := view()
+	cmd(c, "m", "")
+	cmd(c, "1", "", "ack", "6", "rw")
+	cmd(c, "2", "有遗漏", "rework", "6", "有遗漏")
+	s.Gate.Rework["rw"] = &gate.Key{Code: "a"}
+	d := view()
+	if len(d.Page.Choices) != 0 || d.Page.Checks[0].State == panel.Verified || d.Version == c.Version || !strings.Contains(d.Status, "kind=permission") {
+		t.Fatal(d)
+	}
+	s.Gate.Wait.Key = &gate.Key{Code: "b"}
+	if x := view(); x.Version == d.Version || !strings.Contains(x.Page.Detail, "上一版点过") {
+		t.Fatal(x)
+	}
+	s.Gate.Paused = true
+	cmd(view(), "p", "", "resume")
+	cmd(view(), "1", "")
+	s.Gate.Paused = false
+	s.Gate.Done = true
+	if !strings.Contains(view().Status, "state=done") {
+		t.Fatal("missing done")
+	}
+}
+func TestDashboardCountsVerifiedRounds(t *testing.T) {
+	old := task.Config
+	t.Cleanup(func() { task.Config = old })
+	task.Config.Order = "approved"
+	j := runner{State: task.New()}
+	j.Thread = "t1"
+	j.Rounds = 1
+	eventAt := func(at int64, kind string, d facts) { j.track(event{At: at * 1000, Kind: kind, Data: d}) }
+	eventAt(1, "restart", facts{})
+	ev := &sessionStepData{Event: sessionEvent{Kind: "hook", Op: "start", SID: "t1", Turn: "n"}}
+	eventAt(2, "hook.start", facts{Session: ev})
+	ev.Event = sessionEvent{Kind: "line", LineKind: "start", Turn: "n"}
+	eventAt(3, "transcript.start", facts{Session: ev})
+	eventAt(4, "gate.check", facts{})
+	eventAt(6, "review.result", facts{Certificate: &task.Certificate{Stage: "review", Calls: 2}, Result: &result{}})
+	j.Gate.Todo = nil
+	j.Gate.Last = &gate.Result{Stage: "pass"}
+	j.panel()
+	if !strings.Contains(j.Line, "复核") {
+		t.Fatal(j.Line)
+	}
+	j.Gate.Wait = &gate.Wait{Kind: "deliver", ID: 6, Key: &gate.Key{}}
+	eventAt(7, "gate.deliver", facts{})
+	v := panel.Page{}
+	paintUsage(&v, j.State, 12000)
+	if v.Work != 6*time.Second || v.Idle != 5*time.Second || v.Calls != 3 || j.Usage.FirstReview != "通过" || len(v.History) != 1 || v.History[0].Duration != 2*time.Second {
+		t.Fatal(v, j.Usage)
+	}
+}

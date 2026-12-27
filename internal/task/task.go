@@ -33,6 +33,7 @@ type Client struct {
 
 // Certificate points to a single immutable receipt adopted by the judge.
 type Certificate struct {
+	Calls                                 int `json:",omitempty"`
 	Stage, Order, Instance, Key, Dir, SHA string
 	Pins                                  []string `json:",omitempty"`
 }
@@ -649,6 +650,7 @@ type Ruling struct {
 }
 
 type State struct {
+	Usage       *Usage                 `json:"usage,omitempty"`
 	Reports     map[string]Certificate `json:"reports,omitempty"`
 	Outputs     map[string]string      `json:"outputs,omitempty"`
 	EventsBytes int64                  `json:"events_bytes,omitempty"`

@@ -139,6 +139,7 @@ func replay(repair bool) *runner {
 		}
 		e.Data = e.Data.chatPaths(task.ChatPath)
 		j.apply(&e)
+		j.track(e)
 		j.Seq = e.Seq
 	}
 	j.syncView()
@@ -227,6 +228,7 @@ func (j *runner) record(kind string, d facts) string {
 		}
 		e.Data = e.Data.chatPaths(task.StoreChatPath)
 		task.Append(task.JSON(e))
+		j.track(e)
 		j.Seq = e.Seq
 		j.publish()
 	}

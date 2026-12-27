@@ -202,6 +202,7 @@ func (j *Judge) Recover() {
 }
 
 type supervisor struct {
+	panel     bool
 	reg       RunRecord
 	lock      *os.File
 	show      func(string)
@@ -595,11 +596,18 @@ func (s *supervisor) answerProbes() {
 	}
 }
 
-func supervise(lock *os.File, stopOnly bool) {
-	s := supervisor{lock: lock, show: Display(os.Stderr)}
+func supervise(lock *os.File, stopOnly bool, screen Screen) {
+	s := supervisor{lock: lock}
 	s.reg.StopOnly = stopOnly
-	if stopOnly { // 标准错误是 run.out，退出前写完答复失败的原因。
+	switch {
+	case stopOnly: // 标准错误是 run.out，退出前写完答复失败的原因。
 		s.show = func(text string) { fmt.Fprint(os.Stderr, text) }
+	case screen != nil:
+		show, closeScreen := screen()
+		defer closeScreen()
+		s.panel, s.show = true, show
+	default:
+		s.show = Display(os.Stderr)
 	}
 	if !stopOnly {
 		s.loadFailure()
@@ -715,7 +723,10 @@ func (s *supervisor) run() bool {
 		cmd.ExtraFiles = []*os.File{s.lock, reader, rw}
 		// 终端挂断由父进程处理，裁判从管道得知后还要收尾。
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		cmd.Stderr = os.Stderr
+		if !s.panel {
+			cmd.Stdout = os.Stdout
+		}
 		task.Point("judge")
 		if !task.Current() {
 			task.Check(fmt.Errorf("任务目录已换：%s", task.Dir))

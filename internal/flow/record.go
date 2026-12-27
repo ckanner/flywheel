@@ -77,7 +77,7 @@ func (r Record) Save(dir string, i Input) error {
 	return writeOnce(dir, "receipt.json", task.JSON(r))
 }
 func (r Record) certificate(dir, sha string) task.Certificate {
-	cert := task.Certificate{Stage: r.Stage, Order: r.Order, Instance: r.Instance, Key: r.Key, Dir: dir, SHA: sha}
+	cert := task.Certificate{Calls: len(r.Calls), Stage: r.Stage, Order: r.Order, Instance: r.Instance, Key: r.Key, Dir: dir, SHA: sha}
 	if r.Book != nil {
 		cert.Pins = append(cert.Pins, r.Book.Candidate)
 		for _, e := range r.Book.Ledger.Open() {

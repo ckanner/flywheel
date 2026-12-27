@@ -87,6 +87,45 @@ func TestApprovedNativeLoop(t *testing.T) {
 	if v.Rounds != 3 {
 		t.Fatalf("expected 3 submissions, got %d", v.Rounds)
 	}
+	if u := v.Usage; u == nil || u.Turns != 3 || u.Reviews != 2 || u.Calls != 2 || u.FirstReview != "退回" || len(u.History) != 3 || u.History[2].Outcome != "通过" {
+		t.Fatalf("observed turns and checks: %+v", u)
+	}
+	stale := exec.CommandContext(t.Context(), l.fw, "ctl", "pause", l.task)
+	stale.Env = append(l.env(), "_FW_PANEL_VERSION=old")
+	if b, e := stale.CombinedOutput(); e == nil || !strings.Contains(string(b), "这一版已经变了") {
+		t.Fatalf("stale panel: %s %v", b, e)
+	}
+	if host() == "rex" {
+		b := l.pane("run")
+		if b == nil {
+			l.fail("未找到面板")
+		}
+		waitFor := func(state, kind string) {
+			l.poll("面板状态 "+state+" "+kind, func() bool {
+				var data struct {
+					Records []struct{ State, Kind, App string }
+				}
+				if json.Unmarshal(l.rex("block", "call", "-b", b.ID, "program_status"), &data) != nil {
+					return false
+				}
+				return len(data.Records) == 1 && data.Records[0].App == "fw" && data.Records[0].State == state && data.Records[0].Kind == kind
+			})
+		}
+		waitFor("blocked", "permission")
+		l.rex("send", "-b", b.ID, "x")
+		l.poll("等待确认停止", func() bool { return strings.Contains(string(l.rex("capture", "-b", b.ID, "--trim")), "回车确认") })
+		l.rex("send", "-b", b.ID, "q")
+		l.poll("取消停止", func() bool { return strings.Contains(string(l.rex("capture", "-b", b.ID, "--trim")), "已取消") })
+		if code, out := l.ctl("pause"); code != 0 {
+			l.fail("pause: %d %s", code, out)
+		}
+		waitFor("blocked", "question")
+		l.rex("send", "-b", b.ID, "p")
+		waitFor("blocked", "permission")
+		l.until("已继续且交付页有效", func(v status) bool {
+			return len(v.Held) == 0 && v.wait() == "deliver" && v.Gate.Wait.ID == s.Gate.Wait.ID
+		})
+	}
 	cert := v.Reports["1/1/review"]
 	r, err := flow.Restore(dir, cert)
 	l.ok(err)
