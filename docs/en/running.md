@@ -8,7 +8,32 @@ client state. Give `FW_REX` the absolute path of the installed Rex CLI. Set
 directory. Use the official interactive sign-in for each client. When connecting
 Codex through `fw connect codex`, inspect the hook commands before trusting them.
 
-## Review the proposed work
+## Start in Rex
+
+Use a trusted project and a reviewed `project.toml`. The configuration can also
+live outside the repository. Omit `--request` to read the request from stdin.
+
+```bash
+fw start T2 --repo . --project project.toml --request "Show a label for an empty list"
+```
+
+The first tab holds the planning client and the panel. Discuss the draft there.
+Use `s` to submit the displayed revision for review by another provider.
+Editing the draft invalidates the approval page. Use `r` to request a change.
+Select each baseline question by number, use the arrows to choose and press
+Enter. Only an eligible pre-existing failure unrelated to the request can be
+left unresolved. Use `t` for development difficulty and `a` to approve.
+The panel moves next to development and the original chat stays available.
+
+`--planner codex` and `--developer codex` select clients explicitly. The default
+planner is Claude. Difficulty determines the default developer.
+`--unattended` lets the planner submit a ready draft and lets the judge
+start development after review. It applies to a low-risk first version of a
+small or medium code task with no design, outstanding choices or unexplained
+baseline failures. It never authorizes a merge. A client's first project trust
+prompt and interactive sign-in still require attention.
+
+## Start with a hand-written agreement
 
 ```bash
 fw prepare T1 --repo . --project project.toml --page task.md --developer claude
@@ -36,7 +61,7 @@ The panel reports waiting for permission when a candidate is ready for delivery.
 A completed turn in a client does not establish delivery. Use `fw ctl find T1`
 to recover a missing panel or `fw ctl stop T1` to stop the task.
 
-The usage summary counts observed development turns once and includes replies
+The usage summary counts observed planning and development turns once and includes replies
 recorded in accepted stage receipts. It cannot measure retries internal to a
 provider. Time is elapsed wall time split by task state, with quota waits
 tracked separately.

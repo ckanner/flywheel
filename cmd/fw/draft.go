@@ -1,0 +1,238 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/evidence"
+	"github.com/ckanner/flywheel/internal/flow"
+	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/seat"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+func checkClients(dev task.Client, others ...task.Client) error {
+	for _, c := range append([]task.Client{dev}, others...) {
+		if len(c.Command) != 1 {
+			return errors.New("客户端程序设置不完整")
+		}
+		if _, e := exec.LookPath(c.Command[0]); e != nil {
+			return e
+		}
+	}
+	if dev.Door == "codex" {
+		return (seat.Request{Home: task.Home, Binary: task.Self}).CheckHooks()
+	}
+	return nil
+}
+func startConversation(id, dir string, args []string) error {
+	f := flag.NewFlagSet("fw start", flag.ContinueOnError)
+	root := f.String("repo", ".", "仓库")
+	cfg := f.String("project", "", "确认过的项目配置")
+	planner := f.String("planner", "", "规划客户端")
+	dev := f.String("developer", "", "开发客户端")
+	auto := f.Bool("unattended", false, "做出来，别停")
+	request := f.String("request", "", "交给规划的原话，可从标准输入读取")
+	if e := f.Parse(args); e != nil {
+		return e
+	}
+	if f.NArg() != 0 {
+		return errors.New("用法 fw start 任务号 --repo 仓库 --project 项目配置 --request 原话 [--unattended]")
+	}
+	if *request == "" {
+		b, e := io.ReadAll(io.LimitReader(os.Stdin, (64<<10)+1))
+		if e != nil {
+			return e
+		}
+		*request = string(b)
+	}
+	if *cfg == "" {
+		*cfg = filepath.Join(*root, "project.toml")
+	}
+	host.FromEnv().CheckVersion()
+	p := flow.Prepare{Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ProjectPath: *cfg, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
+	s, e := p.Begin(context.Background(), *request, *planner, *dev, *auto)
+	if e != nil {
+		return e
+	}
+	file := filepath.Join(dir, s.Brief+".spec.json")
+	task.Save(file, s)
+	open(file)
+	fmt.Println("已开规划会话", id)
+	return nil
+}
+
+func submitPlan(p *task.PlanState, version string) {
+	*p = task.PlanState{Version: version, Round: p.Round + 1, Calls: p.Calls, Phase: task.PlanReview, Report: p.Report, Turn: p.Turn}
+}
+func planningOp(op string) bool {
+	return slices.Contains([]string{"submit", "revise", "approve", "baseline", "tier"}, op)
+}
+func (j *runner) planControl(m task.Message) (*task.PlanState, error) {
+	if !j.Planning() || j.Stopped || j.Gate.Done || j.Gate.Paused || j.Gate.Quota || len(m.Args) == 0 {
+		return nil, errors.New("当前没有可处理的规划页")
+	}
+	p := *j.Plan
+	if p.Phase == task.PlanInstalling || p.Phase == task.PlanReview {
+		return nil, errors.New("正在处理这一版，请等待回执")
+	}
+	b, e := brief()
+	if e != nil {
+		return nil, e
+	}
+	args := m.Args
+	if m.Op == "submit" {
+		if len(args) != 1 || p.Turn != "" {
+			return nil, errors.New("规划会话正在处理这一轮")
+		}
+		d, e := b.ReadDraft()
+		if e != nil {
+			return nil, e
+		}
+		if d.Digest() != args[0] {
+			return nil, errOldPanel
+		}
+		if e = b.Freeze(task.Dir, d); e != nil {
+			return nil, e
+		}
+		submitPlan(&p, d.Digest())
+		return &p, nil
+	}
+	if args[0] != p.Report || p.Report == "" {
+		return nil, errOldPanel
+	}
+	if m.Op == "revise" && len(args) == 2 && strings.TrimSpace(args[1]) != "" && len(args[1]) <= 16<<10 {
+		p.Phase, p.Feedback, p.Response, p.Sent, p.Problem = task.Chatting, args[1], true, false, "已请规划补充"
+		return &p, nil
+	}
+	if p.Phase != task.PlanWaiting {
+		return nil, errOldPanel
+	}
+	if e = b.Live(p.Version); e != nil {
+		return nil, e
+	}
+	r, e := flow.ReadPlanReport(task.Dir, p.Report)
+	if e != nil {
+		return nil, e
+	}
+	if r.Input.Instance != task.Instance() || r.Input.Draft != p.Version || r.Revision != p.Revision {
+		return nil, errOldPanel
+	}
+	if m.Op == "tier" && len(args) == 2 {
+		p.Level = args[1]
+	}
+	v, e := b.Proposal(task.Home, r, false, p.Level)
+	if e != nil {
+		return nil, e
+	}
+	o := v.Order
+	if m.Op != "tier" && p.ChoiceID != v.Revision {
+		return nil, errors.New("客户端配置已变更")
+	}
+	p.ChoiceID = v.Revision
+	switch m.Op {
+	case "tier":
+		if len(args) != 2 {
+			return nil, errOldPanel
+		}
+	case "baseline":
+		if len(args) != 3 || !slices.ContainsFunc(o.Before.Questions, func(x evidence.Failure) bool { return x.ID == args[1] }) {
+			return nil, errOldPanel
+		}
+		page, e := agreement.Parse(o.Raw)
+		if e != nil {
+			return nil, e
+		}
+		if args[2] != evidence.Fix && (args[2] != evidence.Leave || !slices.ContainsFunc(page.Criteria, func(a agreement.Criterion) bool { return a.ID == args[1] && o.Before.CanLeave(a) })) {
+			return nil, errors.New("本次验收必须修复")
+		}
+		p.Choices = maps.Clone(p.Choices)
+		if p.Choices == nil {
+			p.Choices = map[string]string{}
+		}
+		p.Choices[args[1]] = args[2]
+	case "approve":
+		if len(args) != 1 || p.Turn != "" {
+			return nil, errors.New("本轮规划还没结束")
+		}
+		o.Decisions = p.Choices
+		if _, e = o.Page(); e != nil {
+			return nil, e
+		}
+		if e = checkClients(o.Developer, o.Reviewer); e != nil {
+			return nil, e
+		}
+		p.Phase, p.Automatic = task.PlanInstalling, false
+	default:
+		return nil, errOldPanel
+	}
+	p.Problem = ""
+	return &p, nil
+}
+
+func (j *runner) planEvent(d facts) {
+	if d.Plan == nil || !j.Planning() {
+		task.Check(errors.New("规划事件顺序不符"))
+	}
+	p := *d.Plan
+	if p.Phase == task.PlanApproved {
+		if d.Build == nil || d.Build.Order == "" || j.Plan.Phase != task.PlanInstalling {
+			task.Check(errors.New("缺少批准"))
+		}
+		c := *d.Build
+		j.CurrentBuild = &c
+		task.Config.Activate(j.CurrentBuild)
+		j.Gate.Segments = c.Segments
+		if c.Segments == 1 {
+			j.Gate.Segments = 0
+		}
+		j.MarkProgress("approved:" + c.Order)
+	}
+	j.Plan = &p
+}
+func (j *runner) planTurn(m task.Message) {
+	if !j.Planning() {
+		return
+	}
+	p := j.Plan
+	switch m.PlanEvent {
+	case "start":
+		p.Turn = m.Turn
+		if p.Sent {
+			p.Response = false
+		}
+	case "stop":
+		if p.Turn == m.Turn || p.Turn == "" {
+			p.Turn = ""
+			if m.Error == "quota" {
+				p.Phase, p.Problem = task.PlanHeld, "规划客户端登录或额度不可用"
+			}
+		}
+	case "session":
+		p.Turn = ""
+		if p.Response {
+			p.Sent = false
+		}
+	}
+}
+
+func planReason(err error) string {
+	if errors.Is(err, errOldPanel) {
+		return "这一版已经变了"
+	}
+	why, _, _ := strings.Cut(err.Error(), "，请")
+	if strings.Contains(why, "请") {
+		return "约定未满足当前步骤的要求"
+	}
+	return why
+}

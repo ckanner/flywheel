@@ -185,3 +185,33 @@ func TestOnlyAbsentFirstInteractiveTranscriptUsesSameID(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanningPolicies(t *testing.T) {
+	for _, door := range []string{"claude", "codex"} {
+		for _, auto := range []bool{true, false} {
+			r := testRequest(t, door)
+			r.Role, r.Client.QuietPlan = "plan", auto
+			cmd, e := r.Start(nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			var settings string
+			for _, v := range cmd.Files {
+				settings += string(v)
+			}
+			if !strings.Contains(settings, ".fw/draft") {
+				t.Fatalf("draft missing %s", door)
+			}
+			if door == "claude" {
+				if auto != slices.Contains(cmd.Args, "dontAsk") || auto == slices.Contains(cmd.Args, "user,project,local") {
+					t.Fatal("settings", cmd.Args)
+				}
+				if auto && (!slices.Contains(cmd.Args, "--tools") || !strings.Contains(settings, "Bash")) {
+					t.Fatal("unattended tools")
+				}
+			} else if !strings.Contains(settings, "approval_policy =") || strings.Contains(settings, "on-request") == auto {
+				t.Fatal("codex planner permissions")
+			}
+		}
+	}
+}

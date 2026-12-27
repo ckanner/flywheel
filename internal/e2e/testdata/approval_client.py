@@ -17,6 +17,18 @@ def arg(name):
 def review():
     assert "--json" in sys.argv and "--output-schema" in sys.argv
     page = json.loads(Path(".fw/review.json").read_text())
+    if "request" in page:
+        assert "Word" in Path(".fw/task.md").read_text()
+        assert "open" not in page
+        quotes = {"范围":"碰到：code.txt", "取舍":"显示正确的词", "R1":"存入正确的单词", "A1":"检查", "A2":"单词完整"}
+        assert set(page["due"]) == set(quotes)
+        rows = [dict(item=k, quote=q, why="checked", block=False) for k, q in quotes.items()]
+        if "revise" in page["request"] and "resume" not in sys.argv:
+            rows[0]["block"] = True
+        Path(arg("-o")).write_text(json.dumps(dict(rows=rows, advice=["advice"])))
+        print(json.dumps(dict(type="thread.started", thread_id="planning-review")))
+        print(json.dumps(dict(type="turn.completed", usage={"input_tokens": 10})))
+        return
     old = page["open"] or []
     integration = page.get("integration")
     assert len(old) == (1 if "resume" in sys.argv and not integration else 0)
@@ -44,7 +56,8 @@ def review():
 def develop():
     hooks = json.loads(Path(arg("--settings")).read_text())["hooks"]
     os.environ.update(CLAUDE_PID=str(os.getpid()), CLAUDE_CODE_ENTRYPOINT="cli")
-    chat = Path(os.environ["FW_HOME"]) / "fixture.jsonl"
+    plan = os.environ["FW_SEAT"] == "plan"
+    chat = Path(os.environ["FW_HOME"]) / ("planning.jsonl" if plan else "fixture.jsonl")
     chat.touch()
     session = arg("--resume") if "--resume" in sys.argv else arg("--session-id")
     prompt = sys.argv[-1]
@@ -74,6 +87,19 @@ def develop():
         send("UserPromptSubmit")
         sleeper = send("UserPromptSubmit", True)
         add(type="user", promptId=turn, message=dict(content=prompt))
+        if plan:
+            raw = Path(os.environ["FW_HOME"],"fixture.md").read_text()
+            if "feedback.json" in prompt:
+                assert "范围" in Path(".fw/feedback.json").read_text()
+                raw = raw.replace("# Word", "# Word revised")
+            Path(".fw/draft/task.md").write_text(raw)
+            Path(".fw/draft/ready.json").write_text('{"ready":true}')
+            send("Stop")
+            add(type="system", subtype="turn_duration", promptId=turn)
+            prompt = sleeper.stderr.read().decode().strip()
+            if sleeper.wait() != 2:
+                return
+            continue
         name = re.search(r"\.fw/mail/inbox/(\d+)\.md", prompt)
         assert name, prompt
         n = int(name[1])

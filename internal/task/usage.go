@@ -4,6 +4,7 @@ package task
 // once even if its log and several hooks describe it. Unobserved model-side
 // retries and token estimates are never inferred.
 type Usage struct {
+	PlanCalls, PlanTurns             int `json:",omitempty"`
 	At, WorkMS, WaitMS, QuotaMS      int64
 	Mode                             string
 	Turns, Calls, Reviews, Decisions int

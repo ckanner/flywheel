@@ -17,6 +17,7 @@ import (
 )
 
 type Screen struct {
+	Options map[string][]string
 	Page    panel.Page
 	Version string
 	More    []panel.Button
@@ -48,6 +49,7 @@ type animate time.Time
 type refresh struct{}
 type release struct{ action Intent }
 type model struct {
+	option                                     int
 	src                                        Source
 	ctx                                        context.Context
 	screen                                     Screen
@@ -121,7 +123,12 @@ func (m *model) drawPage() panel.Page {
 	if len(p.Choices) > 0 || m.selected != "" {
 		p.Choices = slices.Clone(p.Choices)
 		for i := range p.Choices {
-			p.Choices[i].Selected = p.Choices[i].Key == m.selected
+			r := &p.Choices[i]
+			r.Selected = r.Key == m.selected
+			if items := m.screen.Options[r.Key]; r.Selected && len(items) > 0 {
+				r.Right = "‹ " + items[m.option%len(items)] + " ›"
+				r.Note = "← → 选择，回车确认"
+			}
 		}
 		p.Focus = m.selected
 	}
@@ -149,6 +156,7 @@ func (m *model) motion() tea.Cmd {
 	return tea.Tick(time.Second/15, func(t time.Time) tea.Msg { return animate(t) })
 }
 func (m *model) clear() {
+	m.option = 0
 	m.editing, m.input, m.selected, m.notice, m.queued, m.more = "", "", "", "", nil, false
 	m.size.Scroll = 0
 }
@@ -349,6 +357,11 @@ func (m *model) key(k, text string) tea.Cmd {
 			m.size.Scroll += delta
 			return nil
 		}
+		if items := m.screen.Options[m.selected]; len(items) > 0 && (k == "left" || k == "right") {
+			m.option = (m.option + delta + len(items)) % len(items)
+			return nil
+		}
+		m.option = 0
 		var keys []string
 		for _, r := range m.screen.Page.Choices {
 			if r.Key != "" {
@@ -382,6 +395,9 @@ func (m *model) key(k, text string) tea.Cmd {
 			return nil
 		}
 		if m.selected != "" {
+			if items := m.screen.Options[m.selected]; len(items) > 0 {
+				return m.request(m.selected, items[m.option%len(items)])
+			}
 			return m.request(m.selected, "")
 		}
 		if len(p.Choices) > 0 {
@@ -391,6 +407,7 @@ func (m *model) key(k, text string) tea.Cmd {
 	}
 	for _, r := range p.Choices {
 		if k == r.Key && k != "" {
+			m.option = 0
 			m.selected = k
 			m.scrollTo(k)
 			return nil

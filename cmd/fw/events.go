@@ -23,6 +23,8 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
+	Plan         *task.PlanState   `json:",omitempty"`
+	Build        *task.Build       `json:",omitempty"`
 	Delivery     *task.Delivery    `json:",omitempty"`
 	Certificate  *task.Certificate `json:",omitempty"`
 	HoldStage    bool              `json:",omitempty"`
@@ -386,6 +388,8 @@ func (j *runner) apply(e *event) string {
 	}
 	action := ""
 	switch e.Kind {
+	case "plan.change":
+		j.planEvent(d)
 	case "delivery.repage":
 		p := *d.Delivery
 		if !g.Repage(p.Page, w) {
@@ -513,6 +517,7 @@ func (j *runner) apply(e *event) string {
 				j.PlanWarning = "plan 钩子：" + m.InputError
 			} else {
 				j.PlanThread = m.Session
+				j.planTurn(*m)
 				j.PlanWarning = ""
 			}
 		}

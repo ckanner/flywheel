@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -33,6 +32,9 @@ func manual(args []string) error {
 		return e
 	}
 	defer lock.Close()
+	if op == "start" {
+		return startConversation(id, dir, args[2:])
+	}
 	flags := flag.NewFlagSet("fw "+op, flag.ContinueOnError)
 	ctx := context.Background()
 	if op == "prepare" {
@@ -104,18 +106,8 @@ func manual(args []string) error {
 		return errors.New("任务已存在")
 	}
 	host.FromEnv().CheckVersion()
-	for _, client := range []task.Client{o.Developer, o.Reviewer} {
-		if len(client.Command) != 1 {
-			return errors.New("客户端程序设置不完整")
-		}
-		if _, e = exec.LookPath(client.Command[0]); e != nil {
-			return e
-		}
-	}
-	if o.Developer.Door == "codex" {
-		if e := (seat.Request{Home: task.Home, Binary: task.Self}).CheckHooks(); e != nil {
-			return e
-		}
+	if e = checkClients(o.Developer, o.Reviewer); e != nil {
+		return e
 	}
 	spec, e := (flow.Proposal{Order: o, Revision: *rev}).Approve(ctx, task.Home, choices)
 	if e != nil {

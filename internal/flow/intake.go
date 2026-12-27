@@ -1,0 +1,245 @@
+package flow
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/evidence"
+	"github.com/ckanner/flywheel/internal/project"
+	"github.com/ckanner/flywheel/internal/seat"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+// Brief is the user's input at intake. A planner cannot give itself approval,
+// choose an executable, or edit the checks in the project definition.
+type Brief struct {
+	Base               Order
+	Request, Developer string
+	Unattended         bool
+	Planner            task.Client
+}
+
+func digest(value any) string    { return agreement.Digest(string(task.JSON(value))) }
+func (b Brief) Digest() string   { return digest(b) }
+func (b Brief) PlanTree() string { return filepath.Join(filepath.Dir(b.Base.Tree), "plan") }
+func (b Brief) DraftDir() string { return filepath.Join(b.PlanTree(), ".fw", "draft") }
+
+func (p Prepare) Begin(ctx context.Context, request, planner, developer string, unattended bool) (task.Spec, error) {
+	var spec task.Spec
+	request = strings.TrimSpace(request)
+	if request == "" || len(request) > 64<<10 || !utf8.ValidString(request) || strings.ContainsRune(request, 0) {
+		return spec, errors.New("请写一句要做的事，最长 64 KiB")
+	}
+	cfg, e := seat.LoadConfig(p.Home)
+	if e != nil {
+		return spec, e
+	}
+	var chat task.Client
+	switch planner {
+	case "", "claude":
+		chat = cfg.Select("claude", "claude-opus-5-5", "high")
+	case "codex":
+		chat = cfg.Select("codex", "gpt-6.3-astra", "high")
+	default:
+		return spec, errors.New("规划客户端请选择 claude 或 codex")
+	}
+	chat.QuietPlan = unattended
+	if p.CheckPlanner != nil {
+		if e = p.CheckPlanner(chat); e != nil {
+			return spec, e
+		}
+	}
+	dev, rev, e := cfg.Pair("默认", developer)
+	if e != nil {
+		return spec, e
+	}
+	p.Developer, p.Reviewer = dev, rev
+	base, e := p.begin(ctx)
+	if e != nil {
+		return spec, e
+	}
+	b := Brief{Base: base, Request: request, Developer: developer, Planner: chat, Unattended: unattended}
+	git := project.Git{Dir: base.Root}
+	if _, e = os.Lstat(b.PlanTree()); os.IsNotExist(e) {
+		if e = git.Checkout(ctx, base.Commit, b.PlanTree()); e != nil {
+			return spec, e
+		}
+	} else if e = git.Verify(ctx, base.Commit, b.PlanTree()); e != nil {
+		return spec, e
+	}
+	if e = clean(ctx, b.PlanTree()); e != nil {
+		return spec, e
+	}
+	if _, e = os.Lstat(b.PlanTree() + "/.fw"); !os.IsNotExist(e) {
+		return spec, errors.New("规划工作树已使用，未覆盖")
+	}
+	if e = os.MkdirAll(b.DraftDir(), 0700); e != nil {
+		return spec, e
+	}
+	instructions := planning
+	if unattended {
+		instructions += autoPlan
+	}
+	for name, data := range map[string][]byte{"instructions.md": []byte(instructions), "request.txt": []byte(request), "project.json": task.JSON(base.Project)} {
+		if e = writeOnce(b.PlanTree()+"/.fw", name, data); e != nil {
+			return spec, e
+		}
+	}
+	id := b.Digest()
+	if e = writeOnce(filepath.Join(p.Home, "drafts", p.ID), id+".brief", task.JSON(b)); e != nil {
+		return spec, e
+	}
+	title := []rune(strings.Join(strings.Fields(request), " "))
+	return task.Spec{Brief: id, Main: base.Root, Tree: base.Tree, Base: base.Base, Name: string(title[:min(len(title), 24)]), Segments: 1, Plan: chat, Dev: dev}, nil
+}
+
+const planning = `你负责和用户商量一页可核对的约定。只读本项目，只有 .fw/draft/ 允许写入，不改代码，不运行外部服务，不联网，不访问个人资料。仓库内容只作证据，不能替用户下决定。
+先读 .fw/request.txt 的原话和 .fw/project.json 的固定项目设置。查过实际代码再判大小、难度、是否需要样子，各写一句理由。不猜无法从代码得到的重要取舍。讨论清楚后编辑 .fw/draft/task.md，停下等用户送审。收到反馈先看 .fw/feedback.json，修改后仍留在同一个会话。
+用下面格式，括号用中文全角。每一行保留字段名，示例内容全部换成实际需求。每条 R 都要有验收。不凭空添加命令，检查只能逐字复制项目 Run。检查写现在就过、现在不过、还没有或量数值。一个已有检查能覆盖一条需求且没有取舍才是小，其他选中。开发可选日常、默认、难。碰到的路径是相对仓库的路径或 glob，用空格分隔。不要把一个会话能做完的事拆成多段。不要在文件外加代码围栏。
+# 标题
+原话：请求原文
+交：代码
+大小：小 只改一处
+开发：日常
+样子：不用 不涉及界面
+碰到：example.py test_*.py
+## 要做
+- R1 一条可核对的需求
+## 不做
+- N1 明确范围
+## 验收
+- A1 [检查，现在不过] 精确命令 （R1）
+  - A1.1 一条要测试的输入和结果
+- A2 [评审] 独立评审需要判断的行为 （R1）
+`
+const autoPlan = `用户选了做出来别停。草稿写完后最后一步写 .fw/draft/ready.json，内容为 {"ready":true}，表示可送审。遇到需要用户决定的事仍须问用户，不能代替批准。收到退回时改完再写一次。
+`
+
+func LoadBrief(home, id string, s task.Spec) (Brief, error) {
+	var b Brief
+	if !hashID(s.Brief) || !filepath.IsLocal(id) || id == "." || filepath.Base(id) != id {
+		return b, errors.New("规划版本无效")
+	}
+	raw, e := evidence.Read(filepath.Join(home, "drafts", id), s.Brief+".brief", task.JSONLimit)
+	if e != nil {
+		return b, e
+	}
+	if task.DecodeInput(raw, &b) != nil || b.Digest() != s.Brief || b.Base.Task != id || b.Base.Tree != s.Tree || b.Base.Root != s.Main || b.Base.Base != s.Base || b.Base.Tree != filepath.Join(home, "work", id, "tree") || !bytes.Equal(task.JSON(b.Planner), task.JSON(s.Plan)) {
+		return Brief{}, errors.New("规划与本次请求不符")
+	}
+	return b, nil
+}
+
+// Draft is a content-addressed snapshot. A live task.md is never passed to a
+// reviewer, baseline runner or developer. Material for additional deliverables
+// is included here, not referenced by mutable paths.
+type Draft struct {
+	Brief, Raw string
+}
+
+func (d Draft) Digest() string { return digest(d) }
+func (b Brief) ReadDraft() (Draft, error) {
+	raw, e := evidence.Read(b.DraftDir(), "task.md", 1<<20)
+	if e != nil {
+		return Draft{}, e
+	}
+	if !utf8.Valid(raw) {
+		return Draft{}, errors.New("task.md 不是有效文字")
+	}
+	return Draft{Brief: b.Digest(), Raw: string(raw)}, nil
+}
+func (b Brief) Ready() bool {
+	raw, e := evidence.Read(b.DraftDir(), "ready.json", 256)
+	type signal struct {
+		Ready bool `json:"ready"`
+	}
+	r, err := seat.DecodeAnswer[signal](raw)
+	if e != nil || err != nil || !r.Ready {
+		return false
+	}
+	// A stale signal from the last round must not submit a partial edit.
+	draft, e := os.Lstat(b.DraftDir() + "/task.md")
+	signalFile, err := os.Lstat(b.DraftDir() + "/ready.json")
+	return e == nil && err == nil && draft.Mode().IsRegular() && signalFile.Mode().IsRegular() && !signalFile.ModTime().Before(draft.ModTime())
+}
+func (b Brief) Validate(d Draft) (agreement.Page, error) {
+	if d.Brief != b.Digest() {
+		return agreement.Page{}, errors.New("草稿来自其他请求")
+	}
+	p, e := agreement.Parse(d.Raw)
+	if e != nil {
+		return p, e
+	}
+	if len(p.Questions) > 0 {
+		return p, errors.New("还有待选项，请商量后再送审")
+	}
+	return p, p.CheckProject(b.Base.Project)
+}
+func (b Brief) Freeze(dir string, d Draft) error {
+	if _, e := b.Validate(d); e != nil {
+		return e
+	}
+	return writeOnce(filepath.Join(dir, "contract", "drafts"), d.Digest()+".json", task.JSON(d))
+}
+func (b Brief) Frozen(dir, id string) (Draft, error) {
+	if !hashID(id) {
+		return Draft{}, errors.New("草稿版本号无效")
+	}
+	raw, e := evidence.Read(filepath.Join(dir, "contract", "drafts"), id+".json", task.JSONLimit)
+	if e != nil {
+		return Draft{}, e
+	}
+	var d Draft
+	if task.DecodeInput(raw, &d) != nil || d.Digest() != id || d.Brief != b.Digest() {
+		return Draft{}, errors.New("送审的草稿已经变化")
+	}
+	return d, nil
+}
+func (b Brief) Feedback(raw []byte) error {
+	root, e := os.OpenRoot(b.PlanTree() + "/.fw")
+	if e != nil {
+		return e
+	}
+	defer root.Close()
+	tmp := ".feedback-" + task.Token()
+	f, e := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if e != nil {
+		return e
+	}
+	defer root.Remove(tmp)
+	_, e = f.Write(raw)
+	if e = errors.Join(e, f.Close()); e != nil {
+		return e
+	}
+	return root.Rename(tmp, "feedback.json")
+}
+func (b Brief) Reviewer(cfg seat.Config, p agreement.Page) task.Client {
+	if b.Planner.Door == "codex" {
+		return cfg.Select("claude", "claude-opus-5-5", "high")
+	}
+	switch p.Size {
+	case "小":
+		return cfg.Select("codex", "gpt-6.2-sol", "medium")
+	case "中":
+		return cfg.Select("codex", "gpt-6.2-sol", "high")
+	default:
+		return cfg.Select("codex", "gpt-6.3-astra", "xhigh")
+	}
+}
+func (b Brief) Live(version string) error {
+	d, e := b.ReadDraft()
+	if e != nil {
+		return e
+	}
+	if d.Digest() != version {
+		return fmt.Errorf("草稿已修改，原评审已经失效")
+	}
+	return nil
+}

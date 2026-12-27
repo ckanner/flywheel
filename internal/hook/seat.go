@@ -59,7 +59,11 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 			panic(e)
 		}
 	}()
-	task.Must(os.Chdir(task.Config.Tree))
+	cwd := task.Config.Tree
+	if role == "plan" {
+		cwd = task.Config.PlanTree()
+	}
+	task.Must(os.Chdir(cwd))
 	defer proc.MustLock(task.Work(role+".lock"), time.Now().Add(task.SeatWait())).Close()
 	current := func(s *task.State) bool {
 		if s.Stopped || s.Gate.Done || !s.LaunchOpen || s.Gate.Paused || (role == "dev" && n != s.Gate.Launch) {
@@ -128,7 +132,11 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 	args := slices.Clone(client.Command)
 	variables := env(role, n)
 	note := ""
-	if role == "dev" && Pending(s) {
+	if role == "plan" && s.Planning() && id == "" {
+		note = "请先读 .fw/instructions.md 和 .fw/request.txt，查看仓库后和用户商量一页约定。"
+	} else if role == "plan" && s.Planning() && s.Plan.Response {
+		note = PlanNote(s.Plan)
+	} else if role == "dev" && Pending(s) {
 		note = Note(s.Gate.Letter)
 	}
 	if client.Native {

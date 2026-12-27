@@ -63,7 +63,7 @@ func (c *collector) slips(dir string, entries []os.DirEntry) {
 				c.remove(path, false)
 			}
 		}
-		if dir != "wait/" {
+		if dir != "wait/" && dir != "plan-wait/" {
 			continue
 		}
 		if id, ok := strings.CutSuffix(name, ".json.wake"); ok && task.ValidInstance(id) {
@@ -180,7 +180,7 @@ func leftovers(v *task.State, warning string, dry bool) string {
 	err := proc.Protect(func() {
 		root := c.files("")
 		c.slips("", root)
-		for _, dir := range []string{"in/", "out/", "in/probe/", "out/probe/", "wait/", "jobs/", "seats/"} {
+		for _, dir := range []string{"in/", "out/", "in/probe/", "out/probe/", "wait/", "plan-wait/", "jobs/", "seats/"} {
 			c.slips(dir, c.files(dir))
 		}
 		for _, role := range []string{"dev", "plan"} {

@@ -42,6 +42,10 @@ func stage(args []string) error {
 		return err
 	}
 	task.LoadSpec()
+	tree := filepath.Join(filepath.Dir(out), "tree")
+	if kind == "draft" || kind == "approve" {
+		return planStage(kind, key, out, tree)
+	}
 	var input flow.Input
 	if err := task.ReadJSON(out+"/input.json", &input); err != nil {
 		return err
@@ -49,7 +53,6 @@ func stage(args []string) error {
 	if !input.Valid() || input.Stage != kind || input.Identity() != key || input.Instance != task.Instance() || input.Order != task.Config.Order {
 		return errors.New("检查已过期")
 	}
-	tree := filepath.Join(filepath.Dir(out), "tree")
 	cwd, e := os.Stat(".")
 	if e != nil {
 		return e
@@ -140,6 +143,19 @@ func (j *runner) protectReports(keep map[string]bool) {
 	}
 }
 func validateSpec() error {
+	if task.Config.Brief != "" && task.Config.Order == "" {
+		if task.Config.Segments != 1 || len(slices.Concat(task.Config.Check, task.Config.Review, task.Config.Verify, task.Config.Appeal)) != 0 {
+			return errors.New("规划不能预先指定开发步骤")
+		}
+		b, e := brief()
+		if e != nil {
+			return e
+		}
+		if b.Base.Tree != task.Config.Tree || !b.Planner.Native {
+			return errors.New("规划客户端和工作树不符")
+		}
+		return nil
+	}
 	if task.Config.Order == "" {
 		return nil
 	}

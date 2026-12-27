@@ -13,7 +13,11 @@ import (
 )
 
 func request(c task.Client, role string, n int, id, note string) seat.Request {
-	return seat.Request{Client: c, Tree: task.Config.Tree, Main: task.Config.Main, Home: task.Home,
+	tree := task.Config.Tree
+	if role == "plan" {
+		tree = task.Config.PlanTree()
+	}
+	return seat.Request{Client: c, Tree: tree, Main: task.Config.Main, Home: task.Home,
 		User: os.Getenv("HOME"), Dir: clientDir(role, n), Binary: task.Self, Role: role, Session: id, Prompt: note}
 }
 

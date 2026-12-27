@@ -29,6 +29,7 @@ type Client struct {
 	Model        string `json:",omitempty"`
 	Effort       string `json:",omitempty"`
 	CaptureHooks bool   `json:",omitempty"`
+	QuietPlan    bool   `json:",omitempty"`
 }
 
 // Certificate points to a single immutable receipt adopted by the judge.
@@ -38,6 +39,7 @@ type Certificate struct {
 	Pins                                  []string `json:",omitempty"`
 }
 type Spec struct {
+	Brief                         string `json:",omitempty"`
 	Order                         string `json:",omitempty"`
 	Base                          string `json:",omitempty"`
 	Main                          string `json:",omitempty"`
@@ -513,6 +515,7 @@ func Reply(request string, result any) {
 }
 
 type Message struct {
+	PlanEvent   string `json:",omitempty"`
 	Sender      Record `json:",omitzero"`
 	InputError  string `json:",omitempty"`
 	Provisional bool   `json:",omitempty"`
@@ -650,6 +653,8 @@ type Ruling struct {
 }
 
 type State struct {
+	Plan         *PlanState             `json:",omitempty"`
+	CurrentBuild *Build                 `json:",omitempty"`
 	ObservedChat bool                   `json:",omitempty"`
 	Delivery     *Delivery              `json:",omitempty"`
 	Usage        *Usage                 `json:"usage,omitempty"`
@@ -821,11 +826,16 @@ func Events(repair bool) []byte {
 	return b[:n]
 }
 func New() *State {
+	var plan *PlanState
 	segments := Config.Segments
+	if Config.Brief != "" {
+		plan = &PlanState{Phase: Chatting}
+		segments = 1
+	}
 	if segments == 1 {
 		segments = 0
 	}
-	return &State{
+	return &State{Plan: plan,
 		Seats:     map[string]*SeatStart{"dev": {}, "plan": {}},
 		Gate:      gate.New(segments),
 		Session:   "idle",

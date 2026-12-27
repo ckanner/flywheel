@@ -26,10 +26,12 @@ type Host struct {
 	lostAfter                                              time.Time
 	Home, Server, Mode, Rex, Session, Instance, Task, Tree string
 	// Blocks 只记使用位置。恢复后位置可能变，不会改变开窗归属。
-	Blocks  map[string]string
-	Panes   map[string]Pane
-	Retired map[task.Generation]string `json:",omitempty"`
-	Notice  string                     `json:",omitempty"`
+	Blocks     map[string]string
+	Panes      map[string]Pane
+	Retired    map[task.Generation]string `json:",omitempty"`
+	Notice     string                     `json:",omitempty"`
+	Chat       bool                       `json:",omitempty"`
+	WorkLayout bool                       `json:",omitempty"`
 }
 
 func FromEnv() *Host {
@@ -287,6 +289,7 @@ func (h *Host) CheckVersion() {
 
 func (h *Host) Register() {
 	h.Tree = task.Config.Tree
+	h.Chat = task.Config.Brief != ""
 	task.Save(task.Dir+"mailbox.json", h.Instance)
 	h.Save()
 }

@@ -22,19 +22,13 @@ type Proposal struct {
 type Prepare struct {
 	Home, User, ID, Root, Raw, ProjectPath string
 	Developer, Reviewer                    task.Client
+	CheckPlanner                           func(task.Client) error
 }
 
-func (p Prepare) Prepare(ctx context.Context) (Proposal, error) {
-	var blank Proposal
+func (p Prepare) begin(ctx context.Context) (Order, error) {
+	var blank Order
 	if !filepath.IsAbs(p.Home) || !filepath.IsAbs(p.User) || !filepath.IsLocal(p.ID) || p.ID == "." || filepath.Base(p.ID) != p.ID || strings.ContainsAny(p.ID, " \t\n\r") {
 		return blank, errors.New("任务编号或目录无效")
-	}
-	page, e := agreement.Parse(p.Raw)
-	if e != nil {
-		return blank, e
-	}
-	if page.Output != "代码" || len(page.Questions) != 0 {
-		return blank, errors.New("请提供已逐条确认的代码约定")
 	}
 	repo, e := project.Repository(ctx, p.Root)
 	if e != nil {
@@ -46,9 +40,6 @@ func (p Prepare) Prepare(ctx context.Context) (Proposal, error) {
 	}
 	pr, e := agreement.ProjectFile(data)
 	if e != nil {
-		return blank, e
-	}
-	if e = page.CheckProject(pr); e != nil {
 		return blank, e
 	}
 	commit, e := repo.Resolve(ctx, pr.Git.From)
@@ -93,16 +84,45 @@ func (p Prepare) Prepare(ctx context.Context) (Proposal, error) {
 	if _, e = os.Lstat(tree + "/.fw"); !os.IsNotExist(e) {
 		return blank, errors.New("基线或副本占用了 .fw，须先处理")
 	}
-	suite := evidence.Suite{Page: page, Project: pr, Original: tree, Lab: evidence.Lab{Home: p.Home, User: p.User, Dir: prefix, Hidden: []string{repo.Dir + "/.git"}}}
-	before, e := suite.Baseline(ctx, base)
+	return Order{Task: p.ID, Root: repo.Dir, Tree: tree, Commit: commit, Base: base, Target: pr.Git.Into, Project: pr, Version: 1, Developer: p.Developer, Reviewer: p.Reviewer}, nil
+}
+
+func (p Prepare) Prepare(ctx context.Context) (Proposal, error) {
+	var blank Proposal
+	page, e := agreement.Parse(p.Raw)
 	if e != nil {
 		return blank, e
 	}
-	o := Order{Task: p.ID, Root: repo.Dir, Tree: tree, Commit: commit, Base: base, Target: pr.Git.Into, Raw: p.Raw, Project: pr, Before: before, Version: 1, Developer: p.Developer, Reviewer: p.Reviewer}
+	if page.Output != "代码" || len(page.Questions) != 0 {
+		return blank, errors.New("请提供已逐条确认的代码约定")
+	}
+	o, e := p.begin(ctx)
+	if e != nil {
+		return blank, e
+	}
+	o.Raw = p.Raw
+	return measure(ctx, p.Home, p.User, o, page, o.Tree)
+}
+
+// Baselines always run on the original revision. The editable draft and
+// the developer's checkout are never used as evidence for a new version.
+func measure(ctx context.Context, home, user string, o Order, page agreement.Page, original string) (Proposal, error) {
+	if e := page.CheckProject(o.Project); e != nil {
+		return Proposal{}, e
+	}
+	suite := evidence.Suite{Page: page, Project: o.Project, Original: original, Lab: evidence.Lab{Home: home, User: user, Dir: filepath.Dir(o.Tree), Hidden: []string{o.Root + "/.git"}}}
+	before, e := suite.Baseline(ctx, o.Base)
+	if e != nil {
+		return Proposal{}, e
+	}
+	o.Before = before
+	return propose(home, o)
+}
+func propose(home string, o Order) (Proposal, error) {
 	rev := o.Digest()
 	// The approved digest binds all commands, model choices and observed results.
-	if e = writeOnce(filepath.Join(p.Home, "drafts", p.ID), rev+".json", task.JSON(o)); e != nil {
-		return blank, e
+	if e := writeOnce(filepath.Join(home, "drafts", o.Task), rev+".json", task.JSON(o)); e != nil {
+		return Proposal{}, e
 	}
 	return Proposal{o, rev}, nil
 }
@@ -132,6 +152,11 @@ func Proposed(home, id, rev string) (Order, error) {
 	return o, nil
 }
 func (p Proposal) Approve(ctx context.Context, home string, choices map[string]string) (task.Spec, error) {
+	return p.approve(ctx, home, choices, false)
+}
+
+// A live task already owns .fw and has a registered mailbox lock.
+func (p Proposal) approve(ctx context.Context, home string, choices map[string]string, registered bool) (task.Spec, error) {
 	var none task.Spec
 	o, err := Proposed(home, p.Order.Task, p.Revision)
 	if err != nil {
@@ -178,11 +203,12 @@ func (p Proposal) Approve(ctx context.Context, home string, choices map[string]s
 		}
 		local[name] = b
 	}
-	if _, e = os.Lstat(o.Tree + "/.fw"); !os.IsNotExist(e) {
+	if st, err := os.Lstat(o.Tree + "/.fw"); os.IsNotExist(err) {
+		if err = os.Mkdir(o.Tree+"/.fw", 0700); err != nil {
+			return none, err
+		}
+	} else if err != nil || !registered || !st.IsDir() {
 		return none, errors.New("批准前工作树里出现了 .fw，未写入约定")
-	}
-	if err := os.Mkdir(o.Tree+"/.fw", 0700); err != nil {
-		return none, err
 	}
 	if err := writeOnce(o.Tree+"/.fw", "task.md", []byte(o.Raw)); err != nil {
 		return none, err

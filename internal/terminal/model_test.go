@@ -209,3 +209,27 @@ func TestVersionedShutdown(t *testing.T) {
 		t.Fatal("waiting animation")
 	}
 }
+
+func TestApprovalChoiceIsVersioned(t *testing.T) {
+	d := setup(t)
+	d.shown.Page.Choices = []panel.Row{{Key: "1", Text: "A0 原有检查"}, {Key: "t", Text: "开发难度"}}
+	d.shown.Options = map[string][]string{"1": {"修复", "不管"}, "t": {"默认", "日常", "难"}}
+	d.shown.Version = "options"
+	d.refresh()
+	d.press("1")
+	d.press("right")
+	if !strings.Contains(d.frame.Plain(), "不管") {
+		t.Fatal(d.frame.Plain())
+	}
+	d.finish(t, d.press("enter"))
+	if len(d.calls) != 1 || d.calls[0] != (Intent{"options", "1", "不管"}) {
+		t.Fatalf("wrong baseline %v", d.calls)
+	}
+	d.press("t")
+	d.press("left")
+	d.shown.Version = "new"
+	d.refresh()
+	if d.press("enter") != nil || len(d.calls) != 1 {
+		t.Fatal("reused a stale selection")
+	}
+}

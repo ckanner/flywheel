@@ -1,0 +1,163 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/seat"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+func approvedRows() PlanReply {
+	return PlanReply{Rows: []PlanRow{
+		{"范围", "碰到：clamp.py", "在声明范围内", false},
+		{"取舍", "负数和零", "行为明确", false},
+		{"R1", "返回输入", "行为明确", false},
+		{"A1", "现在不过", "有测试", false},
+		{"A2", "零和正数", "可以核对", false},
+	}, Advice: []string{"保留边界测试"}}
+}
+func TestReviewDraft(t *testing.T) {
+	ctx := t.Context()
+	p := trial(t, "")
+	nologin := errors.New("missing official client")
+	p.CheckPlanner = func(c task.Client) error { return nologin }
+	if _, e := p.Begin(ctx, "开工", "codex", "claude", false); !errors.Is(e, nologin) {
+		t.Fatal(e)
+	}
+	if _, e := os.Lstat(p.Home + "/work/" + p.ID); !os.IsNotExist(e) {
+		t.Fatal("failed preflight stranded task", e)
+	}
+	p.CheckPlanner = nil
+	spec, e := p.Begin(ctx, "把非正数改成一", "claude", "", true)
+	check(t, e)
+	b, e := LoadBrief(p.Home, p.ID, spec)
+	check(t, e)
+	put(t, b.DraftDir(), "task.md", contract)
+	put(t, b.DraftDir(), "ready.json", `{"ready":true,"extra":1}`)
+	if b.Ready() {
+		t.Fatal("accepted wrong shape")
+	}
+	put(t, b.DraftDir(), "ready.json", `{"ready":true}`)
+	if !b.Ready() {
+		t.Fatal("ready ignored")
+	}
+	past := time.Unix(10, 0)
+	check(t, os.Chtimes(b.DraftDir()+"/ready.json", past, past))
+	if b.Ready() {
+		t.Fatal("stale signal sent changed draft")
+	}
+	draft, e := b.ReadDraft()
+	check(t, e)
+	root := p.Home + "/tasks/" + p.ID
+	check(t, b.Freeze(root, draft))
+	put(t, b.DraftDir(), "task.md", "edited")
+	if b.Live(draft.Digest()) == nil {
+		t.Fatal("approved edited draft")
+	}
+	i := PlanInput{Instance: task.Token(), Brief: spec.Brief, Draft: draft.Digest(), Round: 1}
+	j := Job{Input: Input{Instance: i.Instance}, Home: p.Home, User: p.User, Dir: root, Source: spec.Tree, Out: root + "/out", Binary: "/bin/fw"}
+	n := 0
+	j.ask = func(ctx context.Context, r seat.Request, s []byte) (seat.Reply, error) {
+		n++
+		if r.Client.Door != "codex" || r.Client.Effort != "medium" || n > 1 && r.Session != "same" {
+			t.Fatal("wrong client", r.Client, r.Session)
+		}
+		raw, e := os.ReadFile(r.Tree + "/.fw/task.md")
+		check(t, e)
+		if string(raw) != contract {
+			t.Fatal("read changed draft")
+		}
+		rr := approvedRows()
+		if n == 1 {
+			rr.Rows[0].Quote = "this is not the quote"
+		}
+		if n == 2 {
+			rr.Rows[4].Block = true
+		}
+		return seat.Reply{Session: "same", Body: task.JSON(rr)}, nil
+	}
+	r, e := j.RunPlan(ctx, b, i)
+	check(t, e)
+	if n != 2 || len(r.Blocks) != 1 || r.Revision != "" {
+		t.Fatalf("adopted incomplete review %#v", r)
+	}
+	check(t, r.Save(root))
+	if _, err := b.Proposal(p.Home, r, true, ""); err == nil {
+		t.Fatal("accepted red review")
+	}
+	i.Round++
+	i.Prior = r.ID()
+	j.Out = root + "/second"
+	r, e = j.RunPlan(ctx, b, i)
+	check(t, e)
+	if len(r.Blocks) != 0 || r.Revision == "" || n != 3 {
+		t.Fatal("failed follow-up")
+	}
+	check(t, r.Save(root))
+	proposal, e := b.Proposal(p.Home, r, true, "")
+	check(t, e)
+	if !proposal.Order.Automatic || proposal.Order.Developer.Door != "claude" {
+		t.Fatal("not a controlled grant")
+	}
+	if _, err := b.Proposal(p.Home, r, true, "难"); err == nil {
+		t.Fatal("unattended tier switch")
+	}
+	other, e := b.Proposal(p.Home, r, false, "难")
+	check(t, e)
+	if other.Order.Developer.Door != "codex" || other.Order.Reviewer.Door != "claude" || other.Revision == proposal.Revision {
+		t.Fatal("reviewer not switched")
+	}
+	put(t, b.DraftDir(), "task.md", contract)
+	check(t, b.Live(i.Draft))
+	s, e := proposal.approve(ctx, p.Home, nil, true)
+	check(t, e)
+	_, e = Load(p.Home, p.ID, s)
+	check(t, e)
+	r.Answer.Rows[0].Why = "forged"
+	if _, e = b.Proposal(p.Home, r, true, ""); e == nil {
+		t.Fatal("accepted forged review")
+	}
+	put(t, root, "contract/drafts/"+draft.Digest()+".json", "{}")
+	if _, e = b.Frozen(root, i.Draft); e == nil {
+		t.Fatal("replaced snapshot")
+	}
+}
+func TestPlanReviewCoverage(t *testing.T) {
+	p := trial(t, "")
+	s, e := p.Begin(t.Context(), "检查边界", "codex", "claude", false)
+	check(t, e)
+	b, e := LoadBrief(p.Home, p.ID, s)
+	check(t, e)
+	if b.Unattended || b.Planner.Door != "codex" {
+		t.Fatal("wrong authorization")
+	}
+	_, e = b.Validate(Draft{Brief: b.Digest(), Raw: strings.Replace(contract, "（R1）", "（R2）", 1)})
+	if e == nil {
+		t.Fatal("missing coverage")
+	}
+	page, e := b.Validate(Draft{Brief: b.Digest(), Raw: contract})
+	check(t, e)
+	if b.Reviewer(seat.Config{}, page).Door != "claude" {
+		t.Fatal("reviewed own plan")
+	}
+	for _, change := range []func(*PlanReply){
+		func(a *PlanReply) { a.Rows = a.Rows[:3] },
+		func(a *PlanReply) { a.Rows[4] = a.Rows[3] },
+		func(a *PlanReply) { a.Rows[4].Quote = a.Rows[3].Quote },
+		func(a *PlanReply) { a.Rows[4].Why = "" },
+	} {
+		a := approvedRows()
+		change(&a)
+		if _, e := planAnswer(page, a); e == nil {
+			t.Fatal("incomplete review")
+		}
+	}
+	if _, e = p.Begin(t.Context(), "second", "claude", "", false); e == nil {
+		t.Fatal("overwrote existing draft")
+	}
+}

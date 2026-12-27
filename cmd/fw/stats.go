@@ -12,7 +12,7 @@ import (
 // Update strictly after recording an event, never during a tentative step.
 // The same projection is rebuilt on replay from event timestamps.
 func (j *runner) track(e event) {
-	if task.Config.Order == "" || e.At <= 0 {
+	if task.Config.Version() == "" || e.At <= 0 {
 		return
 	}
 	s := j.State
@@ -31,7 +31,7 @@ func (j *runner) track(e event) {
 	switch {
 	case s.StopComplete || s.Gate.Done:
 		mode = "done"
-	case s.Gate.Paused || len(s.Held) > 0:
+	case s.Gate.Paused || len(s.Held) > 0 || s.Planning() && (s.Plan.Phase == task.PlanWaiting || s.Plan.Phase == task.PlanHeld):
 		mode = "wait"
 	case s.Gate.Quota:
 		mode = "quota"
@@ -59,6 +59,13 @@ func (j *runner) track(e event) {
 			}
 		}
 	}
+	if p := e.Data.Plan; p != nil && p.Calls > u.PlanCalls {
+		u.Calls += p.Calls - u.PlanCalls
+		u.PlanCalls = p.Calls
+	}
+	if e.Kind == "hook.plan" && e.Data.Message != nil && e.Data.Message.PlanEvent == "start" {
+		u.PlanTurns++
+	}
 	if c := e.Data.Certificate; c != nil {
 		u.Calls += c.Calls
 		if c.Stage == "review" && e.Data.Result != nil {
@@ -72,7 +79,7 @@ func (j *runner) track(e event) {
 		}
 	}
 	if strings.HasPrefix(e.Kind, "ctl.") && e.Data.Refusal == "" && e.Data.Message != nil &&
-		slices.Contains([]string{"answer", "ack", "decide", "rework", "merge", "contract"}, e.Data.Message.Op) {
+		slices.Contains([]string{"answer", "ack", "decide", "rework", "merge", "approve", "revise", "baseline", "tier", "contract"}, e.Data.Message.Op) {
 		u.Decisions++
 	}
 	if e.Kind == "gate.check" {
@@ -110,7 +117,7 @@ func paintUsage(p *panel.Page, s *task.State, now int64) {
 	u := s.Usage.Until(now)
 	ms := time.Millisecond
 	p.Work, p.Idle = time.Duration(u.WorkMS)*ms, time.Duration(u.WaitMS)*ms
-	p.Calls = u.Calls + u.Turns
+	p.Calls = u.Calls + u.Turns + u.PlanTurns
 	if u.Mode == "wait" && !s.Stopped && u.Since > 0 {
 		p.Badge = "等了 " + panel.Duration(time.Duration(u.At-u.Since)*ms)
 	}

@@ -1,0 +1,179 @@
+package main
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/evidence"
+	"github.com/ckanner/flywheel/internal/flow"
+	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/panel"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+func (d *dashboard) view(p published) livePage {
+	spec := d.spec
+	spec.Activate(p.CurrentBuild)
+	if p.Planning() {
+		b, e := flow.LoadBrief(task.Home, task.ID, spec)
+		task.Check(e)
+		return describePlan(p, spec, b, task.ID, task.Instance())
+	}
+	o, e := flow.Load(task.Home, task.ID, spec)
+	task.Check(e)
+	page, e := o.Page()
+	task.Check(e)
+	return describePage(p, spec, o, page, task.ID, task.Instance())
+}
+func (v *livePage) selectValue(key, label, value string, options []string, args ...string) {
+	if v.Options == nil {
+		v.Options = map[string][]string{}
+	}
+	v.Options[key] = options
+	note := "按 " + key + " 选择"
+	if i := slices.Index(options, value); i > 0 {
+		v.Options[key] = slices.Concat(options[i:], options[:i])
+	}
+	v.Page.Choices = append(v.Page.Choices, panel.Row{Key: key, Text: label, Right: value, Note: note})
+	v.bindings[key] = args
+}
+
+func describePlan(s published, spec task.Spec, b flow.Brief, id, instance string) livePage {
+	v := livePage{bindings: map[string][]string{}}
+	v.Version = pageVersion(instance, spec.Brief, s.State)
+	v.Inputs = map[string]string{}
+	v.Confirm = map[string]string{"x": "停止任务并关闭相关会话？", "a": "批准这一版约定并开始开发？"}
+	p, q := &v.Page, s.Plan
+	p.ID, p.Title, p.Tag, p.Step, p.Status = id, spec.Name, "聊约定", 1, s.Line
+	p.Detail, p.State = cmp.Or(q.Problem, "正在查看项目，随时可以补充需求"), panel.Talking
+	p.Hint = cmp.Or(s.Warning, s.PlanWarning)
+	state, kind := "working", ""
+	if s.Stopped {
+		p.State = panel.Paused
+		v.Status = host.ProgramStatus("idle", "", s.Line, -1)
+		return v
+	}
+	switch {
+	case s.Gate.Paused || len(s.Held) > 0 || s.Problem != "" || s.Mailbox != "":
+		state, kind, p.State = "blocked", "question", panel.Paused
+		if slices.Contains(s.Held, "plan") {
+			v.button("o", "重开规划", "reopen", "plan")
+		}
+		v.button("p", "继续", "resume")
+	case s.Gate.Quota:
+		state, kind, p.State = "blocked", "auth", panel.Quota
+		v.button("p", "额度已恢复", "quota", "back")
+	case q.Phase == task.PlanReview || q.Phase == task.PlanInstalling:
+		p.Step, p.State = 2, panel.Working
+		p.Detail = fmt.Sprintf("第 %d 次送审 · %s", q.Round, shortCode(q.Version))
+		v.button("p", "暂停", "pause")
+	case q.Phase == task.PlanWaiting:
+		state, kind, p.Step, p.State, p.Full = "blocked", "permission", 2, panel.Waiting, true
+		r, e := flow.ReadPlanReport(task.Dir, q.Report)
+		task.Check(e)
+		o, e := flow.Proposed(task.Home, id, q.ChoiceID)
+		task.Check(e)
+		page, e := agreement.Parse(o.Raw)
+		task.Check(e)
+		approvalPage(&v, q, o, page, r)
+		v.button("r", "退回补充", "revise", q.Report)
+		v.Inputs["r"] = "哪里需要补充"
+		v.more("p", "暂停", "pause")
+	default:
+		if q.Version != "" {
+			v.button("s", "送审", "submit", q.Version)
+			switch {
+			case q.Turn != "":
+				p.Actions[0].Disabled = "规划会话还在工作"
+			case q.Problem != "":
+				p.State = panel.Returned
+			default:
+				p.Detail = "已写好草稿，继续聊或按 s 送审"
+			}
+			if d, e := b.ReadDraft(); e == nil && d.Digest() == q.Version {
+				p.Sections = append(p.Sections, textSection("草稿", d.Raw))
+			}
+		}
+		if q.Phase == task.PlanHeld {
+			p.State, state = panel.Broken, "error"
+			p.Detail = q.Problem
+			if q.Version != "" {
+				p.Actions[0].Text = "重新送审"
+			}
+		}
+		if q.Feedback != "" {
+			p.Sections = append(p.Sections, textSection("待补充", q.Feedback))
+		}
+		v.button("p", "暂停", "pause")
+	}
+	v.button("z", "放大", "zoom")
+	v.button("?", "更多")
+	v.more("y", "跳到规划会话", "chat")
+	v.more("x", "停止", "stop")
+	v.Status = host.ProgramStatus(state, kind, p.Status, -1)
+	return v
+}
+
+func textSection(title, raw string) panel.Section {
+	s := panel.Section{Title: title}
+	for _, ln := range strings.Split(raw, "\n") {
+		if strings.TrimSpace(ln) != "" {
+			s.Rows = append(s.Rows, panel.Row{Text: ln})
+		}
+	}
+	return s
+}
+func approvalPage(v *livePage, q *task.PlanState, o flow.Order, page agreement.Page, r flow.PlanReport) {
+	p := &v.Page
+	p.Title = page.Title
+	p.Tag = "批准 · " + page.Size
+	p.Detail = fmt.Sprintf("第 %d 次送审 · %s · %s → %s", q.Round, shortCode(q.Version), o.Project.Git.From, o.Target)
+	questions := panel.Section{Title: "开工前检查"}
+	var missing []string
+	for _, f := range o.Before.Questions {
+		value := q.Choices[f.ID]
+		if value == "" {
+			missing = append(missing, f.ID)
+		}
+		options := []string{evidence.Fix}
+		if slices.ContainsFunc(page.Criteria, func(a agreement.Criterion) bool { return a.ID == f.ID && o.Before.CanLeave(a) }) {
+			options = append(options, evidence.Leave)
+		}
+		if len(o.Before.Questions) <= 9 && len(v.Page.Choices) < 9 || value == "" && len(v.Page.Choices) < 9 {
+			v.selectValue(strconv.Itoa(len(v.Page.Choices)+1), f.ID+" "+f.Text, cmp.Or(value, "未选"), options, "baseline", q.Report, f.ID)
+		}
+		questions.Rows = append(questions.Rows, panel.Row{Text: f.ID + " " + f.Text, Note: o.Before.Observed[f.ID].Detail, Right: cmp.Or(value, "未选")})
+	}
+	if len(questions.Rows) > 0 {
+		p.Sections = append(p.Sections, questions)
+	}
+	v.selectValue("t", "开发难度", cmp.Or(q.Level, page.Difficulty), []string{"日常", "默认", "难"}, "tier", q.Report)
+	p.Sections = append(p.Sections, textSection("本次约定", o.Raw))
+	checks := panel.Section{Title: "约定评审", RightSide: true}
+	for _, x := range r.Answer.Rows {
+		checks.Rows = append(checks.Rows, panel.Row{Text: x.Item + " " + x.Why, Note: x.Quote, State: panel.Verified})
+	}
+	for _, x := range r.Answer.Advice {
+		checks.Rows = append(checks.Rows, panel.Row{Text: "建议 " + x})
+	}
+	p.Sections = append(p.Sections, checks)
+	team := panel.Section{Title: "开工以后", RightSide: true}
+	for _, x := range []struct {
+		title string
+		c     task.Client
+	}{{"开发", o.Developer}, {"评审", o.Reviewer}} {
+		team.Rows = append(team.Rows, panel.Row{Text: x.title + " · " + x.c.Door, Note: x.c.Model + " " + x.c.Effort})
+	}
+	p.Sections = append(p.Sections, team)
+	v.button("a", "批准", "approve", q.Report)
+	if len(missing) > 0 {
+		p.Actions[0].Disabled = "还没选完 " + strings.Join(missing, "、")
+	} else if q.Turn != "" {
+		p.Actions[0].Disabled = "规划会话还在工作"
+	}
+	p.Hint = cmp.Or(q.Problem, p.Hint)
+}

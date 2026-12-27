@@ -50,6 +50,7 @@ type published struct {
 }
 
 type runner struct {
+	planNext      int64
 	observedTurns map[string]bool
 	oversize      string
 	logNote       string
@@ -1209,6 +1210,14 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 		}
 	}
 	d := facts{ID: name, Message: &m}
+	if planningOp(m.Op) {
+		p, err := j.planControl(m)
+		if err != nil {
+			d.Refusal = planReason(err)
+		} else {
+			d.Plan = p
+		}
+	}
 	if m.Op == "retire" {
 		switch {
 		case j.status == nil || !j.status.Gen.Matches(m.JudgeGen):
@@ -1628,6 +1637,10 @@ func (j *runner) poll(v map[string]bool) {
 	if j.hookHeld {
 		return
 	}
+	if j.Planning() {
+		j.pollDraft(v)
+		return
+	}
 	// 等交付时没有信件可读，信箱仍可能被换掉。
 	if s.Turn != "" || g.Wait != nil {
 		j.withMail(func() {})
@@ -1984,6 +1997,9 @@ func (j *runner) sweep(all bool, end time.Time) bool {
 }
 func (j *runner) clients(visible map[string]bool) {
 	s, g := j.State, j.Gate
+	if j.Plan != nil && !j.Planning() {
+		task.Check(j.h.Follow(visible))
+	}
 	turn, gen, reopen := s.Turn, s.TurnGen, s.Reopen
 	end := time.Now().Add(2 * time.Second)
 	// 开窗回执坏了仍可能有座位登记。能核对到活着的客户端就认回这一格。
@@ -2005,7 +2021,7 @@ func (j *runner) clients(visible map[string]bool) {
 		return
 	}
 	for _, role := range []string{"dev", "plan"} {
-		if role == "plan" && len(task.Config.Plan.Command) == 0 {
+		if role == "dev" && j.Planning() || role == "plan" && (len(task.Config.Plan.Command) == 0 || j.Plan != nil && !j.Planning()) {
 			continue
 		}
 		n := launch[role]

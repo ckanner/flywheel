@@ -20,6 +20,7 @@ import (
 )
 
 type Order struct {
+	ReviewID                                    string `json:",omitempty"`
 	Task, Root, Tree, Commit, Base, Target, Raw string
 	Project                                     agreement.Project
 	Before                                      evidence.Before

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/ckanner/flywheel/internal/agreement"
-	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -31,7 +30,7 @@ func pageVersion(instance, order string, s *task.State) string {
 		return ""
 	}
 	g := s.Gate
-	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.HeldAt, s.HookAsked, s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Delivery, s.Reports, s.Unread})))
+	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.HeldAt, s.HookAsked, s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Delivery, s.Reports, s.Unread, s.Plan})))
 }
 func readPublished() (published, error) {
 	var p published
@@ -60,7 +59,9 @@ func checkPanelVersion(want string) (*task.State, error) {
 	if e != nil {
 		return nil, e
 	}
-	if pageVersion(task.Instance(), task.OptionalSpec().Order, p.State) != want {
+	spec := task.OptionalSpec()
+	spec.Activate(p.CurrentBuild)
+	if pageVersion(task.Instance(), spec.Version(), p.State) != want {
 		return nil, errOldPanel
 	}
 	return p.State, nil
@@ -78,7 +79,7 @@ type dashboard struct {
 
 func runScreen(spec task.Spec, h *host.Host) proc.Screen {
 	block := os.Getenv("REX_BLOCK")
-	if spec.Order == "" || block == "" || h.Mode != "rex" {
+	if spec.Version() == "" || block == "" || h.Mode != "rex" {
 		return nil
 	}
 	if _, e := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ); e != nil {
@@ -111,11 +112,7 @@ func (d *dashboard) read(ctx context.Context) (screen terminal.Screen, err error
 		task.Check(ctx.Err())
 		p, e := readPublished()
 		task.Check(e)
-		o, e := flow.Load(task.Home, task.ID, d.spec)
-		task.Check(e)
-		page, e := o.Page()
-		task.Check(e)
-		view := describePage(p, d.spec, o, page, task.ID, task.Instance())
+		view := d.view(p)
 		paintUsage(&view.Page, p.State, time.Now().UnixMilli())
 		if b := d.notice.Load(); b != nil && time.Since(b.when) < 8*time.Second {
 			view.Page.Hint = b.what
@@ -135,11 +132,7 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 		task.Check(ctx.Err())
 		p, e := readPublished()
 		task.Check(e)
-		o, e := flow.Load(task.Home, task.ID, d.spec)
-		task.Check(e)
-		page, e := o.Page()
-		task.Check(e)
-		view := describePage(p, d.spec, o, page, task.ID, task.Instance())
+		view := d.view(p)
 		var f proc.Failure
 		if task.ReadJSON(task.Dir+"failure.json", &f) == nil && f.Held && f.Recovered == 0 {
 			view.fault(f.String())
@@ -150,7 +143,7 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 		args, e := view.command(i)
 		task.Check(e)
 		switch args[0] {
-		case "zoom", "focus":
+		case "zoom", "focus", "chat":
 			task.Check(host.Load().Navigate(ctx, args[0], d.origin))
 			return
 		}
@@ -190,7 +183,12 @@ func (v livePage) command(i terminal.Intent) ([]string, error) {
 			return nil, errors.New(a.Disabled)
 		}
 	}
-	if v.Inputs[i.Key] != "" {
+	if xs := v.Options[i.Key]; len(xs) > 0 {
+		if !slices.Contains(xs, i.Text) {
+			return nil, errOldPanel
+		}
+		args = append(args, i.Text)
+	} else if v.Inputs[i.Key] != "" {
 		if strings.TrimSpace(i.Text) == "" || len(i.Text) > 16<<10 || strings.IndexByte(i.Text, 0) >= 0 {
 			return nil, errors.New("请写下内容")
 		}

@@ -749,3 +749,13 @@ fw approve T1 --revision "$revision"
 ### 会话还没落盘时中断
 
 Claude 发出第一个通知时，可能还没有可以续接的会话文件。只在第一代、从未交回、至多一次开发输入、有唯一的空记录位置且对应 UUID 文件尚未建立时，客户端才用同一个 `--session-id` 再启动。看过内容、换过记录、文件已经存在或归属不明时继续用 `--resume`，无法恢复会停下说明原因。
+
+## 规划会话和批准
+
+见[端到端练习和计数口径](steps/1b.md)。
+
+`fw start T2 --repo . --project project.toml --request "整理输出"` 从规划开始。操作者显式选 `--unattended` 才能免停。首次启动备好独立的规划和开发工作树，原话、起点、项目设置、规划客户端与免停授权写入按内容编号的 Brief。任务的初始规格只有 Brief 编号和启动所需信息。规划程序读 `.fw/instructions.md`、`.fw/request.txt`、`.fw/project.json`，只在自己这份工作树的 `.fw/draft/` 里写草稿。Claude 免停规划只开放查找、读取、编辑草稿的工具，手动规划保留客户端交互设置。两者的目录和开发分离。
+
+- `fw ctl submit T2 <Version>` 送审当前版本。免停时由规划最后写 `.fw/draft/ready.json`，唯一字段为布尔值 `ready`，值为真，修改时间不能早于本版草稿。格式问题和评审退回原因经 `.fw/feedback.json` 送回。规划和开发的等待钩子各有自己的登记目录。
+- 任务目录下 `contract/drafts/` 和 `contract/reviews/` 分别保存送审快照和评审收据。裁判登记独立进程组，从起点树铺出只读评审副本。评审逐条覆盖范围、取舍、所有 R 和 A，按行核对引文，修订后续同一会话。评审通过再量基线。免停不适用于高风险、需设计稿、有待选项、有基线疑问或再次批准的约定。
+- 面板或 `fw ctl state T2` 里核对 Plan。按当前的 Report 执行 `fw ctl baseline T2 <Report> A1 修复`、`fw ctl tier T2 <Report> 日常`、`fw ctl revise T2 <Report> "修改意见"`、`fw ctl approve T2 <Report>`。符合条件的 A0 也可选“不管”。批准阶段同时核对草稿、评审、档位、命令、基线和 Git 起点。正式启用的版本来自事件重放，丢掉显示快照后仍可恢复。工作树中的约定不参与生成另一份批准。

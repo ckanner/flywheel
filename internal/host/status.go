@@ -49,6 +49,9 @@ func (h *Host) Navigate(ctx context.Context, action, origin string) error {
 	block := origin
 	if action == "focus" {
 		block = h.Blocks["dev"]
+	} else if action == "chat" {
+		block = h.Blocks["plan"]
+		action = "focus"
 	} else if action != "zoom" {
 		return errors.New("没有这项窗格操作")
 	}
@@ -64,4 +67,25 @@ func (h *Host) Navigate(ctx context.Context, action, origin string) error {
 	}
 	_, e = h.rex(ctx, task.Generation(""), nil, action, "-s", h.Session, block)
 	return e
+}
+
+// Follow moves only the panel that this task actually opened. Never move a
+// block adopted by position, even if it happens to be running our program.
+func (h *Host) Follow(visible map[string]bool) error {
+	if h.Mode != "rex" || !h.Chat || h.WorkLayout || h.Session == "" {
+		return nil
+	}
+	run, dev := h.Blocks["run"], h.Blocks["dev"]
+	if run == "" || dev == "" || run == dev || !visible[run] || !visible[dev] {
+		return nil
+	}
+	if h.Panes["run"].Block != run || h.Panes["dev"].Block != dev {
+		return nil
+	}
+	if _, err := h.rex(context.Background(), "", nil, "move", run, "right", dev, "-s", h.Session, "--ratio", "34"); err != nil {
+		return err
+	}
+	h.WorkLayout = true
+	h.Save()
+	return nil
 }

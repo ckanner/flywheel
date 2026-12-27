@@ -1,0 +1,56 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+// Grant is the approval recorded by the judge. Installation may be retried
+// after a restart; no path or command supplied by a planner is executed.
+type Grant struct {
+	Instance, Brief, Report, Version, Revision, ChoiceID string
+	Choices                                              map[string]string
+	Automatic                                            bool
+	Level                                                string
+}
+
+func (g Grant) Key() string { return digest(g) }
+func (b Brief) Install(ctx context.Context, home, dir string, g Grant) (task.Build, error) {
+	var none task.Build
+	r, e := ReadPlanReport(dir, g.Report)
+	if e != nil {
+		return none, e
+	}
+	if !task.ValidInstance(g.Instance) || g.Instance != r.Input.Instance || b.Digest() != g.Brief || g.Version != r.Input.Draft || g.Revision != r.Revision {
+		return none, errors.New("批准对应的评审不符")
+	}
+	p, e := b.Proposal(home, r, g.Automatic, g.Level)
+	if e != nil {
+		return none, e
+	}
+	if p.Revision != g.ChoiceID {
+		return none, errors.New("开发档位或配置已经变化")
+	}
+	spec, e := p.approve(ctx, home, g.Choices, true)
+	if e != nil {
+		return none, e
+	}
+	o, e := Load(home, b.Base.Task, spec)
+	if e != nil {
+		return none, e
+	}
+	archive := filepath.Join(dir, "contract", task.Num(o.Version))
+	if e = writeOnce(archive, "task.md", []byte(o.Raw)); e != nil {
+		return none, e
+	}
+	if e = writeOnce(archive, "approved.json", task.JSON(o)); e != nil {
+		return none, e
+	}
+	if e = writeOnce(archive, "grant.json", task.JSON(g)); e != nil {
+		return none, e
+	}
+	return spec.Build(), nil
+}

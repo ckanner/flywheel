@@ -154,12 +154,19 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 		return false
 	}
 	ok := false
-	if role == "dev" && v[h.Blocks["run"]] {
+	if role == "plan" && h.Chat && !h.WorkLayout && v[h.Blocks["run"]] {
+		ok = open("split", "-s", h.Session, "-b", h.Blocks["run"], "--split=left", "--ratio", "66", "--focus=false")
+	} else if role == "run" && h.Chat && !h.WorkLayout && v[h.Blocks["plan"]] {
+		ok = open("split", "-s", h.Session, "-b", h.Blocks["plan"], "--split=right", "--ratio", "34", "--focus=false")
+	} else if role == "dev" && (!h.Chat || h.WorkLayout) && v[h.Blocks["run"]] {
 		ok = open("split", "-s", h.Session, "-b", h.Blocks["run"], "--split=left", "--ratio", "66", "--focus=false")
 	} else if role == "run" && v[h.Blocks["dev"]] {
 		ok = open("split", "-s", h.Session, "-b", h.Blocks["dev"], "--split=right", "--ratio", "34", "--focus=false")
 	}
 	title := map[string]string{"run": "做", "dev": "做", "plan": "聊"}[role]
+	if h.Chat && !h.WorkLayout && role == "run" {
+		title = "聊"
+	}
 	if !ok && h.Session != "" {
 		ok = open("window", "new", title, "-s", h.Session, "--focus=false")
 		if !ok {

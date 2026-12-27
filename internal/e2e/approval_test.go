@@ -202,3 +202,134 @@ func approvedLoop(t *testing.T, mode string) {
 	}
 	l.settled()
 }
+
+func TestDiscussAndApprove(t *testing.T) { discuss(t, false) }
+func TestDiscussAutomatic(t *testing.T)  { discuss(t, true) }
+func discuss(t *testing.T, auto bool) {
+	l := newLab(t, "claude", host())
+	script, err := os.ReadFile("testdata/approval_client.py")
+	l.ok(err)
+	exe := l.dir + "/client-fixture"
+	l.ok(os.WriteFile(exe, script, 0700))
+	root := l.tree
+	git := func(args ...string) string {
+		c := exec.Command("/usr/bin/git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgSign=false"}, args...)...)
+		c.Dir = root
+		b, e := c.CombinedOutput()
+		if e != nil {
+			t.Fatalf("%v %s %v", args, b, e)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	l.write(l.tree+"/test_word.py", "import unittest, pathlib\nclass Words(unittest.TestCase):\n def test_word(self): self.assertIn(pathlib.Path('code.txt').read_text(), ['partial','correct'])\n")
+	git("add", "test_word.py")
+	git("commit", "-qm", "red")
+	const command = "/usr/bin/python3 -B -m unittest discover -v"
+	const page = `# Word
+原话：显示正确的词
+交：代码
+大小：小
+样子：不用 不含界面
+碰到：code.txt test_word.py
+## 要做
+- R1 存入正确的单词
+## 验收
+- A1 [检查，现在不过] ` + command + ` （R1）
+  - A1.1 单词合法
+- A2 [评审] 单词完整 （R1）
+`
+	l.write(l.home+"/config.toml", fmt.Sprintf("[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n", exe, exe))
+	l.write(l.dir+"/project.toml", "[git]\nfrom='main'\ninto='main'\n[check.all]\nrun='"+command+"'\n[paths]\ntests=['test_*.py']\n")
+	invoke := func(ok bool, args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), l.fw, args...)
+		cmd.Dir = l.tree
+		cmd.Env = append(l.env(), "HOME="+l.dir+"/user")
+		b, e := cmd.CombinedOutput()
+		if ok != (e == nil) {
+			t.Fatalf("%v: %v %s", args, e, b)
+		}
+		return b
+	}
+
+	l.write(l.home+"/fixture.md", page)
+	args := []string{"start", l.task, "--repo", ".", "--project", l.dir + "/project.toml", "--request", "显示正确的词"}
+	if auto {
+		args = append(args, "--unattended")
+		args[len(args)-2] += " revise"
+	}
+	invoke(true, args...)
+	state := l.home + "/tasks/" + l.task + "/state.json"
+	l.tree = l.home + "/work/" + l.task + "/tree"
+	get := func() task.State {
+		var v task.State
+		l.ok(task.ReadJSON(state, &v))
+		return v
+	}
+	await := func(phase string) task.State {
+		l.poll(phase, func() bool {
+			v := get()
+			if len(v.Held) > 0 || v.Plan.Phase == task.PlanHeld {
+				l.fail("unexpected hold %+v %v %s", v.Plan, v.Held, v.Line)
+			}
+			return v.Plan.Phase == phase && (phase != task.Chatting || v.Plan.Version != "" && v.Plan.Turn == "")
+		})
+		return get()
+	}
+	if !auto {
+		p := await(task.Chatting).Plan
+		invoke(true, "ctl", "submit", l.task, p.Version)
+		q := await(task.PlanWaiting).Plan
+		if _, err := os.Stat(l.tree + "/.fw/task.md"); !os.IsNotExist(err) {
+			t.Fatal("early start")
+		}
+		invoke(false, "ctl", "approve", l.task, "stale")
+		l.killJudge()
+		l.write(l.home+"/work/"+l.task+"/plan/.fw/draft/task.md", page+"\n")
+		invoke(false, "ctl", "approve", l.task, q.Report)
+		l.poll("edited draft", func() bool { r := get().Plan; return r.Phase == task.Chatting && r.Version != q.Version })
+		invoke(true, "ctl", "submit", l.task, get().Plan.Version)
+		q = await(task.PlanWaiting).Plan
+		if host() == "rex" {
+			id := l.pane("run").ID
+			l.poll("批准面板", func() bool {
+				b := string(l.rex("capture", "-b", id, "--trim"))
+				return strings.Contains(b, "a 批准") && strings.Contains(b, q.Version[:12])
+			})
+			l.rex("send", "-b", id, "a")
+			l.poll("确认批准", func() bool { return strings.Contains(string(l.rex("capture", "-b", id, "--trim")), "回车确认") })
+			l.rex("send-key", "-b", id, "Enter")
+		} else {
+			invoke(true, "ctl", "approve", l.task, q.Report)
+		}
+	}
+	v := await(task.PlanApproved)
+	if v.CurrentBuild == nil || v.CurrentBuild.Order == "" || v.Plan.Automatic != auto || v.Plan.Round != 2 || v.Plan.Calls != 2 {
+		l.fail("wrong approval %v %+v", v.CurrentBuild, v.Plan)
+	}
+	if auto && !strings.Contains(read(l.tree+"/.fw/task.md"), "Word revised") {
+		t.Fatal("no review feedback")
+	}
+	l.untilWait("deliver")
+	v = get()
+	if host() == "rex" {
+		l.poll("工作布局", func() bool {
+			var h struct {
+				WorkLayout bool
+				Blocks     map[string]string
+			}
+			return task.ReadJSON(l.home+"/tasks/"+l.task+"/host.json", &h) == nil && h.WorkLayout && h.Blocks["dev"] != "" && h.Blocks["run"] != "" && h.Blocks["plan"] != ""
+		})
+	}
+	if v.Rounds != 3 || v.Usage == nil || v.Usage.Calls != 4 || v.Usage.Reviews != 2 || v.Usage.Decisions != map[bool]int{true: 0, false: 1}[auto] {
+		t.Fatalf("wrong rollup %v %+v", v.Rounds, v.Usage)
+	}
+	if read(root+"/code.txt") != "开工" || read(l.tree+"/code.txt") != "correct" {
+		t.Fatal("wrong delivery")
+	}
+	invoke(true, "ctl", "merge", l.task, fmt.Sprint(v.Gate.Wait.ID))
+	l.until("merged", func(v status) bool { return v.Gate.Done })
+	if read(root+"/code.txt") != "correct" {
+		t.Fatal("approval did not deliver")
+	}
+}

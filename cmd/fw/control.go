@@ -49,6 +49,16 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 	if g.Done && m.Op != "stop" && m.Op != "retire" {
 		return false
 	}
+	if planningOp(m.Op) {
+		if d.Plan == nil || !j.Planning() || g.Paused || g.Quota {
+			return false
+		}
+		j.planEvent(*d)
+		return true
+	}
+	if j.Planning() && !slices.Contains([]string{"stop", "pause", "resume", "quota", "reopen", "retire"}, m.Op) {
+		return false
+	}
 	var id int
 	if len(a) > 0 {
 		id = number(a[0])

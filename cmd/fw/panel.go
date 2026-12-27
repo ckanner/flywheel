@@ -63,6 +63,22 @@ func (j *runner) panel() {
 		}
 	case g.Quota:
 		s.Line = "额度用完了，等恢复"
+	case j.Planning():
+		s.Line = "正在聊约定"
+		switch s.Plan.Phase {
+		case task.PlanReview:
+			s.Line = "正在评审约定"
+		case task.PlanWaiting:
+			s.Line, s.Needs = "请批准约定", true
+		case task.PlanInstalling:
+			s.Line = "已批准，准备开工"
+		case task.PlanHeld:
+			s.Line, s.Needs = s.Plan.Problem, true
+		default:
+			if s.Plan.Problem != "" {
+				s.Line = s.Plan.Problem
+			}
+		}
 	case a != nil:
 		s.Needs = a.Kind != "appeal"
 		s.Line = reasons[a.Kind]

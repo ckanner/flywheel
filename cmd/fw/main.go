@@ -51,7 +51,7 @@ func main() {
 	}()
 	startBorn, startBoot = task.Stamp()
 	a := os.Args[1:]
-	if len(a) > 0 && (a[0] == "prepare" || a[0] == "approve") {
+	if len(a) > 0 && (a[0] == "start" || a[0] == "prepare" || a[0] == "approve") {
 		if e := manual(a); e != nil {
 			panic(hook.Exit{Code: 1, Reason: e.Error()})
 		}
@@ -430,6 +430,9 @@ func create(path string) {
 	b, e := task.ReadFile(path, 16<<20)
 	task.Must(e)
 	task.Must(task.DecodeInput(b, &task.Config))
+	if task.Config.Brief != "" && task.Config.Order != "" {
+		task.Check(errors.New("规划不能指定已经批准的版本"))
+	}
 	task.Check(validateSpec())
 	if task.Config.Keep < 0 {
 		panic("keep 不能为负数")

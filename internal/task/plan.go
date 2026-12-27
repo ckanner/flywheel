@@ -1,0 +1,47 @@
+package task
+
+import "path/filepath"
+
+const (
+	Chatting       = "chat"
+	PlanReview     = "review"
+	PlanWaiting    = "approve"
+	PlanInstalling = "install"
+	PlanHeld       = "hold"
+	PlanApproved   = "approved"
+)
+
+// PlanState never holds an executable, a mutable path, or the contents of a
+// review. Those are loaded from the immutable brief and signed-off report.
+type PlanState struct {
+	Phase, Version, Report, Revision, ChoiceID, Problem, Feedback, Turn string
+	Round, Calls                                                        int
+	Response, Sent, Automatic                                           bool
+	Level                                                               string
+	Choices                                                             map[string]string `json:",omitempty"`
+}
+type Build struct {
+	Order, Name string
+	Segments    int
+	Dev         Client
+}
+
+func (s *State) Planning() bool { return s.Plan != nil && s.Plan.Phase != PlanApproved }
+func (c Spec) Version() string {
+	if c.Order != "" {
+		return c.Order
+	}
+	return c.Brief
+}
+func (c Spec) PlanTree() string {
+	if c.Brief != "" {
+		return filepath.Join(filepath.Dir(c.Tree), "plan")
+	}
+	return c.Tree
+}
+func (c *Spec) Activate(b *Build) {
+	if b != nil {
+		c.Order, c.Name, c.Dev, c.Segments = b.Order, b.Name, b.Dev, b.Segments
+	}
+}
+func (c Spec) Build() Build { return Build{c.Order, c.Name, c.Segments, c.Dev} }

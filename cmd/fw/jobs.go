@@ -198,7 +198,7 @@ func (j *runner) releaseJob() string {
 				j.report("jobs", err)
 			}
 		} else if job.Kind != "queue" {
-			if task.Config.Order != "" && !task.Orphaned() && (job.Kind == "review" || job.Kind == "appeal" || job.Kind == "integrate") {
+			if (task.Config.Order != "" || job.Kind == "draft") && !task.Orphaned() && (job.Kind == "draft" || job.Kind == "review" || job.Kind == "appeal" || job.Kind == "integrate") {
 				j.report("jobs", flow.CleanReview(task.Home, task.ID, task.Instance()))
 			}
 			return filepath.Join(filepath.Dir(job.Out), "tree")

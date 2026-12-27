@@ -136,7 +136,10 @@ func (w waiter) matches(r proc.Record) bool {
 }
 
 func currentClient(r proc.Record, launch int) bool {
-	return task.Current() && r.SeatGen.Valid() && proc.ClientAt("dev", launch).Record == r && r.Alive()
+	return currentAt("dev", r, launch)
+}
+func currentAt(role string, r proc.Record, launch int) bool {
+	return task.Current() && r.SeatGen.Valid() && proc.ClientAt(role, launch).Record == r && r.Alive()
 }
 
 // 原始消息里 prompt 可以是空串，转成收件夹里的 Message 后就无法区分空串和缺字段了。
@@ -246,24 +249,24 @@ func Hook(kind string) {
 	if c.Native && (m.Error == "rate_limit" || m.Error == "usage_limit" || m.Error == "authentication_failed") {
 		m.Error = "quota"
 	}
-	if role == "plan" {
-		if kind != "session" && kind != "start" {
+	if role == "plan" && kind != "wait" {
+		if kind != "session" && kind != "start" && !(kind == "stop" && task.Config.Brief != "") {
 			return
 		}
-		m.Op = "plan"
+		m.PlanEvent, m.Op = kind, "plan"
 	}
 	if kind == "wait" {
 		lock := proc.MustLock(task.Dir+"wait.lock", time.Now().Add(time.Second))
-		if !currentClient(client, m.Launch) {
+		if !currentAt(role, client, m.Launch) {
 			lock.Close()
 			return
 		}
-		p := task.Dir + "wait/" + task.Token() + ".json"
+		p := task.Dir + waitFolder(role) + "/" + task.Token() + ".json"
 		self := proc.Self()
 		self.SeatGen = m.SeatGen
 		w := waiter{self, m.PID}
 		// 持锁新登记的排在最后，不能让文件名里的墙钟决定先后。
-		old := latestWaiter(client)
+		old := latestFor(role, client)
 		task.Save(p, w)
 		if old != "" {
 			task.Remove(old)
@@ -275,7 +278,7 @@ func Hook(kind string) {
 		for ; time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 			if b, e := task.ReadFile(p+".wake", 1<<20); e == nil {
 				var saved waiter
-				if !task.Read(p, &saved) || saved != w || !currentClient(client, m.Launch) {
+				if !task.Read(p, &saved) || saved != w || !currentAt(role, client, m.Launch) {
 					task.Remove(p + ".wake")
 					return
 				}
@@ -287,7 +290,7 @@ func Hook(kind string) {
 			} else if !os.IsNotExist(e) {
 				task.Check(e)
 			}
-			if !currentClient(client, m.Launch) {
+			if !currentAt(role, client, m.Launch) {
 				return
 			}
 			if _, e := task.Stat(p); os.IsNotExist(e) {
@@ -339,18 +342,20 @@ func Queue(s *task.State, r proc.Record) *proc.JobRun {
 }
 
 func Knock(s *task.State, r proc.Record) (bool, error) {
-	msg := Note(s.Gate.Letter)
+	return notify("dev", s.Gate.Launch, r, Note(s.Gate.Letter))
+}
+func notify(role string, launch int, r proc.Record, msg string) (bool, error) {
 	lock, err := proc.Lock(task.Dir+"wait.lock", time.Now().Add(time.Second))
 	if err != nil {
 		return false, err
 	}
 	defer lock.Close()
-	if !currentClient(r, s.Gate.Launch) {
+	if !currentAt(role, r, launch) {
 		return false, nil
 	}
-	newest := latestWaiter(r)
+	newest := latestFor(role, r)
 	var w waiter
-	if newest == "" || !task.Read(newest, &w) || !w.matches(r) || !currentClient(r, s.Gate.Launch) {
+	if newest == "" || !task.Read(newest, &w) || !w.matches(r) || !currentAt(role, r, launch) {
 		return false, nil
 	}
 	task.Point("knock")
@@ -358,9 +363,10 @@ func Knock(s *task.State, r proc.Record) (bool, error) {
 	return true, nil
 }
 
-func latestWaiter(r proc.Record) string {
+func latestWaiter(r proc.Record) string { return latestFor("dev", r) }
+func latestFor(role string, r proc.Record) string {
 	newest := ""
-	paths, err := task.List("wait")
+	paths, err := task.List(waitFolder(role))
 	task.Check(err)
 	for _, path := range paths {
 		var w waiter

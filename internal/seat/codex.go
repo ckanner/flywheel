@@ -17,7 +17,7 @@ func (r Request) codexConfig(interactive bool) string {
 	if r.Client.Effort != "" {
 		fmt.Fprintf(&b, "model_reasoning_effort = %q\n", r.Client.Effort)
 	}
-	if r.Role == "plan" {
+	if r.Role == "plan" && !r.Client.QuietPlan {
 		b.WriteString("approval_policy = \"on-request\"\n")
 	} else {
 		b.WriteString("approval_policy = \"never\"\n")
@@ -56,7 +56,7 @@ trust_level = "trusted"
 	} else {
 		b.WriteString("\".\" = \"read\"\n")
 		if interactive {
-			b.WriteString("\"draft\" = \"write\"\n")
+			b.WriteString("\".fw/draft\" = \"write\"\n")
 		}
 	}
 	b.WriteString(`[permissions.flywheel.network]

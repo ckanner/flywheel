@@ -29,8 +29,13 @@ func (r Request) claude(interactive bool) Command {
 		sources = "project"
 		settings["hooks"] = r.hooks("claude")
 		if r.Role == "plan" {
-			sources = "user,project,local"
-			mode = "default"
+			if r.Client.QuietPlan {
+				sources = ""
+				c.Args = append(c.Args, "--tools", "Read,Glob,Grep,Write,Edit", "--disable-slash-commands", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
+			} else {
+				sources = "user,project,local"
+				mode = "default"
+			}
 		}
 	} else {
 		settings["disableAllHooks"] = true
@@ -47,8 +52,16 @@ func (r Request) claude(interactive bool) Command {
 	if interactive && r.Role != "plan" {
 		allow = append(allow, "Edit", "Write")
 	}
-	if r.Role != "plan" {
-		settings["permissions"] = map[string]any{"allow": allow, "deny": deny}
+	if r.Role == "plan" {
+		// --settings files are outside the project. A single leading slash
+		// would anchor the grant beside the profile. Edit governs Write as well.
+		allow = append(allow, "Edit(./.fw/draft/**)")
+		if r.Client.QuietPlan {
+			deny = append(deny, "Bash", "WebFetch", "WebSearch")
+		}
+	}
+	settings["permissions"] = map[string]any{"allow": allow, "deny": deny}
+	if r.Role != "plan" || r.Client.QuietPlan {
 		settings["sandbox"] = map[string]any{
 			"enabled": true, "autoAllowBashIfSandboxed": true, "allowUnsandboxedCommands": false, "failIfUnavailable": true,
 			"network":    map[string]any{"allowedDomains": []string{"*"}, "allowAllUnixSockets": false, "allowUnixSockets": []string{}, "allowLocalBinding": true},

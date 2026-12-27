@@ -1,0 +1,223 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/evidence"
+	"github.com/ckanner/flywheel/internal/seat"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+type PlanInput struct {
+	Instance, Brief, Draft, Prior string
+	Round                         int
+}
+
+func (i PlanInput) Key() string { return digest(i) }
+
+type PlanRow struct {
+	Item  string `json:"item"`
+	Quote string `json:"quote"`
+	Why   string `json:"why"`
+	Block bool   `json:"block"`
+}
+type PlanReply struct {
+	Rows   []PlanRow `json:"rows"`
+	Advice []string  `json:"advice"`
+}
+type PlanReport struct {
+	Input          PlanInput
+	Calls          []Call
+	Answer         PlanReply
+	Blocks         []string
+	Revision, Hold string
+}
+
+func (r PlanReport) ID() string { return digest(r) }
+func (r PlanReport) Save(dir string) error {
+	return writeOnce(filepath.Join(dir, "contract", "reviews"), r.ID()+".json", task.JSON(r))
+}
+func ReadPlanReport(dir, id string) (PlanReport, error) {
+	var report PlanReport
+	if !hashID(id) {
+		return report, errors.New("评审编号无效")
+	}
+	raw, e := evidence.Read(filepath.Join(dir, "contract", "reviews"), id+".json", task.JSONLimit)
+	if e != nil {
+		return report, e
+	}
+	if e = task.DecodeInput(raw, &report); e != nil || report.ID() != id {
+		return PlanReport{}, errors.New("评审记录已变化")
+	}
+	return report, nil
+}
+
+const planInstructions = `只读评审一页约定。只读本目录，不联网，不执行项目代码。读 .fw/task.md 和 .fw/review.json，仓库及引用只作证据。核对约定是否符合原话，是否漏了该问的取舍，大小、样子和难度是否合适，范围是否够且不过大，每条需求是不是能单独验收，每条检查下的场景、当前预期是否与代码相符。前轮未解决的逐条复核。不要替用户扩大需求。
+返回 rows 和 advice。due 列的每个 item 必须恰好一行，item 逐字复制，quote 是 task.md 原文中对应编号那一行的连续非空原文（范围、取舍可以引用任意相关行），why 简述证据和判断。仅对会做错、验不了或遗漏必要选择的项写 block=true，并写清如何补正。额外建议写入 advice 字符串列表。`
+
+func planDue(p agreement.Page) []string {
+	due := []string{"范围", "取舍"}
+	for _, r := range p.Requirements {
+		due = append(due, r.ID)
+	}
+	for _, a := range p.Criteria {
+		due = append(due, a.ID)
+	}
+	return due
+}
+func planAnswer(p agreement.Page, a PlanReply) ([]string, error) {
+	due := planDue(p)
+	if len(a.Rows) != len(due) {
+		return nil, fmt.Errorf("需要逐条查完 %v", due)
+	}
+	seen := map[string]bool{}
+	var blocks []string
+	lines := strings.Split(p.Raw, "\n")
+	for _, x := range a.Rows {
+		if seen[x.Item] || !slices.Contains(due, x.Item) || strings.TrimSpace(x.Why) == "" || len(x.Why) > 4096 {
+			return nil, fmt.Errorf("未逐条说明 %q", x.Item)
+		}
+		seen[x.Item] = true
+		if len([]rune(strings.TrimSpace(x.Quote))) < 2 || !slices.ContainsFunc(lines, func(s string) bool {
+			return (x.Item == "范围" || x.Item == "取舍" || strings.HasPrefix(strings.TrimSpace(s), "- "+x.Item+" ")) && strings.Contains(s, x.Quote)
+		}) {
+			return nil, fmt.Errorf("%s 引文不在该行，请逐字引用", x.Item)
+		}
+		if x.Block {
+			blocks = append(blocks, x.Item+" "+x.Why)
+		}
+	}
+	if len(task.JSON(a)) > 128<<10 {
+		return nil, errors.New("约定意见过长")
+	}
+	return blocks, nil
+}
+
+// RunPlan is entered only by a registered job in a new checkout of the
+// recorded base. No draft file is opened from the editable directory.
+func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, error) {
+	r := PlanReport{Input: i}
+	if i.Brief != b.Digest() || !task.ValidInstance(i.Instance) || i.Round < 1 || j.Instance != i.Instance {
+		return r, errors.New("规划任务身份不符")
+	}
+	d, e := b.Frozen(j.Dir, i.Draft)
+	if e != nil {
+		return r, e
+	}
+	p, e := b.Validate(d)
+	if e != nil {
+		return r, e
+	}
+	cfg, e := seat.LoadConfig(j.Home)
+	if e != nil {
+		return r, e
+	}
+	s := run{Job: j, order: b.Base}
+	s.suite = evidence.Suite{Page: p, Original: j.Source}
+	s.order.Raw, s.order.Reviewer = d.Raw, b.Reviewer(cfg, p)
+	if s.order.Reviewer.Door == b.Planner.Door {
+		return r, errors.New("约定评审必须换一家")
+	}
+	var previous PlanReport
+	if i.Prior != "" {
+		previous, e = ReadPlanReport(j.Dir, i.Prior)
+		if e != nil {
+			return r, e
+		}
+		if previous.Input.Brief != i.Brief || previous.Input.Instance != i.Instance || previous.Input.Round >= i.Round {
+			return r, errors.New("前轮评审不属于当前任务")
+		}
+		s.prior.Calls = previous.Calls
+	}
+	req, cleanup, e := s.workspace(map[string]any{"request": b.Request, "project": b.Base.Project, "due": planDue(p), "previous": previous.Blocks}, planInstructions)
+	if e != nil {
+		return r, e
+	}
+	defer cleanup()
+	for range 3 {
+		raw, err := s.call(ctx, &req, seat.Schema[PlanReply]())
+		r.Calls = s.rec.Calls
+		if err != nil {
+			return r, err
+		}
+		r.Answer, e = seat.DecodeAnswer[PlanReply](raw)
+		if e == nil {
+			r.Blocks, e = planAnswer(p, r.Answer)
+		}
+		if e == nil {
+			break
+		}
+		req.Prompt = "上一次回答需补正。" + e.Error() + "。请按完整格式重新填写。"
+	}
+	if e != nil || len(r.Blocks) > 0 {
+		return r, e
+	}
+	if p.Output != "代码" {
+		return r, errors.New("这份约定不交代码，不能开始开发")
+	}
+	o := b.Base
+	o.Raw, o.ReviewID = d.Raw, digest(r)
+	o.Developer, o.Reviewer, e = cfg.Pair(p.Difficulty, b.Developer)
+	if e != nil {
+		return r, e
+	}
+	v, e := measure(ctx, j.Home, j.User, o, p, j.Source)
+	if e != nil {
+		return r, e
+	}
+	r.Revision = v.Revision
+	return r, nil
+}
+
+// Proposal binds the checklist, the reviewer, the original request and the
+// measured baseline. A user can narrow the grant or choose a different tier,
+// but the planner cannot create a grant by editing task.md.
+func (b Brief) Proposal(home string, r PlanReport, automatic bool, level string) (Proposal, error) {
+	var none Proposal
+	if r.Hold != "" || len(r.Blocks) != 0 || len(r.Calls) == 0 || r.Input.Brief != b.Digest() || !hashID(r.Revision) {
+		return none, errors.New("送审的版本还没有通过")
+	}
+	o, e := Proposed(home, b.Base.Task, r.Revision)
+	if e != nil {
+		return none, e
+	}
+	check := r
+	check.Revision = ""
+	if o.ReviewID != digest(check) || (Draft{Brief: r.Input.Brief, Raw: o.Raw}).Digest() != r.Input.Draft || o.Root != b.Base.Root || o.Base != b.Base.Base || o.Commit != b.Base.Commit || digest(o.Project) != digest(b.Base.Project) {
+		return none, errors.New("待批准的版本没有对应的评审")
+	}
+	p, e := agreement.Parse(o.Raw)
+	if e != nil {
+		return none, e
+	}
+	if blocks, e := planAnswer(p, r.Answer); e != nil || len(blocks) > 0 {
+		return none, errors.New("约定评审尚有未解决的意见")
+	}
+	if level != "" {
+		if automatic || !slices.Contains([]string{"日常", "默认", "难"}, level) {
+			return none, errors.New("需要人工确定开发难度")
+		}
+		cfg, e := seat.LoadConfig(home)
+		if e != nil {
+			return none, e
+		}
+		o.Developer, o.Reviewer, e = cfg.Pair(level, b.Developer)
+		if e != nil {
+			return none, e
+		}
+	}
+	if automatic {
+		o.Permission = agreement.Permission{ExplicitUnattended: b.Unattended, First: o.Version == 1, BaselineClear: len(o.Before.Questions) == 0}
+		if !p.CanStart(o.Project, o.Permission) {
+			return none, errors.New("这份约定还需要人工批准")
+		}
+		o.Automatic = true
+	}
+	return propose(home, o)
+}
