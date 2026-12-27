@@ -26,13 +26,14 @@ const (
 )
 
 type observation struct {
-	count   int
-	reason  string
-	path    string
-	lock    bool
-	hook    bool
-	since   time.Time
-	receipt string
+	count      int
+	lastChange int64
+	reason     string
+	path       string
+	lock       bool
+	hook       bool
+	since      time.Time
+	receipt    string
 }
 
 type pathRead struct {
@@ -49,6 +50,7 @@ type published struct {
 }
 
 type runner struct {
+	scan   chatScan
 	status *proc.Judge
 	*task.State
 	h *host.Host
@@ -242,8 +244,14 @@ func judge(parent int, status *proc.Judge) {
 					status.Enter("轮询")
 					j.tick()
 				}
-			} else if !j.Cleanup && len(j.BadFiles) > 0 {
-				j.look("坏文件", j.checkBadFiles)
+			} else if !j.Cleanup {
+				if len(j.BadFiles) > 0 {
+					j.look("坏文件", j.checkBadFiles)
+				}
+				// 停着时也要发现第二次更换，旧的“继续”不能批准一份没看过的记录。
+				if j.Stuck && j.broken != nil && j.broken.Path == j.herePath() {
+					j.look("对话记录", func() { j.readTranscriptTo(j.currentView(), j.broken.Path, j.broken.Offset) })
+				}
 			}
 			next = j.nextLook()
 		}
@@ -309,6 +317,7 @@ func (j *runner) publish() {
 }
 
 func (j *runner) input(paths []string) {
+	defer j.chatBatch()()
 	j.requestWait = ""
 	for p := range j.issues {
 		if strings.HasPrefix(p, task.Dir+"in/") && !slices.Contains(paths, p) {
@@ -422,7 +431,7 @@ func (j *runner) input(paths []string) {
 				continue
 			}
 			// 办人按的键之前先把当前记录读到下一条提到它的消息所见的长度。
-			if !j.Stopped && !j.blind && !hookBlocked && j.Mailbox == "" {
+			if !j.Stopped && !j.blind && !hookBlocked && j.Mailbox == "" && !(j.Stuck && it.msg.Op == "resume") {
 				j.look("对话记录", func() {
 					j.readTranscriptTo(j.currentView(), j.herePath(), j.uptoOffset(timeline[i+1:]))
 				})
@@ -529,6 +538,7 @@ func (j *runner) receiveHook(m task.Message) {
 }
 
 func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
+	defer j.chatBatch()()
 	m := it.msg
 	id := strings.TrimSuffix(filepath.Base(it.path), ".json")
 	task.PausedPoll = j.Gate.Paused
@@ -609,9 +619,14 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 		cur.Path = here
 		lines, next, changed, exists, _, more := j.scanChat(here, cur, upto, false)
 		if changed {
-			task.Check(&badLine{Path: here, ResetGen: j.Seats["dev"].Gen, Offset: cur.Offset})
+			// 记录读不通，活着的开始和停下仍是客户端的独立凭据。不能把钩子留在坏记录后面。
+			j.result("对话记录", &badLine{Path: here, ResetGen: j.Seats["dev"].Gen, Offset: cur.Offset, Found: j.scan.found})
+			obs.Verifying = true
 		}
-		if more {
+		if more && j.scan.warning != "" {
+			obs.Verifying = true
+		}
+		if more && !obs.Verifying {
 			if len(lines) > 0 || next != cur {
 				j.applyChatLines(curV, here, lines, next, j.Seats["dev"].Gen)
 			}
@@ -632,12 +647,14 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 		if j.First && j.Prior != nil {
 			edge = *j.Prior
 		}
-		if j.First && m.Op == "start" && m.Session == j.Thread && m.Path == here &&
+		if !obs.Verifying && j.First && m.Op == "start" && m.Session == j.Thread && m.Path == here &&
 			(compareMoment(born, j.Base, j.Boots) >= 0 || compareMoment(born, edge, j.Boots) > 0) {
 			curOff := j.Chats[m.Path].Offset
-			own, dim := ownLinesBack(m.Path, m.Turn, curOff, max(curOff, size), j.matchKnockByPrompt)
-			ev.PreOwn = own
-			ev.Dim = ev.Dim || dim
+			if j.allowBack(&obs, max(curOff, size)) {
+				own, dim := ownLinesBack(m.Path, m.Turn, curOff, max(curOff, size), j.matchKnockByPrompt)
+				ev.PreOwn = own
+				ev.Dim = ev.Dim || dim
+			}
 		}
 		// 2) 同会话换了一份记录。
 		if m.Session == j.Thread && m.Path != "" && m.Path != here && compareMoment(born, j.PathAt, j.Boots) > 0 && !(m.Op == "session" && m.Source == "resume") {
@@ -645,7 +662,7 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 			cur.Path = m.Path
 			if !existed && j.First {
 				cur.Offset = size
-				if m.Op == "start" {
+				if m.Op == "start" && j.allowBack(&obs, size) {
 					own, dim := ownLinesBack(m.Path, m.Turn, size, size, j.matchKnockByPrompt)
 					ev.PathOwn = own
 					ev.Dim = ev.Dim || dim
@@ -656,7 +673,10 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 				pr = &pathRead{hook: id, path: m.Path, start: cur, cur: cur}
 			}
 			lines, next, changed, exists, _, more := j.scanChat(m.Path, pr.cur, size, false)
-			if changed || !exists {
+			if more && j.scan.warning != "" {
+				obs.Verifying = true
+			}
+			if changed || !exists || obs.Verifying {
 				j.pendingPath = nil
 			} else {
 				pr.lines = append(pr.lines, lines...)
@@ -687,10 +707,16 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 			cur := chatCur(m.Path)
 			cur.Path = m.Path
 			seen := cur.Offset
-			if m.Source != "startup" && m.Source != "clear" && m.Source != "compact" && seen > startLen {
+			if seen > 0 && m.Path != here {
+				_, _, changed, _, _, more := j.scanChat(m.Path, cur, seen, false)
+				if changed || more {
+					obs.Verifying = true
+				}
+			}
+			if !obs.Verifying && m.Source != "startup" && m.Source != "clear" && m.Source != "compact" && seen > startLen && j.allowBack(&obs, seen-startLen) {
 				obs.RewatchLines, obs.LowCutShort = rewatchChat(m.Path, startLen, seen, j.matchKnockByPrompt)
 			}
-			if m.Op == "start" {
+			if m.Op == "start" && j.allowBack(&obs, max(seen, startLen)) {
 				endOff := max(seen, startLen)
 				own, dim := ownLinesBack(m.Path, m.Turn, endOff, endOff, j.matchKnockByPrompt)
 				ev.SwitchOwn = own
@@ -699,27 +725,31 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 			if startLen > cur.Offset {
 				cur = task.Cursor{Path: m.Path, Offset: startLen}
 			}
-			lines, next, changed, exists, _, _ := j.scanChat(m.Path, cur, size, false)
-			if !changed && exists {
-				ev.SwitchLines = lines
-				if !sameResume {
+			if !obs.Verifying {
+				lines, next, changed, exists, _, more := j.scanChat(m.Path, cur, size, false)
+				if !changed && exists && !more {
+					ev.SwitchLines = lines
 					next.Gen = j.Seats["dev"].Gen
 					if next != cur {
 						ev.SwitchCursor = &next
 					}
+				} else if changed || more {
+					obs.Verifying = true
 				}
 			}
 		}
 		// compact 尾行（压缩凭据）。
-		if m.Op == "session" && m.Source == "compact" && m.Path != "" {
+		if !obs.Verifying && m.Op == "session" && m.Source == "compact" && m.Path != "" {
 			endOff := size
 			if m.Session == j.Thread && chatCur(m.Path).Offset > 0 {
 				endOff = chatCur(m.Path).Offset
 			}
-			tk, tt, tp, dim, knownLast := compactTail(m.Path, endOff)
-			ev.TailKind, ev.TailTurn, ev.TailPos = tk, tt, tp
-			ev.Dim = ev.Dim || dim
-			ev.KnownLast = knownLast
+			if j.allowBack(&obs, endOff) {
+				tk, tt, tp, dim, knownLast := compactTail(m.Path, endOff)
+				ev.TailKind, ev.TailTurn, ev.TailPos = tk, tt, tp
+				ev.Dim = ev.Dim || dim
+				ev.KnownLast = knownLast
+			}
 		}
 		if m.Op == "stop" && m.Session != j.Thread {
 			if _, seen := j.Paths[m.Session]; !seen || compareMoment(born, j.Base, j.Boots) >= 0 {
@@ -886,9 +916,13 @@ func (j *runner) servePages(pages []inboxItem) {
 	}
 	recordPageAt()
 	// 先重读记录，再重看盘上代码。
-	if err := task.Try(func() { j.transcript(j.currentView()) }); err != nil {
+	verify := j.verifyChat
+	if len(j.Unheard) > 0 || j.TailPending {
+		verify = func() { j.transcript(j.currentView()) }
+	}
+	if err := task.Try(verify); err != nil {
 		if errors.Is(err, context.Canceled) {
-			j.requestWait = chatWaitText
+			j.requestWait = cmp.Or(j.scan.warning, chatWaitText)
 		} else {
 			j.result("对话记录", err)
 			j.requestWait = "等待对话记录：" + err.Error()
@@ -1072,7 +1106,31 @@ func (j *runner) prepareResume(d *facts) bool {
 		return false
 	}
 	if b := j.broken; b != nil && b.ResetGen != "" {
-		d.Problem = fmt.Sprintf("%s 已变短，放弃原位置 %d，从头读", b.Path, b.Offset)
+		if !canLiftHold(j.State, "read", at) {
+			d.Refusal = "继续按在发现对话记录变化之前，请重新确认"
+			return true
+		}
+		// 停着时可以换会话。旧记录留到回去时再核，不能把它的末尾移到当前记录上。
+		if b.Path != j.herePath() {
+			return true
+		}
+		replacement, changed, exists, ready := j.replacement(b.Path)
+		if !ready {
+			return false
+		}
+		size := replacement.Offset
+		if changed || !exists {
+			if b.Found != "" && j.scan.found != b.Found {
+				next := *b
+				next.Found = j.scan.found
+				m := nowMoment()
+				j.record("unreadable", facts{ID: next.Error(), Broken: &next, Moment: &m})
+				d.Refusal = "对话记录又有变化，请重新确认"
+				return true
+			}
+			d.Problem = fmt.Sprintf("%s 内容已变，放弃原位置 %d，从末尾 %d 接着读", b.Path, b.Offset, size)
+			d.Session = &sessionStepData{Obs: sessionObs{Gen: j.Seats["dev"].Gen, Launch: j.Gate.Launch, ChatChanged: true, ChatExists: exists, ChatSize: size, ChatDigest: replacement.Digest, Now: nowMoment()}}
+		}
 	} else if b != nil {
 		d.Problem = fmt.Sprintf("跳过 %s 第 %d 行，原文见读取失败记录", j.broken.Path, j.broken.Number)
 	}
@@ -1231,7 +1289,7 @@ func (j *runner) page(d *facts) bool {
 		return false
 	}
 	t := j.tree()
-	j.transcript(j.currentView())
+	j.verifyChat()
 	d.Code, d.Table = t.Code, t.Table
 	// 是否放行由 gate.onPage 判断。这里只为版本过期给出具体的拒绝原因。
 	if page := j.Gate.Wait; page != nil && page.Kind == "deliver" && *page.Key != j.version(t) {
@@ -1310,6 +1368,15 @@ func (j *runner) result(source string, err error) {
 		var broken *badLine
 		if errors.As(err, &broken) {
 			path = broken.Path
+			if broken.ResetGen != "" {
+				if old := j.broken; j.Stuck && old != nil && old.Path == path && old.ResetGen != "" && old.Found != broken.Found {
+					m := nowMoment()
+					j.record("unreadable", facts{ID: broken.Error(), Broken: broken, Moment: &m})
+				}
+				if r.path == path && r.count != 0 && task.Awake()-r.lastChange < 1000 {
+					return
+				}
+			}
 		}
 		var receipt *host.BadReceipt
 		var role string
@@ -1325,6 +1392,9 @@ func (j *runner) result(source string, err error) {
 			r = observation{path: path, since: time.Now(), receipt: role}
 		}
 		r.lock = file != nil && file.Err == os.ErrDeadlineExceeded
+		if broken != nil && broken.ResetGen != "" {
+			r.lastChange = task.Awake()
+		}
 		r.count++
 		r.reason = err.Error()
 		pending := r.lock && j.waitingForLock(&r)
@@ -1382,6 +1452,9 @@ func (j *runner) warnings() string {
 	if j.PlanWarning != "" {
 		reasons = append(reasons, j.PlanWarning)
 	}
+	if j.scan.warning != "" {
+		reasons = append(reasons, j.scan.warning)
+	}
 	if j.QueryWarning != "" {
 		reasons = append(reasons, j.QueryWarning)
 	}
@@ -1410,6 +1483,7 @@ func (j *runner) look(source string, fn func()) bool {
 }
 
 func (j *runner) tick() {
+	defer j.chatBatch()()
 	task.PausedPoll = j.Gate.Paused
 	defer func() { task.PausedPoll = false }()
 	// 同一眼里的交付请求共用一次失败，只有正常轮询按来源累计失败次数。
@@ -1546,6 +1620,9 @@ func (j *runner) poll(v map[string]bool) {
 		}
 	}
 	if result != nil {
+		if !j.look("对话记录", j.verifyChat) || s.Session != "idle" {
+			return
+		}
 		kind := j.job.Kind
 		// 已经 Done，释放时不必等进程。删副本放在决定之后，避免沿用删除前的版本。
 		tree := j.releaseJob()
@@ -1573,7 +1650,9 @@ func (j *runner) poll(v map[string]bool) {
 	if s.Cleanup {
 		j.cancel()
 	} else if j.WaitingLock == "" && !g.Paused && !g.Quota && s.Session == "idle" && j.job == nil && j.active(t) {
-		j.start(t)
+		if j.look("对话记录", j.verifyChat) && s.Session == "idle" {
+			j.start(t)
+		}
 	}
 }
 
@@ -1603,6 +1682,9 @@ func (j *runner) advance(d facts, t task.Snapshot) {
 			w.Dispute = &gate.Dispute{Issue: d.Dispute.Issue, Proof: s.Proof, Contract: d.Dispute.Contract}
 		}
 		if riskyGate(g, w) {
+			if !j.look("对话记录", j.verifyChat) || s.Session != "idle" {
+				return
+			}
 			quiet := lastLacks(&s.LastGate, task.Awake(), task.QuietWait().Milliseconds()) != "安静"
 			blocked, needAsk, _ := heldBack(s, quiet)
 			if needAsk {

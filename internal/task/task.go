@@ -206,10 +206,6 @@ func ReadAfter(path string, offset, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return ReadRange(f, offset, limit)
-}
-
-func ReadRange(f *os.File, offset, limit int64) ([]byte, error) {
 	if offset != 0 {
 		info, err := f.Stat()
 		if err != nil {
@@ -604,6 +600,7 @@ func ChatSizePtr(path string) *int64 {
 }
 
 type Cursor struct {
+	Digest   string     `json:",omitempty"`
 	ResetGen Generation `json:",omitempty"`
 	Path     string
 	Gen      Generation
@@ -660,6 +657,7 @@ type State struct {
 	Stopped, StopComplete, Cleanup       bool
 	JobWarning, Mailbox                  string
 	BeforeCleanup                        string          `json:",omitempty"`
+	TailPending                          bool            `json:",omitempty"`
 	LastOrphan                           string          `json:",omitempty"`
 	QueryWarning                         string          `json:",omitempty"`
 	MailProof                            json.RawMessage `json:",omitempty"`

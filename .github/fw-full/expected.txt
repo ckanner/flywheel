@@ -27,30 +27,18 @@ unit skip TestSleeps
 unit skip TestSlowSecondStep
 unit skip TestToolMailAgainstBefore
 
-unit red TestAbandonedTranscriptKeepsTheTurnInHand
 unit red TestAckAndReworkReadContentToo
 unit red TestContentRefreshEveryMinuteByDefault
 unit red TestEditAfterFinalReadDeliversTheFrozenOne
 unit red TestFailedContentRefreshOnlyWarns
 unit red TestFrozenCopyIsWhatWasSeen
-unit red TestHugeCopyStopsForYou
-unit red TestHugeRepositoryStopsForYou
-unit red TestJudgeLoopGoesOnWhenTranscriptReturns
-unit red TestLongTranscriptIsCheckedInPieces
 unit red TestMergeNeedsTheFrozenOneKept
 unit red TestMergeReadsContentNotFileTimes
 unit red TestMissedEditIsFoundByContentRefresh
-unit red TestOldPositionWithoutDigestIsAccepted
 unit red TestOneDecisionReadsContentOnce
 unit red TestPageNeverStandsOnStaleContent
 unit red TestRefIsDroppedOnlyIfStillTheOldOne
-unit red TestReplacedTranscriptDoesNotMerge
-unit red TestReplacedTranscriptHasWayOut
-unit red TestResumeFromBeforeTheStopDoesNotCount
-unit red TestReturningToChangedTranscriptIsNoticed
 unit red TestSessionFuzzesTheProgram
-unit red TestSkippedPartOfTranscriptIsCheckedToo
-unit red TestStartHeardWhileCheckingIsLookedForAfterwards
 unit red TestUserGitSettingsDoNotHideEdits
 
 # 下面三组挪到第 1a-2 步做，在 1a-1 里一直是红的，交付时也是。使用者 2026-12-26 定（原则六、八），2026-12-25 定（系统读不了）。

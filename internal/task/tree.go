@@ -54,7 +54,9 @@ func (cache *Cache) Tree() Snapshot {
 	list := git("", "", "ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard", "--", ".", ":(exclude,icase).fw")
 	paths := map[string]bool{}
 	var names strings.Builder
+	check := ScanCheckpoint()
 	for entry := range strings.SplitSeq(list, "\x00") {
+		check()
 		// 未跟踪的嵌套仓库以 / 结尾，已跟踪的文件变成目录则要另查。
 		if entry == "" || strings.HasSuffix(entry, "/") {
 			continue
@@ -73,6 +75,7 @@ func (cache *Cache) Tree() Snapshot {
 	// 上次新添的文件可能已被删除或改为忽略。
 	var gone strings.Builder
 	for p := range cache.paths {
+		check()
 		if !paths[p] {
 			gone.WriteString(p + "\x00")
 		}
@@ -137,7 +140,9 @@ func (t Snapshot) Freeze(dir string) error {
 	Put(dir+"/.fw/cases.json", []byte(t.Table), 0600)
 	// 外部链接会让检查在副本中读到仍在改动的原件。
 	tree := FS(dir)
+	check := ScanCheckpoint()
 	return fs.WalkDir(tree, ".", func(p string, f fs.DirEntry, err error) error {
+		check()
 		if err != nil || f.Type()&os.ModeSymlink == 0 {
 			return err
 		}

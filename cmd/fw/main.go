@@ -567,6 +567,16 @@ func await(m task.Message, restart func()) {
 			}
 		}
 	}
+	if m.Op != "stop" {
+		var s published
+		if task.ReadJSON(task.Dir+"state.json", &s) == nil {
+			for _, line := range strings.Split(s.Warning, "\n") {
+				if strings.HasPrefix(line, "正在核对对话记录") {
+					panic(hook.Exit{Code: 5, Reason: line})
+				}
+			}
+		}
+	}
 	if m.Op == "stop" {
 		var note string
 		if err := proc.Protect(func() { note = proc.OrphanNotice() }); err != nil {

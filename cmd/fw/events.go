@@ -293,6 +293,19 @@ func (j *runner) runSessionStep(sd *sessionStepData, d facts, w gate.Seen) sessi
 		obs.GraceMS = task.GraceWait().Milliseconds()
 	}
 	out := sessionStep(sessionInput{State: s, Event: ev, Obs: obs})
+	// 大记录换回时，要把跳过的那一段也算进去。没核完的钩子照收，
+	// 用原件里的长度约束下一眼，不能先覆盖旧摘要。重放也走这里。
+	if obs.Verifying && ev.Kind == "hook" && ev.Path != "" {
+		prev := s.Chats[ev.Path]
+		if c := out.State.Chats[ev.Path]; c.Offset > prev.Offset && c.Digest == "" {
+			if j.scan.skip == nil {
+				j.scan.skip = map[string]int64{}
+			}
+			j.scan.skip[ev.Path] = max(j.scan.skip[ev.Path], c.Offset)
+			prev.Path = ev.Path
+			out.State.Chats[ev.Path] = prev
+		}
+	}
 	// 保持 s.Gate 为同一个指针，避免 apply 手里拿着旧的 g/Letter 副本。
 	oldGate := s.Gate
 	*s = *out.State
@@ -359,6 +372,9 @@ func (j *runner) apply(e *event) string {
 	oldWasDone := old != nil && old.State == "done"
 	if c := d.Cursor; c != nil {
 		s.Chats[c.Path] = *c
+		if c.Offset >= j.scan.skip[c.Path] {
+			delete(j.scan.skip, c.Path)
+		}
 		s.Transcript = c.Path
 	}
 	action := ""
@@ -533,6 +549,15 @@ func (j *runner) apply(e *event) string {
 			j.badReceipt = d.BadReceipt
 			j.broken = d.Broken
 			if d.Broken != nil {
+				if d.Broken.ResetGen != "" {
+					s.Stuck = true
+					s.TurnAt = nil
+					s.OddAt = zeroIfNil(d.Moment)
+					if s.Odd == nil {
+						s.Odd = map[string]bool{}
+					}
+					s.Odd[d.Broken.Path] = true
+				}
 				s.Transcript = d.Broken.Path
 			}
 			if d.BadFile != nil && d.Source != "" {

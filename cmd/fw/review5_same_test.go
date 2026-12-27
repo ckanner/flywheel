@@ -188,7 +188,13 @@ func TestAbandonedTranscriptKeepsTheTurnInHand(t *testing.T) {
 	start := func(turn string) string { return `{"type":"start","turn":"` + turn + `","prompt":"聊一句"}` + "\n" }
 	hear := func(op, turn string, born int64, alive bool) func(*testing.T, *runner) {
 		return func(_ *testing.T, j *runner) {
-			v6Post(j, task.Message{Op: op, Session: "s", Turn: turn, Prompt: "聊一句"}, j.Transcript, born, alive)
+			m := task.Message{Op: op, Session: "s", Turn: turn, Prompt: "聊一句"}
+			// 迟到的原始钩子出生在这一行之前。写完行以后才出生的是又来了一句，另测。
+			if op == "start" && !alive && j.TurnAt != nil {
+				n := j.TurnAt.Offset
+				m.ChatSize = &n
+			}
+			v6Post(j, m, j.Transcript, born, alive)
 		}
 	}
 	line := func(s string) func(*testing.T, *runner) {
@@ -222,7 +228,8 @@ func TestAbandonedTranscriptKeepsTheTurnInHand(t *testing.T) {
 		t.Run(c.what, func(t *testing.T) {
 			j := t3Page(t)
 			v6Short(t)
-			j.Thread = "s"
+			// 已知会话由真正的会话钩子登记，后面的 stop 才能证明此前的轮已结束。
+			t3Hook(j, task.Message{Op: "session", Session: "s"})
 			c.begin(t, j)
 			v5Looks(j, 1)
 			if c.what == "只从记录里看见" && j.Turn != "t8" {
@@ -230,6 +237,9 @@ func TestAbandonedTranscriptKeepsTheTurnInHand(t *testing.T) {
 			}
 			old, err := os.ReadFile(j.Transcript)
 			task.Must(err)
+			// adopt 只给手上已开的那一轮挂 lost。没着落的开始在采用新记录后从尾部认，
+			// 交付页照样要给它挂在忙的提醒，不能假称已经看过旧轮的开始。
+			inHand := j.Turn != "" && j.End == 0
 			r7Swap(t, j, start("t21")+start("t8")) // 里面有别的一轮没写结束，第 8 轮在末尾
 			if c.back {
 				task.Put(j.Transcript, old, 0o600)
@@ -239,8 +249,10 @@ func TestAbandonedTranscriptKeepsTheTurnInHand(t *testing.T) {
 			if v5Looks(j, 3); len(j.Held) != 0 || j.Gate.Paused {
 				t.Fatalf("按了继续还停着：%v %s", j.Held, v5Show(j))
 			}
-			if s := r7Said(j); strings.Contains(s, "再说一句") != (c.busy && !c.back) {
-				t.Errorf("正干着的那一轮停没停看不出来了，才提醒去那一格再说一句；该提醒=%v：%q", c.busy && !c.back, s)
+			s := r7Said(j)
+			if strings.Contains(s, "这一轮停没停已经看不出来") != (inHand && !c.back) ||
+				strings.Contains(s, "再说一句") != c.busy {
+				t.Errorf("正在忙=%v，原来的那轮还在手上又丢了记录=%v：%q", c.busy, inHand && !c.back, s)
 			}
 			if c.busy {
 				if j.Session != "busy" || j.Turn != "t8" || t3Merge(j) {
@@ -895,7 +907,7 @@ func TestCheckingAndLookingBackShareOneLimit(t *testing.T) {
 }
 
 // 内容还没核完，开始的钩子照收，不留在收件夹里挡着后面的。它等满走了、说不准那一轮开没开：先挂着，没核完的几眼不算等过，合并留着。
-// 核完了往回翻着找它：找到了就是在忙；翻够了还看不清，停下来问你；没有，从核完那一眼起再等满一秒才收合并。
+// 核完了往回翻着找它：找到了就是在忙；翻够了还看不清，停下来问你；没有，从核完那一眼起再等满一秒，才交最后一道关问人。
 func TestStartHeardWhileCheckingIsLookedForAfterwards(t *testing.T) {
 	end := `{"type":"end","turn":"t9","how":"done"}`
 	for what, last := range map[string][]string{
@@ -952,7 +964,7 @@ func TestStartHeardWhileCheckingIsLookedForAfterwards(t *testing.T) {
 					}
 					checked = now
 				}
-				if j.Gate.Done || what == "看不清" && j.Gate.Paused || what == "找到了" && time.Since(checked) > 1500*time.Millisecond {
+				if j.Gate.Done || what != "找到了" && j.Gate.Paused || what == "找到了" && time.Since(checked) > 1500*time.Millisecond {
 					break
 				}
 			}
@@ -962,8 +974,13 @@ func TestStartHeardWhileCheckingIsLookedForAfterwards(t *testing.T) {
 					t.Errorf("第 10 轮的开始写在末尾，正干着，合并收下了=%v：%s", j.Gate.Done, v5Show(j))
 				}
 			case "没有":
-				if waited := time.Since(checked); !j.Gate.Done || waited < time.Second {
-					t.Errorf("核完以后该再等满一秒，记录里还没有才收合并：收下了=%v，等了 %v，%s", j.Gate.Done, waited.Round(time.Millisecond), v5Show(j))
+				// 第十一版最后一道关还要结束的正面凭据。等满只解开外层的等，不能替人点头。
+				if waited := time.Since(checked); j.Gate.Done || waited < time.Second || len(j.Unheard) != 0 || !slices.Contains(j.Held, "hook") || len(g5Asked(j)) == 0 {
+					t.Fatalf("核完以后该再等满一秒，记录里还没有就问一次：收下了=%v，等了 %v，%s", j.Gate.Done, waited.Round(time.Millisecond), v5Show(j))
+				}
+				g5Resume(t, j)
+				if !t3Merge(j) {
+					t.Errorf("确认看过以后合并没收：%s", v5Show(j))
 				}
 			case "看不清":
 				if j.Gate.Done || !j.Gate.Paused {
@@ -1017,5 +1034,25 @@ func TestOldPositionWithoutDigestIsAccepted(t *testing.T) {
 				t.Errorf("合并收下了=%v：%s", j.Gate.Done, v5Show(j))
 			}
 		})
+	}
+}
+
+// 钩子自己报的长度已经包含开始行。换过内容也不能以一条普通结尾行代替新一句的结束凭据。
+func TestAnotherStartStillNeedsAnEndAfterRewrite(t *testing.T) {
+	j := t3Page(t)
+	v6Short(t)
+	t3Hook(j, task.Message{Op: "session", Session: "s"})
+	v6Line(t, j.Transcript, `{"type":"start","turn":"t8","prompt":"聊一句"}`)
+	v5Looks(j, 1)
+	v6Post(j, task.Message{Op: "start", Session: "s", Turn: "t8", Prompt: "再问"}, j.Transcript, 1, false)
+	r7Swap(t, j, `{"type":"say","text":"换过的记录"}`+"\n")
+	g5Resume(t, j)
+	v6Line(t, j.Transcript, `{"type":"end","turn":"t8","how":"done"}`)
+	if !v6Until(j, func() bool { return j.Session == "idle" }) || t3Merge(j) || !slices.Contains(j.Held, "hook") {
+		t.Fatalf("同一轮又来一句，不能只凭记录结尾放行：%s", v5Show(j))
+	}
+	v6Post(j, task.Message{Op: "stop", Session: "s", Turn: "t8"}, j.Transcript, 10, false)
+	if !v6Until(j, func() bool { return j.Gate.Done || t3Merge(j) }) {
+		t.Errorf("明确收到停下，仍在等：%s", v5Show(j))
 	}
 }

@@ -113,7 +113,29 @@ func WaitingFor() string {
 // 只在裁判主循环设置，旁听协程拿走当次扫描的值。
 var PausedPoll bool
 
+// 长扫描和外部命令按相同的间隔让出控制权。放下的是整个观察，不能使用已读的一半。
+func ScanCheckpoint() func() { return scanCheckpoint(false) }
+
+// 继续本身也可能要核对长记录；不要让信箱里自己的请求打断这一眼。
+func ResumeCheckpoint() func() { return scanCheckpoint(true) }
+
+func scanCheckpoint(resuming bool) func() {
+	last := time.Now()
+	return func() {
+		if time.Since(last) < 100*time.Millisecond {
+			return
+		}
+		if Orphaned() || controlPending(Dir+"in/", PausedPoll && !resuming, resuming) {
+			Check(context.Canceled)
+		}
+		last = time.Now()
+	}
+}
+
 func ControlPending(inbox string, paused bool) bool {
+	return controlPending(inbox, paused, false)
+}
+func controlPending(inbox string, paused, resuming bool) bool {
 	files, err := ReadDir(inbox)
 	if err != nil {
 		return false
@@ -124,8 +146,12 @@ func ControlPending(inbox string, paused bool) bool {
 			continue
 		}
 		switch m.Op {
-		case "stop", "pause", "resume":
+		case "stop", "pause":
 			return true
+		case "resume":
+			if !resuming {
+				return true
+			}
 		case "merge", "ack", "rework", "answer", "decide", "contract", "quota":
 			// 暂停时可直接答复。平常交付请求自己也要跑 Git，不能打断自己。
 			if paused {

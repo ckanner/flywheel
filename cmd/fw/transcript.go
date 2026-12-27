@@ -3,13 +3,12 @@ package main
 import (
 	"bytes"
 	"cmp"
-	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"slices"
-	"time"
 
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/task"
@@ -78,7 +77,9 @@ func readBackLines(path string, floor, endOffset, limit int64, matchKnock func(s
 		}
 	}
 	off := start
+	check := task.ScanCheckpoint()
 	for raw := range bytes.Lines(buf) {
+		check()
 		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
 			off += int64(len(raw))
 			continue
@@ -181,14 +182,19 @@ func rewatchChat(path string, msgLen, seen int64, matchKnock func(string) int) (
 
 // 从 curOffset 读到 toOffset（-1 表示读到文件末尾），不推进 state，只返回读到的行与新游标。
 func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed bool) (lines []chatLine, next task.Cursor, changed bool, exists bool, size int64, more bool) {
+	defer j.chatBatch()()
 	next = cur
 	next.Path = path
+	j.scan.found = "missing"
 	if path == "" {
 		return nil, next, false, false, 0, false
 	}
+	if target := j.scan.skip[path]; target > cur.Offset {
+		cur = task.Cursor{Path: path, Gen: cur.Gen, Offset: target}
+	}
 	f, err := task.OpenRead(path)
 	if os.IsNotExist(err) {
-		kind := chatIdentity(path, j.Chats, false, 0, 0)
+		kind := chatIdentity(path, j.Chats, false, 0, cur.Offset)
 		return nil, next, kind == chatMissing || kind == chatChanged, false, 0, false
 	}
 	task.Check(err)
@@ -196,9 +202,32 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 	info, err := f.Stat()
 	task.Check(err)
 	exists, size = true, info.Size()
-	if chatIdentity(path, j.Chats, true, size, 0) == chatChanged {
+	j.scan.found = fmt.Sprint(size)
+	if chatIdentity(path, j.Chats, true, size, cur.Offset) == chatChanged || size < cur.Offset {
+		// 变短时无需读完整记录就能判断。短记录顺手留下内容标识，防止停着时再换一份同样短的。
+		if size < j.Chats[path].Offset && size <= 64<<10 {
+			if size > j.scan.budget {
+				return nil, next, false, true, size, true
+			}
+			buf := make([]byte, size)
+			_, e := f.ReadAt(buf, 0)
+			task.Check(e)
+			j.scan.budget -= size
+			p := chatProof{h: sha256.New()}
+			p.add(buf)
+			j.scan.found += "/" + p.sum()
+		}
 		return nil, next, true, true, size, false
 	}
+	verified := cur
+	p, done, changed := j.prefix(f, info, &verified)
+	if !done || changed {
+		if changed {
+			j.scan.found += "/" + p.sum()
+		}
+		return nil, next, changed, true, size, !done
+	}
+	next = verified
 	end := size
 	if toOffset >= 0 {
 		end = min(size, toOffset)
@@ -206,16 +235,20 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 	if end <= cur.Offset {
 		return nil, next, false, true, size, false
 	}
-	limit := min(end-cur.Offset, task.ChatLimit)
-	b, err := task.ReadRange(f, cur.Offset, limit)
-	cut := err == io.ErrShortBuffer || (end-cur.Offset > task.ChatLimit)
-	more = (end-cur.Offset > task.ChatLimit) || (err == io.ErrShortBuffer && toOffset < 0)
-	if err != nil && err != io.ErrShortBuffer && err != io.ErrUnexpectedEOF {
-		task.Check(err)
+	limit := min(end-cur.Offset, int64(task.ChatLimit), j.scan.budget)
+	if limit == 0 {
+		j.checkingChat(p, end-cur.Offset)
+		return nil, next, false, true, size, true
 	}
-	if err == io.ErrUnexpectedEOF {
+	b := make([]byte, limit)
+	_, err = f.ReadAt(b, cur.Offset)
+	j.scan.budget -= limit
+	cut := end-cur.Offset > limit
+	more = cut
+	if err == io.EOF {
 		return nil, next, true, true, size, false
 	}
+	task.Check(err)
 	if cut {
 		n := bytes.LastIndexByte(b, '\n') + 1
 		if n == 0 && len(b) == task.ChatLimit {
@@ -223,14 +256,10 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 		}
 		b = b[:n]
 	}
-	last := time.Now()
+	check := task.ScanCheckpoint()
+	advance := func() { p.add(b[p.at-cur.Offset : next.Offset-cur.Offset]); next.Digest = p.sum() }
 	for raw := range bytes.Lines(b) {
-		if time.Since(last) >= 100*time.Millisecond {
-			if task.Orphaned() || task.ControlPending(task.Dir+"in/", task.PausedPoll) {
-				task.Check(context.Canceled)
-			}
-			last = time.Now()
-		}
+		check()
 		lineStart := next.Offset
 		if next.NoLF {
 			next.NoLF = false
@@ -264,6 +293,7 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 			task.Check(fmt.Errorf("%w：%v", &bad, err))
 		}
 		if e.Type == "start" || e.Type == "end" {
+			advance()
 			after := next
 			cl := chatLine{
 				Kind:  e.Type,
@@ -278,6 +308,7 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 			lines = append(lines, cl)
 		}
 	}
+	advance()
 	return lines, next, false, true, size, more
 }
 
@@ -349,10 +380,13 @@ func (j *runner) findTurnStartOffset(path, turn string, fromOff, toOff int64) in
 	if err != nil {
 		return -1
 	}
-	buf := make([]byte, min(toOff-fromOff, task.ChatLimit))
+	buf := make([]byte, min(toOff-fromOff, task.ChatLimit, j.scan.budget/2))
 	n, _ := io.ReadFull(f, buf)
+	j.scan.budget -= int64(n)
 	off := fromOff
+	check := task.ScanCheckpoint()
 	for raw := range bytes.Lines(buf[:n]) {
+		check()
 		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
 			break
 		}

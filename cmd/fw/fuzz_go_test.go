@@ -231,6 +231,17 @@ func (f *fuzzJudge) checking() bool { return f.j.Stage == "check" || f.j.Stage =
 
 func (f *fuzzJudge) pass(ms int64) { f.awakePass(ms) }
 
+// 模型的 changed 是看满三次的观察。换会话时才发现的旧记录变化也需要走完三眼，
+// 各隔一秒。直接对拍第一眼会把尚未得出结论的警告和模型第三眼的停混为一谈。
+func (f *fuzzJudge) look() bool {
+	settled := f.outerWorld.look()
+	for i := 1; i < readLimit && !f.j.Stuck && f.j.issues["对话记录"].lastChange != 0; i++ {
+		f.pass(1100)
+		settled = f.outerWorld.look() && settled
+	}
+	return settled
+}
+
 func (f *fuzzJudge) glance() {
 	if !f.away {
 		f.look()

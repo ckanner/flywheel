@@ -102,6 +102,7 @@ func (j *runner) closeTurnOnStop(quota bool, at int64, d facts, w gate.Seen) {
 }
 
 type badLine struct {
+	Found    string          `json:",omitempty"`
 	ResetGen task.Generation `json:",omitempty"`
 	Offset   int64           `json:",omitempty"`
 	Path     string
@@ -111,7 +112,7 @@ type badLine struct {
 
 func (b *badLine) Error() string {
 	if b.ResetGen != "" {
-		return fmt.Sprintf("%s 短于已读位置或换代分界 %d，继续将从头读", b.Path, b.Offset)
+		return fmt.Sprintf("%s 读过的内容变了或不见了，原来读到 %d 字节，继续将从现在的末尾读", b.Path, b.Offset)
 	}
 	return fmt.Sprintf("%s 第 %d 行损坏，继续将跳过该行", b.Path, b.Number)
 }
@@ -126,6 +127,7 @@ func (j *runner) readTranscript(t task.Snapshot, path string) {
 }
 
 func (j *runner) readTranscriptTo(t task.Snapshot, path string, toOffset int64) {
+	defer j.chatBatch()()
 	if path == "" || j.Isolated {
 		return
 	}
@@ -140,9 +142,12 @@ func (j *runner) readTranscriptTo(t task.Snapshot, path string, toOffset int64) 
 		task.Check(fmt.Errorf("%s：座位已换代，等待核对对话记录", path))
 	}
 	if changed {
-		task.Check(&badLine{Path: path, ResetGen: c.SeatGen, Offset: pos.Offset})
+		task.Check(&badLine{Path: path, ResetGen: c.SeatGen, Offset: pos.Offset, Found: j.scan.found})
 	}
 	if !exists {
+		if j.TailPending {
+			j.record("session.step", facts{Session: &sessionStepData{Event: sessionEvent{Kind: "chat.tail"}, Obs: sessionObs{Gen: c.SeatGen}}})
+		}
 		return
 	}
 	if len(lines) > 0 || next != pos {
@@ -151,6 +156,13 @@ func (j *runner) readTranscriptTo(t task.Snapshot, path string, toOffset int64) 
 	// 没读到头不算出错，但这一眼不下放行结论，也不提前按客户端已退结轮。
 	if more {
 		task.Check(context.Canceled)
+	}
+	if j.TailPending {
+		tail := j.recoverUnheard(path, next.Offset)
+		if tail == nil {
+			tail = &sessionStepData{Event: sessionEvent{Kind: "chat.tail"}, Obs: sessionObs{Gen: c.SeatGen}}
+		}
+		j.record("session.step", facts{Session: tail})
 	}
 	if len(lines) > 0 && !proc.ClientAt("dev", j.Gate.Launch).Alive() {
 		j.timeout()

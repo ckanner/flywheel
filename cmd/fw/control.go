@@ -82,6 +82,10 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 			return false
 		}
 	case "resume":
+		if j.broken != nil && j.broken.ResetGen != "" && !obs.ChatChanged && canLiftHold(s, "read", at) {
+			s.Stuck = false
+			delete(s.Odd, j.broken.Path)
+		}
 		j.runSessionStep(&sessionStepData{
 			Event: sessionEvent{Kind: "resume", Born: at, Seen: a},
 			Obs:   obs,
@@ -127,10 +131,14 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 				j.nextRetry = 0
 			}
 			if b := j.broken; b != nil && b.ResetGen != "" {
-				s.Chats[b.Path] = task.Cursor{Path: b.Path, ResetGen: b.ResetGen}
-				for line := range j.skipped {
-					if line.Path == b.Path {
-						delete(j.skipped, line)
+				if obs.ChatChanged {
+					s.Chats[b.Path] = task.Cursor{Path: b.Path, Gen: b.ResetGen, Offset: obs.ChatSize, Digest: obs.ChatDigest}
+					s.TurnAt = nil
+					delete(j.scan.skip, b.Path)
+					for line := range j.skipped {
+						if line.Path == b.Path {
+							delete(j.skipped, line)
+						}
 					}
 				}
 			} else if b != nil {

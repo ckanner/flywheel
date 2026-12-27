@@ -50,7 +50,7 @@ func laterMoment(a, b task.Moment, boots []string) task.Moment {
 }
 
 // “是不是同一份记录”只留这一个函数，只答是不是，不答从哪儿读起。
-// 这一回只认路径、长度、有没有游标；内容摘要归原则七，到时候加在这同一个函数里。
+// 元数据只决定是否要重读，不用它代替内容。
 type chatKind int
 
 const (
@@ -60,7 +60,7 @@ const (
 	chatMissing                 // 读过，现在文件没有了
 )
 
-func chatIdentity(path string, chats map[string]task.Cursor, exists bool, size, seenLen int64) chatKind {
+func chatIdentity(path string, chats map[string]task.Cursor, exists bool, size, seenLen int64, digest ...string) chatKind {
 	c, ok := chats[path]
 	if !ok || (c.Offset == 0 && c.Line == 0 && !c.NoLF && !c.Partial) {
 		if seenLen > 0 && !exists {
@@ -71,7 +71,7 @@ func chatIdentity(path string, chats map[string]task.Cursor, exists bool, size, 
 	if !exists {
 		return chatMissing
 	}
-	if size < c.Offset {
+	if size < c.Offset || size < seenLen || len(digest) > 0 && c.Digest != "" && c.Digest != digest[0] {
 		return chatChanged
 	}
 	return chatSame
@@ -380,6 +380,8 @@ type sessionObs struct {
 	Disk           task.Snapshot   `json:",omitempty"`
 	ChatExists     bool            `json:",omitempty"`
 	ChatSize       int64           `json:",omitempty"`
+	Verifying      bool            `json:",omitempty"`
+	ChatDigest     string          `json:",omitempty"`
 	ChatChanged    bool            `json:",omitempty"`
 	NextSID        string          `json:",omitempty"`
 	LowCutShort    bool            `json:",omitempty"` // 晚到的切回重看时翻够上限且整段都是 more
@@ -749,6 +751,12 @@ func sessionStep(in sessionInput) sessionOutput {
 		c := s.Chats[path]
 		c.Path = path
 		c.Offset = chatStartOffset(chatSwitch, seen, size)
+		if c.Offset != seen {
+			c.Digest = ""
+		}
+		if ev.SwitchCursor != nil && ev.SwitchCursor.Path == path && ev.SwitchCursor.Offset == c.Offset {
+			c = *ev.SwitchCursor
+		}
 		s.Chats[path] = c
 		s.First = true
 		act(sessionAction{Kind: "C", ID: sid})
@@ -770,10 +778,13 @@ func sessionStep(in sessionInput) sessionOutput {
 		delete(s.Odd, here())
 		if p := here(); p != "" && obs.ChatExists {
 			c := s.Chats[p]
-			c.Path, c.Offset = p, obs.ChatSize
+			c.Path, c.Offset, c.Digest = p, obs.ChatSize, obs.ChatDigest
 			s.Chats[p] = c
 		}
 		if s.Turn != "" {
+			if s.End != 0 {
+				return
+			}
 			s.Mind = append(s.Mind, task.MindItem{Kind: "lost", Text: "记录换过内容，这一轮停没停已经看不出来，要是它早停了，去那一格再说一句话就接上了"})
 			syncHookProblem(s)
 			return
@@ -802,6 +813,7 @@ func sessionStep(in sessionInput) sessionOutput {
 			return
 		}
 		if len(s.Unheard) > 0 {
+			s.TailPending = true
 			act(sessionAction{Kind: "adopt"})
 		}
 	}
@@ -833,9 +845,9 @@ func sessionStep(in sessionInput) sessionOutput {
 			c := s.Chats[p]
 			c.Path = p
 			if newLaunch && obs.NextSID != "" {
-				c.Offset = 0
-			} else if obs.ChatExists {
-				c.Offset = obs.ChatSize
+				c = task.Cursor{Path: p}
+			} else if obs.ChatExists && c.Offset != obs.ChatSize {
+				c = task.Cursor{Path: p, Gen: c.Gen, Offset: obs.ChatSize}
 			}
 			s.Chats[p] = c
 		}
@@ -844,6 +856,7 @@ func sessionStep(in sessionInput) sessionOutput {
 		s.First = true
 		s.Mind = nil
 		s.Unheard = nil
+		s.TailPending = false
 		clear(out.Since)
 		s.LastGate = lastReset(obs.Awake)
 		clearDoubt(nil, true)
@@ -1018,6 +1031,9 @@ func sessionStep(in sessionInput) sessionOutput {
 			said(ev.ID, ev.Born, size, ev.Path)
 		}
 		if !ev.HookAlive {
+			if obs.Verifying {
+				s.TailPending = true
+			}
 			if ev.Dim {
 				bad(ev.Op, ev.ID, ev.Reminder)
 				break
@@ -1047,6 +1063,24 @@ func sessionStep(in sessionInput) sessionOutput {
 	case "line":
 		recordLines([]chatLine{{Kind: ev.LineKind, Turn: ev.Turn, How: ev.LineHow, Knock: ev.Knock, Pos: ev.LinePos}})
 
+	case "chat.tail":
+		s.TailPending = false
+		if ev.Dim {
+			for k, ids := range s.Unheard {
+				for id := range ids {
+					if slices.Contains(ev.UnheardIDs, id) {
+						bad("start", id, "往回翻够上限仍看不清这一轮")
+						delete(s.Unheard, k)
+						delete(out.Since, k)
+					}
+				}
+			}
+		} else {
+			ownLines(ev.PreOwn)
+		}
+		for k := range s.Unheard {
+			out.Since[k] = obs.Awake
+		}
 	case "rewrite":
 		if s.Odd == nil {
 			s.Odd = map[string]bool{}
