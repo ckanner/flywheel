@@ -93,7 +93,7 @@ func drawer(ctx context.Context, id string, c task.Spec, s *task.State, kind str
 		}
 		p.Tag = "调查凭据"
 		for _, f := range r.Facts {
-			p.Sections = append(p.Sections, textSection(f.ID+" · "+f.Tool+" · "+f.At, strings.Join([]string{f.Query, f.From + " " + f.To, f.Problem, f.Text}, "\n")))
+			p.Sections = append(p.Sections, textSection(strings.Join([]string{f.ID, f.Tool, f.At}, " · "), strings.Join([]string{f.Query, f.From + " " + f.To, f.Problem, f.Text}, "\n")))
 		}
 		return p, nil
 	}

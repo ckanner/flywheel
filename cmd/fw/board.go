@@ -342,7 +342,8 @@ func (j *runner) mapControl(b flow.Brief, q task.PlanState, msg task.Message) (*
 		v.Problem = ""
 		return &q, nil
 	}
-	if e = observeChildren(m, v, task.Now()); e != nil {
+	now := task.Now()
+	if e = observeChildren(m, v, now); e != nil {
 		return nil, e
 	}
 	if v.Key() != args[0] || len(args) < 2 {
@@ -417,7 +418,7 @@ func (j *runner) mapControl(b flow.Brief, q task.PlanState, msg task.Message) (*
 		}
 		v.Operation = op
 	case "watch":
-		if len(args) != 2 || p.State != "observe" || task.Now() < p.Due {
+		if len(args) != 2 || !p.ObservationDue(now) {
 			return nil, errors.New("还没到约定的观察日期")
 		}
 		p.State, p.Message = "done", "已确认观察结果"

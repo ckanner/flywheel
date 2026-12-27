@@ -154,7 +154,13 @@ func TestMapRevisionsHoldOnlyAffectedChildren(t *testing.T) {
 		t.Fatal("missed invalidated dependency")
 	}
 	v.Part("B2").State = "observe"
+	if v.Part("B2").ObservationDue(1) {
+		t.Fatal("observation without a date")
+	}
 	v.Part("B2").Due = 86400000
+	if v.Part("B2").ObservationDue(86399999) || !v.Part("B2").ObservationDue(86400000) || v.Part("B2").ObservationDue(1) {
+		t.Fatal("observation must follow the persisted deadline, including clock corrections")
+	}
 	if a, _ := v.Step(m, false, 1); a != "wait" {
 		t.Fatal("early reminder")
 	}

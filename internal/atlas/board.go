@@ -166,11 +166,18 @@ func (b *Board) Adopt(instance, revision string, m Map, page agreement.Page) (*B
 	return next, nil
 }
 
+// ObservationDue compares a persisted calendar date across restarts. A clock
+// correction can move the reminder, but only a person's explicit confirmation
+// can close the observation. Never treat a missing date as expired.
+func (p Part) ObservationDue(now int64) bool {
+	return p.State == "observe" && p.Due > 0 && now >= p.Due
+}
+
 func (b *Board) Step(m Map, paused bool, now int64) (string, string) {
 	v := gate.MapView{Revision: b.Revision, Applied: b.Revision, Audit: b.Audit, Planning: b.Ask != "", Paused: paused}
 	for _, p := range b.Parts {
 		x, _ := m.Find(p.ID)
-		v.Parts = append(v.Parts, gate.Piece{ID: p.ID, State: p.State, After: x.After, Manual: p.Manual, Held: p.Held, Changed: p.Changed, Due: p.Due != 0 && p.Due <= now, Notified: p.Notified})
+		v.Parts = append(v.Parts, gate.Piece{ID: p.ID, State: p.State, After: x.After, Manual: p.Manual, Held: p.Held, Changed: p.Changed, Due: p.ObservationDue(now), Notified: p.Notified})
 	}
 	return v.Step()
 }
