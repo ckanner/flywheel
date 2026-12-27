@@ -99,3 +99,25 @@ fw ctl state T1
 飞轮只在任务工作树里安装自己的 `.agents/hooks.json`，保留 Git 里的项目原件，按批准版本检查。不要手工暂存这个文件。检查期间输入的话要排队。等人、等额度时会放开 Stop 钩子。恢复后若有待送的信，在开发会话里再说一句或重开这个座位。
 
 Python unittest 的测试对应表填文件和方法名。例如 `test_edge (test_api.Cases) ... ok` 对应 `test_api.py#test_edge`。
+
+## 真的用一遍
+
+需要运行才看得出效果、又没有端到端检查时，在约定中写一条操作。每一步写明实际输入和可见结果。示例中的启动命令与路径要换成你项目的。
+
+```toml
+[app]
+mode = "http"
+start = "python3 server.py"
+ready = "http://127.0.0.1:$PORT/health"
+isolated = true
+```
+
+```text
+- A3 [操作] 负数得到下限一 （R1）
+  - A3.1 请求 GET /limit?n=-5，看到 200 和数值 1
+  - A3.2 请求 GET /limit?n=no，看到 400
+```
+
+应用要在前台运行，只监听 127.0.0.1 上环境变量 PORT 指定的端口。命令行工具改用 `mode = "cli"`，去掉 ready。只有确认数据和接收端都是隔离练习资源时才能填 true。操作步骤不用填进测试对应表。没有操作就不启动应用。
+
+代码评审通过后 Codex 给出逐步操作，程序实际执行并收取文件。Claude 写过的交给 Gemini 看证据，其他由 Claude 判读。参与过开发的人不会担任判读。按 e 或执行 `fw show T1 e` 查看每步结论和文件位置。未过的交回开发，缺少实测或独立判读时不能合并。

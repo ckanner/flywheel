@@ -12,14 +12,16 @@ import (
 	"github.com/ckanner/flywheel/internal/agreement"
 	"github.com/ckanner/flywheel/internal/converge"
 	"github.com/ckanner/flywheel/internal/evidence"
+	"github.com/ckanner/flywheel/internal/exercise"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
 // Keep large receipts out of events. A matching event retains their digest and
 // the exact trees needed for subsequent reviews, appeals and delivery.
 type Record struct {
-	Fault                       *task.Failure `json:",omitempty"`
-	Objection                   string        `json:",omitempty"`
+	Trial                       *exercise.Report `json:",omitempty"`
+	Fault                       *task.Failure    `json:",omitempty"`
+	Objection                   string           `json:",omitempty"`
 	Stage, Order, Instance, Key string
 	Hold                        string                 `json:",omitempty"`
 	Checks                      *evidence.Checks       `json:",omitempty"`
@@ -31,6 +33,7 @@ type Record struct {
 	Kept                        *bool                  `json:",omitempty"`
 }
 type Call struct {
+	Role                         string `json:",omitempty"`
 	Session, Door, Model, Effort string
 	Usage                        json.RawMessage
 	MS                           int64
@@ -108,6 +111,11 @@ func read(dir, rel string) (Record, string, error) {
 	if err = json.Unmarshal(raw, &r); err != nil {
 		return r, "", err
 	}
+	if r.Trial != nil && r.Hold == "" {
+		if err = r.Trial.Validate(filepath.Join(dir, rel, "proof")); err != nil {
+			return r, "", err
+		}
+	}
 	return r, agreement.Digest(string(raw)), nil
 }
 func Inspect(dir, out string, i Input) (Record, task.Certificate, error) {
@@ -148,6 +156,9 @@ func (i Input) Prior(dir, stage string) (Record, bool, error) {
 }
 func (r Record) Failures() []evidence.Failure {
 	var out []evidence.Failure
+	if r.Trial != nil {
+		out = append(out, r.Trial.Failed()...)
+	}
 	if r.Checks != nil {
 		out = append(out, r.Checks.Fails...)
 	}

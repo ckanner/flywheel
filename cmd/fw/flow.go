@@ -104,6 +104,15 @@ func (j *runner) readReceipt(d *facts, out string) error {
 		}
 		return nil
 	}
+	if record.Stage == "integrate" || record.Stage == "review" {
+		order, err := flow.Load(task.Home, task.ID, task.Config)
+		if err != nil {
+			return err
+		}
+		if err = record.CheckOperations(order, task.Config, input); err != nil {
+			return err
+		}
+	}
 	if record.Stage == "integrate" {
 		d.Certificate = &cert
 		return nil

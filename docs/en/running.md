@@ -172,3 +172,25 @@ Pass `--developer agy` to `fw prepare` or `fw start` for a small routine change.
 The original project hook file stays in Git. Flywheel installs only its own `.agents/hooks.json` in the task checkout and checks it against the approved version. Never stage that file. While checks are running, the Stop hook can queue your typing. It releases on a human decision or provider hold. If you resume after it has released, send another message in the developer pane or reopen that seat to receive pending letters.
 
 For Python unittest, map a case using the file and method name. The output `test_edge (test_api.Cases) ... ok` maps to `test_api.py#test_edge`.
+
+## Exercise the application
+
+When behavior requires running the product and no end-to-end check covers it, include an operation with observable results for each step. Replace the example command and paths with your own.
+
+```toml
+[app]
+mode = "http"
+start = "python3 server.py"
+ready = "http://127.0.0.1:$PORT/health"
+isolated = true
+```
+
+```text
+- A3 [操作] Negative numbers produce a lower bound of one （R1）
+  - A3.1 GET /limit?n=-5 returns 200 with the value 1
+  - A3.2 GET /limit?n=no returns 400
+```
+
+Run the service in the foreground on 127.0.0.1 using the PORT environment variable. For command-line tools use `mode = "cli"` and omit ready. Set isolated to true only after confirming that all data and recipients belong to a disposable test environment. Leave these steps out of the test mapping. With no operation, the application stays off.
+
+Once code review passes, Codex supplies the steps. The runner executes them and collects the output. Gemini reads the evidence if Claude wrote code, otherwise Claude does. Prior developers are excluded. Press e or run `fw show T1 e` for verdicts and artifact paths. Failed steps go back to development. Missing evidence or an unavailable independent reader blocks delivery.

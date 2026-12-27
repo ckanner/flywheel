@@ -122,6 +122,9 @@ func measure(ctx context.Context, home, user string, o Order, page agreement.Pag
 		return Proposal{}, e
 	}
 	o.Before = before
+	if e := o.freezeExaminers(home); e != nil {
+		return Proposal{}, e
+	}
 	return propose(home, o)
 }
 func propose(home string, o Order) (Proposal, error) {

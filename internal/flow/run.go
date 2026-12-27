@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -192,8 +191,17 @@ func (s *run) request(root string) seat.Request {
 		c.Effort = "xhigh"
 	}
 	req := seat.Request{Client: c, Tree: root, Home: s.Home, User: s.User, Binary: s.Binary, Role: "review"}
-	if n := len(s.prior.Calls); s.Retry != task.ContextFull && n > 0 && s.prior.Calls[n-1].Door == c.Door {
-		req.Session = s.prior.Calls[n-1].Session
+	if s.Retry != task.ContextFull {
+		for n := len(s.prior.Calls) - 1; n >= 0; n-- {
+			call := s.prior.Calls[n]
+			if call.Role != "" && call.Role != "review" {
+				continue
+			}
+			if call.Door == c.Door {
+				req.Session = call.Session
+			}
+			break
+		}
 	}
 	return req
 }
@@ -218,7 +226,7 @@ func (s *run) call(ctx context.Context, req *seat.Request, schema []byte) ([]byt
 		return nil, errors.New("不是当前评审会话")
 	}
 	req.Session = reply.Session
-	s.rec.Calls = append(s.rec.Calls, Call{Session: reply.Session, Door: req.Client.Door, Model: req.Client.Model, Effort: req.Client.Effort, Usage: reply.Usage, MS: reply.MS})
+	s.rec.Calls = append(s.rec.Calls, Call{Role: req.Role, Session: reply.Session, Door: req.Client.Door, Model: req.Client.Model, Effort: req.Client.Effort, Usage: reply.Usage, MS: reply.MS})
 	if err := writeOnce(req.Dir, "answer.json", reply.Body); err != nil {
 		return nil, err
 	}
@@ -262,8 +270,8 @@ func (s *run) reviewCode(ctx context.Context, checks evidence.Checks) error {
 			}
 			if !res.Returned {
 				s.rec.Book, s.rec.Matrix, s.rec.Review = &book, matrix, &res
-				if book.Ledger.Passed() && slices.ContainsFunc(s.suite.Page.ForSegment(s.suite.Segment), func(a agreement.Criterion) bool { return a.Kind == agreement.Action }) {
-					return errors.New("还缺实际操作与独立判读，不能交付")
+				if book.Ledger.Passed() {
+					return s.operate(ctx)
 				}
 				return nil
 			}

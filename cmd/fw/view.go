@@ -214,6 +214,16 @@ func caseRows(s *task.State, c task.Spec) ([]panel.Section, error) {
 		for _, v := range r.Matrix {
 			section.Rows = append(section.Rows, panel.Row{Text: v.ID + " " + v.Conclusion, Note: v.Where})
 		}
+		if trial := r.Trial; trial != nil {
+			for i, m := range trial.Marks {
+				o := trial.Observations[i]
+				row := panel.Row{Text: m.ID + " " + o.Action, Right: m.Conclusion + " · " + trial.Reader, Note: o.Seen + " · " + m.Why + " · " + cert.Dir + "/proof/" + o.Artifact, State: panel.Returned}
+				if m.Conclusion == "通过" {
+					row.State = panel.Verified
+				}
+				section.Rows = append(section.Rows, row)
+			}
+		}
 		for _, f := range r.Failures() {
 			section.Rows = append(section.Rows, panel.Row{Text: f.ID + " " + f.Text, State: panel.Returned})
 		}
