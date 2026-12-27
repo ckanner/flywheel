@@ -75,11 +75,11 @@ func (j StudyJob) collect(ctx context.Context, i StudyInput, s *report.Sources, 
 	}
 	return nil
 }
-func (j StudyJob) render(r report.Record, files project.Material, p *Paper, note string) error {
-	if err := files.Write(j.Tree); err != nil {
+func renderStudy(root string, r report.Record, files project.Material, p *Paper, note string) error {
+	if err := files.Write(root); err != nil {
 		return err
 	}
-	meta := filepath.Join(j.Tree, ".fw")
+	meta := filepath.Join(root, ".fw")
 	list := make([]report.Evidence, len(r.Facts))
 	for n, f := range r.Facts {
 		if f.ID != "Q"+task.Num(n+1) {
@@ -111,10 +111,15 @@ func (j StudyJob) perform(ctx context.Context, i StudyInput, client task.Client,
 	if i.Retry == task.ContextFull {
 		session = ""
 	}
-	if e := j.render(r, files, p, i.Prior.Feedback); e != nil {
+	root, cleanup, e := reviewCopy(j.Home, j.ID, i.Instance)
+	if e != nil {
 		return seat.Reply{}, e
 	}
-	req := seat.Request{Home: j.Home, User: j.User, Binary: j.Binary, Tree: j.Tree, Role: role, Client: client, Session: session, Dir: filepath.Join(j.Out, "ask"), Prompt: how}
+	defer cleanup()
+	if e := renderStudy(root, r, files, p, i.Prior.Feedback); e != nil {
+		return seat.Reply{}, e
+	}
+	req := seat.Request{Home: j.Home, User: j.User, Binary: j.Binary, Tree: root, Role: role, Client: client, Session: session, Dir: filepath.Join(j.Out, "ask"), Prompt: how}
 	ask := j.Ask
 	if ask == nil {
 		ask = func(ctx context.Context, req seat.Request, schema []byte) (seat.Reply, error) {

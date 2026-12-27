@@ -28,8 +28,9 @@ func TestInvestigationRevisionAndRepair(t *testing.T) {
 	run := func(role, session string, body any) {
 		t.Helper()
 		root := t.TempDir()
-		j := StudyJob{InspectJob: InspectJob{Spec: spec, Home: p.Home, ID: p.ID, User: p.User, Tree: root + "/tree", Out: root + "/out", Ask: func(ctx context.Context, a seat.Request, schema []byte) (seat.Reply, error) {
-			if a.Role != role || a.Session != session || a.Client.Door != in.Client(q).Door {
+		copyDir := p.Home + "/work/" + p.ID + "/review/copy-" + in.Instance
+		j := StudyJob{InspectJob: InspectJob{Spec: spec, Home: p.Home, ID: p.ID, User: p.User, Out: root + "/out", Ask: func(ctx context.Context, a seat.Request, schema []byte) (seat.Reply, error) {
+			if a.Tree != copyDir || a.Role != role || a.Session != session || a.Client.Door != in.Client(q).Door {
 				t.Fatalf("call %s %s %s", a.Role, a.Session, a.Client.Door)
 			}
 			b, e := os.ReadFile(a.Tree + "/.fw/facts/Q1.txt")
@@ -38,6 +39,7 @@ func TestInvestigationRevisionAndRepair(t *testing.T) {
 				t.Fatal("source changed")
 			}
 			if a.Role == "report-review" {
+				checkReaderAccess(t, a, schema)
 				if _, e := os.Stat(a.Tree + "/.fw/paper.json"); e != nil {
 					t.Fatal(e)
 				}
@@ -47,6 +49,9 @@ func TestInvestigationRevisionAndRepair(t *testing.T) {
 		check(t, os.MkdirAll(j.Out, 0700))
 		v, e := j.Research(ctx, in)
 		check(t, e)
+		if _, e = os.Lstat(copyDir); !os.IsNotExist(e) {
+			t.Fatal("investigation copy survived the call", e)
+		}
 		stale := in
 		stale.Instance = task.Token()
 		if _, e = v.Adopt(dir, stale, q); e == nil {

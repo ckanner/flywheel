@@ -204,7 +204,10 @@ func (j *runner) releaseJob() string {
 				j.report("jobs", err)
 			}
 		} else if job.Kind != "queue" {
-			if (task.Config.Order != "" || job.Kind == "draft" || job.Kind == "part") && !task.Orphaned() && (job.Kind == "draft" || job.Kind == "part" || job.Kind == "review" || job.Kind == "appeal" || job.Kind == "integrate") {
+			usesCopy := job.Kind == "draft" || job.Kind == "part" ||
+				task.Config.Inquiry != nil && (job.Kind == "inspect" || job.Kind == "report" || job.Kind == "report-review") ||
+				task.Config.Order != "" && (job.Kind == "review" || job.Kind == "appeal" || job.Kind == "integrate")
+			if usesCopy && !task.Orphaned() {
 				j.report("jobs", flow.CleanReview(task.Home, task.ID, task.Instance()))
 			}
 			return filepath.Join(filepath.Dir(job.Out), "tree")

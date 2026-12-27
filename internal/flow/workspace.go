@@ -46,22 +46,30 @@ func CleanReview(home, tid, instance string) error {
 	return os.RemoveAll(filepath.Join(parent, name))
 }
 
-func (s *run) workspace(data any, instructions string) (seat.Request, func(), error) {
-	tid := s.order.Task
+// The job directory belongs to the ledger and is intentionally unreadable
+// to clients. Use a private sibling under work for every one-shot reader.
+func reviewCopy(home, tid, instance string) (string, func(), error) {
+	if e := CleanReview(home, tid, instance); e != nil {
+		return "", nil, e
+	}
+	parent := filepath.Join(home, "work", tid, "review")
+	if e := writeOnce(parent, "owned-"+instance, []byte(instance)); e != nil {
+		return "", nil, e
+	}
 	cleanup := func() {
-		if e := CleanReview(s.Home, tid, s.Instance); e != nil {
+		if e := CleanReview(home, tid, instance); e != nil {
 			fmt.Fprintln(os.Stderr, e)
 		}
 	}
+	return filepath.Join(parent, "copy-"+instance), cleanup, nil
+}
+
+func (s *run) workspace(data any, instructions string) (seat.Request, func(), error) {
 	var zero seat.Request
-	if e := CleanReview(s.Home, tid, s.Instance); e != nil {
-		return zero, nil, e
+	root, cleanup, err := reviewCopy(s.Home, s.order.Task, s.Instance)
+	if err != nil {
+		return zero, nil, err
 	}
-	parent := filepath.Join(s.Home, "work", tid, "review")
-	if e := writeOnce(parent, "owned-"+s.Instance, []byte(s.Instance)); e != nil {
-		return zero, nil, e
-	}
-	root := filepath.Join(parent, "copy-"+s.Instance)
 	fail := func(e error) (seat.Request, func(), error) { cleanup(); return zero, nil, e }
 	if err := sandbox.CopyTree(s.Source, root, func(name string) bool { return strings.EqualFold(name, ".fw") || sandbox.Protected(name) }); err != nil {
 		return fail(err)

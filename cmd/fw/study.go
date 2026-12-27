@@ -32,7 +32,7 @@ func beginStudy(id, dir, root string, in flow.SearchRequest) error {
 	fmt.Println("已开只读调查", id, spec.Inquiry.Commit)
 	return nil
 }
-func studyStage(kind, key, out, tree string) error {
+func studyStage(kind, key, out string) error {
 	var in flow.StudyInput
 	if err := task.ReadJSON(out+"/input.json", &in); err != nil {
 		return err
@@ -40,7 +40,7 @@ func studyStage(kind, key, out, tree string) error {
 	if in.Key() != key || in.Prior.Stage() != kind || task.Instance() != in.Instance || in.Spec != task.Config.Version() {
 		return errors.New("调查请求已过期")
 	}
-	j := flow.StudyJob{InspectJob: flow.InspectJob{Spec: task.Config, Home: task.Home, ID: task.ID, User: os.Getenv("HOME"), Binary: task.Self, Tree: tree, Out: out}, Dir: task.Dir}
+	j := flow.StudyJob{InspectJob: flow.InspectJob{Spec: task.Config, Home: task.Home, ID: task.ID, User: os.Getenv("HOME"), Binary: task.Self, Out: out}, Dir: task.Dir}
 	if e := channel.Enrich(&j); e != nil {
 		return e
 	}

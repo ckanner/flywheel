@@ -47,10 +47,10 @@ func stage(args []string) error {
 		return reminderStage(key, out)
 	}
 	if kind == "facts" || kind == "report" || kind == "report-review" {
-		return studyStage(kind, key, out, tree)
+		return studyStage(kind, key, out)
 	}
 	if kind == "inspect" {
-		return inspectStage(key, out, tree)
+		return inspectStage(key, out)
 	}
 	if kind == "capacity" {
 		return capacityStage(key, out, tree)

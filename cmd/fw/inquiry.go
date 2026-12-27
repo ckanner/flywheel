@@ -36,12 +36,12 @@ type inspectionReceipt struct {
 	flow.Inspection
 }
 
-func inspectStage(key, out, tree string) error {
+func inspectStage(key, out string) error {
 	q := task.Config.Inquiry
 	if q == nil || key != task.Config.Version() {
 		return errors.New("审查材料已过期")
 	}
-	w := flow.InspectJob{Spec: task.Config, Home: task.Home, ID: task.ID, User: os.Getenv("HOME"), Binary: task.Self, Tree: tree, Out: out}
+	w := flow.InspectJob{Spec: task.Config, Home: task.Home, ID: task.ID, User: os.Getenv("HOME"), Binary: task.Self, Instance: task.Instance(), Out: out}
 	res, e := w.Run(context.Background())
 	if e != nil {
 		res.Problem = e.Error()
