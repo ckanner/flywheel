@@ -10,12 +10,14 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 
+	"github.com/ckanner/flywheel/internal/notice"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
 // Only the user's private configuration can select executables. Project
 // files and model output may not inject client command lines.
 type Config struct {
+	Notify   *notice.Config
 	Decision *bool `toml:"decision"`
 	Limits   task.Limits
 	Clients  map[string]struct{ Program string }
@@ -33,6 +35,11 @@ func LoadConfig(home string) (Config, error) {
 	}
 	if e = toml.NewDecoder(bytes.NewReader(b)).DisallowUnknownFields().Decode(&c); e != nil {
 		return c, e
+	}
+	if c.Notify != nil {
+		if e = c.Notify.Check(); e != nil {
+			return c, e
+		}
 	}
 	if e = c.Limits.Check(); e != nil {
 		return c, e

@@ -43,6 +43,9 @@ func stage(args []string) error {
 	}
 	task.LoadSpec()
 	tree := filepath.Join(filepath.Dir(out), "tree")
+	if kind == "remind" {
+		return reminderStage(key, out)
+	}
 	if kind == "inspect" {
 		return inspectStage(key, out, tree)
 	}

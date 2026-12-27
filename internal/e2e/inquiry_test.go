@@ -32,7 +32,19 @@ P(sys.argv[sys.argv.index('-o')+1]).write_text(json.dumps(result))
 print(json.dumps(dict(type='thread.started',thread_id='inspection')))
 print(json.dumps(dict(type='turn.completed',usage={'input_tokens':1})))
 `), 0700))
-	l.write(l.home+"/config.toml", fmt.Sprintf("[clients.codex]\nprogram = %q\n", exe))
+	fakeNotify := l.dir + "/notify"
+	l.ok(os.WriteFile(fakeNotify, []byte(`#!/usr/bin/python3 -B
+import json,sys,pathlib
+args=sys.argv[1:]
+def arg(name):return args[args.index(name)+1]
+assert arg('--profile')=='fixture' and arg('--as')=='bot'
+assert arg('--user-id')=='ou_12345678'
+msg=arg('--text')
+assert '客户端需要处理' in msg and 'review one file' not in msg and 'code.txt' not in msg
+with (pathlib.Path(__file__).parent/'reminders').open('a') as f:f.write(arg('--idempotency-key')+'\n')
+print('{"ok":true,"identity":"bot","data":{"message_id":"om_demo"}}')
+`), 0700))
+	l.write(l.home+"/config.toml", fmt.Sprintf("[clients.codex]\nprogram = %q\n[notify]\nprofile='fixture'\nas='bot'\nrecipient='ou_12345678'\nprogram=%q\n", exe, fakeNotify))
 	l.write(l.tree+"/code.txt", "uncommitted")
 	l.write(l.tree+"/.env", "ignored")
 	invoke := func(args ...string) string {
@@ -48,6 +60,14 @@ print(json.dumps(dict(type='turn.completed',usage={'input_tokens':1})))
 	}
 	invoke("start", l.task, "--kind", "review", "--request", "review one file", "--author", "claude", "--path", "code.txt")
 	l.until("没有读到材料不能交空报告", func(s status) bool { return s.NeedsYou && strings.Contains(s.Line, "评审未完成") })
+	delivered := func() bool {
+		var x task.State
+		return task.ReadJSON(l.home+"/tasks/"+l.task+"/state.json", &x) == nil && x.Notice != nil && x.Notice.Status == "sent"
+	}
+	l.poll("收到提醒", delivered)
+	l.killJudge()
+	l.until("中断后等待原因不变", func(s status) bool { return s.NeedsYou && strings.Contains(s.Line, "评审未完成") })
+	l.poll("提醒回执重放", delivered)
 	l.write(l.dir+"/ready", "")
 	l.do("resume")
 	complete := func(s status) bool {
@@ -68,6 +88,9 @@ print(json.dumps(dict(type='turn.completed',usage={'input_tokens':1})))
 	}
 	if read(l.tree+"/code.txt") != "uncommitted" || read(l.dir+"/reads") != "read\nread\n" {
 		t.Fatal("damaged source or repeated review")
+	}
+	if ks := strings.Fields(read(l.dir + "/reminders")); len(ks) != 1 || !strings.HasPrefix(ks[0], "fw-") {
+		t.Fatal("重复提醒", ks)
 	}
 	l.do("stop")
 }

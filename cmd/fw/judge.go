@@ -63,8 +63,10 @@ type runner struct {
 	*task.State
 	h *host.Host
 	// 只有裁判主循环决定是否收结果，后台只负责执行和收尾。
-	job   *proc.JobRun
-	cache task.Cache
+	noticeJob *proc.JobRun
+	noticeOff int
+	job       *proc.JobRun
+	cache     task.Cache
 	// 一轮内只用开头的版本。开始事件也记这份，重启时从事件还原。
 	view task.Snapshot
 	// blocking 是还挡着客户端的钩子。Sent 记本次敲门后的空闲起点，
@@ -143,6 +145,7 @@ func judge(parent int, status *proc.Judge) {
 	j.status = status
 	j.display = proc.Display(os.Stdout)
 	defer j.cancel()
+	defer func() { j.stopReminder(time.Now().Add(proc.ExitWait)) }()
 	defer status.Leaving()
 	status.Enter("认领信箱")
 	if len(status.Stops) != 0 || task.PendingStop() {
@@ -1641,6 +1644,9 @@ func (j *runner) tick() {
 		return
 	}
 	j.look("轮询", func() { j.poll(v) })
+	if !task.Orphaned() && (j.Notice != nil || j.noticeJob != nil) {
+		j.look("提醒", j.remind)
+	}
 	if j.Gate.Done {
 		j.deliveredTree()
 	}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/notice"
 	"github.com/ckanner/flywheel/internal/panel"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -123,6 +124,9 @@ func paintUsage(p *panel.Page, s *task.State, now task.Runtime) {
 	ms := time.Millisecond
 	p.Work, p.Idle = time.Duration(u.WorkMS)*ms, time.Duration(u.WaitMS)*ms
 	p.Calls = u.Calls + u.Turns + u.PlanTurns
+	if txt := notice.Label(s.Notice); txt != "" {
+		p.Sections = append(p.Sections, panel.Section{Title: "飞轮 " + notice.Alias(p.ID), Rows: []panel.Row{{Text: txt}}})
+	}
 	if len(s.Meters) > 0 {
 		section := panel.Section{Title: "最近一次用量"}
 		for _, door := range []string{"claude", "codex", "agy"} {

@@ -659,6 +659,7 @@ type Ruling struct {
 }
 
 type State struct {
+	Notice       *Notice                `json:",omitempty"`
 	Report       *Report                `json:",omitempty"`
 	PlanPath     string                 `json:",omitempty"`
 	Granted      Allowance              `json:",omitzero"`

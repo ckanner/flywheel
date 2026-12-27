@@ -437,6 +437,7 @@ func (j *runner) recoverGroups() string {
 		end = time.Now().Add(stopWait)
 		defer task.RetryReads(end)()
 		j.report("jobs", j.sweepQueries(end))
+		j.stopReminder(end)
 		j.report("jobs", proc.StopJobs(j.job, end))
 		j.job = nil
 		// 先把信号发完，删副本不能占掉后面座位的清理时间。

@@ -13,6 +13,7 @@ import (
 
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/hook"
+	"github.com/ckanner/flywheel/internal/notice"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -406,6 +407,16 @@ func (j *runner) apply(e *event) string {
 	}
 	action := ""
 	switch e.Kind {
+	case "notice.intent", "notice.result":
+		if n := s.Notice; n != nil && task.Num(n.Since) == d.ID {
+			if e.Kind == "notice.intent" {
+				n.Target = d.Output
+				n.Status = "sending"
+				n.Tries++
+			} else {
+				n.Status = d.Output
+			}
+		}
 	case "inspect.result":
 		if d.Report != nil {
 			s.Report = d.Report
@@ -741,6 +752,9 @@ func (j *runner) apply(e *event) string {
 	hook.Mail(s, g.Letter)
 	j.stopping = s.Stopped && !s.StopComplete
 	j.panel()
+	if task.Config.Version() != "" {
+		notice.Update(s, e.Seq, e.At)
+	}
 	return action
 }
 
