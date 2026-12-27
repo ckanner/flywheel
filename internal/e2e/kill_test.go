@@ -534,7 +534,9 @@ func TestReferenceIsNotSmaller(t *testing.T) {
 		for _, door := range []string{"claude", "codex"} {
 			t.Run(fmt.Sprintf("%s/长路=%v", door, long), func(t *testing.T) {
 				t.Parallel()
-				notShrunk(t, door, long, reference(t, door, host(), long).all)
+				r := reference(t, door, host(), long)
+				notShrunk(t, door, long, r.all)
+				r.export(t, door, long)
 			})
 		}
 	}
@@ -558,7 +560,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 		t.Fatalf("放过的名单不对：%s", strings.Join(bad, "；"))
 	}
 	for _, door := range []string{"claude", "codex"} {
-		ref := reference(t, door, host(), long)
+		ref := killBaseline(t, door, long)
 		notShrunk(t, door, long, ref.all)
 		insts := byInstance(ref.all)
 		if wide := listWidth(insts); len(wide) > 0 {
@@ -568,7 +570,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 		seen, left := map[string]int{}, 0
 		short := map[string]bool{} // 短的那条路上问过、答过的每一处代码
 		if long {
-			for inst, steps := range byInstance(reference(t, door, host(), false).all) {
+			for inst, steps := range byInstance(killBaseline(t, door, false).all) {
 				for _, p := range steps {
 					if p.probing() {
 						short[strings.SplitN(inst, "#", 2)[0]+" "+codeOf(inst, p.place)] = true
@@ -594,11 +596,14 @@ func killAll(t *testing.T, long bool, step int, final string) {
 		}
 		whole := len(probes) + (len(plan)+step-1)/step // 该杀几次，排之前就定了
 		t.Run(door, func(t *testing.T) {
+			part := batch(t, door, long, ref, whole, step)
+			whole := part.size()
 			var mu sync.Mutex
 			planned, exact, earlier := 0, 0, 0
 			var missed, loosened, first []string // 杀得不准的，一个一行：要杀的和真杀的各是哪种局面
 			var spared []sparedPoint
 			t.Cleanup(func() {
+				part.write(t, planned, len(missed), len(spared))
 				slices.Sort(missed)
 				for _, line := range spareReport(door, spared) { // 单独几行，一行一个：交卷时要看的就是这几行
 					t.Log(line)
@@ -628,7 +633,10 @@ func killAll(t *testing.T, long bool, step int, final string) {
 			for i := 0; i < len(plan); i += step {
 				picked = append(picked, plan[i])
 			}
-			for _, p := range append(picked, probes...) {
+			for i, p := range append(picked, probes...) {
+				if !part.includes(i) {
+					continue
+				}
 				steps := insts[p.inst]
 				name := steps[p.n-1].name
 				t.Run(fmt.Sprintf("%s-%d-%s", p.inst, p.n, strings.ReplaceAll(name, "/", "_")), func(t *testing.T) {

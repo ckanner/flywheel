@@ -34,7 +34,9 @@ jobs:
           python3 - <<'PY'
           import json, os
           groups = {
-              "failure": [f"kill-{way}-{door}" for way in ("short", "long") for door in ("claude","codex")] + ["busy", "recovery"],
+              "failure": [f"kill-short-{door}" for door in ("claude","codex")] + [
+                  f"kill-long-{door}-{i}" for door in ("claude","codex") for i in range(1,4)
+              ] + ["busy", "recovery"],
               "repeat": [f"repeat-{i}" for i in range(1,6)],
               "models": ["mutants", "sessions"],
               "race": ["race"],
@@ -47,8 +49,31 @@ jobs:
               print("matrix="+json.dumps(selected),file=out)
           PY
 
-  verify:
+  reference:
     needs: plan
+    if: contains(needs.plan.outputs.matrix, 'kill-long-')
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Record the two reference paths
+        run: bash .github/fw-full/qualification.sh reference "$RUNNER_TEMP/reference"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference
+          path: ${{ runner.temp }}/reference
+          retention-days: 14
+          if-no-files-found: error
+
+  verify:
+    needs: [plan, reference]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.reference.result == 'success' || needs.reference.result == 'skipped') }}
     name: ${{ matrix.job }}
     runs-on: macos-latest
     timeout-minutes: 350
@@ -64,6 +89,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
+      - uses: actions/download-artifact@v4
+        if: startsWith(matrix.job, 'kill-long-')
+        with:
+          name: reference
+          path: ${{ runner.temp }}/reference
       - name: Check the selected group
         run: |
           set -eo pipefail
@@ -76,3 +106,19 @@ jobs:
           path: ${{ runner.temp }}/qualification
           retention-days: 14
           if-no-files-found: error
+
+  coverage:
+    needs: [reference, verify]
+    if: ${{ !cancelled() && needs.reference.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kill-long-*
+          path: ${{ runner.temp }}/parts
+      - run: |
+          python3 -B .github/fw-full/test_parts.py
+          python3 -B .github/fw-full/check_parts.py "$RUNNER_TEMP/parts" "$GITHUB_SHA"

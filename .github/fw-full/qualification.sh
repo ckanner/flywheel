@@ -48,12 +48,28 @@ run_group() {
 }
 
 case "$job" in
-  kill-short-claude|kill-short-codex|kill-long-claude|kill-long-codex)
+  reference)
+    export FW_KILL_REV="$(git rev-parse HEAD)" FW_KILL_EXPORT="$out"
+    run_group ./internal/e2e '^TestReferenceIsNotSmaller$' reference
+    for door in claude codex; do
+      for long in true false; do test -s "$out/$door-$long.json"; done
+    done
+    ;;
+  kill-short-claude|kill-short-codex|kill-long-claude|kill-long-codex|kill-long-claude-[123]|kill-long-codex-[123])
     name=TestKillEverywhere
-    if [[ "$job" == kill-long-* ]]; then name=TestKillLongWay; fi
+    door=${job##*-}
+    if [[ "$job" == kill-long-* ]]; then
+      name=TestKillLongWay
+      if [[ "$door" =~ ^[123]$ ]]; then
+        export FW_KILL_REV="$(git rev-parse HEAD)" FW_KILL_IMPORT="$RUNNER_TEMP/reference"
+        export FW_KILL_PART="$door/3" FW_KILL_REPORT="$out/part.json"
+        door=${job#kill-long-}
+        door=${door%-*}
+      fi
+    fi
     export FW_KILL_ALL=1
-    run_group ./internal/e2e "^$name$/^${job##*-}$" kills
-    grep -q "^    --- PASS: $name/${job##*-} " "$out/kills.log"
+    run_group ./internal/e2e "^$name$/^$door$" kills
+    grep -q "^    --- PASS: $name/$door " "$out/kills.log"
     ;;
   busy)
     export FW_BUSY=300
