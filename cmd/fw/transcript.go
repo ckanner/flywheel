@@ -352,11 +352,12 @@ func (j *runner) uptoOffset(remaining []inboxItem) int64 {
 			}
 			continue
 		}
-		if m.ChatSize == nil {
-			// 提到当前记录但缺长度：先不往前读。
-			return curOff
-		}
 		if end < 0 {
+			// 只按第一条相关消息取分界。后面另有一条缺长度，
+			// 不能把已经明确早于当前钩子的记录拖到该钩子之后。
+			if m.ChatSize == nil {
+				return curOff
+			}
 			end = *m.ChatSize
 		}
 		if away && m.Op == "start" && !slices.Contains([]string{"缺少 turn_id 或 prompt_id", "缺少 session_id"}, lack) {

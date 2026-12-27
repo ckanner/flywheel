@@ -936,6 +936,18 @@ def _reclosed(model):
         j.line("s1", "start", 7, None); j.tick(); yield "记录里写出了下一轮：在忙，不收", (j.done, _busy(j)), (False, ("busy", ("s1", 7)))
     j = _begin(model); _say(j, "start", 6, now=True); _say(j, "stop", 6, now=True); _say(j, "start", 6, now=True); j.act("merge"); j.tick(); yield "隔一眼没有下一轮：还等着安静", (j.done, j.asked), (False, False); yield "安静满了还没有下一轮：不办，问人", _owed(j), (True, False); yield "再按就办", j.act("merge"), True
 def _queued(model):
+    for missing in ("path", "size"):
+        # 前一轮没有开始钩子，停下也坏了。后面缺长度的消息不能盖掉前面报过的分界。
+        j = _begin(model)
+        j.line("s1", "start", 6, None)
+        _say(j, "stop", 6, lack="turn")
+        _say(j, "start", 7)
+        j.line("s1", "end", 6, "done")
+        j.line("s1", "start", 7, None)
+        _say(j, "session", src="compact", lack=missing)
+        _all(j)
+        yield "后面还有一条缺 %s：还在忙第 7 轮" % missing, _busy(j), ("busy", ("s1", 7))
+        yield "不能合并", j.act("merge"), False
     j = _begin(model, "fail"); _say(j, "start", 3, now=True); j.line("s1", "start", 3, None); j.look(); _say(j, "start", 3, now=True); j.check(True); _say(j, "stop", 3, now=True)
     yield "忙时又打一句，检查没过，停下一到：不当场换启动号", j.launch, 1; j.line("s1", "start", 4, None); j.tick(); yield "那一句自己开了一轮：在忙，还是不换", (j.launch, _busy(j)), (1, ("busy", ("s1", 4)))
     _say(j, "start", 4, now=True); _say(j, "stop", 4, now=True); yield "没有自己的开始的那一轮里又打一句，停了：还是不当场换", j.launch, 1
