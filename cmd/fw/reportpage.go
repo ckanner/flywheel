@@ -63,7 +63,9 @@ func showStudyReport(p *panel.Page, dir string, u *task.Investigation) error {
 	return nil
 }
 func describeStudy(s published, spec task.Spec) livePage {
-	v := livePage{bindings: map[string][]string{}, Inputs: map[string]string{}, Confirm: map[string]string{"x": "停止这次调查？", "c": "带着本版报告开始规划修复？"}}
+	v := livePage{bindings: map[string][]string{}}
+	v.Inputs = map[string]string{}
+	v.Confirm = map[string]string{"x": "停止这次调查？", "c": "带着本版报告开始规划修复？"}
 	v.Version = pageVersion(task.Instance(), spec.Version(), s.State)
 	p, q, u := &v.Page, spec.Inquiry, s.Study
 	p.ID, p.Title, p.Tag, p.Status, p.Detail = task.ID, spec.Name, "弄清楚", s.Line, "只读 · "+shortCode(q.Commit)
