@@ -221,10 +221,15 @@ func GuardClient(role string) *os.File {
 		if errors.Is(err, io.EOF) {
 			_ = cmd.Wait()
 		}
+		// The guard may have been killed in the middle of registration.
+		// Fail this launch, retaining the seat diagnostic and the group lock
+		// until its registration can be reclaimed by the next launch.
+		untilExec.Close()
+		failure := fmt.Errorf("等待 %s 守护进程 %d 就绪：%w", role, cmd.Process.Pid, err)
 		if last := LastLine(logPath); last != "" {
-			panic(fmt.Errorf("等待 %s 守护进程 %d 就绪：%w：%s", role, cmd.Process.Pid, err, last))
+			failure = fmt.Errorf("%w：%s", failure, last)
 		}
-		panic(fmt.Errorf("等待 %s 守护进程 %d 就绪：%w", role, cmd.Process.Pid, err))
+		task.Check(failure)
 	}
 	return untilExec
 }
