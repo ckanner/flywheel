@@ -9,6 +9,11 @@ on:
         type: choice
         options: [all, failure, repeat, race, models, features]
         default: all
+      arch:
+        description: macOS architecture for the entire group
+        type: choice
+        options: [arm64, intel]
+        default: arm64
   push:
     branches: [flywheel-rex, flywheel-rex-ci]
 
@@ -24,6 +29,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[fw-failure]') || contains(github.event.head_commit.message, '[fw-models]') || contains(github.event.head_commit.message, '[fw-race]') || contains(github.event.head_commit.message, '[fw-repeat]') || contains(github.event.head_commit.message, '[fw-features]')
     runs-on: ubuntu-latest
     outputs:
+      # Always record and replay an interruption path on the same platform.
+      machine: ${{ (inputs.arch == 'intel' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[fw-intel]'))) && 'macos-26-intel' || 'macos-latest' }}
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
       - id: select
@@ -53,7 +60,7 @@ jobs:
   reference:
     needs: plan
     if: contains(needs.plan.outputs.matrix, 'kill-long-')
-    runs-on: macos-latest
+    runs-on: ${{ needs.plan.outputs.machine }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +83,7 @@ jobs:
     needs: [plan, reference]
     if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.reference.result == 'success' || needs.reference.result == 'skipped') }}
     name: ${{ matrix.job }}
-    runs-on: macos-latest
+    runs-on: ${{ needs.plan.outputs.machine }}
     timeout-minutes: 350
     strategy:
       fail-fast: false

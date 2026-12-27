@@ -9,6 +9,8 @@ mkdir -p "$out"
 git rev-parse HEAD
 go version
 git --version
+sw_vers
+uname -m
 
 # 负载过高时让各场地按已有的退出路径自行收场。监视器异常退出也不能变成通过。
 export FW_HEARTBEAT="$(cd "$out" && pwd)/heartbeat"
