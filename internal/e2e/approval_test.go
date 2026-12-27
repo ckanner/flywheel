@@ -516,7 +516,8 @@ func discussDeliverable(t *testing.T, auto, amend, art bool) {
 		}
 		l.killJudge()
 		invoke(false, "ctl", "merge", l.task, "1")
-		if !get().Finished() || get().Plan.Signed != imported.ID || read(root+"/code.txt") != "开工" {
+		restored := get()
+		if !restored.Finished() || restored.Plan.Signed != imported.ID || read(root+"/code.txt") != "开工" {
 			l.fail("失去签收")
 		}
 		if _, e := os.Lstat(l.tree + "/.fw"); !os.IsNotExist(e) {
