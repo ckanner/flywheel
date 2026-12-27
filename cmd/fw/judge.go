@@ -268,6 +268,7 @@ func judge(parent int, status *proc.Judge) {
 			nextGuards = task.Awake() + 1000
 		}
 		if j.issues[mailSource].count == 0 && j.Mailbox == "" && task.Awake() >= next {
+			started := task.Awake()
 			if j.Problem == "" {
 				if j.h == nil {
 					status.Enter("认领窗格")
@@ -292,7 +293,7 @@ func judge(parent int, status *proc.Judge) {
 					j.look("对话记录", func() { j.readTranscriptTo(j.currentView(), j.broken.Path, j.broken.Offset) })
 				}
 			}
-			next = schedule.afterPoll(j, j.nextLook())
+			next = schedule.afterPoll(j, j.afterHostScan(started, task.Awake(), j.nextLook()))
 		}
 		// 等信箱时已能收件。open 可以报告进度，find 仍要等认领的答复。
 		why := cmp.Or(mailDisplay(j.State, j.Mailbox), j.Problem)
@@ -311,6 +312,17 @@ func judge(parent int, status *proc.Judge) {
 		}
 		status.Answer(proc.Answer{Ready: ready, Mailbox: j.Mailbox != "" || waiting != "", Waiting: waiting != "", Phase: why, Cleanup: j.Cleanup}, 15*time.Millisecond)
 	}
+}
+
+// A missing pane can require enumerating every Rex session. When already
+// waiting for a human, give the inbox at least the cost of one such scan,
+// capped at the normal one-second poll. Commands and probes keep running.
+func (j *runner) afterHostScan(started, now, next int64) int64 {
+	if j.h != nil && j.h.Mode == "rex" && j.Gate.Paused && j.Reopen == "" && j.job == nil &&
+		(slices.Contains(j.Held, "plan") || slices.Contains(j.Held, "dev")) {
+		return max(next, now+min(now-started, 1000))
+	}
+	return next
 }
 
 func (j *runner) nextLook() int64 {
