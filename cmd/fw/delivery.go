@@ -45,7 +45,7 @@ func (j *runner) finishIntegration(d facts, w gate.Seen) {
 	} else {
 		p.Status, p.Problem = task.Refused, d.Problem
 		if p.Problem == "" {
-			p.Problem = "合成版本复查中断，请核实后重试"
+			p.Problem = "合成版本复查中断"
 		}
 	}
 	s.Delivery, s.Stage = &p, ""
@@ -77,7 +77,7 @@ func (j *runner) recoverDelivery() error {
 		return err
 	}
 	if head != p.End {
-		p.Status, p.Problem = task.Refused, "上一次交付没有确认目标位置，请重新核实"
+		p.Status, p.Problem = task.Refused, "上一次交付没有确认目标位置"
 		j.planDelivery(p)
 		return nil
 	}
@@ -154,7 +154,7 @@ func (j *runner) mergeApproved(d *facts) (wait bool, err error) {
 		if same && prior.Status == task.Reviewed && prior.Tree != p.Tree && p.Confirm {
 			p.Status = task.Reviewed
 			j.record("delivery.repage", facts{Delivery: &p, Code: t.Code, Table: t.Table})
-			return false, errors.New("目标分支再次变化，请查看新交付页")
+			return false, errors.New("目标分支再次变化，已更新交付页")
 		}
 	}
 	if p.Branch != o.Target || p.From != o.Commit || p.Code != t.Code {

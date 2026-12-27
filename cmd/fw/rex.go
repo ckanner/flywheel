@@ -17,6 +17,7 @@ import (
 
 	"github.com/ckanner/flywheel/internal/agreement"
 	"github.com/ckanner/flywheel/internal/evidence"
+	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/proc"
 	"github.com/ckanner/flywheel/internal/task"
@@ -84,6 +85,9 @@ func paletteRow(id, inst, scope string, c task.Spec, s *task.State, missing bool
 			r.add("暂停", "pause")
 		}
 		return r
+	}
+	if g.Wait != nil && g.Wait.Kind == "deliver" && s.Shelved == g.Wait.ID && !g.Quota && !s.Planning() {
+		return nil
 	}
 	if !s.Needs && g.Wait == nil && !g.Quota {
 		return nil
@@ -288,6 +292,20 @@ func rexEntry(a []string) error {
 	switch {
 	case a[0] == "kinds" && len(a) == 1:
 		return send([]pick{{"build", "做出来"}, {"auto", "做出来，别停"}})
+	case a[0] == "project" && (len(a) == 2 || len(a) == 3):
+		root, e := projectPath(a[1])
+		if e != nil {
+			return e
+		}
+		var apply string
+		if len(a) == 3 {
+			apply = a[2]
+		}
+		setup, e := flow.Configure(context.Background(), task.Home, root, apply)
+		if e != nil {
+			return e
+		}
+		return send(setup)
 	case a[0] == "begin" && len(a) == 4:
 		root, e := projectPath(a[1])
 		if e != nil {

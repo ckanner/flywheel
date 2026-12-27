@@ -657,6 +657,8 @@ type State struct {
 	Plan         *PlanState             `json:",omitempty"`
 	CurrentBuild *Build                 `json:",omitempty"`
 	ObservedChat bool                   `json:",omitempty"`
+	Public       *Publication           `json:",omitempty"`
+	Shelved      int                    `json:",omitempty"`
 	Delivery     *Delivery              `json:",omitempty"`
 	Usage        *Usage                 `json:"usage,omitempty"`
 	Reports      map[string]Certificate `json:"reports,omitempty"`

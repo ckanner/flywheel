@@ -187,6 +187,22 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 			Obs:   obs,
 		}, *d, w)
 		s.Reopen = a[0]
+	case "shelve", "unshelve":
+		if len(a) != 1 || id <= 0 || g.Wait == nil || g.Wait.Kind != "deliver" || g.Wait.ID != id || g.Paused || s.Session != "idle" || g.Wait.Key == nil || *g.Wait.Key != j.version(task.Snapshot{Code: w.Code, Table: w.Table}) {
+			return false
+		}
+		if m.Op == "shelve" {
+			s.Shelved = id
+		} else {
+			s.Shelved = 0
+		}
+	case "push", "pr":
+		p := d.Public
+		preview := *g
+		if p == nil || p.Request != d.ID || !p.Pending || p.Op != m.Op || p.Code != w.Code || p.Page != id || len(a) != 1 || sessionProjection(s) != "idle" || !preview.Merge(id, w) {
+			return false
+		}
+		s.Public = p
 	case "merge":
 		if task.Config.Order != "" {
 			p := d.Delivery

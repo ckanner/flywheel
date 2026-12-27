@@ -36,8 +36,20 @@ local function start(ctx)
     local ok, v = pcall(rex.block.call,"com.superlogical.terminal","pwd",{})
     if ok and v and v.pwd then path=v.pwd end
   end
-  local repo = ask("确认项目目录和其中的 project.toml",path)
+  local repo = ask("确认项目目录",path)
   if not repo then return end
+  local config=call("project",repo)
+  if config.preview and config.preview~="" then
+    if not config.commands or #config.commands==0 then
+      return inform("未找到检查命令，请先准备配置 " .. config.path)
+    end
+    local yes=pick("首次设置 · " .. config.root,{
+      {id="edit",title="先不写，自己配置",note=config.path},
+      {id="yes",title="确认检查并保存",note=config.content}
+    })
+    if yes~="yes" then return end
+    call("project",repo,config.preview)
+  end
   local r=call("begin",repo,mode,text)
   return r
 end

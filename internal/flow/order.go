@@ -20,6 +20,7 @@ import (
 )
 
 type Order struct {
+	Origin                                      string             `json:",omitempty"`
 	Answers                                     []Answer           `json:",omitempty"`
 	Changes                                     []agreement.Change `json:",omitempty"`
 	ReviewID                                    string             `json:",omitempty"`

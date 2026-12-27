@@ -13,6 +13,12 @@ Codex through `fw connect codex`, inspect the hook commands before trusting them
 Use a trusted project and a reviewed `project.toml`. The configuration can also
 live outside the repository. Omit `--request` to read the request from stdin.
 
+Run `fw project --repo .` to preview checks and test globs inferred from the
+current commit. Confirm with `--apply <digest>` to save a new configuration under
+`$FW_HOME/projects/`. Existing files are preserved. Without `--project` an
+in-repository `project.toml` takes precedence. Its contents must match the
+starting commit. The Rex action offers the same preview on first use.
+
 ```bash
 fw start T2 --repo . --project project.toml --request "Show a label for an empty list"
 ```
@@ -103,3 +109,14 @@ or resume, and inspect quota holds. A connected graphical client is needed
 for the native prompts. Press `d` for the diff, `l` for recent events and
 `e` for evidence. Press `q` to close a floating view. The diff shows up to
 2,000 lines. Remove custom branch merge options before a local delivery.
+
+## Send or defer a delivery
+
+Use `h` to put a delivery aside and `h` again to return. The approved page stays
+available. For a single, credential-free GitHub `origin`, press `u` to push the
+reviewed commit to a new task branch. Press `g` separately to open a PR with the
+page title. Each action requires Enter. An absolute local bare destination also
+supports push. Use your normal GitHub CLI login. An existing branch at another
+commit is never updated. If a receipt is lost, verify the remote entry and
+confirm again. The next attempt checks that entry before creating anything.
+Neither action merges a PR or changes your local destination branch.

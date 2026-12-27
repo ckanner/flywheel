@@ -56,7 +56,7 @@ func (g Git) Prepare(ctx context.Context, branch, from, code, subject string) (t
 		}
 		out, err := g.Run(ctx, "merge-tree", "--write-tree", "--merge-base="+from, head, side)
 		if err != nil {
-			return p, fmt.Errorf("合成失败，请检查冲突：%w", err)
+			return p, fmt.Errorf("合成失败或存在冲突：%w", err)
 		}
 		if !evidence.ObjectID(out) {
 			return p, errors.New("合成没有给出唯一的树")
@@ -218,7 +218,7 @@ func (g Git) Apply(ctx context.Context, p task.Transfer) error {
 	}
 	tip, err := g.Resolve(ctx, p.Branch)
 	if err != nil || tip != p.End {
-		return errors.New("交付后的分支位置无法确认，请核实")
+		return errors.New("交付后的分支位置无法确认")
 	}
 	return nil
 }

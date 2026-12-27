@@ -174,6 +174,9 @@ func judge(parent int, status *proc.Judge) {
 	}
 	if j.mailOp != "stop" {
 		task.Check(j.recoverDelivery())
+		if j.publishing() {
+			j.finishPublic()
+		}
 	}
 	task.PollReads()
 	lock := status.TakeInbox()
@@ -1214,7 +1217,10 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 		}
 	}
 	d := facts{ID: name, Message: &m}
-	if m.Op == "amend" {
+	if j.publishing() && (isPageOp(m.Op) || m.Op == "amend") {
+		d.Refusal = "上次远端操作还在核对"
+	}
+	if m.Op == "amend" && d.Refusal == "" {
 		if err := j.prepareAmend(&d); err != nil {
 			d.Refusal = planReason(err)
 		}
@@ -1275,6 +1281,11 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 			d.Refusal = "交付页暂不可用，会话未空闲或窗格未就绪"
 		}
 	}
+	if publishOp(m.Op) && d.Refusal == "" {
+		if err := j.publicIntent(&d); err != nil {
+			d.Refusal = err.Error()
+		}
+	}
 	if m.Op == "merge" && task.Config.Order != "" && !j.Gate.Done && d.Refusal == "" {
 		wait, err := j.mergeApproved(&d)
 		if wait {
@@ -1292,6 +1303,9 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	}
 	stopped := j.Stopped
 	j.record("ctl."+m.Op, d)
+	if publishOp(m.Op) && j.Decisions[name] == "" && j.publishing() && j.Public.Request == name {
+		j.startPublic()
+	}
 	if (j.retire || j.Stopped) && j.status != nil {
 		j.status.Leaving()
 	}
@@ -1299,6 +1313,9 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 		j.recoverGroups()
 	} else if j.retire || j.Gate.Paused || j.Gate.Quota {
 		j.cancel()
+	}
+	if j.publishing() && (j.Stopped || j.Gate.Paused || j.Gate.Quota || j.retire) {
+		j.finishPublic()
 	}
 	return j.Decisions[name], true
 }
@@ -1644,6 +1661,12 @@ func (j *runner) lookClients(v map[string]bool) bool {
 
 func (j *runner) poll(v map[string]bool) {
 	s, g := j.State, j.Gate
+	if j.publishing() {
+		if j.job != nil && !j.job.Done() {
+			return
+		}
+		j.finishPublic()
+	}
 	if g.Done || s.Cleanup {
 		return
 	}

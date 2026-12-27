@@ -20,6 +20,7 @@ import (
 func TestApprovedMovedBeforeApply(t *testing.T) { approvedLoop(t, "moved") }
 func TestApprovedNativeLoop(t *testing.T)       { approvedLoop(t, "direct") }
 func TestApprovedIntegration(t *testing.T)      { approvedLoop(t, "integrate") }
+func TestApprovedPublication(t *testing.T)      { approvedLoop(t, "push") }
 func TestApprovedReconfirmation(t *testing.T)   { approvedLoop(t, "again") }
 func TestApprovedLostMergeReceipt(t *testing.T) { approvedLoop(t, "restart") }
 
@@ -42,6 +43,11 @@ func approvedLoop(t *testing.T, mode string) {
 	l.write(l.tree+"/test_word.py", "import unittest, pathlib\nclass Words(unittest.TestCase):\n def test_word(self): self.assertIn(pathlib.Path('code.txt').read_text(), ['partial','correct'])\n")
 	git("add", "test_word.py")
 	git("commit", "-qm", "red")
+	bare := l.dir + "/bare.git"
+	if mode == "push" {
+		git("init", "--bare", "-q", bare)
+		git("remote", "add", "origin", bare)
+	}
 	const command = "/usr/bin/python3 -B -m unittest discover -v"
 	const page = `# Word
 原话：显示正确的词
@@ -158,6 +164,43 @@ func approvedLoop(t *testing.T, mode string) {
 	}
 	before := git("rev-parse", "main")
 	id := s.Gate.Wait.ID
+	if mode == "push" {
+		var latest task.State
+		load := func() bool { latest = task.State{}; return task.ReadJSON(dir+"state.json", &latest) == nil }
+		l.do("shelve", task.Num(id))
+		if !load() || latest.Shelved != id || latest.Gate.Done {
+			l.fail("未保留待交付页")
+		}
+		l.do("unshelve", task.Num(id))
+		if c, _ := l.ctl("pr", task.Num(id)); c == 0 {
+			l.fail("未推送就开合并请求")
+		}
+		if c, _ := l.ctl("push", task.Num(id+1)); c == 0 {
+			l.fail("能推送旧页")
+		}
+		git("remote", "set-url", "origin", l.dir+"/other.git")
+		if c, _ := l.ctl("push", task.Num(id)); c == 0 {
+			l.fail("推送目的地变化仍能推送")
+		}
+		git("remote", "set-url", "origin", bare)
+		l.arm("stage", "publish-before-receipt", 1)
+		l.do("push", task.Num(id))
+		l.poll("丢了推送回执", func() bool { return load() && latest.Public != nil && !latest.Public.Pending })
+		l.wasKilled()
+		first := *latest.Public
+		if first.Pushed || first.Problem == "" || git("--git-dir="+bare, "rev-parse", first.Ref) != first.End {
+			l.fail("回执丢失后误报成功或没有推送 %+v", first)
+		}
+		l.killJudge()
+		l.untilWait("deliver")
+		l.do("push", task.Num(id))
+		l.poll("确认上一次结果", func() bool {
+			return load() && latest.Public != nil && !latest.Public.Pending && latest.Public.Request != first.Request
+		})
+		if p := latest.Public; !p.Pushed || p.Problem != "" || p.End != first.End || p.Ref != first.Ref || p.URL != "" || git("rev-parse", "main") != before || git("--git-dir="+bare, "rev-parse", p.Ref+"^{tree}") != s.Gate.Wait.Key.Code || latest.Gate.Done {
+			l.fail("推送回执与分支不符 %+v", p)
+		}
+	}
 	if mode == "restart" {
 		l.arm("judge", "delivery-applied", 1)
 	}
@@ -180,7 +223,7 @@ func approvedLoop(t *testing.T, mode string) {
 			code, msg = l.ctl("merge", task.Num(id))
 		}()
 		v := l.pausedAt("judge#1", "delivery-before-apply")
-		l.write(root+"/other", "advance in flight")
+		l.write(root+"/other", "new")
 		git("add", "other")
 		git("commit", "-qm", "concurrent work")
 		before = git("rev-parse", "main")
@@ -218,6 +261,9 @@ func approvedLoop(t *testing.T, mode string) {
 		l.fail("复查不符 %+v", p)
 	}
 	if p.NeedsCheck() {
+		if read(root+"/other") != "new" {
+			l.fail("并行提交的内容丢失")
+		}
 		merged, e := flow.Restore(dir, final.Reports["1/1/integrate"])
 		l.ok(e)
 		if merged.Checks == nil || !merged.Book.Ledger.Passed() || merged.Book.Candidate != p.Tree || len(merged.Calls) != 1 || merged.Calls[0].Session != "review" {

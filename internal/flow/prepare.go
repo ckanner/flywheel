@@ -84,7 +84,7 @@ func (p Prepare) begin(ctx context.Context) (Order, error) {
 	if _, e = os.Lstat(tree + "/.fw"); !os.IsNotExist(e) {
 		return blank, errors.New("基线或副本占用了 .fw，须先处理")
 	}
-	return Order{Task: p.ID, Root: repo.Dir, Tree: tree, Commit: commit, Base: base, Target: pr.Git.Into, Project: pr, Version: 1, Developer: p.Developer, Reviewer: p.Reviewer}, nil
+	return Order{Origin: repo.Origin(ctx), Task: p.ID, Root: repo.Dir, Tree: tree, Commit: commit, Base: base, Target: pr.Git.Into, Project: pr, Version: 1, Developer: p.Developer, Reviewer: p.Reviewer}, nil
 }
 
 func (p Prepare) Prepare(ctx context.Context) (Proposal, error) {

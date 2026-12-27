@@ -26,6 +26,7 @@ type facts struct {
 	Runtime      *task.Runtime     `json:",omitempty"`
 	Plan         *task.PlanState   `json:",omitempty"`
 	Build        *task.Build       `json:",omitempty"`
+	Public       *task.Publication `json:",omitempty"`
 	Delivery     *task.Delivery    `json:",omitempty"`
 	Certificate  *task.Certificate `json:",omitempty"`
 	HoldStage    bool              `json:",omitempty"`
@@ -395,6 +396,8 @@ func (j *runner) apply(e *event) string {
 	switch e.Kind {
 	case "plan.change":
 		j.planEvent(d)
+	case "publish.result":
+		j.adoptPublic(d)
 	case "delivery.repage":
 		p := *d.Delivery
 		if !g.Repage(p.Page, w) {

@@ -43,6 +43,9 @@ func stage(args []string) error {
 	}
 	task.LoadSpec()
 	tree := filepath.Join(filepath.Dir(out), "tree")
+	if kind == "publish" {
+		return publishStage(key, out, tree)
+	}
 	if kind == "draft" || kind == "approve" {
 		return planStage(kind, key, out, tree)
 	}

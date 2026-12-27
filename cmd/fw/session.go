@@ -143,9 +143,9 @@ func changeSource(in changeInput) changeAction {
 	return changeStartNew
 }
 
-// 收不回来的事只有这一份单子：换启动号、摆交付页，以及人按的 merge/ack/rework。
+// 收不回来的事只有这一份单子：换启动号、摆交付页，以及交付页上的决定。
 func isIrreversibleOp(op string) bool {
-	return op == "merge" || op == "ack" || op == "rework"
+	return op == "merge" || op == "ack" || op == "rework" || publishOp(op) || op == "shelve" || op == "unshelve"
 }
 
 func gatePreview(g *gate.State, w gate.Seen) (string, bool) {

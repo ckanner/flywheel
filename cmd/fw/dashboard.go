@@ -119,6 +119,9 @@ func (v *livePage) waitFor(s *task.State, o flow.Order, page agreement.Page) str
 				p.Status = d.Problem
 			}
 		}
+		if p.Actions[0].Disabled == "" {
+			v.publication(s, o)
+		}
 		v.button("r", "返工", "rework", id)
 		v.Inputs["r"] = "说哪里不对"
 		human := panel.Section{Title: "要你看", RightSide: true}

@@ -46,8 +46,14 @@ func manual(args []string) error {
 		if e = flags.Parse(args[2:]); e != nil {
 			return e
 		}
-		if flags.NArg() != 0 || *path == "" || *projectPath == "" {
+		if flags.NArg() != 0 || *path == "" {
 			return errors.New("用法 fw prepare 任务号 --repo 仓库 --page 约定 --project 项目配置")
+		}
+		if *projectPath == "" {
+			*projectPath, e = flow.DefaultConfig(ctx, task.Home, *root)
+			if e != nil {
+				return e
+			}
 		}
 		raw, e := task.ReadFile(*path, 1<<20)
 		if e != nil {

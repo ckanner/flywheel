@@ -57,7 +57,11 @@ func startConversation(id, dir string, args []string) error {
 		*request = string(b)
 	}
 	if *cfg == "" {
-		*cfg = filepath.Join(*root, "project.toml")
+		var e error
+		*cfg, e = flow.DefaultConfig(context.Background(), task.Home, *root)
+		if e != nil {
+			return e
+		}
 	}
 	host.FromEnv().CheckVersion()
 	p := flow.Prepare{Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ProjectPath: *cfg, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
