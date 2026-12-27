@@ -72,7 +72,13 @@ func TestShorterTranscriptHasWayOut(t *testing.T) {
 	task.Put(j.Transcript, []byte(`{"type":"start","turn":"t1","prompt":"你帮我看看"}`+"\n"+`{"type":"end","turn":"t1","how":"done"}`+"\n"), 0o600)
 	j.tick()
 	task.Put(j.Transcript, []byte(`{"type":"start","turn":"t2","prompt":"短"}`+"\n"), 0o600) // 比读到的位置短
-	for range readLimit {
+	// Re-reading the same change immediately is still one observation.
+	j.tick()
+	if j.Gate.Paused || j.issues["对话记录"].count != 1 {
+		t.Fatal("第一次变短的记录没有先留下提醒")
+	}
+	for i := 1; i < readLimit; i++ {
+		time.Sleep(time.Second + 10*time.Millisecond)
 		j.tick()
 	}
 	if !j.Gate.Paused || !strings.Contains(j.Problem, j.Transcript) {
