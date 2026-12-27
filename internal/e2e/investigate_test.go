@@ -27,7 +27,9 @@ follow=any("Try again" in f.read_text() for f in P(".fw/facts").glob("*.txt"))
 peer=P(".fw/paper.json").exists()
 with (home/'observed').open('a') as f:f.write(str((peer,follow))+'\n')
 if peer:
- assert "Read,Glob,Grep" in sys.argv and ("--resume" in sys.argv)==follow
+ assert sys.argv[sys.argv.index("--tools")+1]=="Read,Glob,Grep,WebSearch" and ("--resume" in sys.argv)==follow
+ settings=json.loads(P(sys.argv[sys.argv.index("--settings")+1]).read_text())
+ assert set(("Edit","Write","Bash","WebFetch")).issubset(settings["permissions"]["deny"])
  paper=json.loads(P(".fw/paper.json").read_text())
  assert paper["Version"]==(2 if follow else 1)
  payload=dict(supported=True,reason="exact quote",evidence=[dict(id="E1",valid=True,reason="only line")])

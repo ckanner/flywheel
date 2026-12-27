@@ -543,6 +543,19 @@ func discussProject(t *testing.T, auto, amend, art, split, blocks bool) {
 		q := await(task.PlanWaiting).Plan
 		invoke(true, "ctl", "approve", l.task, q.Report)
 		await(task.PlanApproved)
+		// Each handoff and the failed aggregate check must actually occur.
+		// A stalled stage still has the same deadline as any single review.
+		for _, segment := range []int{1, 2} {
+			l.poll("验收通过并交接第"+task.Num(segment)+"段", func() bool {
+				v := get()
+				key := task.Num(segment) + "/1/review"
+				return v.Gate.Segment > segment && v.CurrentBuild != nil && v.Reports[key].Order == v.CurrentBuild.Order
+			})
+		}
+		l.poll("整体退回最后一段", func() bool {
+			v := get()
+			return v.Gate.Segment == 3 && v.Rounds >= 3 && v.Reports["3/1/review"].Order != "" && read(root+"/code.txt") == "开工"
+		})
 		n := l.untilWait("deliver")
 		v := get()
 		if v.CurrentBuild == nil || v.CurrentBuild.Segments != 2 || v.Gate.Segment != 3 || v.Gate.Launch != 2 || v.Rounds != 4 || v.Plan.Automatic || v.Plan.Calls != 2 {
