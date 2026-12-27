@@ -83,7 +83,10 @@ func TestDashboardCountsVerifiedRounds(t *testing.T) {
 	j := runner{State: task.New()}
 	j.Thread = "t1"
 	j.Rounds = 1
-	eventAt := func(at int64, kind string, d facts) { j.track(event{At: at * 1000, Kind: kind, Data: d}) }
+	eventAt := func(at int64, kind string, d facts) {
+		d.Runtime = &task.Runtime{Boot: "boot-one", ActiveMS: at * 1000}
+		j.track(event{At: (100 - at) * 1000, Kind: kind, Data: d})
+	}
 	eventAt(1, "restart", facts{})
 	ev := &sessionStepData{Event: sessionEvent{Kind: "hook", Op: "start", SID: "t1", Turn: "n"}}
 	eventAt(2, "hook.start", facts{Session: ev})
@@ -100,8 +103,22 @@ func TestDashboardCountsVerifiedRounds(t *testing.T) {
 	j.Gate.Wait = &gate.Wait{Kind: "deliver", ID: 6, Key: &gate.Key{}}
 	eventAt(7, "gate.deliver", facts{})
 	v := panel.Page{}
-	paintUsage(&v, j.State, 12000)
+	paintUsage(&v, j.State, task.Runtime{Boot: "boot-one", ActiveMS: 12000})
 	if v.Work != 6*time.Second || v.Idle != 5*time.Second || v.Calls != 3 || j.Usage.FirstReview != "通过" || len(v.History) != 1 || v.History[0].Duration != 2*time.Second {
 		t.Fatal(v, j.Usage)
+	}
+}
+
+func TestUsageCountsOnlyKnownAwakeIntervals(t *testing.T) {
+	u := task.Usage{Mode: "work"}
+	for _, n := range []task.Runtime{{Boot: "A", ActiveMS: 250}, {Boot: "A", ActiveMS: 350}, {Boot: "A", ActiveMS: 300}, {Boot: "B", ActiveMS: 100000}, {Boot: "B", ActiveMS: 100001}} {
+		u = u.Measured(n)
+	}
+	if u.WorkMS != 101 {
+		t.Fatalf("clock jump or reboot changed usage %+v", u)
+	}
+	u.Mode = "done"
+	if u.Measured(task.Runtime{Boot: "B", ActiveMS: 105000}).Elapsed != u.Elapsed {
+		t.Fatal("task kept running")
 	}
 }

@@ -23,6 +23,7 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
+	Runtime      *task.Runtime     `json:",omitempty"`
 	Plan         *task.PlanState   `json:",omitempty"`
 	Build        *task.Build       `json:",omitempty"`
 	Delivery     *task.Delivery    `json:",omitempty"`
@@ -170,6 +171,10 @@ func (j *runner) record(kind string, d facts) string {
 	beforeTurn, beforeEnd, beforeGrace := j.Turn, j.End, j.GraceUntil
 	j.liveAwake = task.Awake()
 	defer func() { j.liveAwake = 0 }()
+	if task.Config.Version() != "" {
+		v := task.RuntimeNow()
+		e.Data.Runtime = &v
+	}
 	if kind == "missing" && j.sentAt != 0 && j.liveAwake-j.sentAt >= task.LostWait().Milliseconds() {
 		e.Data.Lost = true
 	}

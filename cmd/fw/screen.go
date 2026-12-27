@@ -113,7 +113,7 @@ func (d *dashboard) read(ctx context.Context) (screen terminal.Screen, err error
 		p, e := readPublished()
 		task.Check(e)
 		view := d.view(p)
-		paintUsage(&view.Page, p.State, time.Now().UnixMilli())
+		paintUsage(&view.Page, p.State, task.RuntimeNow())
 		if b := d.notice.Load(); b != nil && time.Since(b.when) < 8*time.Second {
 			view.Page.Hint = b.what
 		}

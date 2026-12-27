@@ -12,7 +12,7 @@ import (
 // Update strictly after recording an event, never during a tentative step.
 // The same projection is rebuilt on replay from event timestamps.
 func (j *runner) track(e event) {
-	if task.Config.Version() == "" || e.At <= 0 {
+	if task.Config.Version() == "" {
 		return
 	}
 	s := j.State
@@ -26,7 +26,9 @@ func (j *runner) track(e event) {
 		s.Usage = &task.Usage{}
 	}
 	u := s.Usage
-	*u = u.Until(e.At)
+	if e.Data.Runtime != nil {
+		*u = u.Measured(*e.Data.Runtime)
+	}
 	mode := "work"
 	switch {
 	case s.StopComplete || s.Gate.Done:
@@ -35,11 +37,11 @@ func (j *runner) track(e event) {
 		mode = "wait"
 	case s.Gate.Quota:
 		mode = "quota"
-	case s.Gate.Wait != nil && s.Gate.Wait.Kind != "appeal":
+	case !s.Planning() && s.Gate.Wait != nil && s.Gate.Wait.Kind != "appeal":
 		mode = "wait"
 	}
 	if mode != u.Mode {
-		u.Since = u.At
+		u.ModeStart = u.Elapsed
 		u.Mode = mode
 	}
 	if ev := e.Data.Session; ev != nil {
@@ -79,14 +81,14 @@ func (j *runner) track(e event) {
 		}
 	}
 	if strings.HasPrefix(e.Kind, "ctl.") && e.Data.Refusal == "" && e.Data.Message != nil &&
-		slices.Contains([]string{"answer", "ack", "decide", "rework", "merge", "approve", "revise", "baseline", "tier", "contract"}, e.Data.Message.Op) {
+		slices.Contains([]string{"answer", "ack", "decide", "rework", "merge", "approve", "revise", "amend", "baseline", "tier", "contract"}, e.Data.Message.Op) {
 		u.Decisions++
 	}
 	if e.Kind == "gate.check" {
 		if len(u.History) >= 64 {
 			u.History = slices.Clone(u.History[len(u.History)-63:])
 		}
-		u.History = append(u.History, task.RoundTime{Number: s.Rounds, Started: u.At})
+		u.History = append(u.History, task.RoundTime{Number: s.Rounds, Started: u.Elapsed})
 	}
 	if len(u.History) == 0 {
 		return
@@ -108,18 +110,18 @@ func (j *runner) track(e event) {
 	default:
 		return
 	}
-	r.Finished = u.At
+	r.Finished = u.Elapsed
 }
-func paintUsage(p *panel.Page, s *task.State, now int64) {
+func paintUsage(p *panel.Page, s *task.State, now task.Runtime) {
 	if s.Usage == nil {
 		return
 	}
-	u := s.Usage.Until(now)
+	u := s.Usage.Measured(now)
 	ms := time.Millisecond
 	p.Work, p.Idle = time.Duration(u.WorkMS)*ms, time.Duration(u.WaitMS)*ms
 	p.Calls = u.Calls + u.Turns + u.PlanTurns
-	if u.Mode == "wait" && !s.Stopped && u.Since > 0 {
-		p.Badge = "等了 " + panel.Duration(time.Duration(u.At-u.Since)*ms)
+	if u.Mode == "wait" && !s.Stopped && u.ModeStart > 0 {
+		p.Badge = "等了 " + panel.Duration(time.Duration(u.Elapsed-u.ModeStart)*ms)
 	}
 	for _, r := range u.History {
 		state, end, label := panel.Returned, r.Finished, r.Outcome
@@ -132,7 +134,7 @@ func paintUsage(p *panel.Page, s *task.State, now int64) {
 		if end == 0 {
 			state = panel.Working
 			label = "正在核对"
-			end = u.At
+			end = u.Elapsed
 		}
 		p.History = append(p.History, panel.Round{ID: r.Number, State: state, Result: label, Duration: ms * time.Duration(max(0, end-r.Started))})
 	}
