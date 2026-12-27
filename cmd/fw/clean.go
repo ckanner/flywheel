@@ -38,7 +38,7 @@ func checkRetirement(s *task.State) (project.Git, project.Retirement, error) {
 	if st, e := os.Lstat(filepath.Dir(work)); e != nil || !st.IsDir() {
 		return g, r, errors.New("工作目录有变化")
 	}
-	r = project.Retirement{Work: work, Instance: task.Instance(), Order: c.Order, Transfer: p.Transfer, Base: o.Base, Planning: c.Brief != "", Bring: o.Project.Paths.Bring}
+	r = project.Retirement{Agent: c.Dev.Agent, Work: work, Instance: task.Instance(), Order: c.Order, Transfer: p.Transfer, Base: o.Base, Planning: c.Brief != "", Bring: o.Project.Paths.Bring}
 	g = project.Git{Dir: o.Root}
 	return g, r, nil
 }

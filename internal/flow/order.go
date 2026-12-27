@@ -51,6 +51,9 @@ func (o Order) Page() (agreement.Page, error) {
 	if (o.Version == 1) != (o.Parent == "") || o.Parent != "" && !hashID(o.Parent) {
 		return p, errors.New("上次批准的版本缺失或编号不符")
 	}
+	if (o.Developer.Door == "agy") != (o.Developer.Agent != nil) || o.Developer.Door == "agy" && p.Difficulty != "日常" || o.Reviewer.Agent != nil {
+		return p, errors.New("开发端的项目钩子与档位不符")
+	}
 	if o.Developer.Door == o.Reviewer.Door {
 		return p, errors.New("开发和评审必须来自不同的提供方")
 	}

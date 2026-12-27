@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -41,6 +42,12 @@ func unwritten(s *task.State) bool {
 func native(c task.Client, role string, n int, id, note string, s *task.State) ([]string, []string) {
 	req := request(c, role, n, id, note)
 	req.Unwritten = c.Door == "claude" && role == "dev" && s.Thread == id && unwritten(s)
+	if a := task.Config.Dev.Agent; role == "dev" && a != nil {
+		task.Check(a.Check(req.Tree))
+		if *a != task.AgentImage(a.Original, a.Mode, seat.AgyHooks(task.Self)) {
+			task.Check(fmt.Errorf("已登记的钩子程序路径已变化"))
+		}
+	}
 	if c.Door == "codex" {
 		task.Check(req.CheckHooks())
 	}

@@ -9,6 +9,7 @@ func TestHigherTierUsesFrozenProvider(t *testing.T) {
 		{"难", "codex", "gpt-6.3-astra", "xhigh"},
 		{"默认", "codex", "gpt-6.3-astra", "high"},
 		{"日常", "codex", "gpt-6.2-sol", "high"},
+		{"日常", "agy", "gemini-4-neon-xhigh", "xhigh"},
 	} {
 		dev, review, err := (Config{}).Pair(x.level, x.door)
 		up := dev.Stronger()

@@ -64,7 +64,7 @@ func Mail(s *task.State, l *gate.Letter) {
 			if i.Kind == "start" {
 				desc = "按约定完成 " + task.Config.Name
 				if task.Config.Order != "" {
-					desc += "。先读 .fw/task.md。只在当前工作树里做第 " + task.Num(l.Key.Segment) + " 段，保留其他段。不要提交、推送、修改约定、收件箱、客户端或 Git 设置。完成代码和测试后，只把本段约定列出的 A1.1 这样的检查用例编号映射到真实通过的测试，测试名逐字使用报告的 name 或输出中显示的名字。不要为 A1 或评审项编造编号。没有用例就填空对象。写入 .fw/cases.json，格式如 {\"A1.1\":\"tests/file#TestName\"}。最后按信末要求写回执。"
+					desc += "。先读 .fw/task.md。只在当前工作树里做第 " + task.Num(l.Key.Segment) + " 段，保留其他段。不要提交、推送、修改约定、收件箱、客户端或 Git 设置。完成代码和测试后，只把本段约定列出的 A1.1 这样的检查用例编号映射到真实通过的测试，每个值必须含相对文件名和 #。测试名使用报告的 name。unittest 的 test_edge (test_api.Cases) ... ok 写作 test_api.py#test_edge，省略括号和类名。不要为 A1 或评审项编造编号。没有用例就填空对象。写入 .fw/cases.json，格式如 {\"A1.1\":\"tests/file#TestName\"}。最后按信末要求写回执。"
 				}
 			}
 			if i.Kind == "fix" || i.Kind == "ruled" {
@@ -230,6 +230,30 @@ func Hook(kind string) {
 		m.InputError = "钩子输入超过 16 MiB"
 	}
 	if c.Native {
+		if c.Door == "agy" {
+			if role != "dev" || kind != "" {
+				return
+			}
+			submit, hold, e := seat.Antigravity(raw, &m)
+			if e != nil {
+				m.InputError = e.Error()
+			}
+			if m.InputError != "" {
+				m.Op = "start"
+				submit = true
+				hold = false
+			}
+			if !submit || !currentAt(role, client, m.Launch) {
+				return
+			}
+			request(c, role, m.Launch, "", "").Capture(raw, m.Op)
+			if hold {
+				waitForLetter(m, role, client, true)
+			} else {
+				submitHook(m)
+			}
+			return
+		}
 		if kind == "meter" && c.Door == "claude" {
 			m.Session, m.Sample = seat.ClaudeStatus(raw)
 			if m.Sample != nil && m.InputError == "" && currentAt(role, client, m.Launch) {
@@ -283,51 +307,83 @@ func Hook(kind string) {
 		m.PlanEvent, m.Op = kind, "plan"
 	}
 	if kind == "wait" {
-		lock := proc.MustLock(task.Dir+"wait.lock", time.Now().Add(time.Second))
-		if !currentAt(role, client, m.Launch) {
-			lock.Close()
-			return
-		}
-		p := task.Dir + waitFolder(role) + "/" + task.Token() + ".json"
-		self := proc.Self()
-		self.SeatGen = m.SeatGen
-		w := waiter{self, m.PID}
-		// 持锁新登记的排在最后，不能让文件名里的墙钟决定先后。
-		old := latestFor(role, client)
-		task.Save(p, w)
-		if old != "" {
-			task.Remove(old)
-		}
-		lock.Close()
-		defer task.Remove(p)
-		end := time.Now().Add(7 * 24 * time.Hour)
-		task.RetryReads(end)
-		for ; time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
-			if b, e := task.ReadFile(p+".wake", 1<<20); e == nil {
-				var saved waiter
-				if !task.Read(p, &saved) || saved != w || !currentAt(role, client, m.Launch) {
-					task.Remove(p + ".wake")
-					return
-				}
-				task.Point("knock")
-				fmt.Fprintln(os.Stderr, string(b))
-				task.Remove(p)
-				task.Remove(p + ".wake")
-				os.Exit(2)
-			} else if !os.IsNotExist(e) {
-				task.Check(e)
-			}
-			if !currentAt(role, client, m.Launch) {
-				return
-			}
-			if _, e := task.Stat(p); os.IsNotExist(e) {
-				return
-			} else {
-				task.Check(e)
-			}
-		}
+		waitForLetter(m, role, client, false)
 		return
 	}
+	submitHook(m)
+}
+
+func waitForLetter(m task.Message, role string, client proc.Record, agy bool) {
+	lock := proc.MustLock(task.Dir+"wait.lock", time.Now().Add(time.Second))
+	if !currentAt(role, client, m.Launch) {
+		lock.Close()
+		return
+	}
+	p := task.Dir + waitFolder(role) + "/" + task.Token() + ".json"
+	self := proc.Self()
+	self.SeatGen = m.SeatGen
+	w := waiter{self, m.PID}
+	// 持锁新登记的排在最后，不能让文件名里的墙钟决定先后。
+	old := latestFor(role, client)
+	task.Save(p, w)
+	if old != "" {
+		task.Remove(old)
+	}
+	lock.Close()
+	defer task.Remove(p)
+	if agy {
+		submitHook(m)
+	}
+	var check time.Time
+	end := time.Now().Add(7 * 24 * time.Hour)
+	task.RetryReads(end)
+	for ; time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if b, e := task.ReadFile(p+".wake", 1<<20); e == nil {
+			var saved waiter
+			if !task.Read(p, &saved) || saved != w || !currentAt(role, client, m.Launch) {
+				task.Remove(p + ".wake")
+				return
+			}
+			task.Point("knock")
+			if agy {
+				task.Remove(p)
+				task.Remove(p + ".wake")
+				task.Check(json.NewEncoder(os.Stdout).Encode(map[string]string{"decision": "continue", "reason": string(b)}))
+				return
+			}
+			fmt.Fprintln(os.Stderr, string(b))
+			task.Remove(p)
+			task.Remove(p + ".wake")
+			os.Exit(2)
+		} else if !os.IsNotExist(e) {
+			task.Check(e)
+		}
+		if !currentAt(role, client, m.Launch) {
+			return
+		}
+		if agy && time.Now().After(check) {
+			check = time.Now().Add(500 * time.Millisecond)
+			var state struct {
+				Stopped bool
+				Gate    *gate.State
+				Held    []string
+			}
+			if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.Gate != nil {
+				g := state.Gate
+				if state.Stopped || g.Done || g.Wait != nil || g.Quota || g.Paused || g.Launch != m.Launch || len(state.Held) > 0 {
+					return
+				}
+			}
+		}
+		if _, e := task.Stat(p); os.IsNotExist(e) {
+			return
+		} else {
+			task.Check(e)
+		}
+	}
+	return
+}
+func submitHook(m task.Message) {
 	r := proc.Self()
 	m.HookPID, m.HookBorn = r.PID, r.Born
 	path := Post(m)

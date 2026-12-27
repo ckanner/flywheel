@@ -178,6 +178,52 @@ def develop():
             return
 
 
+def develop_neon():
+    assert "--sandbox" in sys.argv and arg("--model") == "gemini-4-neon-high"
+    hooks = json.loads(Path(".agents/hooks.json").read_text())["flywheel"]
+    chat = Path.home()/".gemini/antigravity-cli/brain/test/.system_generated/logs/transcript_full.jsonl"
+    chat.parent.mkdir(parents=True)
+    index = 0
+
+    def add(source, kind, text):
+        nonlocal index
+        with chat.open("a") as f:
+            print(json.dumps(dict(source=source, type=kind, status="DONE", step_index=index, content=text)), file=f)
+        index += 1
+
+    def send(name):
+        argv = shlex.split(hooks[name][0]["command"])
+        payload = dict(rootConversationId="test", conversationId="test", transcriptPath=str(chat),
+                       hookEventName=name, initialNumSteps=index, terminationReason="NO_TOOL_CALL", fullyIdle=True)
+        return subprocess.check_output(argv, input=json.dumps(payload).encode())
+
+    prompt = arg("-i")
+    add("USER_EXPLICIT", "USER_INPUT", "<USER_REQUEST>\n"+prompt+"\n</USER_REQUEST>")
+    send("SessionStart")
+    for iteration, result in enumerate(["incorrect", "partial", "correct"]):
+        send("PreInvocation")
+        name = re.search(r"\.fw/mail/inbox/(\d+)\.md", prompt)
+        assert name and ["- start ", "- fix A1", "- fix F1"][iteration] in Path(name[0]).read_text()
+        add("MODEL", "PLANNER_RESPONSE", "")
+        add("MODEL", "GENERIC", "done with tool")
+        send("PreInvocation")
+        Path("code.txt").write_text(result)
+        Path(".fw/cases.json").write_text(json.dumps({"A1.1":"test_word.py#test_word"}))
+        Path(".fw/mail/done").mkdir(exist_ok=True)
+        with Path(".fw/mail/done/"+name[1]+".json").open("x") as f:
+            json.dump(dict(letter=int(name[1]), how="changed", note=result),f)
+        add("MODEL", "PLANNER_RESPONSE", "done")
+        raw = send("Stop")
+        if iteration == 2:
+            assert not raw
+            while True:
+                time.sleep(1)
+        reply = json.loads(raw)
+        assert reply["decision"] == "continue"
+        prompt = reply["reason"]
+        add("SYSTEM", "SYSTEM_MESSAGE", "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\nStop hook blocked termination: "+prompt+"\n</SYSTEM_MESSAGE>")
+
+
 if "app-server" in sys.argv:
     home = Path(os.environ["CODEX_HOME"]).parent.parent
     assert json.loads(input())["method"] == "initialize"
@@ -189,5 +235,7 @@ if "app-server" in sys.argv:
     print(json.dumps(dict(id=2, result=dict(account=account))), flush=True)
 elif "exec" in sys.argv or "--json-schema" in sys.argv:
     review()
+elif "-i" in sys.argv:
+    develop_neon()
 else:
     develop()

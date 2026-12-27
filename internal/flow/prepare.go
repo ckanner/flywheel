@@ -125,6 +125,23 @@ func measure(ctx context.Context, home, user string, o Order, page agreement.Pag
 	return propose(home, o)
 }
 func propose(home string, o Order) (Proposal, error) {
+	if o.Developer.Door == "agy" && o.Developer.Agent == nil {
+		src, err := (project.Git{Dir: o.Root}).Run(context.Background(), "ls-tree", "-z", o.Base, "--", task.AgentPath)
+		if err != nil {
+			return Proposal{}, err
+		}
+		var id, mode string
+		if src != "" {
+			s, f, ok := strings.Cut(src, "\t")
+			p := strings.Fields(s)
+			if !ok || f != task.AgentPath+"\x00" || len(p) != 3 || p[1] != "blob" || !evidence.ObjectID(p[2]) || (p[0] != "100644" && p[0] != "100755") {
+				return Proposal{}, errors.New("工作树钩子含链接或不支持的类型")
+			}
+			mode, id = p[0], p[2]
+		}
+		a := task.AgentImage(id, mode, seat.AgyHooks(task.Self))
+		o.Developer.Agent = &a
+	}
 	rev := o.Digest()
 	// The approved digest binds all commands, model choices and observed results.
 	if e := writeOnce(filepath.Join(home, "drafts", o.Task), rev+".json", task.JSON(o)); e != nil {
@@ -133,8 +150,16 @@ func propose(home string, o Order) (Proposal, error) {
 	return Proposal{o, rev}, nil
 }
 
-func clean(ctx context.Context, tree string) error {
-	v, e := (project.Git{Dir: tree}).Run(ctx, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", "--", ".", ":(exclude,icase).fw")
+func clean(ctx context.Context, tree string) error { return cleanWork(ctx, tree, nil) }
+func cleanWork(ctx context.Context, tree string, a *task.AgentFile) error {
+	args := []string{"status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", "--", ".", ":(exclude,icase).fw"}
+	if a != nil && a.Check(tree) == nil {
+		if _, e := (project.Git{Dir: tree}).Run(ctx, "diff-index", "--quiet", "--cached", "HEAD", "--", task.AgentPath); e != nil {
+			return errors.New("钩子路径有额外暂存内容")
+		}
+		args = append(args, ":(exclude,literal)"+task.AgentPath)
+	}
+	v, e := (project.Git{Dir: tree}).Run(ctx, args...)
 	if e != nil {
 		return e
 	}
@@ -182,7 +207,7 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 	if e = repo.Verify(ctx, o.Commit, o.Tree); e != nil {
 		return none, e
 	}
-	if e = clean(ctx, o.Tree); e != nil {
+	if e = cleanWork(ctx, o.Tree, o.Developer.Agent); e != nil {
 		return none, e
 	}
 	o.Decisions = choices
@@ -222,6 +247,11 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 	for _, name := range o.Project.Paths.Bring {
 		if err := bring(o, name, local[name]); err != nil {
 			return none, fmt.Errorf("带入 %s %w", name, err)
+		}
+	}
+	if a := o.Developer.Agent; a != nil {
+		if err := a.Install(o.Tree, seat.AgyHooks(task.Self)); err != nil {
+			return none, err
 		}
 	}
 	if _, e = Seal(home, o); e != nil {

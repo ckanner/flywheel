@@ -2,11 +2,21 @@ package seat
 
 import (
 	"path/filepath"
+	"strings"
 
 	"github.com/ckanner/flywheel/internal/task"
 )
 
 type gemini struct{}
+
+// Antigravity reads project hooks in its own flat group format.
+func AgyHooks(binary string) []byte {
+	events := map[string]any{}
+	for _, ev := range []string{"SessionStart", "PreInvocation", "Stop"} {
+		events[ev] = []any{map[string]any{"type": "command", "command": task.ShellArg(binary) + " hook agy", "timeout": 604800}}
+	}
+	return task.JSON(map[string]any{"flywheel": events})
+}
 
 func (r Request) agy(interactive bool) Command {
 	c := r.base()
@@ -28,7 +38,7 @@ func (r Request) agy(interactive bool) Command {
 	if r.Client.Model != "" {
 		c.Args = append(c.Args, "--model", r.Client.Model)
 	}
-	if r.Client.Effort != "" {
+	if r.Client.Effort != "" && !strings.HasSuffix(r.Client.Model, "-"+r.Client.Effort) {
 		c.Args = append(c.Args, "--effort", r.Client.Effort)
 	}
 	if r.Session != "" {

@@ -18,6 +18,7 @@ import (
 // Retirement is bound to the approved workspaces and the local merge
 // receipt. It never discovers targets by scanning worktree names.
 type Retirement struct {
+	Agent                 *task.AgentFile `json:",omitempty"`
 	Work, Instance, Order string
 	Transfer              task.Transfer
 	Base                  string
@@ -28,6 +29,7 @@ type Retirement struct {
 func (r Retirement) Key() string { return agreement.Digest(string(task.JSON(r))) }
 
 type workspace struct {
+	agent                    *task.AgentFile
 	path, moved, saved, tree string
 	bring                    []string
 }
@@ -50,7 +52,7 @@ func (g Git) checkRetired(ctx context.Context, w workspace, dir, base string) er
 	if e != nil {
 		return e
 	}
-	return task.VerifyFiles(dir, raw, func(name string, f fs.DirEntry) (bool, error) {
+	return task.VerifyMounted(dir, raw, w.agent, func(name string, f fs.DirEntry) (bool, error) {
 		switch name {
 		case ".git":
 			return f.Type().IsRegular(), nil
@@ -103,7 +105,10 @@ func (g Git) Retire(ctx context.Context, r Retirement, apply string) error {
 	var places []workspace
 	include := func(name, tree string, bring []string) error {
 		path := filepath.Join(r.Work, name)
-		w := workspace{path, path + "-retiring", path + "-metadata", tree, bring}
+		w := workspace{nil, path, path + "-retiring", path + "-metadata", tree, bring}
+		if name == "tree" {
+			w.agent = r.Agent
+		}
 		old, err := os.Lstat(path)
 		staged, ste := os.Lstat(w.moved)
 		if !os.IsNotExist(err) && err != nil {

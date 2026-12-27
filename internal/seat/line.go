@@ -25,6 +25,9 @@ func Decode(door string, raw []byte, turn *string) (Line, error) {
 		line, err = codexLine(raw, *turn)
 	case "claude":
 		line, err = claudeLine(raw, *turn)
+	case "agy":
+		var step agStep
+		line, err = step.read(raw)
 	default:
 		err = json.Unmarshal(raw, &line)
 	}

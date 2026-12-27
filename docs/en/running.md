@@ -164,3 +164,11 @@ The line contains a task number (or a short alias for a custom ID), a fixed reas
 When a login, quota or eligible service failure blocks work, Flywheel waits by default. Press `w` to see the proposed writer and reviewer before confirming. From the CLI use `fw offer T12` followed by `fw ctl switch T12 KEY`. Recovery, a different assignment or a previous confirmation invalidates the key.
 
 A replacement writer starts a fresh session on the existing work after the previous session closes. No provider that helped write the work can review it. If two providers have written it, only the third can review it. Gemini may miss issues the usual reviewer would find. Wait if the third provider is unavailable. A planning switch requires explicit approval before work starts. A replacement reviewer must account for each outstanding finding.
+
+## Routine tasks with Gemini
+
+Pass `--developer agy` to `fw prepare` or `fw start` for a small routine change. Use `开发：日常`. Antigravity runs Gemini Neon at high effort and Codex reviews it. Use the official CLI to sign in. Confirm trust only for the expected task worktree. The Gemini sandbox can block local services, so choose work that can be checked without running a local server in the developer session.
+
+The original project hook file stays in Git. Flywheel installs only its own `.agents/hooks.json` in the task checkout and checks it against the approved version. Never stage that file. While checks are running, the Stop hook can queue your typing. It releases on a human decision or provider hold. If you resume after it has released, send another message in the developer pane or reopen that seat to receive pending letters.
+
+For Python unittest, map a case using the file and method name. The output `test_edge (test_api.Cases) ... ok` maps to `test_api.py#test_edge`.

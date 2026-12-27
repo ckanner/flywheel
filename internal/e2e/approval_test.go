@@ -17,6 +17,7 @@ import (
 
 // Check the real seat, job registration, stage command and replay across
 // process boundaries. Only the official client processes are substituted.
+func TestApprovedNeon(t *testing.T)             { approvedLoop(t, "neon") }
 func TestApprovedMovedBeforeApply(t *testing.T) { approvedLoop(t, "moved") }
 func TestApprovedNativeLoop(t *testing.T)       { approvedLoop(t, "direct") }
 func TestApprovedIntegration(t *testing.T)      { approvedLoop(t, "integrate") }
@@ -73,6 +74,12 @@ func approvedLoop(t *testing.T, mode string) {
 		l.write(l.home+"/hang", "")
 	}
 	raw := page
+	writer := "claude"
+	if mode == "neon" {
+		writer = "agy"
+		raw = strings.Replace(raw, "大小：小", "大小：小\n开发：日常", 1)
+		l.write(l.home+"/config.toml", fmt.Sprintf("[clients.agy]\nprogram = %q\n[clients.codex]\nprogram = %q\n", exe, exe))
+	}
 	if mode == "again" {
 		raw += "- A3 [你看] 核对单词与上游组合 （R1）\n"
 	}
@@ -88,7 +95,7 @@ func approvedLoop(t *testing.T, mode string) {
 		}
 		return b
 	}
-	prep := invoke(true, "prepare", l.task, "--repo", ".", "--page", l.dir+"/task.md", "--project", l.dir+"/project.toml", "--developer", "claude")
+	prep := invoke(true, "prepare", l.task, "--repo", ".", "--page", l.dir+"/task.md", "--project", l.dir+"/project.toml", "--developer", writer)
 	var v0 flow.Proposal
 	l.ok(json.Unmarshal(prep, &v0))
 	o := v0.Order
@@ -198,6 +205,9 @@ func approvedLoop(t *testing.T, mode string) {
 	var v task.State
 	dir := l.home + "/tasks/" + l.task + "/"
 	l.ok(task.ReadJSON(dir+"state.json", &v))
+	if mode == "neon" && (o.Developer.Agent == nil || o.Developer.Agent.Check(clone) != nil || git("ls-tree", s.Gate.Wait.Key.Code, "--", task.AgentPath) != "") {
+		t.Fatal("installed hooks leaked into the deliverable")
+	}
 	if mode == "switch" && (v.CurrentBuild == nil || v.CurrentBuild.Team == nil || v.CurrentBuild.Team.Code.Reviewer.Door != "agy" || read(l.dir+"/gemini") != "F1") {
 		l.fail("新评审未继承未解决意见")
 	}

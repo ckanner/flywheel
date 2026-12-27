@@ -57,7 +57,11 @@ func (p Prepare) Begin(ctx context.Context, request, planner, developer string, 
 			return spec, e
 		}
 	}
-	dev, rev, e := cfg.Pair("默认", developer)
+	tier := "默认"
+	if developer == "agy" {
+		tier = "日常"
+	}
+	dev, rev, e := cfg.Pair(tier, developer)
 	if e != nil {
 		return spec, e
 	}
@@ -85,6 +89,9 @@ func (p Prepare) Begin(ctx context.Context, request, planner, developer string, 
 		return spec, e
 	}
 	instructions := planning
+	if developer == "agy" {
+		instructions += "\n用户指定 Gemini，只能开发日常档。判断超出日常时先向用户说明原因并商量换人，不要为了开工降低难度。\n"
+	}
 	if unattended {
 		instructions += autoPlan
 	}

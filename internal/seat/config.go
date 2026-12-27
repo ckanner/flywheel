@@ -83,6 +83,12 @@ func (c Config) Pair(level, developer string) (task.Client, task.Client, error) 
 		}
 	}
 	switch developer {
+	case "agy":
+		if level != "日常" {
+			return task.Client{}, task.Client{}, errors.New("Gemini 开发只接日常档")
+		}
+		dev := higher(c.Select("agy", "gemini-4-neon-high", "high"), c.Select("agy", "gemini-4-neon-xhigh", "xhigh"))
+		return dev, c.Select("codex", "gpt-6.2-sol", "high"), nil
 	case "claude":
 		model := "claude-opus-5-5"
 		if level == "日常" {

@@ -23,8 +23,9 @@ var Home, Dir, ID, Role, Self string
 var Config Spec
 
 type Client struct {
-	NextModel    string `json:",omitempty"`
-	NextEffort   string `json:",omitempty"`
+	Agent        *AgentFile `json:",omitempty"`
+	NextModel    string     `json:",omitempty"`
+	NextEffort   string     `json:",omitempty"`
 	Door         string
 	Command      []string
 	Native       bool   `json:",omitempty"`

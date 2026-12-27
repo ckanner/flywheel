@@ -29,6 +29,11 @@ func (t Snapshot) FreezeIntegrated(dir string) error {
 // directly to the object list and rejects unexpected files. The caller
 // declares any separately preserved metadata explicitly.
 func VerifyFiles(dir, raw string, except func(string, fs.DirEntry) (bool, error)) error {
+	return VerifyMounted(dir, raw, nil, except)
+}
+
+// VerifyMounted accounts for an exact registered overlay during retirement.
+func VerifyMounted(dir, raw string, agent *AgentFile, except func(string, fs.DirEntry) (bool, error)) error {
 	type blob struct{ mode, oid string }
 	entries := map[string]blob{}
 	for row := range strings.SplitSeq(raw, "\x00") {
@@ -43,12 +48,25 @@ func VerifyFiles(dir, raw string, except func(string, fs.DirEntry) (bool, error)
 		}
 		entries[path] = blob{parts[0], parts[2]}
 	}
+	if agent != nil {
+		if err := agent.Check(dir); err != nil {
+			return err
+		}
+		e := entries[AgentPath]
+		if e.mode != agent.Mode || e.oid != agent.Original {
+			return errors.New("工作树钩子的原始版本与交付不符")
+		}
+	}
 	check := ScanCheckpoint()
 	buf := make([]byte, 64<<10)
 	err := fs.WalkDir(FS(dir), ".", func(p string, f fs.DirEntry, err error) error {
 		check()
 		if err != nil {
 			return err
+		}
+		if p == AgentPath && agent != nil {
+			delete(entries, p)
+			return agent.Check(dir)
 		}
 		if _, tracked := entries[p]; !tracked {
 			skip, e := except(p, f)

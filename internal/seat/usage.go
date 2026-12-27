@@ -92,6 +92,15 @@ func Counts(b []byte) *task.Tokens {
 func TranscriptSample(door string, raw []byte) *task.Sample {
 	s := &task.Sample{Door: door}
 	switch door {
+	case "agy":
+		var row struct {
+			Type, Status, Source string
+			tokenCounts
+		}
+		if json.Unmarshal(raw, &row) != nil || row.Type != "PLANNER_RESPONSE" || row.Source != "MODEL" || row.Status != "DONE" {
+			return nil
+		}
+		s.Tokens = row.tokenCounts.read()
 	case "codex":
 		if !bytes.Contains(raw, []byte("token_count")) && !bytes.Contains(raw, []byte("error")) && !bytes.Contains(raw, []byte("task_complete")) {
 			return nil

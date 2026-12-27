@@ -194,7 +194,7 @@ func (s Suite) exempt(a agreement.Criterion, m Measurement) bool {
 func testRef(value string) (string, string, error) {
 	file, name, _ := strings.Cut(value, "#")
 	if !agreement.Local(file) || strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "\n\r\x00") {
-		return "", "", errors.New("请写成 相对文件名#完整测试名")
+		return "", "", errors.New("请写成 相对文件名#完整测试名，例如 unittest 的 test_edge (test_api.Cases) ... ok 写作 test_api.py#test_edge，省略括号和类名")
 	}
 	return file, name, nil
 }

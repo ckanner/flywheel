@@ -91,6 +91,10 @@ func (cache *Cache) Content() Snapshot {
 
 func (cache *Cache) tree(content bool) Snapshot {
 	started := time.Now().Truncate(time.Second)
+	agent := Config.Dev.Agent
+	if agent != nil {
+		Check(agent.Check(Config.Tree))
+	}
 	if cache.index == "" {
 		dir := indexDir()
 		old, e := fs.Glob(FS(dir), "fw-*")
@@ -112,6 +116,9 @@ func (cache *Cache) tree(content bool) Snapshot {
 			continue
 		}
 		p := entry[2:]
+		if agent != nil && p == AgentPath {
+			continue
+		}
 		if content || entry[0] != '?' {
 			st, err := os.Lstat(filepath.Join(Config.Tree, p))
 			if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) || err == nil && st.IsDir() {
@@ -148,6 +155,12 @@ func (cache *Cache) tree(content bool) Snapshot {
 		}
 	}
 	git(cache.index, names.String(), "update-index", "--add", "--replace", "-z", "--stdin")
+	if agent != nil {
+		Check(agent.Check(Config.Tree))
+		if agent.Original != "" {
+			git(cache.index, "", "update-index", "--add", "--cacheinfo", agent.Mode, agent.Original, AgentPath)
+		}
+	}
 	if content {
 		// update-index 已完成本次核对。write-tree 重写缓存树时会再次按时间读“可能同秒”的
 		// 文件，重复触发过滤器。仅在这次写树期间让它看到一个晚于文件时间的副索引。
@@ -215,6 +228,12 @@ func (t Snapshot) freeze(dir string, compare bool) error {
 		check()
 		if err != nil || f.IsDir() || strings.HasPrefix(p, ".fw/") {
 			return err
+		}
+		if a := Config.Dev.Agent; compare && a != nil && p == AgentPath {
+			if e := a.Check(Config.Tree); e != nil {
+				return e
+			}
+			return a.compare(dir)
 		}
 		if f.Type()&os.ModeSymlink == 0 {
 			if compare || checkoutErr != nil {
