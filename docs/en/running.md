@@ -408,6 +408,8 @@ Use `fw start` with `--large` to start with the large-task planner. The planner 
 
 Gemini Carbon drafts a second proposal in a separate copy of the baseline with the original request and project settings. The planner records the choice and tradeoffs in `.fw/draft/comparison.json` and resubmits the agreement. With `--alternate codex`, GPT supplies the alternative and Gemini reviews. All three authorship and review roles require different providers. When there is only one viable direction, include `不出另一稿：` with the reason for the reviewer. You approve the entire agreement.
 
+For application checks, each segment uses GPT-6.2 Sol at high effort. The final whole-project check uses GPT-6.3 Astra at high effort. Approval fixes both choices. A separate session judges the evidence.
+
 Each segment starts a new developer session with previous work and test mappings intact. Checks from earlier segments run again. Cross-segment criteria become due in the last segment they touch. The final developer stays available while an independent review checks every requirement and criterion against cited lines of the candidate. Gaps, stubs and partial implementations go back for correction. Delivery reopens the segment receipts. Revisions require approval and rechecking from the first segment without discarding the existing work.
 
 ### Deliver in separate parts

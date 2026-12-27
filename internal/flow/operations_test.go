@@ -174,3 +174,29 @@ func TestOperationsCannotBorrowAnotherAuthor(t *testing.T) {
 		t.Fatal("unisolated app")
 	}
 }
+
+func TestWholeOperationsHaveTheirOwnClient(t *testing.T) {
+	o := Order{Raw: strings.Replace(splitContract(), "## 分段", "- A4 [操作] 在命令行核对两个改动 （R1、R2）\n  - A4.1 传入零看到一\n## 分段", 1)}
+	p, e := agreement.Parse(o.Raw)
+	check(t, e)
+	home := t.TempDir()
+	check(t, o.freezeExaminers(home))
+	check(t, o.checkExaminers(p))
+	x := o.Examiners
+	for _, v := range []struct {
+		part  int
+		model string
+	}{{1, "gpt-6.2-sol"}, {2, "gpt-6.2-sol"}, {3, "gpt-6.3-astra"}} {
+		if c := x.operator(p, v.part); c.Model != v.model || c.Effort != "high" || c.Door != "codex" {
+			t.Fatal(v, c)
+		}
+	}
+	x.Whole.Effort = "low"
+	if o.checkExaminers(p) == nil {
+		t.Fatal("unexpected effort")
+	}
+	x.Whole = nil
+	if o.checkExaminers(p) == nil || x.operator(p, 3).Door != "" {
+		t.Fatal("fell back to the segment operator")
+	}
+}

@@ -20,6 +20,17 @@ import (
 // developer who contributed, even one who left before the current attempt.
 type Examiners struct {
 	Operator, Claude, Neon task.Client
+	Whole                  *task.Client `json:",omitempty"`
+}
+
+func (x Examiners) operator(p agreement.Page, n int) task.Client {
+	if whole(p, n) {
+		if x.Whole == nil {
+			return task.Client{}
+		}
+		return *x.Whole
+	}
+	return x.Operator
 }
 
 func (o *Order) freezeExaminers(home string) error {
@@ -40,6 +51,10 @@ func (o *Order) freezeExaminers(home string) error {
 		Claude:   cfg.Select("claude", "claude-opus-5-5", "high"),
 		Neon:     cfg.Select("agy", "gemini-4-neon-high", "high"),
 	}
+	if len(p.Segments) > 1 {
+		f := cfg.Select("codex", "gpt-6.3-astra", "high")
+		o.Examiners.Whole = &f
+	}
 	return nil
 }
 
@@ -54,7 +69,14 @@ func (o Order) checkExaminers(p agreement.Page) error {
 	if x == nil || x.Operator.Door != "codex" || x.Claude.Door != "claude" || x.Neon.Door != "agy" {
 		return errors.New("验收需要固定操作方和独立判读方")
 	}
-	for _, c := range []task.Client{x.Operator, x.Claude, x.Neon} {
+	clients := []task.Client{x.Operator, x.Claude, x.Neon}
+	if (len(p.Segments) > 1) != (x.Whole != nil) || x.Whole != nil && x.Whole.Door != "codex" {
+		return errors.New("整体验收操作方与分段不符，请重新确认约定")
+	}
+	if x.Whole != nil {
+		clients = append(clients, *x.Whole)
+	}
+	for _, c := range clients {
 		if !c.Native || len(c.Command) != 1 || strings.TrimSpace(c.Command[0]) == "" || c.Model == "" || c.Effort != "high" || c.Agent != nil {
 			return errors.New("验收客户端不完整")
 		}
@@ -84,7 +106,7 @@ func (o Order) examination(p agreement.Page, spec task.Spec, n int, code string)
 		reader = x.Neon
 	}
 	compare := slices.ContainsFunc(steps, func(s exercise.Step) bool { return s.Compare })
-	r = exercise.Report{Candidate: code, Mode: o.Project.App.Interface(compare), Steps: steps, Authors: authors, Operator: x.Operator.Door, Reader: reader.Door}
+	r = exercise.Report{Candidate: code, Mode: o.Project.App.Interface(compare), Steps: steps, Authors: authors, Operator: x.operator(p, n).Door, Reader: reader.Door}
 	if compare {
 		r.References = o.Design.ReferenceNames(steps)
 	}
@@ -163,7 +185,7 @@ func (r Record) CheckOperations(o Order, spec task.Spec, in Input) error {
 			if judged {
 				return errors.New("判读后不能补做操作")
 			}
-			client = o.Examiners.Operator
+			client = o.Examiners.operator(p, n)
 			used = true
 		case "verdict":
 			if !used {
@@ -268,7 +290,7 @@ func (s *run) operate(ctx context.Context) error {
 func (s *run) useProgram(ctx context.Context, l exercise.Lab, r *exercise.Report) error {
 	o := s.order
 	data := map[string]any{"mode": r.Mode, "steps": r.Steps}
-	script, err := operationAnswer(ctx, s, o.Examiners.Operator, "operate", operating, data, nil, func(v exercise.Script) error {
+	script, err := operationAnswer(ctx, s, o.Examiners.operator(s.suite.Page, s.suite.Segment), "operate", operating, data, nil, func(v exercise.Script) error {
 		if v.Blocked != "" {
 			return nil
 		}

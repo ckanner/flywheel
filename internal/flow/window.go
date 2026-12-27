@@ -31,7 +31,7 @@ type liveWindow struct {
 const directions = `你是验收操作方。仅按随附的 steps 数据，根据批准的用法为 Codex 桌面端逐项写操作说明。steps 必须按原顺序保留每个 id。operation 只写应执行的具体操作，不预判结果，不声称已操作。只允许操作本次临时实例。不要执行命令、读文件、访问外部站点、登录、使用真实数据或发送消息。做不到就用 blocked 写原因。`
 
 func (s *run) useWindow(ctx context.Context, l exercise.Lab, r *exercise.Report) error {
-	plan, err := operationAnswer(ctx, s, s.order.Examiners.Operator, "operate", directions, map[string]any{"mode": r.Mode, "steps": r.Steps}, nil, func(v capturePlan) error {
+	plan, err := operationAnswer(ctx, s, s.order.Examiners.operator(s.suite.Page, s.suite.Segment), "operate", directions, map[string]any{"mode": r.Mode, "steps": r.Steps}, nil, func(v capturePlan) error {
 		if v.Blocked != "" {
 			return nil
 		}
