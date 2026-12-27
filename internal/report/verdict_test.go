@@ -1,0 +1,105 @@
+package report
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/ckanner/flywheel/internal/project"
+)
+
+func snapshot() (Record, Finding, project.Material) {
+	rec := Record{Question: "Was the request healthy?", Commit: strings.Repeat("a", 40), Fault: true, Resolved: true, Facts: []Evidence{
+		{ID: "Q1", Tool: "grafana_query_logs", Query: "service", From: "12:00", To: "12:05", Text: "start\nupstream timeout\nfallback succeeded"},
+		{ID: "Q2", Tool: "thread", Text: "working", External: true},
+		{ID: "Q3", Tool: "grafana_query_metrics", Query: "samples", From: "12:05", To: "12:10", Text: "success=1 latency=0.1"},
+	}}
+	files := project.Material{Files: map[string][]byte{"handler.go": []byte("charge()\nretryAfterTimeout()\nreturn success\n")}}
+	f := Finding{Question: rec.Question, Outcome: Confirmed, Conclusion: "Timeout followed by a successful retry", Unknowns: "frequency", Owner: "client", Affected: "one request", Cause: "upstream timeout", Supports: []string{"E1", "E2"}, RuledOut: []Alternative{{"total failure", "E3", "fallback ran"}}, Final: "success", Process: "retry", Telemetry: "missing", Evidence: []Proof{
+		{"E1", "@Q1", 2, 2, "upstream timeout", "the first call timed out"},
+		{"E2", "handler.go", 2, 2, "retryAfterTimeout()", "implementation"},
+		{"E3", "@Q1", 3, 3, "fallback succeeded", "request completed"},
+		{"E4", "@Q2", 1, 1, "working", "someone said it worked"},
+	}}
+	return rec, f, files
+}
+func TestIncidentEvidence(t *testing.T) {
+	r, x, m := snapshot()
+	if err := r.Validate(x, m); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.Recovery(x), "尚未证实") {
+		t.Fatal("premature recovery")
+	}
+	for name, change := range map[string]func(*Finding){
+		"unsupported":         func(x *Finding) { x.Supports = x.Supports[:1] },
+		"same line":           func(x *Finding) { x.Supports[1] = "E1" },
+		"outside opinion":     func(x *Finding) { x.Supports[1] = "E4" },
+		"unknown evidence":    func(x *Finding) { x.Supports[1] = "E9" },
+		"unclear":             func(x *Finding) { x.BlockedBy = "cannot access" },
+		"no other hypothesis": func(x *Finding) { x.RuledOut = nil },
+		"not verified":        func(x *Finding) { x.RuledOut[0].Against = "E4" },
+		"wrong code":          func(x *Finding) { x.Evidence[1].Start = 3 },
+		"lost log":            func(x *Finding) { x.Evidence[0].Source = "@Q6" },
+		"changed metric":      func(x *Finding) { x.Evidence[2].Quote = "failed" },
+		"not recovered":       func(x *Finding) { x.Telemetry = "normal"; x.NormalSample = "E4" },
+		"not healthy":         func(x *Finding) { x.Outcome = Healthy },
+		"missing reasoning":   func(x *Finding) { x.Outcome = Possible; x.Cause = ""; x.Supports = nil },
+		"no path forward":     func(x *Finding) { x.Outcome = Unknown },
+		"non-fault":           func(x *Finding) { x.Outcome = Answer },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, x, m := snapshot()
+			change(&x)
+			if err := r.Validate(x, m); err == nil {
+				t.Error("unsupported report accepted")
+			}
+		})
+	}
+}
+func TestRecoveryDoesNotEraseProcessDegradation(t *testing.T) {
+	r, x, m := snapshot()
+	x.Outcome = Healthy
+	x.Telemetry = "normal"
+	x.NormalSample = "E5"
+	x.Evidence = append(x.Evidence, Proof{"E5", "@Q3", 1, 1, "success=1 latency=0.1", "now normal"})
+	for _, state := range []string{"failed", "slow", "retry", "fallback", "unknown"} {
+		x.Process = state
+		if r.Validate(x, m) == nil {
+			t.Fatal("healthy despite", state)
+		}
+	}
+	x.Process = "normal"
+	x.Conclusion = "a successful sample"
+	x.Cause = "expected behavior"
+	x.Supports = []string{"E5"}
+	x.RuledOut = nil
+	x.Evidence = x.Evidence[len(x.Evidence)-1:]
+	x.Evidence[0].ID = "E1"
+	x.Supports = []string{"E1"}
+	x.NormalSample = "E1"
+	if err := r.Validate(x, m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{Possible, Unknown} {
+		x.Outcome = k
+		x.BlockedBy = "sample dropped"
+		x.Missing = "request trace"
+		x.Next = "repeat with traces"
+		if e := r.Validate(x, m); e != nil {
+			t.Fatal(e)
+		}
+	}
+	x.Outcome = Answer
+	r.Fault = false
+	if e := r.Validate(x, m); e != nil {
+		t.Fatal(e)
+	}
+	v := Review{Supported: true, Reason: "evidence supports", Evidence: []Check{{"E1", true, "observed"}}}
+	if err := x.Check(v); err != nil {
+		t.Fatal(err)
+	}
+	v.Evidence[0].Valid = false
+	if x.Check(v) == nil {
+		t.Fatal("review contradicts verdict")
+	}
+}

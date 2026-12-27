@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/host"
@@ -1236,6 +1237,14 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	if j.publishing() && (isPageOp(m.Op) || m.Op == "amend") {
 		d.Refusal = "上次远端操作还在核对"
 	}
+	if studyOp(m.Op) && d.Refusal == "" {
+		p, e := j.studyControl(m)
+		if e != nil {
+			d.Refusal = planReason(e)
+		} else {
+			d.Study = p
+		}
+	}
 	if m.Op == "switch" && d.Refusal == "" {
 		if e := j.prepareSwitch(&d); e != nil {
 			d.Refusal = "换家版本或客户端已经不可用"
@@ -1280,6 +1289,13 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 		}
 	}
 	if m.Op == "resume" && !j.Stopped && !j.Gate.Done {
+		if slices.Contains(j.Held, "origin") {
+			if e := flow.CheckOrigin(task.Home, task.Config.FromReport); e != nil {
+				d.Refusal = e.Error()
+			} else {
+				d.OriginChecked = true
+			}
+		}
 		if !j.prepareResume(&d) {
 			return "", false
 		}
@@ -1696,6 +1712,10 @@ func (j *runner) poll(v map[string]bool) {
 	}
 	// 先查坏文件是否已修好或挪走（只解开它自己引起的停）。
 	j.checkBadFiles()
+	if src := task.Config.FromReport; src != nil && !slices.Contains(s.Held, "origin") && flow.CheckOrigin(task.Home, src) != nil {
+		at := nowMoment()
+		j.record("hold", facts{ID: "origin", Moment: &at})
+	}
 	if j.hookHeld {
 		return
 	}
@@ -1706,6 +1726,10 @@ func (j *runner) poll(v map[string]bool) {
 		return
 	}
 	if task.Config.Inquiry != nil {
+		if task.Config.Inquiry.Study != nil {
+			j.pollStudy()
+			return
+		}
 		j.pollInspection()
 		return
 	}

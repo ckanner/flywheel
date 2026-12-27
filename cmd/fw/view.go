@@ -76,6 +76,20 @@ func drawer(ctx context.Context, id string, c task.Spec, s *task.State, kind str
 	default:
 		return p, errors.New("未知视图")
 	}
+	if c.Inquiry != nil && c.Inquiry.Study != nil {
+		if kind != "e" || s.Study == nil || s.Study.Snapshot == "" {
+			return p, errors.New("调查现场还没取到")
+		}
+		r, e := flow.LoadScene(task.Dir, s.Study.Snapshot)
+		if e != nil {
+			return p, e
+		}
+		p.Tag = "调查凭据"
+		for _, f := range r.Facts {
+			p.Sections = append(p.Sections, textSection(f.ID+" · "+f.Tool+" · "+f.At, strings.Join([]string{f.Query, f.From + " " + f.To, f.Problem, f.Text}, "\n")))
+		}
+		return p, nil
+	}
 	if c.Inquiry != nil {
 		if kind != "e" || s.Report == nil {
 			return p, errors.New("没有完成的独立评审")

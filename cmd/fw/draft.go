@@ -38,12 +38,16 @@ func checkClients(dev task.Client, others ...task.Client) error {
 func startConversation(id, dir string, args []string) error {
 	f := flag.NewFlagSet("fw start", flag.ContinueOnError)
 	root := f.String("repo", ".", "仓库")
-	mode := f.String("kind", "build", "build、review、decide")
+	mode := f.String("kind", "build", "build、investigate、review、decide")
+	fault := f.Bool("fault", false, "按故障核对结论")
+	investigator := f.String("investigator", "", "只读调查客户端")
 	ref := f.String("ref", "", "评审的本地分支或完整提交，默认 HEAD")
 	base := f.String("base", "", "对照的本地分支或完整提交")
 	scope := f.String("path", "", "限制审查的相对路径")
 	author := f.String("author", "", "human、claude、codex 或 agy")
 	cfg := f.String("project", "", "确认过的项目配置")
+	fromReport := f.String("from-report", "", "调查任务号")
+	revision := f.String("revision", "", "本次修复依据的完整报告编号")
 	art := f.String("design", "", "已导入的稿号")
 	planner := f.String("planner", "", "规划客户端")
 	dev := f.String("developer", "", "开发客户端")
@@ -62,6 +66,9 @@ func startConversation(id, dir string, args []string) error {
 		}
 		*request = string(b)
 	}
+	if (*fromReport != "" || *revision != "") && (*mode != "build" || *auto || *fromReport == id) {
+		return errors.New("需要单独开启修复讨论并确认原报告")
+	}
 	if *mode != "build" && *art != "" {
 		return errors.New("只有做出来允许绑定稿件")
 	}
@@ -74,6 +81,15 @@ func startConversation(id, dir string, args []string) error {
 			return e
 		}
 		*mode = pick
+	}
+	if *mode == "investigate" {
+		if *dev != "" || *planner != "" || *base != "" || *author != "" {
+			return errors.New("调查只读，不指定开发和比较基线")
+		}
+		return beginStudy(id, dir, *root, flow.SearchRequest{Request: *request, Ref: *ref, Scope: *scope, Fault: *fault, Investigator: *investigator})
+	}
+	if *fault || *investigator != "" {
+		return errors.New("调查参数只用于弄清楚")
 	}
 	if *mode == "review" {
 		if *dev != "" || *planner != "" {
@@ -92,7 +108,7 @@ func startConversation(id, dir string, args []string) error {
 		}
 	}
 	host.FromEnv().CheckVersion()
-	p := flow.Prepare{Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ProjectPath: *cfg, DesignID: *art, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
+	p := flow.Prepare{Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ReportTask: *fromReport, ReportRevision: *revision, ProjectPath: *cfg, DesignID: *art, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
 	s, e := p.Begin(context.Background(), *request, *planner, *dev, *auto)
 	if e != nil {
 		return e

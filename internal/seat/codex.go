@@ -59,6 +59,13 @@ trust_level = "trusted"
 			b.WriteString("\".fw/draft\" = \"write\"\n")
 		}
 	}
+	if r.Role == "investigator" || r.Role == "report-review" {
+		b.WriteString(`[permissions.flywheel.network]
+enabled = false
+allow_local_binding = false
+`)
+		return b.String()
+	}
 	b.WriteString(`[permissions.flywheel.network]
 enabled = true
 allow_local_binding = true

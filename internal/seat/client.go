@@ -145,7 +145,7 @@ func (r Request) hidden() []string {
 						paths = append(paths, path)
 					}
 				}
-				for _, k := range []string{"config.toml", "clients", "runtime", "projects", "orders", "tasks", "quota.json", "roles", "flows", "events", "drafts", "designs"} {
+				for _, k := range []string{"config.toml", "clients", "runtime", "projects", "orders", "tasks", "quota.json", "roles", "flows", "events", "drafts", "designs", "inbound", "sre.json", "channels.json", "investigations"} {
 					paths = append(paths, filepath.Join(r.Home, k))
 				}
 			}

@@ -106,6 +106,12 @@ func paletteRow(id, inst, scope string, c task.Spec, s *task.State, missing bool
 	if g.Wait != nil && g.Wait.Kind == "deliver" && s.Shelved == g.Wait.ID && !g.Quota && !s.Planning() {
 		return nil
 	}
+	if u := s.Study; u != nil && (u.Phase == task.Unreviewed || u.Phase == task.Interrupted) {
+		r.Badge = "待复查"
+		r.add("继续调查", "retry-study", studyKey(u), "resume")
+		r.add("新开调查会话", "retry-study", studyKey(u), "fresh").Confirm = "保留全部证据，换一个新会话？"
+		return r
+	}
 	if !s.Needs && g.Wait == nil && !g.Quota {
 		return nil
 	}

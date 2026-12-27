@@ -46,6 +46,14 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 	if s.Stopped {
 		return m.Op == "stop"
 	}
+	if studyOp(m.Op) {
+		if d.Study == nil || s.Study == nil || s.Stopped || task.Config.Inquiry == nil || task.Config.Inquiry.Study == nil {
+			return false
+		}
+		s.Study = d.Study
+		j.MarkProgress("study:" + d.ID)
+		return true
+	}
 	if task.Config.Inquiry != nil && !slices.Contains([]string{"stop", "pause", "resume", "quota"}, m.Op) {
 		return false
 	}
@@ -101,6 +109,9 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 			return false
 		}
 	case "resume":
+		if d.OriginChecked && canLiftHold(s, "origin", at) {
+			holdAt(s, "origin", false, at)
+		}
 		if s.Service != nil && canLiftHold(s, "provider", at) {
 			if s.Service.Kind == task.Quota || s.Service.Kind == task.Auth {
 				b := *s.Service

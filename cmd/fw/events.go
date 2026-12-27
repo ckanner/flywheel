@@ -24,51 +24,53 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
-	Sample       *task.Sample      `json:",omitempty"`
-	Block        *task.Blocked     `json:",omitempty"`
-	Attempted    int               `json:",omitempty"`
-	NoUpgrade    bool              `json:",omitempty"`
-	Runtime      *task.Runtime     `json:",omitempty"`
-	Plan         *task.PlanState   `json:",omitempty"`
-	Report       *task.Report      `json:",omitempty"`
-	Build        *task.Build       `json:",omitempty"`
-	Public       *task.Publication `json:",omitempty"`
-	Delivery     *task.Delivery    `json:",omitempty"`
-	Certificate  *task.Certificate `json:",omitempty"`
-	HoldStage    bool              `json:",omitempty"`
-	Output       string            `json:",omitempty"`
-	Cursor       *task.Cursor      `json:",omitempty"`
-	Gen          task.Generation   `json:",omitempty"`
-	Letter       int               `json:",omitempty"`
-	Knock        int               `json:",omitempty"`
-	Items        []gate.Item       `json:",omitempty"`
-	Code         string            `json:",omitempty"`
-	Table        string            `json:",omitempty"`
-	Receipt      int               `json:",omitempty"`
-	Lost         bool              `json:",omitempty"`
-	HookExpired  bool              `json:",omitempty"`
-	Progress     int               `json:",omitempty"`
-	Retry        string            `json:",omitempty"`
-	Dead         []string          `json:",omitempty"`
-	ID           string            `json:",omitempty"`
-	Mail         *mailTrouble      `json:",omitempty"`
-	Problem      string            `json:",omitempty"`
-	WriteFail    bool              `json:",omitempty"`
-	BadReceipt   string            `json:",omitempty"`
-	Broken       *badLine          `json:",omitempty"`
-	Refusal      string            `json:",omitempty"`
-	Message      *task.Message     `json:",omitempty"`
-	Result       *result           `json:",omitempty"`
-	Question     *task.Request     `json:",omitempty"`
-	Dispute      *task.Request     `json:",omitempty"`
-	QuestionFile *task.FileID      `json:",omitempty"`
-	DisputeFile  *task.FileID      `json:",omitempty"`
-	BadFile      *task.FileID      `json:",omitempty"`
-	Moment       *task.Moment      `json:",omitempty"`
-	Unread       string            `json:",omitempty"`
-	Source       string            `json:",omitempty"`
-	ChatSize     *int64            `json:",omitempty"`
-	Session      *sessionStepData  `json:",omitempty"`
+	OriginChecked bool                `json:",omitempty"`
+	Sample        *task.Sample        `json:",omitempty"`
+	Block         *task.Blocked       `json:",omitempty"`
+	Attempted     int                 `json:",omitempty"`
+	NoUpgrade     bool                `json:",omitempty"`
+	Runtime       *task.Runtime       `json:",omitempty"`
+	Plan          *task.PlanState     `json:",omitempty"`
+	Study         *task.Investigation `json:",omitempty"`
+	Report        *task.Report        `json:",omitempty"`
+	Build         *task.Build         `json:",omitempty"`
+	Public        *task.Publication   `json:",omitempty"`
+	Delivery      *task.Delivery      `json:",omitempty"`
+	Certificate   *task.Certificate   `json:",omitempty"`
+	HoldStage     bool                `json:",omitempty"`
+	Output        string              `json:",omitempty"`
+	Cursor        *task.Cursor        `json:",omitempty"`
+	Gen           task.Generation     `json:",omitempty"`
+	Letter        int                 `json:",omitempty"`
+	Knock         int                 `json:",omitempty"`
+	Items         []gate.Item         `json:",omitempty"`
+	Code          string              `json:",omitempty"`
+	Table         string              `json:",omitempty"`
+	Receipt       int                 `json:",omitempty"`
+	Lost          bool                `json:",omitempty"`
+	HookExpired   bool                `json:",omitempty"`
+	Progress      int                 `json:",omitempty"`
+	Retry         string              `json:",omitempty"`
+	Dead          []string            `json:",omitempty"`
+	ID            string              `json:",omitempty"`
+	Mail          *mailTrouble        `json:",omitempty"`
+	Problem       string              `json:",omitempty"`
+	WriteFail     bool                `json:",omitempty"`
+	BadReceipt    string              `json:",omitempty"`
+	Broken        *badLine            `json:",omitempty"`
+	Refusal       string              `json:",omitempty"`
+	Message       *task.Message       `json:",omitempty"`
+	Result        *result             `json:",omitempty"`
+	Question      *task.Request       `json:",omitempty"`
+	Dispute       *task.Request       `json:",omitempty"`
+	QuestionFile  *task.FileID        `json:",omitempty"`
+	DisputeFile   *task.FileID        `json:",omitempty"`
+	BadFile       *task.FileID        `json:",omitempty"`
+	Moment        *task.Moment        `json:",omitempty"`
+	Unread        string              `json:",omitempty"`
+	Source        string              `json:",omitempty"`
+	ChatSize      *int64              `json:",omitempty"`
+	Session       *sessionStepData    `json:",omitempty"`
 }
 
 func mapCursor(c *task.Cursor, path func(string) string) *task.Cursor {
@@ -420,6 +422,15 @@ func (j *runner) apply(e *event) string {
 				n.Status = d.Output
 			}
 		}
+	case "study.result", "facts.result", "report.result", "report-review.result":
+		if d.Study == nil || task.Config.Inquiry == nil || task.Config.Inquiry.Study == nil {
+			task.Check(errors.New("没有调查回执"))
+		}
+		s.Study = d.Study
+		if d.Sample == nil || d.Sample.Fault == nil {
+			s.Retrying = nil
+		}
+		j.MarkProgress("study:" + studyKey(d.Study))
 	case "inspect.result":
 		if d.Report != nil {
 			s.Report = d.Report

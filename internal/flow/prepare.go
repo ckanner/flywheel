@@ -21,6 +21,7 @@ type Proposal struct {
 	Revision string
 }
 type Prepare struct {
+	ReportTask, ReportRevision             string
 	DesignID                               string
 	Home, User, ID, Root, Raw, ProjectPath string
 	Developer, Reviewer                    task.Client
@@ -117,6 +118,12 @@ func measure(ctx context.Context, home, user string, o Order, page agreement.Pag
 	if e := page.CheckProject(o.Project); e != nil {
 		return Proposal{}, e
 	}
+	if err := o.repairRule(page); err != nil {
+		return Proposal{}, err
+	}
+	if err := CheckOrigin(home, o.FromReport); err != nil {
+		return Proposal{}, err
+	}
 	if err := o.Design.Validate(page); err != nil {
 		return Proposal{}, err
 	}
@@ -205,6 +212,9 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 	}
 	if p.Order.Digest() != p.Revision {
 		return none, errors.New("请核对当前版本")
+	}
+	if e := CheckOrigin(home, o.FromReport); e != nil {
+		return none, e
 	}
 	if e := o.verifyArt(home); e != nil {
 		return none, e

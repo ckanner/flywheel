@@ -18,6 +18,9 @@ import (
 func (d *dashboard) view(p published) livePage {
 	spec := d.spec
 	spec.Activate(p.CurrentBuild)
+	if spec.Inquiry != nil && spec.Inquiry.Study != nil {
+		return describeStudy(p, spec)
+	}
 	if spec.Inquiry != nil {
 		return describeInquiry(p, spec)
 	}
@@ -192,6 +195,16 @@ func approvalPage(v *livePage, q *task.PlanState, o flow.Order, page agreement.P
 		checks.Rows = append(checks.Rows, panel.Row{Text: "建议 " + x})
 	}
 	p.Sections = append(p.Sections, checks)
+	if src := o.FromReport; src != nil {
+		status := "独立复核通过"
+		if src.Preliminary {
+			status = "开题时原因还没复核，先确认依据"
+		}
+		if src.Possible {
+			status += " · 可能的原因，必须独立复现"
+		}
+		p.Sections = append(p.Sections, textSection(fmt.Sprintf("调查 %s · 第 %d 版", src.Task, src.Version), status+"\n"+src.Paper+"\n"+src.Issue))
+	}
 	designSections(p, o.Design)
 	if page.Output == "设计稿" {
 		p.Tag = "签收设计稿"

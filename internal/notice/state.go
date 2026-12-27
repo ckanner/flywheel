@@ -19,6 +19,9 @@ func reason(s *task.State) (string, string) {
 	if s.Problem != "" || len(s.Held) > 0 || s.Mailbox != "" {
 		return "check", hash(s.Held)
 	}
+	if s.Study != nil {
+		return "check", hash(s.Study)
+	}
 	if s.Planning() {
 		p := s.Plan
 		if p.Phase == task.PlanWaiting {

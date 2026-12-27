@@ -101,7 +101,7 @@ func Available() (Menu, error) {
 	for _, v := range []struct {
 		num      int
 		id, path string
-	}{{2, "review", "review"}, {3, "build", "make"}} {
+	}{{1, "investigate", "investigate"}, {2, "review", "review"}, {3, "build", "make"}} {
 		b, e := library.ReadFile(v.path + ".toml")
 		if e != nil {
 			return nil, e

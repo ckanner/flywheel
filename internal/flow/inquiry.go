@@ -66,6 +66,9 @@ func (p Prepare) Inquiry(ctx context.Context, in ReviewRequest) (task.Spec, erro
 }
 func ValidateInquiry(home, id string, s task.Spec) error {
 	q := s.Inquiry
+	if q != nil && q.Study != nil {
+		return validateStudy(home, id, s)
+	}
 	if q == nil || q.Kind != "review" || !slices.Contains([]string{"human", "codex", "claude", "agy"}, q.Author) || !slices.Contains([]string{"codex", "claude"}, q.Reviewer.Door) || q.Author == q.Reviewer.Door || !q.Reviewer.Native || len(q.Reviewer.Command) != 1 || !bytes.Equal(task.JSON(q.Reviewer), task.JSON(s.Dev)) {
 		return errors.New("作者身份不明、评审与作者同家或客户端无效")
 	}

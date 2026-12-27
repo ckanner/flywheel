@@ -42,13 +42,14 @@ type Certificate struct {
 	Pins                                  []string `json:",omitempty"`
 }
 type Spec struct {
-	Team                          *Team    `json:",omitempty"`
-	Inquiry                       *Inquiry `json:",omitempty"`
-	Limits                        *Limits  `json:",omitempty"`
-	Brief                         string   `json:",omitempty"`
-	Order                         string   `json:",omitempty"`
-	Base                          string   `json:",omitempty"`
-	Main                          string   `json:",omitempty"`
+	FromReport                    *ReportLink `json:",omitempty"`
+	Team                          *Team       `json:",omitempty"`
+	Inquiry                       *Inquiry    `json:",omitempty"`
+	Limits                        *Limits     `json:",omitempty"`
+	Brief                         string      `json:",omitempty"`
+	Order                         string      `json:",omitempty"`
+	Base                          string      `json:",omitempty"`
+	Main                          string      `json:",omitempty"`
 	Name, Tree                    string
 	Segments                      int
 	Reopen, Keep                  int
@@ -665,6 +666,7 @@ type Ruling struct {
 }
 
 type State struct {
+	Study        *Investigation         `json:",omitempty"`
 	Rotation     *Build                 `json:",omitempty"`
 	Notice       *Notice                `json:",omitempty"`
 	Report       *Report                `json:",omitempty"`

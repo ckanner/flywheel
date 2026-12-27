@@ -88,6 +88,9 @@ func (j *runner) recoverDelivery() error {
 }
 
 func (j *runner) mergeApproved(d *facts) (wait bool, err error) {
+	if err = flow.CheckOrigin(task.Home, task.Config.FromReport); err != nil {
+		return false, err
+	}
 	ctx := context.Background()
 	g := j.Gate
 	m := d.Message

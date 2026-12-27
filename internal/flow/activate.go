@@ -31,6 +31,9 @@ func (b Brief) Install(ctx context.Context, home, dir string, g Grant) (task.Bui
 	if e != nil {
 		return none, e
 	}
+	if e = CheckOrigin(home, p.Order.FromReport); e != nil {
+		return none, e
+	}
 	if p.Revision != g.ChoiceID {
 		return none, errors.New("开发档位或配置已经变化")
 	}

@@ -21,6 +21,7 @@ import (
 )
 
 type Order struct {
+	FromReport                                  *task.ReportLink   `json:",omitempty"`
 	Design                                      *design.Signed     `json:",omitempty"`
 	Examiners                                   *Examiners         `json:",omitempty"`
 	Limits                                      *task.Limits       `json:",omitempty"`
@@ -53,6 +54,9 @@ func (o Order) Page() (agreement.Page, error) {
 	}
 	if (o.Version == 1) != (o.Parent == "") || o.Parent != "" && !hashID(o.Parent) {
 		return p, errors.New("上次批准的版本缺失或编号不符")
+	}
+	if err := o.repairRule(p); err != nil {
+		return p, err
 	}
 	if err := o.Design.Validate(p); err != nil {
 		return p, err
@@ -96,7 +100,7 @@ func (o Order) Spec() (task.Spec, error) {
 	if err != nil {
 		return task.Spec{}, err
 	}
-	return task.Spec{Limits: o.Limits, Order: o.Digest(), Base: o.Base, Main: o.Root, Tree: o.Tree, Name: p.Title, Segments: max(1, len(p.Segments)), Dev: o.Developer}, nil
+	return task.Spec{FromReport: o.FromReport, Limits: o.Limits, Order: o.Digest(), Base: o.Base, Main: o.Root, Tree: o.Tree, Name: p.Title, Segments: max(1, len(p.Segments)), Dev: o.Developer}, nil
 }
 
 var hashID = regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString
@@ -159,7 +163,7 @@ func Load(home, taskID string, spec task.Spec) (Order, error) {
 	if !spec.Independent() {
 		return o, errors.New("开发和评审必须来自不同提供方")
 	}
-	if o.Task != taskID || actual.Order != spec.Order || actual.Base != spec.Base || actual.Tree != spec.Tree || actual.Main != spec.Main || actual.Segments != spec.Segments || actual.Name != spec.Name || !bytes.Equal(task.JSON(actual.Limits), task.JSON(spec.Limits)) || !bytes.Equal(task.JSON(actual.Dev), task.JSON(spec.Dev)) {
+	if digest(o.FromReport) != digest(spec.FromReport) || o.Task != taskID || actual.Order != spec.Order || actual.Base != spec.Base || actual.Tree != spec.Tree || actual.Main != spec.Main || actual.Segments != spec.Segments || actual.Name != spec.Name || !bytes.Equal(task.JSON(actual.Limits), task.JSON(spec.Limits)) || !bytes.Equal(task.JSON(actual.Dev), task.JSON(spec.Dev)) {
 		return o, errors.New("任务规格和批准不符")
 	}
 	return o, nil

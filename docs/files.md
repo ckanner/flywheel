@@ -862,3 +862,9 @@ calls = 400
 规划写 `.fw/draft/design.json`，与 task.md 同批冻结。`{"id":"稿号","compare":[{"step":"A3.1","page":"P1","state":"done"}],"responses":[]}`。其中 compare 按页、状态与操作逐一配对，只交稿为空数组。审稿只给图、受众、目标、约定和规则，默认 Gemini，Stitch 交 Codex。审稿建议返回规划写 responses，每项含 issue、decision（采纳或不采纳）、reason。规划答复之后才审约定和实际接口。独立审稿的建议不直接否决约定。批准前换稿或改答复会使旧回执失效。
 
 只交设计稿由签收结束，Plan.Signed 记下原稿号，不安装开发约定、不发开工信。有代码时开发只看 `.fw/agreement/版本.json` 和同目录对应稿号的原件。判读方必须引用实际截图，并在理由中列出本步的原稿名。整片改版还须并排核对改前截图。缺图、错配、内容摘要变化都会阻止采用。
+
+### 调查和修复
+
+`spec.json` 的 `Inquiry.Study` 冻结提问、调查者、另一家的复核者和可选首条材料编号。`FW_HOME/investigations/任务号/摘要.message` 是材料。补充材料进入待查队列，不能直接改变批准状态。任务下 `scenes/摘要.json` 记录现场和未取到的原因，`papers/摘要.json` 固定会话所属的任务实例、报告版本、问题、现场和逐行引文，`papers/摘要.review` 对应一份报告。`Study` 从事件重建，记录已读、待查、历版编号、两个会话及催交次数。`collect → explore → recheck → settled` 是正常顺序。复核不通过退回调查，客户端不可用可留在 `unreviewed`。只有定稿算完成。
+
+`FromReport` 把修复约定连到原任务实例、提交、报告编号和版本。同一版由初步升为定稿，已开的讨论仍可用。换版、退回或无法核对会阻止继续交付。修复的规划副本另有只作参考的 `.fw/report.json`。无自动批准、自动发言或自动止血。

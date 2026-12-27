@@ -46,6 +46,9 @@ func stage(args []string) error {
 	if kind == "remind" {
 		return reminderStage(key, out)
 	}
+	if kind == "facts" || kind == "report" || kind == "report-review" {
+		return studyStage(kind, key, out, tree)
+	}
 	if kind == "inspect" {
 		return inspectStage(key, out, tree)
 	}

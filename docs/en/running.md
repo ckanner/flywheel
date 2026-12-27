@@ -229,3 +229,17 @@ fw start T17 --repo . --design "$design_id" --request "Check the amount"
 Use the full `id` from the import as `design_id`. To add a design later, run `fw design bind T17 "$design_id"` during discussion and tell the planner the ID. The archive contains only the listed local files in one directory. The importer never runs HTML or JavaScript. Inspect the actual prototype and verify its provenance before approving it. For `claude-design` or `stitch` supply an HTML entry and all four PNG or JPEG states. For `existing` supply at least the completed state. If states are missing, add them or explicitly use `fw design import ./export --keep-style` to preserve the current styling. For a redesign include `rules`, two or three page IDs in `samples` and a `before` image per page.
 
 Design review comes first. The planner must explain how each suggestion was handled. Check the original and the replies together before pressing `a`. For design alone use `交：设计稿` and `样子：要出稿`. Signing completes the task. Reuse the ID in a later `fw start`. For implementation, each pictured state needs its own step under `[操作，和稿并排比]`. The evidence reader sees both the original and the actual screenshot. Automatic approval stays off for all design work.
+
+### Investigate a question
+
+```sh
+fw start R17 --repo . --kind investigate --ref HEAD --request 'Where is a negative limit rejected?'
+fw show R17 e
+fw ctl follow R17 'Check the fallback too'
+```
+
+The investigator gets a text snapshot of a commit. Use `--path` for a smaller scope. The default is Codex with Claude as reader. `--investigator claude` swaps them. A noninteractive query can run an experiment in a disposable offline copy. The worktree and personal settings stay out of the copy. Citations have to match complete lines. A peer checks each one and the inference. A submitted report stays preliminary until that check passes. If a session ends without a report, the runner asks up to twice, then offers resume or a fresh conversation. New information goes back through review.
+
+Use `--fault` to separate impact, cause, final outcome, degradation and monitoring. A resolution message alone cannot prove recovery. The optional local incident adapter requires an explicitly configured alert-triage installation. A missing observation stays unknown. No mitigation is applied.
+
+Press `c` on an offered report to discuss a repair, or use `fw start F17 --repo . --from-report R17 --revision "$paper_id" --request 'Fix the limit'` with the full paper ID. Confirm the new agreement yourself. An unconfirmed cause also requires a reproducer against the old version. If the referenced report changes or fails review, the repair stops. Start again from the updated report.

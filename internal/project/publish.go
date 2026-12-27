@@ -172,6 +172,9 @@ func send(p task.Publication, title string, call remoteCall) (string, error) {
 		return link, e
 	}
 	body := fmt.Sprintf("Reviewed tree `%s` from `%s`.", p.Tree, p.Head)
+	if p.Issue != "" {
+		body += "\n\nRelated issue " + p.Issue
+	}
 	_, _ = call("gh", "pr", "create", "--repo", slug, "--head", p.Ref, "--base", p.Branch, "--title", title, "--body", body)
 	link, e := lookup()
 	if e != nil {

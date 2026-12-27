@@ -11,6 +11,7 @@ import (
 )
 
 var reasons = map[string]string{
+	"origin":   "原报告已变化或无法核对，修复暂停。请核对调查结论",
 	"read":     "持续读取失败，请检查",
 	"startup":  "客户端启动后连续退出",
 	"deliver":  "验过了，请确认交付",
@@ -69,6 +70,8 @@ func (j *runner) panel() {
 		}
 	case g.Quota:
 		s.Line = "额度用完了，等恢复"
+	case task.Config.Inquiry != nil && task.Config.Inquiry.Study != nil:
+		s.Line, s.Needs = statusStudy(s)
 	case task.Config.Inquiry != nil:
 		s.Line = "正在独立审查"
 	case j.Planning():

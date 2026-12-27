@@ -52,7 +52,13 @@ func (j *runner) publicIntent(d *facts) error {
 	if err = j.integrationProof(t, task.Transfer{Code: t.Code}).DeliveryProof(task.Dir, t.Code); err != nil {
 		return err
 	}
+	if err = flow.CheckOrigin(task.Home, o.FromReport); err != nil {
+		return err
+	}
 	p := task.Publication{Instance: task.Instance(), Order: task.Config.Order, Page: j.Gate.Wait.ID, Request: d.ID, Op: m.Op, Origin: o.Origin, Pending: true}
+	if o.FromReport != nil {
+		p.Issue = o.FromReport.Issue
+	}
 	prev := j.Public
 	if deliveryPage(j.State) {
 		if j.Delivery.Status != task.Reviewed {
@@ -141,6 +147,16 @@ func publishStage(key, out, tree string) error {
 		return errors.New("不在登记的交付副本中")
 	}
 	if err = proc.InJob("publish", out, key); err != nil {
+		return err
+	}
+	issue := ""
+	if o.FromReport != nil {
+		issue = o.FromReport.Issue
+	}
+	if issue != p.Issue {
+		return errors.New("问题单引用不符")
+	}
+	if err = flow.CheckOrigin(task.Home, o.FromReport); err != nil {
 		return err
 	}
 	r := remoteResult{Key: key}

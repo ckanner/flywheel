@@ -50,6 +50,10 @@ func (r Request) claude(interactive bool) Command {
 		deny = append(deny, "Edit(/"+p+")", "Edit(/"+p+"/**)")
 	}
 	allow := []string{"Read", "Glob", "Grep"}
+	if r.Role == "investigator" || r.Role == "report-review" {
+		deny = append(deny, "Bash", "WebFetch", "WebSearch", "Edit", "Write")
+		c.Args = append(c.Args, "--tools", "Read,Glob,Grep")
+	}
 	if interactive && r.Role != "plan" {
 		allow = append(allow, "Edit", "Write")
 	}
