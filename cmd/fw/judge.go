@@ -192,10 +192,12 @@ func judge(parent int, status *proc.Judge) {
 	}
 	defer lock.Close()
 	var next, nextGuards int64
+	var schedule faultSchedule
 	if os.Getppid() != parent {
 		return
 	}
 	for !task.Orphaned() && task.Current() {
+		schedule.beforeRead(j, next)
 		var paths []string
 		if !j.look("收件夹", func() {
 			var err error
@@ -231,6 +233,7 @@ func judge(parent int, status *proc.Judge) {
 			j.mail("复核", nil)
 		}
 		j.input(paths)
+		schedule.afterRead(j, next)
 		if r := j.issues[mailSource]; r.count != 0 && time.Since(r.since) >= time.Second {
 			// find 和 resume 的原件还在收件夹，只能由那条请求自己重试。
 			if j.mailOp != "find" && j.mailOp != "resume" {

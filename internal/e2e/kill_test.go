@@ -790,6 +790,11 @@ func roundAt(steps []point, n int) int {
 }
 
 func (l *lab) way(long bool) {
+	// Use the same paced external inputs for reference and interrupted runs.
+	// Independent interleaving tests and the real Rex path remain unpaced.
+	if host() == "none" {
+		l.write(l.home+"/pace-interruptions", "")
+	}
 	if long {
 		l.longWay()
 	} else {
