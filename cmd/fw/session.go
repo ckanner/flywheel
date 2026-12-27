@@ -723,10 +723,10 @@ func sessionStep(in sessionInput) sessionOutput {
 			if confirmed {
 				// Keep the original hook time. A later interruption or question must
 				// not be settled by the delayed end line of an earlier turn.
-				lastHook(&s.LastGate, s.Boots, "stop", k, s.Thread, l.Turn, hint.ID, hint.Born, hint.Path, hint.Size, "", false, obs.Awake, true)
+				lastHook(&s.LastGate, s.Boots, "stop", k, s.Thread, l.Turn, hint.ID, hint.Born, hint.Path, hint.Size, "", false, obs.Awake, true, 0)
 				delete(s.LastGate.Pending, k)
 			}
-			lastLine(&s.LastGate, s.Boots, l.Kind, k, s.Thread, l.Turn, l.How, l.Pos, obs.Now, obs.Awake)
+			lastLine(&s.LastGate, s.Boots, l.Kind, k, s.Thread, l.Turn, l.How, l.Pos, obs.Now, obs.Awake, l.Knock)
 			applyLine(l)
 			if confirmed && ev.Kind == "line" && l.How == "done" && s.Turn != "" && curKey() == k && s.LastGate.Open[k] == nil {
 				more := maps.Clone(s.TurnMore)
@@ -935,7 +935,7 @@ func sessionStep(in sessionInput) sessionOutput {
 				break
 			}
 		}
-		lastHook(&s.LastGate, s.Boots, ev.Op, k, ev.SID, ev.Turn, ev.ID, ev.Born, ev.Path, size, ev.Source, lack != "", obs.Awake, known)
+		lastHook(&s.LastGate, s.Boots, ev.Op, k, ev.SID, ev.Turn, ev.ID, ev.Born, ev.Path, size, ev.Source, lack != "", obs.Awake, known, ev.Knock)
 		if lack != "" {
 			ev.Lack = lack
 			bad(ev.Op, ev.ID, ev.Reminder)

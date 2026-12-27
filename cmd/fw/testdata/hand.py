@@ -373,4 +373,13 @@ o = page(); o.phys = "s2"; o.post("session", src="startup"); o.post("start", 1, 
 # 38 查不出文件身份的时候客户端退了：不当场换代，查得出了，先收它留下的话、再结、再换。电脑重启、按键的先后，见 fuzz.py 定好的几串
 o = page(); o.post("start", 5, alive=True); o.blind = True; o.post("stop", 5, quota=True); o.exited(); eq("38 查不出的那一眼：不换代", (o.gen, o.j.quota), (1, False))
 o.blind = False; o.settle(); eq("38 查得出了：额度记上，换了代", (o.gen, o.j.quota, o.session()), (2, True, "idle"))
+# 39 记录先写，同一轮同一敲门只报到一次。第二次报到、不同的敲门或普通插话仍要单独认。
+for mode in ("same", "twice", "other", "plain"):
+    o = new(); door = kn(o) if mode != "plain" else None
+    o.line("start", 7, door)
+    o.post("start", 7, knock=None if mode == "other" else door, alive=True)
+    if mode == "twice": o.post("start", 7, knock=door, alive=True)
+    o.line("end", 7, "done"); o.records()
+    eq("39 只有一次报到，停下通知丢了 " + mode, bool(o.last_.asks()), mode != "same")
+
 print("不对的 %d 处" % wrong); sys.exit(wrong > 0)

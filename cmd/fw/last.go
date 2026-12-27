@@ -18,7 +18,7 @@ func lastAskName(x *task.LastOpen) string {
 	return fmt.Sprintf("%s#%s@%s:%d", x.SID, x.Turn, x.When.Boot, x.When.Born)
 }
 
-func lastHook(g *task.LastState, boots []string, op, key, sid, turn, id string, born task.Moment, path string, size int64, src string, lack bool, awake int64, known bool) {
+func lastHook(g *task.LastState, boots []string, op, key, sid, turn, id string, born task.Moment, path string, size int64, src string, lack bool, awake int64, known bool, knock int) {
 	if g.Got[id] {
 		return
 	}
@@ -62,7 +62,10 @@ func lastHook(g *task.LastState, boots []string, op, key, sid, turn, id string, 
 		x := g.Open[key]
 		seen := false
 		if x != nil {
-			seen = x.At.Before(path, size)
+			// Codex can append the exact outstanding knock before its first
+			// submit callback. Two observations of that knock are one prompt.
+			paired := !x.Heard && knock != 0 && x.FirstKnock == knock
+			seen = x.At.Before(path, size) && !paired
 		} else {
 			var at *task.LinePos
 			if _, isDone := g.Done[key]; isDone && path != "" {
@@ -128,7 +131,7 @@ func lastHook(g *task.LastState, boots []string, op, key, sid, turn, id string, 
 	}
 }
 
-func lastLine(g *task.LastState, boots []string, kind, key, sid, turn, how string, at *task.LinePos, now task.Moment, awake int64) {
+func lastLine(g *task.LastState, boots []string, kind, key, sid, turn, how string, at *task.LinePos, now task.Moment, awake int64, knock int) {
 	g.Stir = awake
 	switch kind {
 	case "start":
@@ -143,6 +146,9 @@ func lastLine(g *task.LastState, boots []string, kind, key, sid, turn, how strin
 		if x == nil {
 			x = &task.LastOpen{SID: sid, Turn: turn, When: now}
 			g.Open[key] = x
+		}
+		if x.At == nil {
+			x.FirstKnock = knock
 		}
 		x.At = at
 	case "end":

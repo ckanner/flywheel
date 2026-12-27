@@ -130,12 +130,13 @@ type MindItem struct {
 
 // LastOpen 是最后一道关里开了、还没有结束凭据的一轮。
 type LastOpen struct {
-	SID   string   `json:",omitempty"`
-	Turn  string   `json:",omitempty"`
-	When  Moment   `json:",omitempty"`
-	Heard bool     `json:",omitempty"`
-	At    *LinePos `json:",omitempty"`
-	Again bool     `json:",omitempty"`
+	FirstKnock int      `json:",omitempty"`
+	SID        string   `json:",omitempty"`
+	Turn       string   `json:",omitempty"`
+	When       Moment   `json:",omitempty"`
+	Heard      bool     `json:",omitempty"`
+	At         *LinePos `json:",omitempty"`
+	Again      bool     `json:",omitempty"`
 }
 
 // StopHint is a native hook callback, before the client knows whether

@@ -48,7 +48,7 @@ class Last:
         g.end = g.moved = 0; g.sid = None                           # 最晚一条停下几时出生；最近一次换会话几时、换到哪个
         g.got = set()                                               # 收过的原件：没删成又看见，不算动静
     nil = dict(at=None)
-    def hook(g, op, k, id, born, path, length, src, lack, awake, known):
+    def hook(g, op, k, id, born, path, length, src, lack, awake, known, knock=None):
         if id in g.got: return
         g.got.add(id)
         if BREAK != "g-hookstir": g.stir = awake
@@ -61,7 +61,9 @@ class Last:
             if k in g.done and any(at and at[0] == path and length <= at[1] for at in g.done.values()) and BREAK != "g-own": return      # 它起来以后才写下的一轮都结束了：就是那一轮的开始，或者就是答这一句的，迟到了
             # 报的是停了的那一轮：是又来的一句，等客户端自己另开一轮。那一轮的行写在这之后，它结束了，这一句也就过去了
             x = g.open.setdefault(k, dict(when=born, heard=False, at=(path, length) if k in g.done and path and BREAK != "g-phrase" else None, again=False))
-            x["again"] = x["again"] or x["heard"] and x["when"] != born or bool(seen(x)); x["when"] = max(born, x["when"]) if x["heard"] else born; x["heard"] = True
+            # 同一封信的同一次敲门写进记录，又由第一个开始钩子报到，只算一句。
+            pair = knock and knock == x.get("knock") and not x["heard"] and BREAK != "g-knock"
+            x["again"] = x["again"] or x["heard"] and x["when"] != born or (bool(seen(x)) and not pair); x["when"] = max(born, x["when"]) if x["heard"] else born; x["heard"] = True
         elif op == "stop":
             g.over[k] = max(born, g.over.get(k, 0)); g.done[k] = g.open.get(k, g.nil)["at"] or g.done.get(k)
             if known or BREAK == "g-stray": g.end = max(g.end, born)      # 没听说过的会话来的停下，说不准是谁的：只算它自己那一轮停了
@@ -74,7 +76,9 @@ class Last:
         if BREAK != "g-linestir": g.stir = awake
         if kind == "start" and k in g.done: g.done[k] = at
         elif kind == "start" and BREAK != "g-line":
-            g.open.setdefault(k, dict(when=now, heard=False, at=None, again=False))["at"] = at
+            x = g.open.setdefault(k, dict(when=now, heard=False, at=None, again=False))
+            if not x["at"]: x["knock"] = how
+            x["at"] = at
         elif kind == "end" and (k not in g.done or BREAK == "g-tail"):      # 早有凭据的，结尾行只是拖后了：停了以后又来的那一句不跟着它勾销
             x = g.open.get(k)
             if x and x["again"] and (how != "interrupted" or BREAK == "g-esc") and BREAK != "g-endline": return      # 又来过一句，只见到结尾行：那一句在它结束以前还是以后说的，分不清
@@ -332,7 +336,7 @@ class Outer:
         if op == "start" and not lack and sid == o.sid and (path == o.here() or BREAK == "wrongfile") and (born >= o.base or born > edge): dim = o.own(no, length)      # 赶在后面写的那些前头
         o.records(o.upto())                                         # 它起来以前写下的，先读
         tail = [l[0] for l in o.log.get(path, [])[:length] if l[0] != "more"][-1:] if src == "compact" and path else []
-        o.last_.hook(op, (o.gen, sid, no), id, born, path, length, src, lack, o.ticks(), sid in o.paths or tail == ["end"])      # 压缩的时候最后一轮写着结束：是你闲着时自己压的
+        o.last_.hook(op, (o.gen, sid, no), id, born, path, length, src, lack, o.ticks(), sid in o.paths or tail == ["end"], knock)      # 压缩的时候最后一轮写着结束：是你闲着时自己压的
         if lack: return o.bad(op, id)
         k, t = (o.gen, sid, no), o.turn
         if sid == o.sid and path and born > o.pathat and op == "session" and src == "resume" and BREAK != "reopen" and (path != o.here() and BREAK != "samepath" or not (t and t["born"] is not None) and BREAK != "awol"):
