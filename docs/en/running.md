@@ -158,3 +158,9 @@ Explicit starts default to building. Choose automatic classification in Rex or r
 Set up the official `lark-cli` separately. In the private `config.toml` only, add a `[notify]` table with `profile` set to the approved app profile, `as` set to `"bot"` or `"user"`, and `recipient` set to your own app-scoped open ID. Optional `program` is an absolute path to the CLI. Omit the table to disable sending. Enabling it authorizes an automatic plain text reminder for each new decision. Confirm the profile, sender, recipient and template before enabling. Never store a token in this file.
 
 The line contains a task number (or a short alias for a custom ID), a fixed reason and a suggestion to open Rex. It never contains task titles, questions, files or logs. The panel reports unconfirmed sends. A receipt confirms acceptance by the messaging service only. Open the native waiting list in Rex to respond. No incoming message can approve work.
+
+## Switching providers
+
+When a login, quota or eligible service failure blocks work, Flywheel waits by default. Press `w` to see the proposed writer and reviewer before confirming. From the CLI use `fw offer T12` followed by `fw ctl switch T12 KEY`. Recovery, a different assignment or a previous confirmation invalidates the key.
+
+A replacement writer starts a fresh session on the existing work after the previous session closes. No provider that helped write the work can review it. If two providers have written it, only the third can review it. Gemini may miss issues the usual reviewer would find. Wait if the third provider is unavailable. A planning switch requires explicit approval before work starts. A replacement reviewer must account for each outstanding finding.

@@ -469,6 +469,9 @@ func LoadSpec() {
 		var v struct{ CurrentBuild *Build }
 		Must(ReadJSON(Dir+"state.json", &v))
 		Config.Activate(v.CurrentBuild)
+		if !Config.Independent() {
+			panic("作者与评审的提供方冲突")
+		}
 	}
 	if FixedTree != "" {
 		Config.Tree = FixedTree

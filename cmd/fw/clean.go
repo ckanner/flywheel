@@ -116,6 +116,19 @@ func archiveAction(a []string) error {
 	}
 	ctx := context.Background()
 	switch a[0] {
+	case "offer":
+		if len(a) != 2 {
+			return errors.New("用法 fw offer 任务号")
+		}
+		p, e := readPublished()
+		if e != nil {
+			return e
+		}
+		o, e := offer(task.Home, a[1], task.Instance(), task.OptionalSpec(), p.State)
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(o)
 	case "show":
 		if len(a) != 3 {
 			return errors.New("用法 fw show 任务号 d|l|e")

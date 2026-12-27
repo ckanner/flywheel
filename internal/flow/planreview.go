@@ -123,8 +123,8 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	}
 	s := run{Job: j, order: b.Base}
 	s.suite = evidence.Suite{Page: p, Original: j.Source}
-	s.order.Raw, s.order.Reviewer = d.Raw, b.Reviewer(cfg, p)
-	if s.order.Reviewer.Door == b.Planner.Door {
+	s.order.Raw, s.order.Reviewer = d.Raw, j.Spec.PlanReader(b.Reviewer(cfg, p))
+	if !j.Spec.Independent() || s.order.Reviewer.Door == b.Planner.Door || s.order.Reviewer.Door == j.Spec.Planner().Door {
 		return r, errors.New("约定评审必须换一家")
 	}
 	var previous PlanReport

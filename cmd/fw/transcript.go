@@ -25,8 +25,8 @@ func noChatReadAhead(f *os.File) {
 }
 
 func nativeDoor() string {
-	if task.Config.Dev.Native {
-		return task.Config.Dev.Door
+	if task.Config.Writer().Native {
+		return task.Config.Writer().Door
 	}
 	return ""
 }

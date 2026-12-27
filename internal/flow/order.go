@@ -138,6 +138,9 @@ func Load(home, taskID string, spec task.Spec) (Order, error) {
 	if e != nil {
 		return o, e
 	}
+	if !spec.Independent() {
+		return o, errors.New("开发和评审必须来自不同提供方")
+	}
 	if o.Task != taskID || actual.Order != spec.Order || actual.Base != spec.Base || actual.Tree != spec.Tree || actual.Main != spec.Main || actual.Segments != spec.Segments || actual.Name != spec.Name || !bytes.Equal(task.JSON(actual.Limits), task.JSON(spec.Limits)) || !bytes.Equal(task.JSON(actual.Dev), task.JSON(spec.Dev)) {
 		return o, errors.New("任务规格和批准不符")
 	}

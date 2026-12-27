@@ -52,6 +52,9 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 	if s.Finished() && m.Op != "stop" && m.Op != "retire" {
 		return false
 	}
+	if m.Op == "switch" {
+		return j.switchProvider(*d)
+	}
 	if m.Op == "amend" {
 		return j.enterAmend(d, w)
 	}

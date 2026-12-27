@@ -51,6 +51,9 @@ func describePlan(s published, spec task.Spec, b flow.Brief, id, instance string
 	v.Inputs = map[string]string{}
 	v.Confirm = map[string]string{"x": "停止任务并关闭相关会话？", "a": "批准这一版约定并开始开发？"}
 	p, q := &v.Page, s.Plan
+	if spec.Team != nil && spec.Team.Plan != nil {
+		p.Sections = append(p.Sections, assignmentRow(*spec.Team.Plan))
+	}
 	p.ID, p.Title, p.Tag, p.Step, p.Status = id, spec.Name, "聊约定", 1, s.Line
 	p.Detail, p.State = cmp.Or(q.Problem, "正在查看项目，随时可以补充需求"), panel.Talking
 	p.Hint = cmp.Or(s.Warning, s.PlanWarning)
@@ -84,6 +87,9 @@ func describePlan(s published, spec task.Spec, b flow.Brief, id, instance string
 		task.Check(e)
 		page, e := agreement.Parse(o.Raw)
 		task.Check(e)
+		if spec.Team != nil && spec.Team.Code != nil {
+			o.Developer, o.Reviewer = spec.Writer(), spec.CodeReader(o.Reviewer)
+		}
 		approvalPage(&v, q, o, page, r)
 		v.button("r", "退回补充", "revise", q.Report)
 		v.Inputs["r"] = "哪里需要补充"

@@ -22,7 +22,7 @@ func PlanKnock(s *task.State, r proc.Record) (bool, error) {
 func PlanQueue(s *task.State, r proc.Record) *proc.JobRun {
 	out := filepath.Join(task.Dir, "queue", task.Token())
 	task.Mk(out)
-	req := request(task.Config.Plan, "plan", 1, s.PlanThread, PlanNote(s.Plan))
+	req := request(task.Config.Planner(), "plan", 1, s.PlanThread, PlanNote(s.Plan))
 	c := req.Queue()
 	task.Check(req.Prepare(c))
 	vars := append(c.Env, "FW_HOME="+task.Home, task.InstanceEnv(), "FW_OUT="+out)

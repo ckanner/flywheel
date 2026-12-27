@@ -216,9 +216,9 @@ func Hook(kind string) {
 	if client.PID != m.PID || !client.SeatGen.Matches(m.SeatGen) || !client.Alive() {
 		return
 	}
-	c := task.Config.Dev
+	c := task.Config.Writer()
 	if role == "plan" {
-		c = task.Config.Plan
+		c = task.Config.Planner()
 	}
 	if c.Native && !fromClient(c.Door, client) {
 		return
@@ -355,10 +355,10 @@ func QueueKey(s *task.State, r proc.Record) []string {
 func Queue(s *task.State, r proc.Record) *proc.JobRun {
 	out := task.Dir + "queue/" + task.Token()
 	task.Mk(out)
-	cmd := append(task.Config.Dev.Command, "queue", "--thread", s.Thread, "--message", Note(s.Gate.Letter))
+	cmd := append(task.Config.Writer().Command, "queue", "--thread", s.Thread, "--message", Note(s.Gate.Letter))
 	vars := append(env("dev", s.Gate.Launch), "FW_OUT="+out)
-	if task.Config.Dev.Native {
-		req := request(task.Config.Dev, "dev", s.Gate.Launch, s.Thread, Note(s.Gate.Letter))
+	if task.Config.Writer().Native {
+		req := request(task.Config.Writer(), "dev", s.Gate.Launch, s.Thread, Note(s.Gate.Letter))
 		c := req.Queue()
 		task.Check(req.Prepare(c))
 		vars = append(c.Env, "FW_HOME="+task.Home, task.InstanceEnv(), "FW_OUT="+out)

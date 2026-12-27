@@ -207,6 +207,10 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 	v.Inputs = map[string]string{}
 	v.Confirm = map[string]string{"x": "停止任务并关闭相关会话？"}
 	p, g := &v.Page, s.Gate
+	if spec.Team != nil && spec.Team.Code != nil {
+		p.Sections = append(p.Sections, assignmentRow(*spec.Team.Code))
+		o.Developer, o.Reviewer = spec.Writer(), spec.CodeReader(o.Reviewer)
+	}
 	p.State, p.ID, p.Title, p.Tag, p.Step = panel.Working, id, cmp.Or(spec.Name, page.Title), "做出来 · "+page.Size, 3
 	p.Status = cmp.Or(s.Line, "正在接手任务")
 	p.Hint = cmp.Or(s.Warning, s.HookProblem)

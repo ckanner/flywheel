@@ -173,7 +173,7 @@ func (j *runner) syncView() {
 // Capture the tier limit with the event. A later amendment can select
 // another client. Replay must use the choices in effect at the time.
 func (j *runner) atTop() bool {
-	return task.Config.Dev.AtTop() || j.HigherLaunch > 0 && j.Gate != nil && j.HigherLaunch == j.Gate.Launch
+	return task.Config.Writer().AtTop() || j.HigherLaunch > 0 && j.Gate != nil && j.HigherLaunch == j.Gate.Launch
 }
 
 // 先试算。只有状态改变才追加，确认落盘以后才更新信箱和对外的现状。
@@ -588,6 +588,7 @@ func (j *runner) apply(e *event) string {
 			j.retryReceipt(role)
 		}
 	case "reopened":
+		j.finishSwitch(d.ID, d, w)
 		if d.ID != "" {
 			s.Seats[d.ID].Phase = "closed"
 		}

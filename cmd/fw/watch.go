@@ -49,9 +49,9 @@ func (j *runner) guardUsage(now task.Runtime) bool {
 		}})
 		return true
 	}
-	role, n, turn, path, door := "dev", s.Gate.Launch, s.Turn, j.herePath(), task.Config.Dev.Door
+	role, n, turn, path, door := "dev", s.Gate.Launch, s.Turn, j.herePath(), task.Config.Writer().Door
 	if s.Planning() {
-		role, n, turn, path, door = "plan", 1, s.Plan.Turn, s.PlanPath, task.Config.Plan.Door
+		role, n, turn, path, door = "plan", 1, s.Plan.Turn, s.PlanPath, task.Config.Planner().Door
 	} else if s.Session != "busy" || s.End != 0 {
 		turn = ""
 	}

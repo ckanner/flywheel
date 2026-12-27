@@ -23,6 +23,7 @@ type PlanState struct {
 	Choices                                                             map[string]string `json:",omitempty"`
 }
 type Build struct {
+	Team        *Team   `json:",omitempty"`
 	Brief       string  `json:",omitempty"`
 	Plan        *Client `json:",omitempty"`
 	Order, Name string
@@ -51,11 +52,12 @@ func (c *Spec) Activate(b *Build) {
 		if b.Brief != "" && b.Plan != nil {
 			c.Brief, c.Plan = b.Brief, *b.Plan
 		}
+		c.Team = b.Team
 		c.Order, c.Name, c.Dev, c.Segments = b.Order, b.Name, b.Dev, b.Segments
 	}
 }
 func (c Spec) Build() Build {
-	v := Build{Order: c.Order, Name: c.Name, Segments: c.Segments, Dev: c.Dev}
+	v := Build{Team: c.Team, Order: c.Order, Name: c.Name, Segments: c.Segments, Dev: c.Dev}
 	if c.Brief != "" {
 		v.Brief = c.Brief
 		v.Plan = &c.Plan

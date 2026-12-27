@@ -41,6 +41,7 @@ type Certificate struct {
 	Pins                                  []string `json:",omitempty"`
 }
 type Spec struct {
+	Team                          *Team    `json:",omitempty"`
 	Inquiry                       *Inquiry `json:",omitempty"`
 	Limits                        *Limits  `json:",omitempty"`
 	Brief                         string   `json:",omitempty"`
@@ -659,6 +660,7 @@ type Ruling struct {
 }
 
 type State struct {
+	Rotation     *Build                 `json:",omitempty"`
 	Notice       *Notice                `json:",omitempty"`
 	Report       *Report                `json:",omitempty"`
 	PlanPath     string                 `json:",omitempty"`

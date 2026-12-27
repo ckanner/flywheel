@@ -30,7 +30,7 @@ func pageVersion(instance, order string, s *task.State) string {
 		return ""
 	}
 	g := s.Gate
-	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.Service, s.HeldAt, s.HookAsked, s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Delivery, s.Public, s.Shelved, s.Reports, s.Unread, s.Plan, s.Report})))
+	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.Service, s.HeldAt, s.HookAsked, s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Delivery, s.Public, s.Shelved, s.Reports, s.Unread, s.Plan, s.Report, s.CurrentBuild})))
 }
 func readPublished() (published, error) {
 	var p published
@@ -113,6 +113,7 @@ func (d *dashboard) read(ctx context.Context) (screen terminal.Screen, err error
 		p, e := readPublished()
 		task.Check(e)
 		view := d.view(p)
+		view.switchButton(d.spec, p.State)
 		paintUsage(&view.Page, p.State, task.RuntimeNow())
 		if b := d.notice.Load(); b != nil && time.Since(b.when) < 8*time.Second {
 			view.Page.Hint = b.what
@@ -133,6 +134,7 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 		p, e := readPublished()
 		task.Check(e)
 		view := d.view(p)
+		view.switchButton(d.spec, p.State)
 		var f proc.Failure
 		if task.ReadJSON(task.Dir+"failure.json", &f) == nil && f.Held && f.Recovered == 0 {
 			view.fault(f.String())

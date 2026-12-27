@@ -81,9 +81,9 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 	if !current(s) {
 		return
 	}
-	client := task.Config.Dev
+	client := task.Config.Writer()
 	if role == "plan" && n == 1 {
-		client = task.Config.Plan
+		client = task.Config.Planner()
 	} else if role != "dev" || n != s.Gate.Launch {
 		return
 	}
@@ -142,6 +142,9 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 	note := ""
 	if role == "plan" && s.Planning() && id == "" {
 		note = "请先读 .fw/instructions.md 和 .fw/request.txt，查看仓库后和用户商量一页约定。"
+		if task.Config.Team != nil && task.Config.Team.Plan != nil {
+			note += "请先查看已有草稿和反馈，接着未完成的工作。"
+		}
 	} else if role == "plan" && s.Planning() && s.Plan.Response {
 		note = PlanNote(s.Plan)
 	} else if role == "dev" && Pending(s) {

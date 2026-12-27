@@ -15,13 +15,18 @@ def arg(name):
 
 
 def review():
-    home = Path(os.environ["CODEX_HOME"]).parent.parent
+    gemini = "--json-schema" in sys.argv
+    home = Path(__file__).parent if gemini else Path(os.environ["CODEX_HOME"]).parent.parent
     if (home/"drop-review").exists():
         waiting = home/"drop-review"
         waiting.rename(home/"signed-out")
         print(json.dumps(dict(type="turn.failed",error=dict(code="authentication_failed",message="official login required"))))
         sys.exit(1)
-    assert "--json" in sys.argv and "--output-schema" in sys.argv
+    if gemini:
+        assert arg("--model") == "gemini-4-carbon-high"
+        assert "--conversation" not in sys.argv and "--sandbox" in sys.argv
+    else:
+        assert "--json" in sys.argv and "--output-schema" in sys.argv
     page = json.loads(Path(".fw/review.json").read_text())
     if "request" in page:
         assert "Word" in Path(".fw/task.md").read_text()
@@ -41,7 +46,11 @@ def review():
     old = page["open"] or []
     integration = page.get("integration")
     amended = "Word amended" in Path(".fw/task.md").read_text()
-    assert len(old) == (1 if "resume" in sys.argv and not integration and not amended else 0)
+    if old and not gemini and (home/"switch-reader").exists():
+        (home/"switch-reader").rename(home/"signed-out")
+        print(json.dumps(dict(type="turn.failed",error=dict(code="authentication_failed",message="need login"))))
+        sys.exit(1)
+    assert len(old) == (1 if gemini or "resume" in sys.argv and not integration and not amended else 0)
     value = dict(matrix=[dict(id=k, where="code.txt:1", conclusion="checked") for k in page["due"]],
                  carried=[], findings=[])
     line = Path("code.txt").read_text()
@@ -60,6 +69,10 @@ def review():
                        defect="", mechanism="", fix="finish the word", evidence=[proof],
                        command="", patch="", files=[], distinct="")
         value["findings"] = [finding, dict(finding, id="F2", evidence=[dict(proof, quote="wrong")])]
+    if gemini:
+        Path(__file__).with_name("gemini").write_text(old[0]["id"])
+        print(json.dumps(dict(status="SUCCESS",conversation_id="review-next",response=value)))
+        return
     Path(arg("-o")).write_text(json.dumps(value))
     print(json.dumps(dict(type="thread.started", thread_id="review")))
     print(json.dumps(dict(type="turn.completed", usage={"input_tokens": 10})))
@@ -174,7 +187,7 @@ if "app-server" in sys.argv:
     account = None if (home/"signed-out").exists() else dict(type="chatgpt")
     (home/"queried").write_text("ok" if account else "out")
     print(json.dumps(dict(id=2, result=dict(account=account))), flush=True)
-elif "exec" in sys.argv:
+elif "exec" in sys.argv or "--json-schema" in sys.argv:
     review()
 else:
     develop()

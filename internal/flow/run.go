@@ -185,7 +185,10 @@ func (s *run) execute(ctx context.Context) error {
 }
 func (s *run) request(root string) seat.Request {
 	c := s.order.Reviewer
-	if s.bounds.HighEffort || s.suite.Page.Risk(s.order.Project) {
+	if s.Order != "" {
+		c = s.Spec.CodeReader(c)
+	}
+	if c.Door != "agy" && (s.bounds.HighEffort || s.suite.Page.Risk(s.order.Project)) {
 		c.Effort = "xhigh"
 	}
 	req := seat.Request{Client: c, Tree: root, Home: s.Home, User: s.User, Binary: s.Binary, Role: "review"}

@@ -21,6 +21,7 @@ func TestApprovedMovedBeforeApply(t *testing.T) { approvedLoop(t, "moved") }
 func TestApprovedNativeLoop(t *testing.T)       { approvedLoop(t, "direct") }
 func TestApprovedIntegration(t *testing.T)      { approvedLoop(t, "integrate") }
 func TestApprovedHungClient(t *testing.T)       { approvedLoop(t, "hung") }
+func TestApprovedSwitchReviewer(t *testing.T)   { approvedLoop(t, "switch") }
 func TestApprovedLoginRecovery(t *testing.T)    { approvedLoop(t, "login") }
 func TestApprovedEscalation(t *testing.T)       { approvedLoop(t, "escalate") }
 func TestApprovedPublication(t *testing.T)      { approvedLoop(t, "push") }
@@ -97,6 +98,10 @@ func approvedLoop(t *testing.T, mode string) {
 	if b := invoke(false, "approve", l.task, "--revision", strings.Repeat("0", 64)); !strings.Contains(string(b), "送审版本") {
 		t.Fatalf("stale: %s", b)
 	}
+	if mode == "switch" {
+		l.write(l.home+"/switch-reader", "")
+		l.write(l.home+"/config.toml", fmt.Sprintf("[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n[clients.agy]\nprogram = %q\n", exe, exe, exe))
+	}
 	if mode == "login" {
 		l.write(l.home+"/drop-review", "")
 	}
@@ -142,6 +147,23 @@ func approvedLoop(t *testing.T, mode string) {
 		return
 	}
 	calls := 2
+	if mode == "switch" {
+		calls++
+		l.until("换家前登录失败", func(s status) bool { return s.NeedsYou && slices.Contains(s.Held, "provider") })
+		l.poll("确认登录中断", func() bool {
+			b, _ := os.ReadFile(l.home + "/queried")
+			return string(b) == "out"
+		})
+		var a struct{ Summary, Key string }
+		l.ok(json.Unmarshal(invoke(true, "offer", l.task), &a))
+		if !strings.Contains(a.Summary, "agy") || len(a.Key) != 64 {
+			l.fail("没有独立评审 %+v", a)
+		}
+		l.refused("switch", "stale")
+		l.do("switch", a.Key)
+		l.killJudge()
+		l.refused("switch", a.Key)
+	}
 	if mode == "login" {
 		calls++
 		pending := func(s status) bool { return slices.Contains(s.Held, "provider") }
@@ -176,6 +198,9 @@ func approvedLoop(t *testing.T, mode string) {
 	var v task.State
 	dir := l.home + "/tasks/" + l.task + "/"
 	l.ok(task.ReadJSON(dir+"state.json", &v))
+	if mode == "switch" && (v.CurrentBuild == nil || v.CurrentBuild.Team == nil || v.CurrentBuild.Team.Code.Reviewer.Door != "agy" || read(l.dir+"/gemini") != "F1") {
+		l.fail("新评审未继承未解决意见")
+	}
 	if v.Rounds != 3 {
 		t.Fatalf("expected 3 submissions, got %d", v.Rounds)
 	}

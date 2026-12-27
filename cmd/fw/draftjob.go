@@ -121,6 +121,7 @@ func (j *runner) finishDraft(b flow.Brief, p *task.PlanState) (*task.Build, erro
 			return nil, errors.New(v.Problem)
 		}
 		spec := task.Config
+		v.Build.Team = spec.Team
 		spec.Activate(&v.Build)
 		o, err := flow.Load(task.Home, task.ID, spec)
 		if err != nil {
@@ -179,7 +180,7 @@ func (j *runner) finishDraft(b flow.Brief, p *task.PlanState) (*task.Build, erro
 	if e != nil {
 		return nil, e
 	}
-	if b.Unattended && len(v.Order.Before.Questions) == 0 && page.CanStart(v.Order.Project, agreement.Permission{First: v.Order.Version == 1, ExplicitUnattended: true, BaselineClear: true}) {
+	if b.Unattended && task.Config.Team == nil && len(v.Order.Before.Questions) == 0 && page.CanStart(v.Order.Project, agreement.Permission{First: v.Order.Version == 1, ExplicitUnattended: true, BaselineClear: true}) {
 		if e = checkClients(v.Order.Developer, v.Order.Reviewer); e == nil {
 			approved, err := b.Proposal(task.Home, r, true, "")
 			if err != nil {

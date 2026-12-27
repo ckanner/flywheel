@@ -53,7 +53,7 @@ func (r *paletteItem) add(label string, argv ...string) *paletteAction {
 	return &r.Actions[len(r.Actions)-1]
 }
 func paletteRow(id, inst, scope string, c task.Spec, s *task.State, missing bool) *paletteItem {
-	if s == nil || s.Gate == nil || s.Stopped || s.Gate.Done {
+	if s == nil || s.Gate == nil || s.Stopped || s.Finished() {
 		return nil
 	}
 	c.Activate(s.CurrentBuild)
@@ -180,7 +180,15 @@ func paletteTask(home, id, server, scope string) (*paletteItem, error) {
 			return nil, e
 		}
 	}
-	return paletteRow(id, instance, scope, spec, &s, missing), nil
+	r := paletteRow(id, instance, scope, spec, &s, missing)
+	if r != nil && !missing && scope != "pause" && canSwitch(&s) && spec.Inquiry == nil {
+		if o, e := offer(home, id, instance, spec, &s); e == nil {
+			a := r.add("本任务换家", "switch", o.Key)
+			a.Note = o.Summary
+			a.Confirm = "确认换家？" + o.Summary
+		}
+	}
+	return r, nil
 }
 func paletteList(home, server, scope string) ([]paletteItem, error) {
 	out := []paletteItem{}

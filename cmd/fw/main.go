@@ -51,7 +51,7 @@ func main() {
 	}()
 	startBorn, startBoot = task.Stamp()
 	a := os.Args[1:]
-	if len(a) > 0 && (a[0] == "clean" || a[0] == "show" || a[0] == "clean-pane") {
+	if len(a) > 0 && (a[0] == "offer" || a[0] == "clean" || a[0] == "show" || a[0] == "clean-pane") {
 		if e := archiveAction(a); e != nil {
 			panic(hook.Exit{Code: 1, Reason: e.Error()})
 		}
@@ -457,6 +457,9 @@ func create(path string) {
 	b, e := task.ReadFile(path, 16<<20)
 	task.Must(e)
 	task.Must(task.DecodeInput(b, &task.Config))
+	if task.Config.Team != nil {
+		task.Check(errors.New("不能在开工时预设换家记录"))
+	}
 	if task.Config.Brief != "" && task.Config.Order != "" {
 		task.Check(errors.New("规划不能指定已经批准的版本"))
 	}

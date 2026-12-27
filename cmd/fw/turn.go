@@ -200,7 +200,7 @@ func (j *runner) applyChatLines(t task.Snapshot, path string, lines []chatLine, 
 		}
 		cur.Gen = gen
 		d := facts{Code: snap.Code, Table: snap.Table, Cursor: &cur}
-		if (cl.Kind == "start" || (task.Config.Dev.Native && cl.Kind == "end" && cl.How == "done")) && j.Mailbox == "" {
+		if (cl.Kind == "start" || (task.Config.Writer().Native && cl.Kind == "end" && cl.How == "done")) && j.Mailbox == "" {
 			d = j.observe(snap)
 			d.Cursor = &cur
 		}

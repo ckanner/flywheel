@@ -595,9 +595,9 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 		return true
 	}
 	if m.Op == "meter" {
-		sid, door := j.Thread, task.Config.Dev.Door
+		sid, door := j.Thread, task.Config.Writer().Door
 		if role == "plan" {
-			sid, door = j.PlanThread, task.Config.Plan.Door
+			sid, door = j.PlanThread, task.Config.Planner().Door
 		}
 		if m.Sample != nil && m.Sample.Door == door && m.Session != "" && (m.Session == sid || sid == "") {
 			j.record("provider.meter", facts{Sample: m.Sample, ID: role, Moment: &it.moment})
@@ -1233,6 +1233,11 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	d := facts{ID: name, Message: &m}
 	if j.publishing() && (isPageOp(m.Op) || m.Op == "amend") {
 		d.Refusal = "上次远端操作还在核对"
+	}
+	if m.Op == "switch" && d.Refusal == "" {
+		if e := j.prepareSwitch(&d); e != nil {
+			d.Refusal = "换家版本或客户端已经不可用"
+		}
 	}
 	if m.Op == "amend" && d.Refusal == "" {
 		if err := j.prepareAmend(&d); err != nil {
@@ -1925,7 +1930,7 @@ func (j *runner) deadSeats() []string {
 	var dead []string
 	for _, role := range []string{"dev", "plan"} {
 		seat := j.Seats[role]
-		if seat == nil || (role == "plan" && len(task.Config.Plan.Command) == 0) {
+		if seat == nil || (role == "plan" && len(task.Config.Planner().Command) == 0) {
 			continue
 		}
 		n := 1
@@ -2056,7 +2061,8 @@ func (j *runner) sweep(all bool, end time.Time) bool {
 		}
 		j.checkHealth(role, proc.ClientAt(role, n))
 		j.h.Close(role)
-		j.record("reopened", facts{ID: role})
+		at := nowMoment()
+		j.record("reopened", facts{ID: role, Moment: &at})
 	}
 	return !j.Cleanup
 }
@@ -2069,7 +2075,7 @@ func (j *runner) clients(visible map[string]bool) {
 	end := time.Now().Add(2 * time.Second)
 	// 开窗回执坏了仍可能有座位登记。能核对到活着的客户端就认回这一格。
 	launch := map[string]int{"dev": g.Launch, "plan": 1}
-	if p := j.h.Panes[reopen]; p.Phase == "unknown" || p.Phase == "attached" {
+	if p := j.h.Panes[reopen]; j.Rotation == nil && (p.Phase == "unknown" || p.Phase == "attached") {
 		r := j.seat(reopen, launch[reopen])
 		if r.Block != "" && r.Alive() {
 			if j.adopt(reopen, launch[reopen], r) {
@@ -2086,7 +2092,7 @@ func (j *runner) clients(visible map[string]bool) {
 		return
 	}
 	for _, role := range []string{"dev", "plan"} {
-		if role == "dev" && j.Planning() || role == "plan" && (len(task.Config.Plan.Command) == 0 || j.Plan != nil && !j.Planning()) {
+		if role == "dev" && j.Planning() || role == "plan" && (len(task.Config.Planner().Command) == 0 || j.Plan != nil && !j.Planning()) {
 			continue
 		}
 		n := launch[role]
@@ -2123,7 +2129,7 @@ func (j *runner) knock(r proc.Record) bool {
 		return true
 	}
 	current := func() bool { return r == j.seat("dev", g.Launch) && r.Alive() }
-	if task.Config.Dev.Door == "codex" {
+	if task.Config.Writer().Door == "codex" {
 		if !current() {
 			return false
 		}
