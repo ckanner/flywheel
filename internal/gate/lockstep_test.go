@@ -191,6 +191,8 @@ func apply(s *State, l line) any {
 		return s.Ack(l.num(0), l.str(1), w)
 	case "ask_rework":
 		return s.AskRework(l.num(0), l.str(1), w)
+	case "repage":
+		return s.Repage(l.num(0), w)
 	case "merge":
 		return s.Merge(l.num(0), w)
 	case "restart":

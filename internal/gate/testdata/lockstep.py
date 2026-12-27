@@ -89,7 +89,7 @@ def wrap(name):
     setattr(Recorder, name, call)
 
 
-for name in "step turn_started turn_stopped check_done appeal_reply quota_out pause resume answer contract_changed unstick ack ask_rework merge restart".split():
+for name in "step turn_started turn_stopped check_done appeal_reply quota_out pause resume answer contract_changed unstick ack ask_rework repage merge restart".split():
     wrap(name)
 
 

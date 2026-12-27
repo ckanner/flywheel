@@ -263,6 +263,13 @@ class Judge:
         if not s.on_page(page): return False
         s.wait = None; s.rework[rid] = None; s.from_scratch(); s.add(("rework", rid)); return True
 
+    def repage(s, page):
+        """合入目标分支以后有了新内容，先前在交付页上点的头不再算。"""
+        if not s.on_page(page): return False
+        s.rework = dict.fromkeys(s.rework)
+        s.wait = ("deliver", s.num(), s.key())
+        return True
+
     def merge(s, page):
         if not s.on_page(page) or (ON["ack_needed"] and any(k != s.key() if ON["ack_bound"] else not k for k in s.rework.values())): return False
         s.wait = None; s.done = True; return True
@@ -479,7 +486,7 @@ class World:
         if w.appealing: c += ["评审回复"] * 5
         if j.wait and not w.paused:
             c += {"question": ["答题"] * 5 + ["先停下"], "stuck": ["你来解围"] * 5, "dispute": ["你来解围"] * 5,
-                  "deliver": ["合并"] * 2 + ["返工"] * 3 + ["点头"] * 3 * bool(t.unacked())}.get(j.wait[0], [])
+                  "deliver": ["合并"] * 2 + ["目标改动"] + ["返工"] * 3 + ["点头"] * 3 * bool(t.unacked())}.get(j.wait[0], [])
         if w.quota: c += ["额度恢复"] * 4
         if w.questions: c += ["旧题的回答"]
         if w.decided: c += ["解围的答复又来一次"]
@@ -563,13 +570,18 @@ class World:
             rid = w.num()
             if not j.ask_rework(j.wait[1], rid): raise Broken("你要的返工没收下")
             t.acked[rid] = None; t.due.add(("rework", rid)); t.user(); t.pending = None
+        elif e == "目标改动":
+            page = j.wait[1]
+            if not j.repage(page) or j.wait[1] in t.pages: raise Broken("新内容沿用了旧页")
+            t.pages[j.wait[1]] = t.real()
+            t.acked = dict.fromkeys(t.acked)
         elif e == "合并":
             page = j.wait[1]
             if j.merge(page): t.merged(page); t.pending = None
             elif not t.unacked(): raise Broken("能合并却不让合并")
         elif e == "旧交付页的确认":
             old = sorted(set(t.pages) - ({j.wait[1]} if j.wait and j.wait[0] == "deliver" else set()))
-            if old: w.unmoved("旧交付页上的确认被当成了新页的", r.choice([lambda p: j.merge(p), lambda p: j.ask_rework(p, -1), lambda p: j.ack(p, next(iter(t.acked), -1))]), r.choice(old))
+            if old: w.unmoved("旧交付页上的确认被当成了新页的", r.choice([lambda p: j.merge(p), lambda p: j.repage(p), lambda p: j.ask_rework(p, -1), lambda p: j.ack(p, next(iter(t.acked), -1))]), r.choice(old))
         elif e == "改约定":
             gone = [p for p in sorted(t.open) if r.random() < .4]
             t.new_version(); t.due.add(("contract", w.contract)); t.must_ask = None; t.pending = None

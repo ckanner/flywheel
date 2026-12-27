@@ -400,6 +400,19 @@ func (s *State) AskRework(page int, rework string, w Seen) bool {
 	s.add(Item{"rework", rework})
 	return true
 }
+
+// Repage binds a fresh confirmation to the integrated version. Keep the
+// worktree key for invalidation when the developer edits it again.
+func (s *State) Repage(page int, w Seen) bool {
+	if !s.onPage(page, w) {
+		return false
+	}
+	for id := range s.Rework {
+		s.Rework[id] = nil
+	}
+	s.Wait.ID = s.num()
+	return true
+}
 func (s *State) Merge(page int, w Seen) bool {
 	if !s.onPage(page, w) {
 		return false
