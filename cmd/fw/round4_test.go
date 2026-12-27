@@ -233,6 +233,8 @@ func TestLateSeatDoesNotAdoptOldTurn(t *testing.T) {
 	task.Self = task.Home + "/delay"
 	t.Setenv("MY_BIN", fw)
 	task.Put(task.Self, []byte(`#!/bin/sh
+# 同一个 fw 还负责放行 Git 子进程。只让第一个座位迟到。
+if test "$1" != seat; then exec "$MY_BIN" "$@"; fi
 echo $$ >> "$FW_HOME/seats"
 if mkdir "$FW_HOME/firstattempt" 2>/dev/null; then
     echo $$ > "$FW_HOME/firstpid"

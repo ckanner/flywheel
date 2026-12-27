@@ -98,7 +98,30 @@ func TestQueryIsBookedBeforeItRuns(t *testing.T) {
 			l.r4Idle()
 			_, judge := l.runs()
 			jb := born(judge)
-			l.s5Freeze(judge, jb) // 停住它再一起摆好：不然会有一条 git 赶在上弦以前就卡住
+			// 刚才的查询可能已放行，git 还没读到开关。等裁判确实停在两条查询之间，
+			// 再让下一条 git 挂住，避免前一条占着裁判一直走不到这次要杀的落点。
+			l.poll("裁判停在两条查询之间", func() bool {
+				l.s5Freeze(judge, jb)
+				l.poll("系统确认裁判暂停", func() bool {
+					k, err := unix.SysctlKinfoProc("kern.proc.pid", judge)
+					return err == nil && k.Proc.P_starttime.Nano() == jb && k.Proc.P_stat == 4
+				})
+				// 从起子进程到登记文件出现之间还有一小段。也要查管道上还没获准运行的子进程。
+				// 空终端下常驻客户端也是裁判的子进程；它的身份由启动记录和出生时间确认。
+				client := l.clientPid()
+				list, err := unix.SysctlKinfoProcSlice("kern.proc.uid", os.Getuid())
+				l.ok(err)
+				if !slices.ContainsFunc(list, func(k unix.KinfoProc) bool {
+					return int(k.Eproc.Ppid) == judge && int(k.Proc.P_pid) != client && k.Proc.P_stat != 5
+				}) && len(l.r5Queries()) == 0 {
+					return true
+				}
+				if born(judge) != jb {
+					l.fail("原裁判已退出")
+				}
+				l.ok(unix.Kill(judge, unix.SIGCONT))
+				return false
+			})
 			l.write(hang, "")
 			l.write(l.home+"/kill.json", fmt.Sprintf(`{"role": "judge", "name": %q, "n": 1, "do": "stop"}`, at))
 			l.ok(unix.Kill(judge, unix.SIGCONT))
