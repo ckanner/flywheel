@@ -497,3 +497,26 @@ func StopJobs(active *JobRun, end time.Time) error {
 	}
 	return errors.Join(failed, jobs)
 }
+
+// ActiveReviews only returns live workers belonging to the current judge.
+// It never unblocks, removes or replaces a registration.
+func ActiveReviews() ([]JobRecord, error) {
+	files, err := task.List("jobs")
+	if err != nil {
+		return nil, err
+	}
+	var out []JobRecord
+	for _, f := range files {
+		r, e := loadJob(f)
+		if os.IsNotExist(e) {
+			continue
+		}
+		if e != nil {
+			return nil, e
+		}
+		if (r.Kind == "review" || r.Kind == "integrate") && r.Phase == "running" && r.Worker.Alive() && r.Leader.Alive() && r.judgeAlive() {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}

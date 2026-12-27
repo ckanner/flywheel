@@ -194,3 +194,9 @@ isolated = true
 Run the service in the foreground on 127.0.0.1 using the PORT environment variable. For command-line tools use `mode = "cli"` and omit ready. Set isolated to true only after confirming that all data and recipients belong to a disposable test environment. Leave these steps out of the test mapping. With no operation, the application stays off.
 
 Once code review passes, Codex supplies the steps. The runner executes them and collects the output. Gemini reads the evidence if Claude wrote code, otherwise Claude does. Prior developers are excluded. Press e or run `fw show T1 e` for verdicts and artifact paths. Failed steps go back to development. Missing evidence or an unavailable independent reader blocks delivery.
+
+### Browser and desktop applications
+
+Use `mode = "browser"` for a web app served at / and retain ready. Use `mode = "desktop"` for an isolated foreground desktop program and omit ready. When the Rex panel asks for interaction, run `fw capture T1` and give the result to the local Codex desktop client with the required tools. The CLI cannot finish this step alone. Use only a disposable application with no access to day-to-day windows.
+
+Follow the steps in order. Before entering results, capture the whole browser tab including the top marker, or just the dedicated desktop application. Submit the action, observation and Base64 screenshot. Keep the link private. It expires after 20 minutes. The marker detects stale screenshots but cannot authenticate a desktop account. Delivery requires actual captures and an independent verdict.

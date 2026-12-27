@@ -116,6 +116,16 @@ func archiveAction(a []string) error {
 	}
 	ctx := context.Background()
 	switch a[0] {
+	case "capture":
+		if len(a) != 2 {
+			return errors.New("用法 fw capture 任务号")
+		}
+		w, err := flow.LiveWindow(task.Dir, task.Instance())
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(os.Stdout, w.Instructions())
+		return nil
 	case "offer":
 		if len(a) != 2 {
 			return errors.New("用法 fw offer 任务号")

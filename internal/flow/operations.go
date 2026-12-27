@@ -231,9 +231,20 @@ func (s *run) operate(ctx context.Context) error {
 	if err != nil || len(r.Steps) == 0 {
 		return err
 	}
+	l := exercise.Lab{Lab: s.suite.Lab, App: o.Project.App, Source: s.Source, Out: filepath.Join(s.Out, "proof")}
 	if r.Visual() {
-		return errors.New("没做实机验收，尚未取得受控浏览器或桌面操作与逐步截图")
+		err = s.useWindow(ctx, l, &r)
+	} else {
+		err = s.useProgram(ctx, l, &r)
 	}
+	if err != nil {
+		return err
+	}
+	return s.interpret(ctx, r, reader, l)
+}
+
+func (s *run) useProgram(ctx context.Context, l exercise.Lab, r *exercise.Report) error {
+	o := s.order
 	data := map[string]any{"mode": r.Mode, "steps": r.Steps}
 	script, err := operationAnswer(ctx, s, o.Examiners.Operator, "operate", operating, data, nil, func(v exercise.Script) error {
 		if v.Blocked != "" {
@@ -244,10 +255,13 @@ func (s *run) operate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	l := exercise.Lab{Lab: s.suite.Lab, App: o.Project.App, Source: s.Source, Out: filepath.Join(s.Out, "proof")}
-	if err = l.Use(ctx, &r, script); err != nil {
+	if err = l.Use(ctx, r, script); err != nil {
 		return fmt.Errorf("没做完实机验收 %w", err)
 	}
+	return nil
+}
+
+func (s *run) interpret(ctx context.Context, r exercise.Report, reader task.Client, l exercise.Lab) error {
 	files, err := r.Evidence(l.Out)
 	if err != nil {
 		return err
@@ -260,5 +274,5 @@ func (s *run) operate(ctx context.Context) error {
 		return err
 	}
 	s.rec.Trial = &r
-	return s.rec.CheckOperations(o, s.Spec, s.Input)
+	return s.rec.CheckOperations(s.order, s.Spec, s.Input)
 }

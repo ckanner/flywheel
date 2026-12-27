@@ -30,7 +30,15 @@ func (d *dashboard) view(p published) livePage {
 	task.Check(e)
 	page, e := o.Page()
 	task.Check(e)
-	return describePage(p, spec, o, page, task.ID, task.Instance())
+	v := describePage(p, spec, o, page, task.ID, task.Instance())
+	if o.Examiners != nil && (p.Stage == "review" || p.Stage == "integrate") {
+		if _, e := flow.LiveWindow(task.Dir, task.Instance()); e == nil {
+			v.Page.Status = "等 Codex 桌面端实际操作"
+			v.Page.Detail = "在另一个终端取本次入口　FW_HOME=" + task.ShellArg(task.Home) + " fw capture " + task.ShellArg(task.ID)
+			v.Status = host.ProgramStatus("blocked", "question", v.Page.Status, -1)
+		}
+	}
+	return v
 }
 func (v *livePage) selectValue(key, label, value string, options []string, args ...string) {
 	if v.Options == nil {

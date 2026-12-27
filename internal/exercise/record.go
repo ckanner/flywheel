@@ -66,6 +66,8 @@ type Verdict struct {
 }
 
 type Report struct {
+	Directions                        []string `json:",omitempty"`
+	Format                            string   `json:",omitempty"`
 	Candidate, Mode, Operator, Reader string
 	Authors                           []string
 	Steps                             []Step
@@ -80,6 +82,9 @@ func (r Report) Independent() bool {
 }
 func (r Report) Artifact(step Step) string {
 	if r.Visual() {
+		if r.Format == "jpeg" {
+			return step.ID + ".jpg"
+		}
 		return step.ID + ".png"
 	}
 	return step.ID + ".bin"
@@ -115,7 +120,7 @@ func (r Report) Evidence(dir string) (map[string][]byte, error) {
 			return nil, errors.New("验收证据超过 64 MiB")
 		}
 		if r.Visual() {
-			if !Image(data) {
+			if !Image(data) || r.Format == "jpeg" && !bytes.HasPrefix(data, []byte{0xff, 0xd8}) || r.Format != "jpeg" && !bytes.HasPrefix(data, []byte("\x89PNG")) {
 				return nil, fmt.Errorf("%s 缺少有效截图", step.ID)
 			}
 		} else if step.Compare {
