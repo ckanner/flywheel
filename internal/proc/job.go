@@ -49,7 +49,7 @@ func loadJob(path string) (JobRecord, error) {
 	}
 	valid := r.Gen != "" && r.JudgeGen != "" && r.Key != "" && filepath.IsAbs(r.Out)
 	switch r.Kind {
-	case "check", "review", "verify", "appeal", "integrate", "queue", "draft", "approve", "publish", "capacity":
+	case "check", "review", "verify", "appeal", "integrate", "queue", "draft", "approve", "publish", "capacity", "inspect":
 	default:
 		valid = false
 	}

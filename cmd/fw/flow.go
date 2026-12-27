@@ -43,6 +43,9 @@ func stage(args []string) error {
 	}
 	task.LoadSpec()
 	tree := filepath.Join(filepath.Dir(out), "tree")
+	if kind == "inspect" {
+		return inspectStage(key, out, tree)
+	}
 	if kind == "capacity" {
 		return capacityStage(key, out, tree)
 	}
@@ -160,6 +163,9 @@ func (j *runner) protectReports(keep map[string]bool) {
 	}
 }
 func validateSpec() error {
+	if task.Config.Inquiry != nil {
+		return flow.ValidateInquiry(task.Home, task.ID, task.Config)
+	}
 	if task.Config.Brief != "" && task.Config.Order == "" {
 		if task.Config.Segments != 1 || len(slices.Concat(task.Config.Check, task.Config.Review, task.Config.Verify, task.Config.Appeal)) != 0 {
 			return errors.New("规划不能预先指定开发步骤")

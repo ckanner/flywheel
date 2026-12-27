@@ -38,6 +38,11 @@ local function start(ctx)
   end
   local repo = ask("确认项目目录",path)
   if not repo then return end
+  if mode=="review" then
+    local author = pick("谁写的",{{id="human",title="人写的"},{id="codex",title="Codex"},{id="claude",title="Claude"},{id="agy",title="Gemini"}})
+    if not author then return end
+    return call("begin",repo,mode,text,author)
+  end
   local config=call("project",repo)
   if config.preview and config.preview~="" then
     if not config.commands or #config.commands==0 then

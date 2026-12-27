@@ -46,7 +46,10 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 	if s.Stopped {
 		return m.Op == "stop"
 	}
-	if g.Done && m.Op != "stop" && m.Op != "retire" {
+	if task.Config.Inquiry != nil && !slices.Contains([]string{"stop", "pause", "resume", "quota"}, m.Op) {
+		return false
+	}
+	if s.Finished() && m.Op != "stop" && m.Op != "retire" {
 		return false
 	}
 	if m.Op == "amend" {

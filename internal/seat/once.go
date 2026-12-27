@@ -49,7 +49,12 @@ func (r Request) Ask(ctx context.Context, schema []byte) (Reply, error) {
 	if e != nil {
 		return z, e
 	}
-	if e = r.Prepare(c); e != nil {
+	return r.invoke(ctx, c)
+}
+
+func (r Request) invoke(ctx context.Context, c Command) (Reply, error) {
+	var z Reply
+	if e := r.Prepare(c); e != nil {
 		return z, e
 	}
 	if err := os.MkdirAll(r.Dir, 0700); err != nil {
@@ -60,7 +65,7 @@ func (r Request) Ask(ctx context.Context, schema []byte) (Reply, error) {
 	cmd := exec.CommandContext(ctx, c.Args[0], c.Args[1:]...)
 	cmd.Env, cmd.Dir, cmd.Stdout, cmd.Stderr = c.Env, r.Tree, &out, &diag
 	cmd.WaitDelay = 2 * time.Second
-	e = cmd.Run()
+	e := cmd.Run()
 	if ctx.Err() != nil {
 		return z, ctx.Err()
 	}

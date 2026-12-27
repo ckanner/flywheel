@@ -38,6 +38,11 @@ func checkClients(dev task.Client, others ...task.Client) error {
 func startConversation(id, dir string, args []string) error {
 	f := flag.NewFlagSet("fw start", flag.ContinueOnError)
 	root := f.String("repo", ".", "仓库")
+	mode := f.String("kind", "build", "build、review、decide")
+	ref := f.String("ref", "", "评审的本地分支或完整提交，默认 HEAD")
+	base := f.String("base", "", "对照的本地分支或完整提交")
+	scope := f.String("path", "", "限制审查的相对路径")
+	author := f.String("author", "", "human、claude、codex 或 agy")
 	cfg := f.String("project", "", "确认过的项目配置")
 	planner := f.String("planner", "", "规划客户端")
 	dev := f.String("developer", "", "开发客户端")
@@ -55,6 +60,25 @@ func startConversation(id, dir string, args []string) error {
 			return e
 		}
 		*request = string(b)
+	}
+	if *mode != "build" && *auto {
+		return errors.New("免停只能由你直接选择做出来")
+	}
+	if *mode == "decide" || *mode == "choose" {
+		pick, e := chooseKind(id, dir, *request, *mode == "decide")
+		if e != nil {
+			return e
+		}
+		*mode = pick
+	}
+	if *mode == "review" {
+		if *dev != "" || *planner != "" {
+			return errors.New("独立评审按作者另选评审，无需指定规划或开发")
+		}
+		return beginInquiry(id, dir, *root, flow.ReviewRequest{Request: *request, Ref: *ref, Base: *base, Scope: *scope, Author: *author})
+	}
+	if *mode != "build" || *ref != "" || *base != "" || *scope != "" || *author != "" {
+		return errors.New("未知流程，或给开发指定了评审参数")
 	}
 	if *cfg == "" {
 		var e error

@@ -29,6 +29,7 @@ type facts struct {
 	NoUpgrade    bool              `json:",omitempty"`
 	Runtime      *task.Runtime     `json:",omitempty"`
 	Plan         *task.PlanState   `json:",omitempty"`
+	Report       *task.Report      `json:",omitempty"`
 	Build        *task.Build       `json:",omitempty"`
 	Public       *task.Publication `json:",omitempty"`
 	Delivery     *task.Delivery    `json:",omitempty"`
@@ -405,6 +406,11 @@ func (j *runner) apply(e *event) string {
 	}
 	action := ""
 	switch e.Kind {
+	case "inspect.result":
+		if d.Report != nil {
+			s.Report = d.Report
+			s.Retrying = nil
+		}
 	case "plan.change":
 		j.planEvent(d)
 	case "publish.result":

@@ -41,6 +41,8 @@ func (j *runner) panel() {
 		s.Line = "已停止"
 	case s.Stopped:
 		s.Line = "正在停止"
+	case s.Report != nil:
+		s.Line = s.Report.Title + " · " + s.Report.Summary
 	case g.Done:
 		s.Line = "已合并 " + shortCode(s.Delivered)
 	case s.Mailbox != "":
@@ -65,6 +67,8 @@ func (j *runner) panel() {
 		}
 	case g.Quota:
 		s.Line = "额度用完了，等恢复"
+	case task.Config.Inquiry != nil:
+		s.Line = "正在独立审查"
 	case j.Planning():
 		s.Line = "正在聊约定"
 		switch s.Plan.Phase {

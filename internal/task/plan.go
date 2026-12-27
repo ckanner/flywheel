@@ -32,6 +32,9 @@ type Build struct {
 
 func (s *State) Planning() bool { return s.Plan != nil && s.Plan.Phase != PlanApproved }
 func (c Spec) Version() string {
+	if c.Inquiry != nil {
+		return c.Inquiry.Digest()
+	}
 	if c.Order != "" {
 		return c.Order
 	}

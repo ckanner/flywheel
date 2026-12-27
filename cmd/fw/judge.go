@@ -1678,7 +1678,7 @@ func (j *runner) poll(v map[string]bool) {
 		}
 		j.finishPublic()
 	}
-	if g.Done || s.Cleanup {
+	if s.Finished() || s.Cleanup {
 		return
 	}
 	// 先查坏文件是否已修好或挪走（只解开它自己引起的停）。
@@ -1690,6 +1690,10 @@ func (j *runner) poll(v map[string]bool) {
 		return
 	}
 	if task.Config.Limits != nil && j.guardUsage(task.RuntimeNow()) {
+		return
+	}
+	if task.Config.Inquiry != nil {
+		j.pollInspection()
 		return
 	}
 	if j.Planning() {

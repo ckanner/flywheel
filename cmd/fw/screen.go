@@ -30,7 +30,7 @@ func pageVersion(instance, order string, s *task.State) string {
 		return ""
 	}
 	g := s.Gate
-	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.Service, s.HeldAt, s.HookAsked, s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Delivery, s.Public, s.Shelved, s.Reports, s.Unread, s.Plan})))
+	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.Service, s.HeldAt, s.HookAsked, s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Delivery, s.Public, s.Shelved, s.Reports, s.Unread, s.Plan, s.Report})))
 }
 func readPublished() (published, error) {
 	var p published
@@ -143,6 +143,10 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 		args, e := view.command(i)
 		task.Check(e)
 		switch args[0] {
+		case "pick":
+			result.Note, e = d.replaceKind(ctx, p, i.Version)
+			task.Check(e)
+			return
 		case "drawer":
 			task.Check(host.Load().Show(ctx, d.origin, args[1], i.Version))
 			return

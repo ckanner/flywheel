@@ -1,0 +1,6 @@
+name = "做出来"
+when = "要一样新东西或者改掉现有的，包括想先聊清楚怎么做、设计、写代码、修缺陷和优化"
+gives = ["code", "design"]
+start = "planner"
+steps = ["talk","design?","second-draft?","contract-review","approve?","work*","whole-check?","deliver"]
+gate = ["bounds","checks","review","accept?"]

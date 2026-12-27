@@ -32,7 +32,7 @@ func (j *runner) track(e event) {
 	u.Calls += e.Data.Attempted
 	mode := "work"
 	switch {
-	case s.StopComplete || s.Gate.Done:
+	case s.StopComplete || s.Finished():
 		mode = "done"
 	case s.Service != nil && s.Service.Kind == task.Quota:
 		mode = "quota"

@@ -18,6 +18,9 @@ import (
 func (d *dashboard) view(p published) livePage {
 	spec := d.spec
 	spec.Activate(p.CurrentBuild)
+	if spec.Inquiry != nil {
+		return describeInquiry(p, spec)
+	}
 	if p.Planning() {
 		b, e := flow.LoadBrief(task.Home, task.ID, spec)
 		task.Check(e)
@@ -115,6 +118,9 @@ func describePlan(s published, spec task.Spec, b flow.Brief, id, instance string
 	v.button("z", "放大", "zoom")
 	v.button("?", "更多")
 	viewKeys(&v, false)
+	if !s.Gate.Paused && s.Service == nil && b.Previous == "" && !s.Stopped && q.Phase != task.PlanInstalling {
+		v.more("f", "换一种", "pick")
+	}
 	v.more("y", "跳到规划会话", "chat")
 	v.more("x", "停止", "stop")
 	v.Status = host.ProgramStatus(state, kind, p.Status, -1)

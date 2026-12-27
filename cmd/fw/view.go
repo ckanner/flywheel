@@ -76,6 +76,27 @@ func drawer(ctx context.Context, id string, c task.Spec, s *task.State, kind str
 	default:
 		return p, errors.New("未知视图")
 	}
+	if c.Inquiry != nil {
+		if kind != "e" || s.Report == nil {
+			return p, errors.New("没有完成的独立评审")
+		}
+		r := s.Report
+		p.Step = 0
+		p.Tag = "独立评审"
+		p.Status = r.Title
+		p.Detail = r.Limit
+		p.Sections = []panel.Section{textSection("版本", r.Commit), textSection("结论", r.Summary)}
+		for _, f := range r.Rows {
+			p.Sections = append(p.Sections, textSection(fmt.Sprintf("%s · %s L%d–%d", f.Severity, f.Path, f.Start, f.End), strings.Join([]string{f.Advisory, f.Trigger, f.Impact, f.Quote, f.Fix}, "\n")))
+		}
+		for _, x := range r.Checked {
+			p.Sections = append(p.Sections, textSection(fmt.Sprintf("阅读证据 · %s L%d–%d", x.Path, x.Start, x.End), x.Quote))
+		}
+		if len(r.Skipped) > 0 {
+			p.Sections = append(p.Sections, textSection("跳过", strings.Join(r.Skipped, "\n")))
+		}
+		return p, nil
+	}
 	o, e := flow.Load(task.Home, id, c)
 	if e != nil {
 		return p, e

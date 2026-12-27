@@ -19,7 +19,9 @@ import (
 	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/host"
+	"github.com/ckanner/flywheel/internal/kind"
 	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/seat"
 	"github.com/ckanner/flywheel/internal/task"
 	rexplugin "github.com/ckanner/flywheel/plugins/rex/flywheel"
 )
@@ -306,7 +308,15 @@ func rexEntry(a []string) error {
 	send := func(v any) error { return json.NewEncoder(os.Stdout).Encode(v) }
 	switch {
 	case a[0] == "kinds" && len(a) == 1:
-		return send([]pick{{"build", "做出来"}, {"auto", "做出来，别停"}})
+		cfg, err := seat.LoadConfig(task.Home)
+		if err != nil {
+			return err
+		}
+		menu, err := kind.Available()
+		if err != nil {
+			return err
+		}
+		return send(picker(menu, cfg))
 	case a[0] == "project" && (len(a) == 2 || len(a) == 3):
 		root, e := projectPath(a[1])
 		if e != nil {
@@ -321,16 +331,41 @@ func rexEntry(a []string) error {
 			return e
 		}
 		return send(setup)
-	case a[0] == "begin" && len(a) == 4:
+	case a[0] == "begin" && (len(a) == 4 || len(a) == 5):
 		root, e := projectPath(a[1])
 		if e != nil {
 			return e
 		}
 		id := "F" + strings.SplitN(task.Token(), "-", 2)[1]
 		args := []string{"start", id, "--repo", root, "--request", a[3]}
+		menu, err := kind.Available()
+		if err != nil {
+			return err
+		}
+		if len(a) == 5 {
+			if a[2] != "review" {
+				return errors.New("只有独立评审要说明作者")
+			}
+			args = append(args, "--author", a[4])
+		}
+		if a[2] == "decide" {
+			cfg, e := seat.LoadConfig(task.Home)
+			if e != nil {
+				return e
+			}
+			if !cfg.CanDecide() || len(menu) < 2 {
+				return errors.New("未开启自动判断")
+			}
+			if e = h.Picker(context.Background(), root, append(args, "--kind", "decide")...); e != nil {
+				return e
+			}
+			return send(map[string]string{"task": id})
+		}
 		if a[2] == "auto" {
 			args = append(args, "--unattended")
-		} else if a[2] != "build" {
+		} else if _, ok := menu.Find(a[2]); ok {
+			args = append(args, "--kind", a[2])
+		} else {
 			return errors.New("未知任务种类")
 		}
 		c := exec.Command(task.Self, args...)
