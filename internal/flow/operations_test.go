@@ -74,6 +74,10 @@ func TestOperationsNeedIndependentStepEvidence(t *testing.T) {
 		}
 		switch q.Role {
 		case "operate":
+			b, err := os.ReadFile(q.Tree + "/.fw/input.json")
+			if err != nil || !strings.Contains(q.Prompt, string(b)) || !strings.Contains(q.Prompt, "A3.1") || strings.Contains(q.Prompt, ".fw/input.json") {
+				t.Fatal("operator needs the approved steps without a shell", err)
+			}
 			if q.Client.Door != "codex" {
 				t.Fatal(q.Client)
 			}

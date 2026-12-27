@@ -28,10 +28,10 @@ type liveWindow struct {
 	Instance, Order, Key string
 }
 
-const directions = `你是验收操作方。阅读 .fw/input.json，根据批准的用法为 Codex 桌面端逐项写操作说明。steps 必须按原顺序保留每个 id。operation 只写应执行的具体操作，不预判结果，不声称已操作。只允许操作本次临时实例。不要执行命令、读其他文件、访问外部站点、登录、使用真实数据或发送消息。做不到就用 blocked 写原因。`
+const directions = `你是验收操作方。仅按随附的 steps 数据，根据批准的用法为 Codex 桌面端逐项写操作说明。steps 必须按原顺序保留每个 id。operation 只写应执行的具体操作，不预判结果，不声称已操作。只允许操作本次临时实例。不要执行命令、读文件、访问外部站点、登录、使用真实数据或发送消息。做不到就用 blocked 写原因。`
 
 func (s *run) useWindow(ctx context.Context, l exercise.Lab, r *exercise.Report) error {
-	plan, err := operationAnswer(ctx, s, s.order.Examiners.Operator, "operate", directions, r.Steps, nil, func(v capturePlan) error {
+	plan, err := operationAnswer(ctx, s, s.order.Examiners.Operator, "operate", directions, map[string]any{"mode": r.Mode, "steps": r.Steps}, nil, func(v capturePlan) error {
 		if v.Blocked != "" {
 			return nil
 		}
@@ -65,7 +65,7 @@ func (s *run) useWindow(ctx context.Context, l exercise.Lab, r *exercise.Report)
 }
 
 func (w liveWindow) Instructions() string {
-	where := "只在页面里的待验应用中操作，先截取包含顶部标记的整个标签页"
+	where := "只在页面里的待验应用中操作。约定有尺寸时，在验收栏填写应用宽高。截取包括顶部标记和完整应用的整页截图，必要时用全页截图"
 	if w.Mode == "desktop" {
 		where = "只在本次启动的练习应用中操作，先截取练习应用窗口，不含其他窗口或个人信息"
 	}

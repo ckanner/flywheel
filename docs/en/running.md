@@ -249,7 +249,7 @@ Once code review passes, Codex supplies the steps. The runner executes them and 
 
 Use `mode = "browser"` for a web app served at / and retain ready. Use `mode = "desktop"` for an isolated foreground desktop program and omit ready. When the Rex panel asks for interaction, run `fw capture T1` and give the result to the local Codex desktop client with the required tools. The CLI cannot finish this step alone. Use only a disposable application with no access to day-to-day windows.
 
-Follow the steps in order. Before entering results, capture the whole browser tab including the top marker, or just the dedicated desktop application. Submit the action, observation and Base64 screenshot. Keep the link private. It expires after 20 minutes. The marker detects stale screenshots but cannot authenticate a desktop account. Delivery requires actual captures and an independent verdict.
+Follow the steps in order. If a step specifies an application viewport, enter both dimensions in the capture page. The width and height refer to the application inside the frame. Check the rendered dimensions before interacting. Before entering results, capture the whole page including the top marker and application, using a full-page screenshot when necessary. For desktop mode, capture only the dedicated application. Submit the action, observation and Base64 screenshot. Keep the link private. It expires after 20 minutes. The marker detects stale screenshots but cannot authenticate a desktop account. Delivery requires actual captures and an independent verdict.
 
 ## Bring a design into the discussion
 
