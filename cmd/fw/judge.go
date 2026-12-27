@@ -1572,6 +1572,24 @@ func (j *runner) tick() {
 	j.h.Collect(false)
 }
 
+// 交付前只差安静时，仍看对话、控制、信箱和客户端。不要为了一个绝不可能
+// 生效的动作反复重写 Git 索引。到期后从头取整组观察，不能凭上回的版本摆页。
+func (j *runner) awaitingQuiet(d facts, t task.Snapshot) bool {
+	s, g := j.State, j.Gate
+	if s.Stage != "" || j.job != nil || s.Session != "idle" || g.Wait != nil ||
+		g.Last == nil || g.Last.Stage != "pass" || d.Dispute != nil || d.Question != nil ||
+		d.Receipt != 0 || len(s.Doubt)+len(s.Unheard) > 0 || t.Code == "" ||
+		lastLacks(&s.LastGate, task.Awake(), task.QuietWait().Milliseconds()) != "安静" {
+		return false
+	}
+	action, _ := gatePreview(g, gate.Seen{Code: t.Code, Table: t.Table, Session: s.Session})
+	return action == "deliver"
+}
+
+func (j *runner) lookClients(v map[string]bool) bool {
+	return j.look("客户端", func() { j.clients(v) })
+}
+
 func (j *runner) poll(v map[string]bool) {
 	s, g := j.State, j.Gate
 	if g.Done || s.Cleanup {
@@ -1645,6 +1663,11 @@ func (j *runner) poll(v map[string]bool) {
 		if !j.look("信箱", func() { d = j.observe(t) }) {
 			return
 		}
+		if j.awaitingQuiet(d, t) {
+			j.checkBlocking()
+			j.lookClients(v)
+			return
+		}
 		t = j.observedTree(result != nil || j.job == nil && s.Stage != "" && !g.Paused && !g.Quota)
 		if t.Code == "" {
 			if g.Paused {
@@ -1711,7 +1734,7 @@ func (j *runner) poll(v map[string]bool) {
 		j.cancel()
 		return
 	}
-	if !j.look("客户端", func() { j.clients(v) }) {
+	if !j.lookClients(v) {
 		return
 	}
 	if s.Cleanup {
