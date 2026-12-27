@@ -478,8 +478,9 @@ func find(h *host.Host, held bool, born int64, boot string) string {
 		// 格子恢复时 Blocks 可能还是旧位置。只问父进程自己登记的格号。
 		r := proc.Registration()
 		if !r.StopOnly && r.Alive() && r.JudgeGen != "" && !h.HasBlock(r.Block) && r == proc.Registration() && r.Alive() {
-			await(task.Message{Op: "retire", JudgeGen: r.JudgeGen, Born: born, Boot: boot}, nil)
-			r.WaitExit()
+			if await(task.Message{Op: "retire", Sender: proc.Self(), JudgeGen: r.JudgeGen, Born: born, Boot: boot}, nil) {
+				r.WaitExit()
+			}
 		}
 	}
 	h.Wake(true)
@@ -516,7 +517,10 @@ func find(h *host.Host, held bool, born int64, boot string) string {
 	return readyNote(a)
 }
 
-func await(m task.Message, restart func()) {
+const runRestored = "飞轮那一格已经恢复，不再退场"
+
+// 找回时格子又出现了，沿用原来的父子，不等无关的退出。其他拒绝仍原样返回给用户。
+func await(m task.Message, restart func()) bool {
 	if m.Born == 0 && m.Boot == "" {
 		m.Born, m.Boot = startBorn, startBoot
 	}
@@ -540,6 +544,9 @@ func await(m task.Message, restart func()) {
 			if reply.Waiting != "" {
 				panic(hook.Exit{Code: 5, Reason: reply.Waiting})
 			}
+			if m.Op == "retire" && reply.Reason == runRestored {
+				return false
+			}
 			if reply.Reason != "" {
 				panic(hook.Exit{Code: 4, Reason: reply.Reason})
 			}
@@ -549,7 +556,7 @@ func await(m task.Message, restart func()) {
 					fmt.Println("已合并", shortCode(state.Delivered))
 				}
 			}
-			return
+			return true
 		}
 		if !time.Now().Before(end) {
 			break
@@ -564,7 +571,7 @@ func await(m task.Message, restart func()) {
 			var r proc.RunRecord
 			if task.ReadJSON(task.Dir+"run.json", &r) != nil || !r.Alive() {
 				task.Remove(in)
-				return
+				return true
 			}
 			continue
 		}

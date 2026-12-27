@@ -1188,8 +1188,24 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 		return why, true
 	}
 	d := facts{ID: name, Message: &m}
-	if m.Op == "retire" && (j.status == nil || !j.status.Gen.Matches(m.JudgeGen)) {
-		d.Refusal = "退场请求不属于这一代裁判"
+	if m.Op == "retire" {
+		switch {
+		case j.status == nil || !j.status.Gen.Matches(m.JudgeGen):
+			d.Refusal = "退场请求不属于这一代裁判"
+		case m.Sender.PID <= 1 || !m.Sender.Alive():
+			d.Refusal = "找回进程已退出，保留当前裁判"
+		case j.status.Parent.Block != "" && j.h != nil && j.h.Mode != "none":
+			if err := task.Try(func() {
+				if j.h.HasBlock(j.status.Parent.Block) {
+					d.Refusal = runRestored
+				}
+			}); err != nil {
+				d.Refusal = "未能确认飞轮那一格已关：" + err.Error()
+			}
+			if !m.Sender.Alive() {
+				d.Refusal = "找回进程已退出，保留当前裁判"
+			}
+		}
 	}
 	if m.Op == "resume" && !j.Stopped && !j.Gate.Done {
 		if !j.prepareResume(&d) {
@@ -1498,7 +1514,13 @@ func (j *runner) warnings() string {
 	}
 	for role, seat := range j.Seats {
 		if seat.Phase == "starting" && !seat.Since.IsZero() && time.Since(seat.Since) >= task.SeatWait() {
-			reasons = append(reasons, fmt.Sprintf("%s 座位超过 %s 仍未确认登记", role, task.SeatWait()))
+			msg := fmt.Sprintf("%s 座位超过 %s 仍未确认登记", role, task.SeatWait())
+			if j.h != nil {
+				if p := j.h.Panes[role]; p.Block != "" && p.Gen.Matches(seat.Gen) {
+					msg += fmt.Sprintf("。请先查看窗格 %s，确认没有程序在运行才关掉，再执行 %s", p.Block, task.Ctl("reopen", task.ID, task.Home, role))
+				}
+			}
+			reasons = append(reasons, msg)
 		}
 	}
 	slices.Sort(reasons)

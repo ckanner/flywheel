@@ -8,7 +8,14 @@ import (
 )
 
 // 开窗方和拿锁前报到的进程都要能按代号找到同一份凭据。
-func (g Generation) PaneDir() string  { return Dir + "panes/" + string(g) }
+func (g Generation) PaneDir() string   { return Dir + "panes/" + string(g) }
+func (g Generation) RexChange() string { return g.PaneDir() + "/rex.json" }
+
+type PaneChange struct {
+	Action string
+	Record
+}
+
 func (g Generation) Receipt() string  { return g.PaneDir() + "/receipt.json" }
 func (g Generation) Lost() string     { return g.PaneDir() + "/lost.json" }
 func (g Generation) Starting() string { return g.PaneDir() + "/starting.json" }
@@ -25,7 +32,7 @@ func (g Generation) DiscardPane() bool {
 	if err != nil && !os.IsNotExist(err) {
 		return false
 	}
-	paths := []string{g.Lost(), g.ExecPID() + ".tmp", g.ExecPID(), g.Starting(), g.SeatOut(), g.Receipt()}
+	paths := []string{g.RexChange(), g.Lost(), g.ExecPID() + ".tmp", g.ExecPID(), g.Starting(), g.SeatOut(), g.Receipt()}
 	for _, e := range entries {
 		if strings.HasSuffix(e.Name(), ".stderr") {
 			paths = append([]string{dir + "/" + e.Name()}, paths...)

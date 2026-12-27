@@ -1,7 +1,9 @@
 package host
 
 import (
+	"bytes"
 	"os"
+	"regexp"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
@@ -35,6 +37,8 @@ func (h *Host) Collect(stopped bool) {
 			active[p.Gen] = true
 		}
 	}
+	// 只能在没人持有开窗锁时回收发布登记之前遗下的空目录。核对在锁内重读的登记。
+	h.collectUnpublished(active)
 	// 每眼至多额外查一次 Rex。不为清旧目录延误停止。
 	queried := false
 	gone := func(block string) bool {
@@ -85,10 +89,17 @@ func (h *Host) discard(g task.Generation, block string, localRun bool, gone func
 		}
 		if len(b) != 0 {
 			id, _, err := parseReceipt(b, h.Session)
-			if err != nil || (block != "" && id != block) {
-				return false
+			if err != nil {
+				backup, e := task.ReadFile(path+".bad", 16<<20)
+				if e != nil || !bytes.Equal(b, backup) {
+					return false
+				}
+			} else {
+				if block != "" && id != block {
+					return false
+				}
+				block = id
 			}
-			block = id
 		}
 	}
 	block, idle := h.retiredBlock(g, block, localRun)
@@ -144,4 +155,53 @@ func (h *Host) retiredBlock(g task.Generation, block string, localRun bool) (str
 		}
 	}
 	return block, true
+}
+
+var receiptGeneration = regexp.MustCompile(`^[0-9]+-[0-9a-f]{1,16}$`)
+
+func (h *Host) collectUnpublished(active map[task.Generation]bool) {
+	entries, err := task.ReadDir(task.Dir + "panes")
+	if err != nil {
+		return
+	}
+	var lock *os.File
+	defer func() {
+		if lock != nil {
+			lock.Close()
+		}
+	}()
+	for _, entry := range entries {
+		g := task.Generation(entry.Name())
+		if !entry.IsDir() || !receiptGeneration.MatchString(entry.Name()) || active[g] {
+			continue
+		}
+		if _, ok := h.Retired[g]; ok {
+			continue
+		}
+		if lock == nil {
+			if lock, err = proc.Lock(task.Dir+"host.lock", time.Time{}); err != nil {
+				return
+			}
+			if task.Try(h.checkCurrent) != nil {
+				return
+			}
+		}
+		// 未发布的一代只能有空回执。其他名字、链接、进程和命令凭据一律留着。
+		children, err := task.ReadDir(g.PaneDir())
+		if err != nil || len(children) > 1 {
+			continue
+		}
+		if len(children) == 1 {
+			if children[0].Name() != "receipt.json" || !children[0].Type().IsRegular() {
+				continue
+			}
+			info, err := task.Lstat(g.Receipt())
+			if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+				continue
+			}
+		} else if !task.ValidInstance(entry.Name()) {
+			continue
+		}
+		task.Try(func() { h.discard(g, "", false, func(id string) bool { return id == "" }) })
+	}
 }

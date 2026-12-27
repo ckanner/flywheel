@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,6 +174,35 @@ func printState() {
 			result.ReleaseWarning = ""
 		default:
 			result.ReleaseWarning = mailDisplay(result.State, result.ReleaseWarning)
+		}
+	}
+	if issue == nil && !result.Stopped && !pendingStop && !abandoned && task.Current() {
+		// 没有撤销期时挂断可能先于轮询。只给这一份现状补上已核实的暂停，不代裁判写流水。
+		if runErr == nil && !run.StopOnly && !run.Alive() && !slices.Contains(result.Held, "run") && run.Block != "" {
+			_ = task.Try(func() {
+				if host.Load().MissingRun(run.Block) && proc.Registration() == run && !run.Alive() {
+					result.Snapshot = true
+					result.Held = append(result.Held, "run")
+					if result.Gate != nil {
+						result.Gate.Paused = true
+					}
+				}
+			})
+		}
+		var actions []string
+		for _, role := range result.Held {
+			switch role {
+			case "run":
+				actions = append(actions, task.Ctl("find", task.ID, task.Home))
+			case "plan", "dev":
+				actions = append(actions, task.Ctl("reopen", task.ID, task.Home, role))
+			}
+		}
+		for _, action := range actions {
+			result.Needs = true
+			if !strings.Contains(result.Warning, action) && !strings.Contains(result.Line, action) {
+				result.Warning = strings.TrimSpace(result.Warning + "\n窗格已关，请执行 " + action)
+			}
 		}
 	}
 	result.MailProof = nil

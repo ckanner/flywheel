@@ -207,7 +207,7 @@ func waiting(ctx context.Context, wait time.Duration, name string) (context.Cont
 }
 
 // 命令可能已经生效，等待者离开后仍要让它写完回执。
-func Change(ctx context.Context, wait time.Duration, name string, args []string, setup func(*exec.Cmd), path string) ([]byte, error) {
+func Change(ctx context.Context, wait time.Duration, name string, args []string, setup func(*exec.Cmd), path string, gen Generation, action string) ([]byte, error) {
 	if Orphaned() {
 		return nil, context.Canceled
 	}
@@ -235,15 +235,28 @@ func Change(ctx context.Context, wait time.Duration, name string, args []string,
 		return nil, err
 	}
 	defer diag.Close()
+	// 先把可能已发出和根本没调用区分开。回执锁从父进程传给命令，中途失联仍可核对。
+	marker := gen.RexChange()
+	change := PaneChange{Action: action}
+	Save(marker, change)
 	cmd, err := Launch(context.Background(), name, args, func(c *exec.Cmd) {
 		setup(c)
 		c.Stderr = diag
 	}, (*exec.Cmd).Start)
 	if err != nil {
+		Remove(marker)
 		return nil, err
+	}
+	change.Record = Lookup(cmd.PID)
+	if change.Born != 0 {
+		Save(marker, change)
 	}
 	select {
 	case err := <-cmd.Done:
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() > 0 {
+			Remove(marker)
+		}
 		b := make([]byte, 64<<10)
 		n, e := diag.ReadAt(b, 0)
 		if n == 0 && e == io.EOF && err == nil {

@@ -118,15 +118,15 @@ func TestDuplicateRetireLeavesSuccessorWorking(t *testing.T) {
 	j := newJudge(t)
 	j.record("restart", facts{})
 	j.status = &proc.Judge{Gen: "j1"}
-	saveIn(task.Dir+"in/1.json", task.Message{Op: "retire", JudgeGen: "j1"})
+	saveIn(task.Dir+"in/1.json", task.Message{Op: "retire", Sender: proc.Self(), JudgeGen: "j1"})
 	j.input(task.Files("in"))
 	if !j.retire {
 		t.Fatal("没摆成要验的样子：第一次退场请求该让这一代退")
 	}
 	j = replay(false) // 接班的裁判
 	j.status = &proc.Judge{Gen: "j2"}
-	saveIn(task.Dir+"in/0.json", task.Message{Op: "retire", JudgeGen: "j1"}) // 另一份，头一回到，点的却是上一代
-	saveIn(task.Dir+"in/1.json", task.Message{Op: "retire", JudgeGen: "j1"})
+	saveIn(task.Dir+"in/0.json", task.Message{Op: "retire", Sender: proc.Self(), JudgeGen: "j1"}) // 另一份，头一回到，点的却是上一代
+	saveIn(task.Dir+"in/1.json", task.Message{Op: "retire", Sender: proc.Self(), JudgeGen: "j1"})
 	saveIn(task.Dir+"in/2.json", task.Message{Op: "pause"})
 	j.input(task.Files("in"))
 	if j.retire || !j.Gate.Paused {

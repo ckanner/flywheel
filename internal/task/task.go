@@ -483,6 +483,7 @@ func Reply(request string, result any) {
 }
 
 type Message struct {
+	Sender     Record `json:",omitzero"`
 	InputError string `json:",omitempty"`
 
 	SeatGen  Generation `json:",omitempty"`

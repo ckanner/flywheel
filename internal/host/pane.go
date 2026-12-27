@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
@@ -103,6 +104,12 @@ func (p Pane) lock(role string, end time.Time) *os.File {
 		task.Mk(filepath.Dir(p.Receipt()))
 	}
 	f, err := proc.Lock(p.Receipt(), end)
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, syscall.EWOULDBLOCK) {
+		var c task.PaneChange
+		if task.ReadJSON(p.Gen.RexChange(), &c) == nil && c.PID > 1 && c.Born > 0 && c.Alive() {
+			task.Check(fmt.Errorf("%s 的 Rex %s 命令正在执行，进程 %d，启动于 %s：%w", role, c.Action, c.PID, time.Unix(0, c.Born).Format("2006-01-02 15:04:05"), err))
+		}
+	}
 	task.Check(err)
 	if err := task.Try(func() { p.check(role) }); err != nil {
 		f.Close()
@@ -151,14 +158,18 @@ func (p Pane) resolve(h *Host, role string, retry, succeeded bool) bool {
 	var id, session string
 	if len(b) != 0 {
 		id, session, err = parseReceipt(b, h.Session)
-	} else if succeeded || p.Phase == "empty" {
+	} else if succeeded || p.Phase == "empty" || sent(p.Gen) {
 		// 明知命令成功却没有回执，接手时也不能当成尚未发出。
 		if p.Phase != "empty" {
 			p.Phase = "empty"
 			h.Panes[role] = p
 			h.Save()
 		}
-		err = errors.New("Rex 成功退出却未返回开窗回执")
+		why := "命令已发出，未返回开窗回执，格子可能已开"
+		if succeeded {
+			why = "Rex 成功退出却未返回开窗回执"
+		}
+		err = fmt.Errorf("%s %s。请先核对格子，再执行 %s", role, why, task.Ctl("find", task.ID, task.Home))
 	}
 	if err != nil {
 		if !retry {
@@ -181,6 +192,14 @@ func (p Pane) resolve(h *Host, role string, retry, succeeded bool) bool {
 	return id != ""
 }
 
+func sent(g task.Generation) bool {
+	_, err := task.Lstat(g.RexChange())
+	if os.IsNotExist(err) {
+		return false
+	}
+	task.Check(err)
+	return true
+}
 func (h *Host) Reconcile(end time.Time, retry string) error {
 	return task.Try(func() {
 		for role, p := range h.Panes {
@@ -455,12 +474,12 @@ func stoppedPanes(start, end time.Time, blocked error, markNow bool) (string, fu
 // 输掉互斥的进程只留凭据。由赢家收它的旧格，不能把赢家认领的位置一起撤掉。
 func (h *Host) CloseLost(j *proc.Judge) {
 	p := h.Panes["run"]
-	if p.Block == "" || p.Block == h.Blocks["run"] {
+	if p.Block == "" || p.Block == h.Blocks["run"] || time.Now().Before(h.lostAfter) {
 		return
 	}
 	verified := func() bool {
 		var lost proc.LostRun
-		if !task.Read(p.Gen.Lost(), &lost) || !j.RunGen.Matches(lost.Winner) ||
+		if !task.Read(p.Gen.Lost(), &lost) || !lost.Winner.Valid() ||
 			lost.Block != p.Block || lost.PID <= 1 || lost.Born <= 0 || lost.Alive() {
 			return false
 		}
@@ -469,6 +488,8 @@ func (h *Host) CloseLost(j *proc.Judge) {
 			r.Block == h.Blocks["run"] && r.Alive() && !task.Orphaned()
 	}
 	if verified() {
+		// 旧格正在挪动时，别的会话可能也列不出。证据不丢，隔一段时间再核。
+		h.lostAfter = time.Now().Add(3 * time.Second)
 		p.closeChecked(context.Background(), h, "run", verified)
 	}
 }
@@ -529,7 +550,14 @@ func (p Pane) closeChecked(ctx context.Context, h *Host, role string, winner fun
 		p = h.Panes[role]
 	}
 	// 上一条关格命令可能刚做完才放锁，锁前看到的格子已经不在了。
-	visible := h.hasBlock(ctx, p.Block)
+	var visible bool
+	if winner != nil {
+		if task.Try(func() { visible = h.hasBlock(ctx, p.Block) }) != nil {
+			return
+		}
+	} else {
+		visible = h.hasBlock(ctx, p.Block)
+	}
 	p.check(role)
 	if winner != nil && !winner() {
 		return
@@ -562,9 +590,6 @@ func (p Pane) closeChecked(ctx context.Context, h *Host, role string, winner fun
 	}
 	if !visible {
 		// 挪格时两次列格都可能漏看。保留旧代，换代前还要重新核对。
-		if winner != nil {
-			task.Remove(p.Gen.Lost())
-		}
 		return
 	}
 	task.Check(ctx.Err())

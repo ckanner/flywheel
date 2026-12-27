@@ -246,7 +246,7 @@ func bpJudge(t *testing.T, j *runner) (s *published, until func(what string, don
 		ended <- err
 	}()
 	t.Cleanup(func() {
-		saveIn(task.Dir+"in/retire.json", task.Message{Op: "retire", JudgeGen: "j1"})
+		saveIn(task.Dir+"in/retire.json", task.Message{Op: "retire", Sender: proc.Self(), JudgeGen: "j1"})
 		select {
 		case <-ended:
 		case <-time.After(time.Minute):

@@ -23,6 +23,7 @@ import (
 type Host struct {
 	// 裁判在两次存盘之间不占 host.lock。
 	saved                                                  string
+	lostAfter                                              time.Time
 	Home, Server, Mode, Rex, Session, Instance, Task, Tree string
 	// Blocks 只记使用位置。恢复后位置可能变，不会改变开窗归属。
 	Blocks  map[string]string
@@ -89,7 +90,7 @@ func (h *Host) rex(ctx context.Context, gen task.Generation, f *os.File, args ..
 	}
 	task.Point("rex-" + args[0])
 	if f != nil {
-		return task.Change(ctx, task.RexWait(), name, argv, prepare, gen.Receipt()+"."+task.Token()+".stderr")
+		return task.Change(ctx, task.RexWait(), name, argv, prepare, gen.Receipt()+"."+task.Token()+".stderr", gen, mapAction(args))
 	}
 	return task.Sync(ctx, task.RexWait(), name, argv, prepare)
 }
@@ -121,6 +122,12 @@ func (h *Host) list(ctx context.Context, session string) (map[string]bool, error
 	return ids, nil
 }
 
+func mapAction(args []string) string {
+	if args[0] == "block" && len(args) > 1 {
+		return args[1]
+	}
+	return args[0]
+}
 func prepareChange(c *exec.Cmd, f *os.File, action string) {
 	if f == nil {
 		return
@@ -135,6 +142,16 @@ func prepareChange(c *exec.Cmd, f *os.File, action string) {
 }
 
 // 认领和退场依据进程自己报的格号，host.json 里的格号可能还没更新。
+// 现状只需要判断自己那格是否还在。限时，列不清就仍用原来的诊断。
+func (h Host) MissingRun(id string) bool {
+	if h.Mode == "none" || id == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	return !h.hasBlock(ctx, id)
+}
+
 func (h Host) HasBlock(id string) bool {
 	return h.hasBlock(context.Background(), id)
 }

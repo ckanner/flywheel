@@ -24,19 +24,6 @@ unit skip TestToolMailAgainstBefore
 
 # 第 1a-2 步的剩余故障用例。
 
-# 原则六：开关格
-unit red TestAbandonedRetireDoesNotStopJudge
-unit red TestBadReceiptLeftBehindIsCollected
-unit red TestFindAfterWinnerOfMovedLoserExits
-unit red TestHungOpenIsNamedNotKilled
-unit red TestLostReceiptIsNotReopenedOnItsOwn
-unit red TestNextWinnerClosesTheLoser
-unit red TestPaneIssuedButNeverSavedIsCollected
-unit red TestSilentPaneSaysWhatToDo
-unit red TestUnconfirmedPaneWaitsForYou
-unit red TestWinnerClosesLoserThatMoved
-unit red TestWinnerClosesOnlyConfirmedLoser
-
 # 原则八：只增不减的东西
 e2e red TestDisputedOutputIsNotCollected
 e2e red TestFailedQueuesAreKeptByCount
