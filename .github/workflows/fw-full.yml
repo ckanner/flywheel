@@ -1,9 +1,11 @@
 # 不带 Rex 的全量测试，在 GitHub 自带的 macOS 机器上分片跑（程序里有只在 macOS 上能用的调用）。
 # 结论不是“全绿”，是“没过的名单和 .github/fw-full/expected.txt 一样”；一样就绿，差一条就红，差在哪写在这一趟的汇总里。
-# 只在辅助分支 flywheel-rex-ci 上、或者手动触发时跑。不在 main 上、不在合并请求上跑。
+# 面向 main 的合并请求和辅助分支上的推送都会跑，也可以手动选择提交。
 name: fw full
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [flywheel-rex-ci]
   workflow_dispatch:
@@ -18,7 +20,7 @@ permissions:
 
 concurrency:
   # 又推了一次，上一趟没跑完的就不要了；手动触发的互不相干，各跑各的
-  group: fw-full-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  group: fw-full-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -47,6 +49,13 @@ jobs:
         with:
           go-version: "1.27"
           cache-dependency-path: src/go.sum
+      - name: Build and check the Go sources
+        if: matrix.shard == 1
+        working-directory: src
+        run: |
+          go build ./...
+          go vet ./...
+          test -z "$(gofmt -l cmd internal)"
       - name: Machine
         run: sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; go version; git --version; python3 --version; df -h /
       - name: Run this shard, then rerun each unexpected failure alone
