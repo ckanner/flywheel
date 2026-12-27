@@ -108,7 +108,7 @@ var runtimeMutants = []mutant{
 	{"关格的跟着客户端一起没了", "cmd/fw/main.go", `c.SysProcAttr = &unix.SysProcAttr{Setsid: true}`, `c.SysProcAttr = &unix.SysProcAttr{}`, "TestEveryWayToStop/23_在自己的客户端里敲", [2]string{}, "没人再按，两格也关了"},
 	{"环境里写的服务顶掉记下的", "internal/host/rex.go", "\t\ttask.Check(err)\n\t}\n\treturn &h", "\t\ttask.Check(err)\n\t}\n\th.Server = cmp.Or(serverPath(os.Getenv(\"REX_SERVER\")), h.Server)\n\treturn &h", "TestOnlyOpenReadsTheEnvironment", [2]string{}, `终端里写着 ["REX_SERVER=`},
 	{"别的格子里也照样起", "internal/host/rex.go", `if id != "" && id != block {`, `if false && id != block {`, "TestCopiedCommandLineDoesNotStart", [2]string{}, "40 秒没返回，在前台跑起来了"},
-	{"回执还没落定就不起了", "internal/host/rex.go", `syscall.O_NONBLOCK, time.Now().Add(task.RexWait())`, `syscall.O_NONBLOCK, time.Time{}`, "TestPaneWaitsForItsReceipt", [2]string{}, "等不到：run 那一格等在自己的回执上 或者 开不了"},
+	{"回执还没落定就不起了", "internal/host/rex.go", `os.O_RDONLY, time.Now().Add(task.RexWait())`, `os.O_RDONLY, time.Time{}`, "TestPaneWaitsForItsReceipt", [2]string{}, "等不到：run 那一格等在自己的回执上 或者 开不了"},
 	{"认格子不看停妥了没有", "internal/host/rex.go", "\tif proc.StopComplete() {\n\t\ttask.Check(errors.New(proc.Stopped))\n\t}\n\tvar id string", "\tvar id string", "TestPaneWaitingWhenTheTaskStops", [2]string{}, "停妥了的事，等到回执又动了任务目录"},
 	{"话里不写是哪个数据目录", "internal/task/dir.go", `cmd := "FW_HOME=" + ShellArg(home) + " fw ctl " + op`, `cmd := "fw ctl " + op`, "TestEveryCommandWeSuggestWorks/信箱改不了名，这时停/普通终端", [2]string{}, `写明数据目录的只有 0 条`},
 	{"叫人去停正在干活的别人", "cmd/fw/mailbox.go", `case !over && m.There == "在":`, `case false:`, "TestSuggestedCommandsWork", [2]string{"case !over && m.There == \"合并\":", "case !over && (m.There == \"合并\" || m.There == \"在\"):"}, "正在干活，不许叫人去停它"},
@@ -316,7 +316,7 @@ func TestRuntimeMutants(t *testing.T) {
 		if onRex(test) {
 			host = "rex"
 		}
-		args := []string{"test", "-count=1"}
+		args := []string{"test", "-count=1", "-v"}
 		if where != "." && overlay != "" { // 不经过整个场地的，改坏的直接编进测试
 			args = append(args, "-overlay="+overlay)
 		}
@@ -334,7 +334,7 @@ func TestRuntimeMutants(t *testing.T) {
 	only := os.Getenv("FW_MUTANT_ONLY")
 	for _, m := range runtimeMutants {
 		switch {
-		case !strings.Contains(m.name, only):
+		case !strings.Contains(m.name, only) || os.Getenv("FW_MUTANTS_REX_ONLY") == "1" && !onRex(m.test):
 		case onRex(m.test) && os.Getenv("FW_E2E_HOST") == "none":
 			skipped = append(skipped, m.name)
 		default:
@@ -355,7 +355,7 @@ func TestRuntimeMutants(t *testing.T) {
 			continue
 		}
 		out, err := run(m, "")
-		baseline[m.test] = err == nil && !strings.Contains(out, "no tests to run")
+		baseline[m.test] = err == nil && strings.Contains(out, "--- PASS: "+m.test+" (") && !strings.Contains(out, "no tests to run")
 		if !baseline[m.test] {
 			t.Errorf("原版的 %s 就不过（或者一条都没跑到），没法拿它验：\n%s", m.test, out)
 		}

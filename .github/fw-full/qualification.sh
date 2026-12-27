@@ -1,0 +1,90 @@
+#!/bin/bash
+# 所有命令都从仓库根目录执行。真实 Rex 验收只在维护者的隔离服务上做。
+set -euo pipefail
+unset REX_SERVER REX_BLOCK FW_REX FW_HOME FW_TASK FW_TASK_ROOT FW_KILL_STEP
+export FW_HOST=none FW_E2E_HOST=none
+job=$1
+out=$2
+mkdir -p "$out"
+git rev-parse HEAD
+go version
+git --version
+
+# 负载过高时让各场地按已有的退出路径自行收场。监视器异常退出也不能变成通过。
+export FW_HEARTBEAT="$(cd "$out" && pwd)/heartbeat"
+watch_resources() {
+  local free disk low=0
+  while test -f "$FW_HEARTBEAT"; do
+    free=$(memory_pressure | awk '/System-wide memory free percentage/ {print int($NF)}')
+    disk=$(df -k "$out" | tail -1 | awk '{print int($4/1048576)}')
+    echo "$(date -u +%FT%TZ) free=$free% disk=${disk}GiB" >> "$out/resources.log"
+    if [[ -z "$free" || -z "$disk" ]] || (( free < 10 || disk < 3 )); then
+      low=$((low+1))
+      if (( low >= 3 )); then
+        echo "Resource limit reached, finishing active labs" >&2
+        rm -f "$FW_HEARTBEAT"
+        return 1
+      fi
+    else
+      low=0
+    fi
+    touch -c "$FW_HEARTBEAT"
+    sleep 5
+  done
+}
+touch "$FW_HEARTBEAT"
+watch_resources &
+watcher=$!
+trap 'rm -f "$FW_HEARTBEAT"; wait "$watcher" || true' EXIT
+
+run_group() {
+  local pkg=$1 pattern=$2 file="$out/$3.log"
+  go test -count=1 -timeout 320m -parallel 4 -v "$pkg" -run "$pattern" | tee "$file"
+  grep -q '^--- PASS: Test' "$file"
+  if grep -q '^--- SKIP: Test' "$file"; then
+    echo 'A selected top-level test was skipped' >&2
+    exit 1
+  fi
+}
+
+case "$job" in
+  kill-short-claude|kill-short-codex|kill-long-claude|kill-long-codex)
+    name=TestKillEverywhere
+    if [[ "$job" == kill-long-* ]]; then name=TestKillLongWay; fi
+    export FW_KILL_ALL=1
+    run_group ./internal/e2e "^$name$/^${job##*-}$" kills
+    grep -q "^    --- PASS: $name/${job##*-} " "$out/kills.log"
+    ;;
+  busy)
+    export FW_BUSY=300
+    run_group ./internal/e2e '^TestBusy(Check|BothKilled|Stop|ClientKilled)$' busy
+    ;;
+  recovery)
+    run_group ./internal/e2e '^Test(ReferenceIsNotSmaller|OnlyTheListIsSpared|ListProblemsAreSaid|ListEntryCoversOnePlace|KillMustHitTheListedSpot|KillWhile.*|Killed(BeforeExclusiveRename|JudgeLeavesNoQuery|PairLeavesNoQuery|WaiterLeavesNoSlip|WakeLeavesNoQuery|WhileClaimingTheMailbox))$' recovery
+    ;;
+  sessions)
+    FW_FUZZ=20000 run_group ./cmd/fw '^TestSessionModel$' model
+    FW_FUZZ=2000 run_group ./cmd/fw '^TestSessionFuzzesTheProgram$' program
+    ;;
+  mutants)
+    export FW_MUTANTS=1
+    run_group ./internal/gate '^TestMutants$' gate
+    run_group ./cmd/fw '^Test(SessionChecksCatchMistakes|OuterMutants)$' sessions
+    run_group ./internal/e2e '^TestRuntimeMutants$' runtime
+    ;;
+  race)
+    go test -race -timeout 180m ./...
+    ;;
+  repeat-[1-5])
+    for shard in 1 2 3 4 5; do
+      python3 .github/fw-full/suite.py run . "$out/parts/$shard" "$shard" 5
+    done
+    python3 .github/fw-full/suite.py sum . "$out/parts" "$out/summary" "$(git rev-parse HEAD)" 5
+    ;;
+  *) echo "Unknown job $job" >&2; exit 2 ;;
+esac
+
+test -f "$FW_HEARTBEAT"
+rm "$FW_HEARTBEAT"
+wait "$watcher"
+trap - EXIT

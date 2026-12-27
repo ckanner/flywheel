@@ -1,0 +1,78 @@
+name: fw qualification
+
+# 长时间验收只在维护者点名时启动。分支进入主线后可在 Actions 直接选择要跑的组。
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: Verification group
+        type: choice
+        options: [all, failure, repeat, race, models]
+        default: all
+  push:
+    branches: [flywheel-rex, flywheel-rex-ci]
+
+permissions:
+  contents: read
+
+env:
+  FW_E2E_HOST: none
+  FW_HOST: none
+
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[fw-failure]') || contains(github.event.head_commit.message, '[fw-models]') || contains(github.event.head_commit.message, '[fw-race]') || contains(github.event.head_commit.message, '[fw-repeat]')
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - id: select
+        env:
+          GROUP: ${{ inputs.group }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          groups = {
+              "failure": [f"kill-{way}-{door}" for way in ("short", "long") for door in ("claude","codex")] + ["busy", "recovery"],
+              "repeat": [f"repeat-{i}" for i in range(1,6)],
+              "models": ["mutants", "sessions"],
+              "race": ["race"],
+          }
+          group, msg = os.getenv("GROUP"), os.getenv("MESSAGE", "")
+          selected = [job for name, jobs in groups.items() if group in ("all",name) or not group and f"[fw-{name}]" in msg for job in jobs]
+          if not selected:
+              raise SystemExit("Choose failure, repeat, models or race")
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              print("matrix="+json.dumps(selected),file=out)
+          PY
+
+  verify:
+    needs: plan
+    name: ${{ matrix.job }}
+    runs-on: macos-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Check the selected group
+        run: |
+          set -eo pipefail
+          mkdir -p "$RUNNER_TEMP/qualification"
+          bash .github/fw-full/qualification.sh "${{ matrix.job }}" "$RUNNER_TEMP/qualification" 2>&1 | tee "$RUNNER_TEMP/qualification/run.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.job }}
+          path: ${{ runner.temp }}/qualification
+          retention-days: 14
+          if-no-files-found: error

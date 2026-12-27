@@ -43,7 +43,7 @@ func TestSessionFuzzesTheProgram(t *testing.T) {
 			c.Env = append(os.Environ(), fmt.Sprintf("FW_FUZZ_PART=%d %s", runs, flags))
 			out, err := c.CombinedOutput()
 			said := strings.TrimSpace(string(out))
-			if t.Log(said); !strings.Contains(said, "--- PASS: TestFuzzPart") || !strings.Contains(said, "不该有的 0 串") {
+			if t.Log(said); err != nil || !strings.Contains(said, "--- PASS: TestFuzzPart") || !strings.Contains(said, "不该有的 0 串") {
 				t.Errorf("程序和规矩不一样，或者没走完：%v", err)
 			}
 		})

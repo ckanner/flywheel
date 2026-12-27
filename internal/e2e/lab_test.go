@@ -230,6 +230,10 @@ func heartbeat(t *testing.T) {
 // newLab 搭一块自己的场地：自己的数据目录、工作树、Rex 服务。
 func newLab(t *testing.T, door, host string) *lab {
 	t.Helper()
+	// 少数恢复用例默认只开管道。真实窗格的专项复验显式选择同一剧本，不替换源码。
+	if os.Getenv("FW_E2E_HOST") == "rex" && os.Getenv("FW_TEST_FORCE_REX") == "1" {
+		host = "rex"
+	}
 	if built.err != nil {
 		t.Fatal(built.err)
 	}

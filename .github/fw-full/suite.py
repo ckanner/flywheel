@@ -10,7 +10,7 @@
   not-on-ci.txt   <e2e|unit> <测试名>              CI 上不跑的，要写原因
 要测的那个提交自己带着名单就用它的，没带就用这个脚本旁边的。
 
-名单里该红的，红了就算数。不该红却红了的、没有结果的，等别的都跑完，单独起一个进程再跑一次，以那一次为准。"""
+名单里该红的，红了就算数。不该红却红了的、没有结果的，等别的都跑完，单独起一个进程再跑一次，保留两次结果。重跑才过、整批崩溃、清场失败都要查，不能作为通过。"""
 import concurrent.futures, json, os, pathlib, re, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -40,6 +40,7 @@ def lists(src):
 def env(kind):
     e = {k: v for k, v in os.environ.items() if not k.startswith(('FW_', 'REX_'))}
     e['FW_E2E_HOST' if kind == 'e2e' else 'FW_HOST'] = 'none'
+    if os.environ.get('FW_HEARTBEAT'): e['FW_HEARTBEAT'] = os.environ['FW_HEARTBEAT']
     return e
 
 def build(src, bins):
@@ -102,6 +103,7 @@ def run(src, out, i, n):
     for kind, dir, exe, t in sorted(again, key=lambda x: x[3]):
         got, loose = go(kind, dir, exe, [t], out / f'again-{t}.out')
         tests[t]['again'], tests[t]['again_secs'] = got.get(t, ('NONE', 0)); tests[t]['loose'] = loose
+        notes.extend(f'单独再跑 {t}：{x}' for x in loose)
         say('单独再跑', t, tests[t]['first'], '→', tests[t]['again'])
     say('跑完了')
     listed = {k: [t for kind, *_, names in pkgs if kind == k for t in names] for k in KINDS}
@@ -113,7 +115,8 @@ def strange(want, off, listed):
 
 def total(src, inp, out, commit, n):
     out.mkdir(parents=True, exist_ok=True); want, off = lists(src)
-    parts = {(d := json.loads(f.read_text()))['shard']: d for f in inp.rglob('result-*.json')}
+    reports = [json.loads(f.read_text()) for f in inp.rglob('result-*.json')]
+    parts = {d['shard']: d for d in reports}
     lost = [i for i in range(1, n + 1) if i not in parts]
     tests = {t: v for d in parts.values() for t, v in d['tests'].items()}
     listed = next(iter(parts.values()))['listed'] if parts else {k: [] for k in KINDS}
@@ -138,21 +141,30 @@ def total(src, inp, out, commit, n):
     group('没料到的跳过', lambda e, r: r == 'SKIP')
     group('该跳过的跑了', lambda e, r: e == 'SKIP' and r == 'PASS')
     wrong = [f'第 {i} 片没交结果，它那些测试没跑，这一趟不算数（上面的数不全）' for i in lost] + strange(want, off, listed)
+    if len(parts) != len(reports) or not set(parts).issubset(range(1, n + 1)):
+        wrong.append('分片编号重复或越界')
+    if any(d['listed'] != listed for d in reports):
+        wrong.append('分片所列的测试不一致')
+    if not tests or len(tests) != sum(len(d['tests']) for d in reports):
+        wrong.append('测试为空，或跨片重复')
+    due = {(k, t) for k in KINDS for t in listed[k] if (k, t) not in off}
+    if {(v['kind'], t) for t, v in tests.items()} != due:
+        wrong.append('实交的测试名和应跑的名单不一致')
     D += wrong
-    same = not bad and not wrong
-    if same: D.append('一条不差')
+    if not bad and not wrong: D.append('名单一致')
     L += D + ['']
     flaky = [f'  {t}（{KINDS[v["kind"]]}）' for t, v in sorted(tests.items()) if v['first'] in ('FAIL', 'NONE') and end(v) == 'PASS']
     L += [f'头一遍没过、单独再跑过了：{len(flaky)} 条'] + flaky + ['']
     notes = [f'第 {i} 片 {x}' for i, d in sorted(parts.items()) for x in d['notes']]
-    L += [f'不挂在哪一条名下的毛病（只列出来，不算进结论）：{len(notes)} 条'] + ['  ' + x for x in notes] + ['']
+    same = not (bad or wrong or notes or flaky)
+    L += [f'不挂在哪一条名下的毛病：{len(notes)} 条'] + ['  ' + x for x in notes] + ['']
     L += ['各片用时：' + '，'.join(f'{i} 片 {d["secs"] // 60} 分 {d["secs"] % 60} 秒' for i, d in sorted(parts.items()))]
     text = '\n'.join(L) + '\n'
     (out / 'summary.txt').write_text(text)
     (out / 'tests.json').write_text(json.dumps(tests, ensure_ascii=False, indent=1, sort_keys=True))
     print(text)
     if at := os.environ.get('GITHUB_STEP_SUMMARY'):
-        with open(at, 'a') as f: f.write(f'## {"和预期一样" if same else "和预期不一样"}\n\n```\n{text}```\n')
+        with open(at, 'a') as f: f.write(f'## {"符合预期（跳过和已知失败见下）" if same else "需要核查"}\n\n```\n{text}```\n')
     return 0 if same else 1
 
 if __name__ == '__main__':
