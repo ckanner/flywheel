@@ -875,7 +875,7 @@ calls = 400
 
 ### 调查和修复
 
-`spec.json` 的 `Inquiry.Study` 冻结提问、调查者、另一家的复核者和可选首条材料编号。`FW_HOME/investigations/任务号/摘要.message` 是材料。补充材料进入待查队列，不能直接改变批准状态。任务下 `scenes/摘要.json` 记录现场和未取到的原因，`papers/摘要.json` 固定会话所属的任务实例、报告版本、问题、现场和逐行引文，`papers/摘要.review` 对应一份报告。`Study` 从事件重建，记录已读、待查、历版编号、两个会话及催交次数。`collect → explore → recheck → settled` 是正常顺序。复核不通过退回调查，客户端不可用可留在 `unreviewed`。只有定稿算完成。
+`spec.json` 的 `Inquiry.Study` 冻结提问、调查者、另一家的复核者和可选首条材料编号。`FW_HOME/investigations/任务号/摘要.message` 是材料。补充材料进入待查队列，不能直接改变批准状态。任务下 `scenes/摘要.json` 记录现场和未取到的原因，`papers/摘要.json` 固定会话所属的任务实例、报告版本、问题、现场和逐行引文，`papers/摘要.review` 对应一份报告。`Study` 从事件重建，记录已读、待查、历版编号、两个会话及催交次数。`collect → explore → recheck → settled` 是正常顺序。复核不通过退回调查，客户端不可用可留在 `unreviewed`。只有定稿算完成。调查和独立评审没有代码交付页。接到合并、返工等交付指令时直接记录拒绝，不扫描临时只读目录。
 
 故障调查声称监控正常时，`normal_sample` 必须指向同一窗口内的实测证据。指标引文含完整样本的 `tsSec` 和有限数值 `value`，日志含时间和非空行。仅标签、空结果、超窗样本、外部消息和无效数值都不作恢复凭据。样本是否说明业务恢复由独立复核再检查。
 

@@ -852,8 +852,22 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 	return true
 }
 
+// A read-only inquiry has no writable checkout. Never wait for Git or
+// a developer session to validate a delivery action it cannot accept.
+func (j *runner) unavailablePage() string {
+	switch {
+	case task.Config.Inquiry != nil:
+		return "未收下，只读调查或评审没有代码交付页"
+	case j.Planning():
+		return "正在修订约定，旧交付页无效"
+	case !j.Gate.Done && j.Finished():
+		return "未收下，这项交付已结束"
+	}
+	return ""
+}
+
 func (j *runner) servePages(pages []inboxItem) {
-	if j.Stopped || j.Gate.Done {
+	if j.Stopped || j.Gate.Done || j.unavailablePage() != "" {
 		for _, it := range pages {
 			j.result(it.path, task.Try(func() { j.receiveCtl(it) }))
 		}
@@ -1264,8 +1278,8 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 			d.Refusal = planReason(err)
 		}
 	}
-	if j.Planning() && isPageOp(m.Op) {
-		d.Refusal = "正在修订约定，旧交付页无效"
+	if isPageOp(m.Op) && d.Refusal == "" {
+		d.Refusal = j.unavailablePage()
 	}
 	if m.Op == "answer" && task.Config.Order != "" {
 		j.prepareAnswer(&d)
