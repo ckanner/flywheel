@@ -271,6 +271,37 @@ func TestMutantWordsAreLookedUp(t *testing.T) {
 	}
 }
 
+// A name can contain a slash without an intermediate t.Run. In that case
+// go test reports a verdict only for the leaf (e.g. scenario/client).
+func mutantVerdict(out, test, want string) bool {
+	hit := false
+	for line := range strings.Lines(out) {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "--- ")
+		if !ok {
+			continue
+		}
+		status, result, ok := strings.Cut(rest, ": ")
+		name, _, timed := strings.Cut(result, " (")
+		if !ok || !timed || (name != test && !strings.HasPrefix(name, test+"/")) {
+			continue
+		}
+		if status == "SKIP" {
+			return false
+		}
+		hit = hit || status == want
+	}
+	return hit
+}
+
+func TestMutantNeedsItsOwnVerdict(t *testing.T) {
+	const parent = "--- PASS: TestStop (0.0s)\n"
+	const leaf = "    --- PASS: TestStop/a/codex (1s)\n"
+	const skip = "    --- SKIP: TestStop/a/claude (0s)\n"
+	if !mutantVerdict(parent+leaf, "TestStop/a", "PASS") || mutantVerdict(parent, "TestStop/a", "PASS") || mutantVerdict(leaf+skip, "TestStop/a", "PASS") || mutantVerdict(parent+leaf, "TestStop/ab", "PASS") || mutantVerdict(parent+leaf, "TestStop/a", "FAIL") {
+		t.Fatal("wrong evidence for selected path")
+	}
+}
+
 func TestRuntimeMutants(t *testing.T) {
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -357,7 +388,7 @@ func TestRuntimeMutants(t *testing.T) {
 			continue
 		}
 		out, err := run(m, "")
-		baseline[m.test] = err == nil && strings.Contains(out, "--- PASS: "+m.test+" (") && !strings.Contains(out, "no tests to run")
+		baseline[m.test] = err == nil && mutantVerdict(out, m.test, "PASS") && !strings.Contains(out, "no tests to run")
 		if !baseline[m.test] {
 			t.Errorf("原版的 %s 就不过（或者一条都没跑到），没法拿它验：\n%s", m.test, out)
 		}
@@ -391,7 +422,7 @@ func TestRuntimeMutants(t *testing.T) {
 		switch {
 		case err == nil:
 			t.Errorf("没抓到：%s（%s）", m.name, m.test)
-		case !strings.Contains(out, "--- FAIL: "+strings.Split(m.test, "/")[0]) || !slices.ContainsFunc(strings.Split(m.expect, " 或者 "), func(s string) bool { return strings.Contains(out, s) }):
+		case !mutantVerdict(out, m.test, "FAIL") || !slices.ContainsFunc(strings.Split(m.expect, " 或者 "), func(s string) bool { return strings.Contains(out, s) }):
 			var why []string
 			for _, line := range strings.Split(out, "\n") {
 				if strings.Contains(line, "_test.go:") && !strings.Contains(line, "场地") {
