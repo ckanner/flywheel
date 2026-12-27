@@ -607,6 +607,15 @@ def view(o, want):
 def replay(ops, trace=False):
     o = Outer(ops[0]["Session"])
     over = o.over
+    def page_action(act, adds=False):
+        page = o.j.wait
+        accepted = o.page(act, adds=adds)
+        # The outer generator has no last-turn confirmation. Unlike a
+        # queued press, an explicit refusal requires a fresh human action.
+        if accepted is False and o.asked and not o.doubt and o.last_.open and not p.get("No"):
+            o.press(); o.settle(); replay.asked += 1
+            if o.j.wait != page or o.j.paused: raise AssertionError("confirmation changed page")
+            if o.page(act, adds=adds, page=page) is not True: raise AssertionError("fresh press refused")
     for n, p in enumerate(ops):
         j, e, old, no = o.j, p["Op"], p.get("Old"), p.get("Turn")
         launch = j.launch
@@ -684,9 +693,9 @@ def replay(ops, trace=False):
             o.text["word", n] = p["Text"]
             o.human(lambda: j.unstick(j.wait[1], p["Side"], n))
             if e == "stuck" and old and old.get("Late"): o.leave(old)
-        elif e == "rework": o.text["rework", p["Rid"]] = p["Text"]; o.page(lambda p=p: j.ask_rework(j.wait[1], p["Rid"]))
-        elif e == "ack": o.page(lambda p=p: j.ack(j.wait[1], p["Rid"]), adds=True)
-        elif e == "merge": o.page(lambda: j.merge(j.wait[1]))
+        elif e == "rework": o.text["rework", p["Rid"]] = p["Text"]; page_action(lambda p=p: j.ask_rework(j.wait[1], p["Rid"]))
+        elif e == "ack": page_action(lambda p=p: j.ack(j.wait[1], p["Rid"]), adds=True)
+        elif e == "merge": page_action(lambda: j.merge(j.wait[1]))
         elif e == "contract": o.text["contract", j.contract + 1] = p["Text"]; o.human(lambda: j.contract_changed(p["Drop"]))
         elif e == "pause": o.pause()
         elif e == "resume": o.press()

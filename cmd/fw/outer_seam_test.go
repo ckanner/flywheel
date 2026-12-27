@@ -261,6 +261,26 @@ func (o *outerWorld) ask(op string, a ...string) bool {
 	return task.Read(task.Dir+"out/"+name, &why) && why == ""
 }
 
+// The high-level generator has no last-turn gate. If the operator's
+// action was explicitly refused there, require a fresh press on the same
+// page after confirming. Never replay a pending or already accepted press.
+func (o *outerWorld) askPage(refused bool, op string, a ...string) bool {
+	received := o.ask(op, a...)
+	j := o.j
+	if received || refused || !j.Asked || len(j.Doubt) != 0 || len(j.LastGate.Open) == 0 {
+		return received
+	}
+	var why string
+	if !task.Read(fmt.Sprintf("%sout/a%06d.json", task.Dir, o.asked), &why) || why == "" {
+		return false
+	}
+	o.gated++
+	if !o.ask("resume", g5Asked(j)...) || !o.look() || j.Gate.Paused || j.Gate.Wait == nil || task.Num(j.Gate.Wait.ID) != a[0] {
+		return false
+	}
+	return o.ask(op, a...)
+}
+
 func (o *outerWorld) begin(p *outerOp) {
 	turn := map[string]string{"prompt": "随便聊聊"}
 	if p.Knock > 0 {
@@ -582,16 +602,16 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			for rid := range o.j.Gate.Rework {
 				was[rid] = true
 			}
-			ok = o.ask("rework", wait, p.Text) != p.No
+			ok = o.askPage(p.No, "rework", wait, p.Text) != p.No
 			for rid := range o.j.Gate.Rework {
 				if !was[rid] {
 					o.rids[p.Rid] = rid
 				}
 			}
 		case "ack":
-			ok = o.ask("ack", wait, o.rids[p.Rid]) != p.No
+			ok = o.askPage(p.No, "ack", wait, o.rids[p.Rid]) != p.No
 		case "merge":
-			ok = o.ask("merge", wait) != p.No
+			ok = o.askPage(p.No, "merge", wait) != p.No
 		case "contract":
 			a := []string{task.Num(o.j.Gate.Contract + 1), p.Text}
 			if len(p.Drop) > 0 {
