@@ -206,6 +206,10 @@ func ReadAfter(path string, offset, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	return ReadRange(f, offset, limit)
+}
+
+func ReadRange(f *os.File, offset, limit int64) ([]byte, error) {
 	if offset != 0 {
 		info, err := f.Stat()
 		if err != nil {
@@ -565,8 +569,19 @@ type SeatStart struct {
 
 const ChatLimit = 64 << 20
 
+func OpenRead(path string) (*os.File, error) { return readPath(path, open) }
+
+func chatStat(path string) (os.FileInfo, error) {
+	f, err := OpenRead(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Stat()
+}
+
 func ChatSize(path string) int64 {
-	info, err := readPath(path, Stat)
+	info, err := chatStat(path)
 	if os.IsNotExist(err) {
 		return 0
 	}
@@ -576,7 +591,7 @@ func ChatSize(path string) int64 {
 
 // 对话记录不存在时明写 0；在却读不了（或不是普通文件）则返回 nil，按坏钩子办。
 func ChatSizePtr(path string) *int64 {
-	info, err := readPath(path, Stat)
+	info, err := chatStat(path)
 	if os.IsNotExist(err) {
 		var zero int64
 		return &zero
@@ -644,6 +659,7 @@ type State struct {
 	Problem, Proof, Stage, Reopen        string
 	Stopped, StopComplete, Cleanup       bool
 	JobWarning, Mailbox                  string
+	BeforeCleanup                        string          `json:",omitempty"`
 	QueryWarning                         string          `json:",omitempty"`
 	MailProof                            json.RawMessage `json:",omitempty"`
 	ReleaseWarning                       string          `json:",omitempty"`
@@ -725,7 +741,7 @@ func (s *State) MarkRetry(id string) bool {
 
 func (s *State) RetryCleanup() {
 	if s.Cleanup {
-		s.Problem, s.Cleanup = "", false
+		s.Problem, s.BeforeCleanup, s.Cleanup = s.BeforeCleanup, "", false
 		if s.Stopped {
 			s.Held = slices.DeleteFunc(s.Held, func(why string) bool { return why == "jobs" || why == "seat" })
 		}

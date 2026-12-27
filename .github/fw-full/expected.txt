@@ -11,9 +11,7 @@ e2e skip TestRestoredPaneWaitsPastRunDeadline
 e2e skip TestTwoStopsAtOnceBothAskYouToLook
 
 e2e red TestEveryoneNamesTheDeliveredOne
-e2e red TestJudgeTakesOverFromDeadGuard
 e2e red TestLeftoverRefIsSweptOnRecovery
-e2e red TestMergedButNotEmptyIsSaid
 e2e red TestOrphanDeadlineIgnoresTheWallClock
 e2e red TestPauseDoesNotWaitForContentRefresh
 e2e red TestReapedOrphanLockIsStillRespected
@@ -49,7 +47,6 @@ unit red TestMissedEditIsFoundByContentRefresh
 unit red TestOldPositionWithoutDigestIsAccepted
 unit red TestOneDecisionReadsContentOnce
 unit red TestPageNeverStandsOnStaleContent
-unit red TestPipeInPlaceOfAFileIsNotWaitedFor
 unit red TestRefIsDroppedOnlyIfStillTheOldOne
 unit red TestReplacedTranscriptDoesNotMerge
 unit red TestReplacedTranscriptHasWayOut

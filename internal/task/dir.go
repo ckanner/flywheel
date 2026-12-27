@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -307,7 +308,27 @@ func checkChange(name string) error {
 	return checkDir(name)
 }
 
+// 信箱、座位和对话记录都可能在检查和打开之间被换掉。先不等待地打开，再检查实际读的文件。
 func OpenFile(path string, flags int, mode os.FileMode) (*os.File, error) {
+	if flags&(os.O_RDWR|os.O_WRONLY) != 0 {
+		return openPath(path, flags, mode)
+	}
+	f, err := openPath(path, flags|syscall.O_NONBLOCK, mode)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("不是普通文件")
+	}
+	if err != nil {
+		f.Close()
+		return nil, &os.PathError{Op: "读取", Path: path, Err: err}
+	}
+	return f, nil
+}
+
+func openPath(path string, flags int, mode os.FileMode) (*os.File, error) {
 	if name, ok := relative(path); ok {
 		check := checkDir
 		if flags&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC) != 0 {

@@ -323,7 +323,7 @@ func (h *Host) CheckBlock(gen task.Generation) {
 	if block == "" || !gen.Valid() {
 		task.ExpiredPane()
 	}
-	f, err := proc.OpenLocked(gen.Receipt(), os.O_RDONLY|syscall.O_NONBLOCK, time.Now().Add(task.RexWait()))
+	f, err := proc.OpenLocked(gen.Receipt(), os.O_RDONLY, time.Now().Add(task.RexWait()))
 	if f != nil {
 		defer f.Close()
 	}

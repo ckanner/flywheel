@@ -186,11 +186,14 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 	if path == "" {
 		return nil, next, false, false, 0, false
 	}
-	info, err := task.Stat(path)
+	f, err := task.OpenRead(path)
 	if os.IsNotExist(err) {
 		kind := chatIdentity(path, j.Chats, false, 0, 0)
 		return nil, next, kind == chatMissing || kind == chatChanged, false, 0, false
 	}
+	task.Check(err)
+	defer f.Close()
+	info, err := f.Stat()
 	task.Check(err)
 	exists, size = true, info.Size()
 	if chatIdentity(path, j.Chats, true, size, 0) == chatChanged {
@@ -204,7 +207,7 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 		return nil, next, false, true, size, false
 	}
 	limit := min(end-cur.Offset, task.ChatLimit)
-	b, err := task.ReadAfter(path, cur.Offset, limit)
+	b, err := task.ReadRange(f, cur.Offset, limit)
 	cut := err == io.ErrShortBuffer || (end-cur.Offset > task.ChatLimit)
 	more = (end-cur.Offset > task.ChatLimit) || (err == io.ErrShortBuffer && toOffset < 0)
 	if err != nil && err != io.ErrShortBuffer && err != io.ErrUnexpectedEOF {

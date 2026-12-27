@@ -317,7 +317,7 @@ func cleanupFailure(err error) error {
 func (j *runner) report(kind string, err error) {
 	if err := cleanupFailure(err); err != nil && task.Current() {
 		msg := err.Error()
-		if j.Cleanup {
+		if j.Problem != "" {
 			msg = j.Problem + "\n" + msg
 		}
 		m := nowMoment()

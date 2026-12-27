@@ -520,6 +520,9 @@ func (j *runner) apply(e *event) string {
 	case "cleanup.retry":
 		s.RetryCleanup()
 	case "cleanup":
+		if !s.Cleanup {
+			s.BeforeCleanup = s.Problem
+		}
 		holdAt(s, d.ID, true, zeroIfNil(d.Moment))
 		s.Problem, s.Cleanup = d.Problem, true
 	case "unreadable":

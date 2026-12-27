@@ -160,7 +160,7 @@ func judge(parent int, status *proc.Judge) {
 		return
 	}
 	defer lock.Close()
-	var next int64
+	var next, nextGuards int64
 	if os.Getppid() != parent {
 		return
 	}
@@ -213,6 +213,11 @@ func judge(parent int, status *proc.Judge) {
 		if j.retire {
 			status.Recover()
 			return
+		}
+		// 即使不再轮询业务（包括已交付），守护和客户端都退出后也得有人核空。
+		if (!j.Cleanup || !slices.Contains(j.Held, "seat")) && task.Awake() >= nextGuards {
+			j.look("检查守护", j.collectGuards)
+			nextGuards = task.Awake() + 1000
 		}
 		if j.issues[mailSource].count == 0 && j.Mailbox == "" && task.Awake() >= next {
 			if j.Problem == "" {
@@ -1428,7 +1433,8 @@ func (j *runner) poll(v map[string]bool) {
 	if j.hookHeld {
 		return
 	}
-	if s.Turn != "" {
+	// 等交付时没有信件可读，信箱仍可能被换掉。
+	if s.Turn != "" || g.Wait != nil {
 		j.withMail(func() {})
 	}
 	readChat := func() { j.transcript(j.currentView()) }
@@ -1707,6 +1713,18 @@ func (j *runner) checked(source, kind string, err error) bool {
 	}
 	j.result(source, err)
 	return err == nil && !task.Orphaned()
+}
+
+func (j *runner) collectGuards() {
+	end := time.Now().Add(proc.ExitWait)
+	for _, role := range []string{"dev", "plan"} {
+		_, err := task.Lstat(task.Dir + role + "-guard.json")
+		if os.IsNotExist(err) {
+			continue
+		}
+		task.Check(err)
+		j.report("seat", proc.GroupFree(role, false, end))
+	}
 }
 
 func (j *runner) sweepRoles(all bool, end time.Time) bool {

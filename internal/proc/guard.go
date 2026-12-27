@@ -171,6 +171,10 @@ func groupLock(role string, wait bool, end time.Time) (*os.File, error) {
 		}
 		return nil, nil
 	}
+	if err := CheckOriginal(); err != nil {
+		lock.Close()
+		return nil, err
+	}
 	if err := cleanRecord(g.Leader, path, end); err != nil {
 		lock.Close()
 		return nil, err
