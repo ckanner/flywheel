@@ -16,6 +16,7 @@ import (
 // Only the user's private configuration can select executables. Project
 // files and model output may not inject client command lines.
 type Config struct {
+	Limits  task.Limits
 	Clients map[string]struct{ Program string }
 	Models  map[string]string
 }
@@ -30,6 +31,9 @@ func LoadConfig(home string) (Config, error) {
 		return c, e
 	}
 	if e = toml.NewDecoder(bytes.NewReader(b)).DisallowUnknownFields().Decode(&c); e != nil {
+		return c, e
+	}
+	if e = c.Limits.Check(); e != nil {
 		return c, e
 	}
 	for key, x := range c.Clients {

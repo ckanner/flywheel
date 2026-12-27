@@ -230,6 +230,15 @@ func Hook(kind string) {
 		m.InputError = "钩子输入超过 16 MiB"
 	}
 	if c.Native {
+		if kind == "meter" && c.Door == "claude" {
+			m.Session, m.Sample = seat.ClaudeStatus(raw)
+			if m.Sample != nil && m.InputError == "" && currentAt(role, client, m.Launch) {
+				m.PlanEvent = role
+				Post(m)
+				fmt.Print(m.Sample.Capacity.String())
+			}
+			return
+		}
 		if kind == "" {
 			event, why := seat.HookKind(raw)
 			if why != "" {
@@ -254,8 +263,18 @@ func Hook(kind string) {
 	if c.Native && kind == "stop" && m.InputError == "" && (m.Error == "" || m.Error == "interrupted") {
 		m.Provisional = true
 	}
-	if c.Native && (m.Error == "rate_limit" || m.Error == "usage_limit" || m.Error == "authentication_failed") {
-		m.Error = "quota"
+	if c.Native && kind == "stop" {
+		if fail := seat.StopFailure(c.Door, raw); fail != nil {
+			m.Sample = &task.Sample{Door: c.Door, Fault: fail}
+			// StopFailure can omit the prompt id. Report the failure but
+			// never invent a matching end for a newer or unidentified turn.
+			if m.Turn == "" && m.Session != "" {
+				m.Op, m.PlanEvent = "meter", role
+				Post(m)
+				return
+			}
+			m.Error = "client_failure"
+		}
 	}
 	if role == "plan" && kind != "wait" {
 		if kind != "session" && kind != "start" && !(kind == "stop" && task.Config.Brief != "") {

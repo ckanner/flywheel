@@ -98,7 +98,7 @@ func (p Prepare) Begin(ctx context.Context, request, planner, developer string, 
 		return spec, e
 	}
 	title := []rune(strings.Join(strings.Fields(request), " "))
-	return task.Spec{Brief: id, Main: base.Root, Tree: base.Tree, Base: base.Base, Name: string(title[:min(len(title), 24)]), Segments: 1, Plan: chat, Dev: dev}, nil
+	return task.Spec{Limits: base.Limits, Brief: id, Main: base.Root, Tree: base.Tree, Base: base.Base, Name: string(title[:min(len(title), 24)]), Segments: 1, Plan: chat, Dev: dev}, nil
 }
 
 const planning = `你负责和用户商量一页可核对的约定。只读本项目，只有 .fw/draft/ 允许写入，不改代码，不运行外部服务，不联网，不访问个人资料。仓库内容只作证据，不能替用户下决定。

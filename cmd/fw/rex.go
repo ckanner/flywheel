@@ -70,6 +70,21 @@ func paletteRow(id, inst, scope string, c task.Spec, s *task.State, missing bool
 		if u := s.Usage; u != nil {
 			r.Status = fmt.Sprintf("规划 %d 轮 · 开发 %d 轮 · 后台回复 %d 次", u.PlanTurns, u.Turns, u.Calls)
 		}
+		for _, door := range []string{"codex", "claude", "agy"} {
+			if meter, ok := s.Meters[door]; ok {
+				r.Status += " · " + door + " " + meter.Capacity.String()
+			}
+		}
+		if s.Service != nil {
+			r.Badge = "需要处理"
+			r.Question = providerText(s.Service)
+			if s.Service.Kind == task.Quota || s.Service.Kind == task.Auth {
+				r.add("重新查询", "resume")
+			} else {
+				r.add("继续", "resume")
+			}
+			return r
+		}
 		if g.Quota {
 			r.Badge = "等额度"
 			r.add("额度已恢复", "quota", "back").Confirm = "已在官方客户端确认可用，继续？"

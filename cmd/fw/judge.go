@@ -50,6 +50,7 @@ type published struct {
 }
 
 type runner struct {
+	watch         quietWatch
 	planNext      int64
 	observedTurns map[string]bool
 	oversize      string
@@ -570,7 +571,7 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 	task.PausedPoll = j.Gate.Paused
 	defer func() { task.PausedPoll = false }()
 	role, launch := "dev", j.Gate.Launch
-	if m.Op == "plan" {
+	if m.Op == "plan" || m.Op == "meter" && m.PlanEvent == "plan" {
 		role, launch = "plan", 1
 	}
 	r := proc.Record{PID: m.HookPID, Born: m.HookBorn, SeatGen: m.SeatGen}
@@ -588,6 +589,16 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 		return !client.Alive() || m.PID == client.PID
 	}
 	if !current() {
+		return true
+	}
+	if m.Op == "meter" {
+		sid, door := j.Thread, task.Config.Dev.Door
+		if role == "plan" {
+			sid, door = j.PlanThread, task.Config.Plan.Door
+		}
+		if m.Sample != nil && m.Sample.Door == door && m.Session != "" && (m.Session == sid || sid == "") {
+			j.record("provider.meter", facts{Sample: m.Sample, ID: role, Moment: &it.moment})
+		}
 		return true
 	}
 	if role == "plan" {
@@ -1673,6 +1684,12 @@ func (j *runner) poll(v map[string]bool) {
 	// 先查坏文件是否已修好或挪走（只解开它自己引起的停）。
 	j.checkBadFiles()
 	if j.hookHeld {
+		return
+	}
+	if (j.Service != nil || j.job != nil && j.job.Kind == "capacity") && j.checkService(task.RuntimeNow()) {
+		return
+	}
+	if task.Config.Limits != nil && j.guardUsage(task.RuntimeNow()) {
 		return
 	}
 	if j.Planning() {

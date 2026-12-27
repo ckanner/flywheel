@@ -204,6 +204,12 @@ func (j *runner) applyChatLines(t task.Snapshot, path string, lines []chatLine, 
 			d = j.observe(snap)
 			d.Cursor = &cur
 		}
+		d.Sample = cl.Sample
+		if cl.Kind == "meter" {
+			j.record("provider.meter", d)
+			lastCur = cur
+			continue
+		}
 		d.Session = &sessionStepData{
 			Event: sessionEvent{
 				Kind: "line", LineKind: cl.Kind, Turn: cl.Turn, LineHow: cl.How,

@@ -93,6 +93,9 @@ func (s *run) workspace(data any, instructions string) (seat.Request, func(), er
 	}
 	req := s.request(root)
 	req.Prompt = "请先读当前目录的 .fw/instructions.md，核对本次冻结副本后按格式作答。"
+	if s.Retry == task.Filter {
+		req.Prompt = "请只做只读核对。遵守服务方的安全限制，遇到不能评审的材料请明确说明。" + req.Prompt
+	}
 	return req, cleanup, nil
 }
 

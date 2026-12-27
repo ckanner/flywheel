@@ -113,6 +113,11 @@ func (j *runner) jobKey() []string {
 		key.Code = j.Delivery.Tree
 	case "check", "review":
 		key, id = g.Check.Key, task.Num(g.Check.N)
+		if j.Stage == "review" && j.OpenReview > 0 {
+			// A resumed worker has a new job generation. The checked
+			// submission retains its original, independently verified key.
+			id = task.Num(j.OpenReview)
+		}
 	case "verify":
 		id = j.Dispute.ID
 		if j.DisputeFile != nil {

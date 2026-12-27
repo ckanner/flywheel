@@ -20,6 +20,8 @@ import (
 func TestApprovedMovedBeforeApply(t *testing.T) { approvedLoop(t, "moved") }
 func TestApprovedNativeLoop(t *testing.T)       { approvedLoop(t, "direct") }
 func TestApprovedIntegration(t *testing.T)      { approvedLoop(t, "integrate") }
+func TestApprovedHungClient(t *testing.T)       { approvedLoop(t, "hung") }
+func TestApprovedLoginRecovery(t *testing.T)    { approvedLoop(t, "login") }
 func TestApprovedEscalation(t *testing.T)       { approvedLoop(t, "escalate") }
 func TestApprovedPublication(t *testing.T)      { approvedLoop(t, "push") }
 func TestApprovedReconfirmation(t *testing.T)   { approvedLoop(t, "again") }
@@ -65,6 +67,10 @@ func approvedLoop(t *testing.T, mode string) {
 `
 	l.write(l.home+"/config.toml", fmt.Sprintf("[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n", exe, exe))
 	l.write(l.dir+"/project.toml", "[git]\nfrom='main'\ninto='main'\n[check.all]\nrun='"+command+"'\n[paths]\ntests=['test_*.py']\n")
+	if mode == "hung" {
+		l.write(l.home+"/config.toml", fmt.Sprintf("[limits]\nstall_seconds=3\n[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n", exe, exe))
+		l.write(l.home+"/hang", "")
+	}
 	raw := page
 	if mode == "again" {
 		raw += "- A3 [你看] 核对单词与上游组合 （R1）\n"
@@ -91,12 +97,33 @@ func approvedLoop(t *testing.T, mode string) {
 	if b := invoke(false, "approve", l.task, "--revision", strings.Repeat("0", 64)); !strings.Contains(string(b), "送审版本") {
 		t.Fatalf("stale: %s", b)
 	}
+	if mode == "login" {
+		l.write(l.home+"/drop-review", "")
+	}
 	if mode == "escalate" {
 		l.write(l.home+"/escalate", "")
 	}
 	invoke(true, "approve", l.task, "--revision", v0.Revision)
 	clone := o.Tree
 	l.tree = clone
+	if mode == "hung" {
+		pending := func(s status) bool {
+			return slices.Contains(s.Held, "provider") && strings.Contains(s.Line, "没有新输出") && s.NeedsYou
+		}
+		l.until("第二次卡死才等人", pending)
+		var blocked task.State
+		l.ok(task.ReadJSON(l.home+"/tasks/"+l.task+"/state.json", &blocked))
+		rows := strings.Fields(read(l.home + "/hung-turns"))
+		if len(rows) != 6 || rows[0] != rows[3] || rows[1] == rows[4] || rows[2] != "False" || rows[5] != "True" || blocked.Service == nil || blocked.Service.Kind != task.Stalled || blocked.Service.Count != 2 || blocked.Gate.Launch != 1 {
+			l.fail("卡死重开不符 %v %+v", rows, blocked.Service)
+		}
+		l.killJudge()
+		l.until("裁判重启后仍等人", pending)
+		if len(strings.Fields(read(l.home+"/hung-turns"))) != 6 {
+			t.Fatal("擅自重开")
+		}
+		return
+	}
 	if mode == "escalate" {
 		s := l.until("同一家升档一次后等人", func(s status) bool { return s.wait() == "stuck" || len(s.Held) > 0 })
 		if s.wait() != "stuck" || s.Gate.Wait.Arg != "noprogress" || s.Gate.Launch != 2 {
@@ -114,6 +141,31 @@ func approvedLoop(t *testing.T, mode string) {
 		l.settled()
 		return
 	}
+	calls := 2
+	if mode == "login" {
+		calls++
+		pending := func(s status) bool { return slices.Contains(s.Held, "provider") }
+		l.until("评审登录已过期", pending)
+		var blocked task.State
+		l.ok(task.ReadJSON(l.home+"/tasks/"+l.task+"/state.json", &blocked))
+		if blocked.Service == nil || blocked.Service.Kind != task.Auth || blocked.Service.Stage != "review" || blocked.Gate.Upgraded || blocked.Rounds != 2 {
+			l.fail("错误的暂停 %+v", blocked.Service)
+		}
+		l.killJudge()
+		l.until("重启仍在等登录", pending)
+		if code, out := l.ctl("resume"); code != 0 {
+			l.fail("查询失败 %s", out)
+		}
+		l.until("未登录不能继续", func(s status) bool { v, _ := os.ReadFile(l.home + "/queried"); return pending(s) && string(v) == "out" })
+		l.ok(os.Rename(l.home+"/signed-out", l.home+"/authenticated"))
+		if code, out := l.ctl("resume"); code != 0 {
+			l.fail("查询失败 %s", out)
+		}
+		l.until("登录后从评审接着做", func(s status) bool { return !pending(s) })
+		if read(l.home+"/queried") != "ok" {
+			t.Fatal("未核实登录")
+		}
+	}
 	s := l.until("检查、评审、修复、待交付", func(s status) bool { return s.wait() == "deliver" || len(s.Held) > 0 })
 	if s.wait() != "deliver" || len(s.Held) > 0 {
 		l.fail("未到交付页 %+v", s)
@@ -127,7 +179,7 @@ func approvedLoop(t *testing.T, mode string) {
 	if v.Rounds != 3 {
 		t.Fatalf("expected 3 submissions, got %d", v.Rounds)
 	}
-	if u := v.Usage; u == nil || u.Turns != 3 || u.Reviews != 2 || u.Calls != 2 || u.FirstReview != "退回" || len(u.History) != 3 || u.History[2].Outcome != "通过" {
+	if u := v.Usage; u == nil || u.Turns != 3 || u.Reviews != 2 || u.Calls != calls || u.FirstReview != "退回" || len(u.History) != 3 || u.History[2].Outcome != "通过" {
 		t.Fatalf("observed turns and checks: %+v", u)
 	}
 	stale := exec.CommandContext(t.Context(), l.fw, "ctl", "pause", l.task)

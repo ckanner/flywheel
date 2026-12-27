@@ -95,6 +95,16 @@ func (j *runner) control(d *facts, m task.Message, w gate.Seen) bool {
 			return false
 		}
 	case "resume":
+		if s.Service != nil && canLiftHold(s, "provider", at) {
+			if s.Service.Kind == task.Quota || s.Service.Kind == task.Auth {
+				b := *s.Service
+				b.Start = task.Runtime{}
+				b.Checked = false
+				s.Service = &b
+			} else {
+				j.recoverService(true)
+			}
+		}
 		if j.broken != nil && j.broken.ResetGen != "" && !obs.ChatChanged && canLiftHold(s, "read", at) {
 			s.Stuck = false
 			delete(s.Odd, j.broken.Path)

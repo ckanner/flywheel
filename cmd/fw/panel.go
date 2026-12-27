@@ -45,6 +45,8 @@ func (j *runner) panel() {
 		s.Line = "已合并 " + shortCode(s.Delivered)
 	case s.Mailbox != "":
 		s.Line, s.Needs = s.Mailbox, true
+	case s.Service != nil:
+		s.Line, s.Needs = providerText(s.Service), s.Service.Delay() == 0
 	case s.Problem != "":
 		if s.JobWarning != "" && slices.Contains(s.Held, "jobs") {
 			s.Line, s.Needs = s.JobWarning, true

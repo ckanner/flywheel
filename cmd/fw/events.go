@@ -23,6 +23,9 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
+	Sample       *task.Sample      `json:",omitempty"`
+	Block        *task.Blocked     `json:",omitempty"`
+	Attempted    int               `json:",omitempty"`
 	NoUpgrade    bool              `json:",omitempty"`
 	Runtime      *task.Runtime     `json:",omitempty"`
 	Plan         *task.PlanState   `json:",omitempty"`
@@ -526,6 +529,9 @@ func (j *runner) apply(e *event) string {
 	case "session.step", "hook.start", "hook.stop", "hook.session", "transcript.start", "end", "interrupted", "grace.done", "timeout", "chat.odd", "chat.adopt", "leaving", "exited":
 		if d.Session != nil {
 			j.runSessionStep(d.Session, d, w)
+			if s.NewThread && e.Kind == "hook.session" && d.Message != nil && d.Message.Session == s.Thread {
+				s.NewThread = false
+			}
 		}
 	case "hook.plan":
 		if m := d.Message; m != nil {
@@ -533,6 +539,9 @@ func (j *runner) apply(e *event) string {
 				j.PlanWarning = "plan 钩子：" + m.InputError
 			} else {
 				j.PlanThread = m.Session
+				if m.Path != "" {
+					j.PlanPath = m.Path
+				}
 				j.planTurn(*m)
 				j.PlanWarning = ""
 			}
@@ -647,7 +656,7 @@ func (j *runner) apply(e *event) string {
 		if j.liveAwake > 0 {
 			j.sentAt = j.liveAwake
 		}
-	case "transcript.read":
+	case "transcript.read", "provider.meter", "provider.retry", "provider.probe", "provider.block", "provider.reopen":
 	case "check.result", "review.result", "verify.result", "appeal.result":
 		if d.Output != "" {
 			if s.Outputs == nil {
@@ -663,11 +672,20 @@ func (j *runner) apply(e *event) string {
 			s.Outputs[s.Stage] = d.Output
 		}
 		if d.HoldStage {
+			if d.Sample != nil && d.Sample.Fault != nil {
+				break
+			}
 			s.JobWarning, s.Problem = d.Problem, d.Problem
 			holdAt(s, "jobs", true, zeroIfNil(d.Moment))
 			break
 		}
 		task.Check(adopt(s, d))
+		if d.Certificate != nil && s.Stage == "check" && g.Check != nil && d.Result != nil && len(d.Result.Fails) == 0 {
+			s.OpenReview = g.Check.N
+		}
+		if s.Stage == "review" && d.Result != nil {
+			s.OpenReview = 0
+		}
 		j.finish(d.Result, w, zeroIfNil(d.Moment))
 		s.JobWarning = d.Problem
 		if d.WriteFail && d.Result == nil && s.Stage != "verify" {
@@ -712,6 +730,7 @@ func (j *runner) apply(e *event) string {
 			r.Withdrawn = true
 		}
 	}
+	j.account(e)
 	hook.Mail(s, old)
 	hook.Mail(s, g.Letter)
 	j.stopping = s.Stopped && !s.StopComplete
@@ -762,8 +781,13 @@ func (j *runner) step(d facts, w gate.Seen) string {
 	}
 	switch action {
 	case "check":
-		s.Stage, s.Failures = "check", 0
-		s.Rounds++
+		s.Stage, s.Failures = "review", 0
+		c := s.Reports[task.Num(g.Segment)+"/"+task.Num(g.Contract)+"/check"]
+		if s.OpenReview <= 0 || c.Stage != "check" || c.Key != strings.Join(j.jobKey(), "/") {
+			s.OpenReview = 0
+			s.Stage = "check"
+			s.Rounds++
+		}
 	case "appeal":
 		s.Stage, s.Failures = "appeal", 0
 	case "knock":

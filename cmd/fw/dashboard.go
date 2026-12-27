@@ -222,6 +222,8 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 			p.Status = "已合并到 " + d.Branch
 			p.Detail = shortCode(d.From) + " → " + shortCode(d.End)
 		}
+	case s.Service != nil:
+		state, kind = v.showFailure(s.Service)
 	case g.Paused || len(s.Held) > 0 || s.Problem != "" || s.Mailbox != "" || s.Cleanup:
 		p.State, state, kind = panel.Paused, "blocked", "question"
 		p.Detail = cmp.Or(s.Problem, s.JobWarning, s.StartupLine)
@@ -290,4 +292,23 @@ func heldRows(reasonsHeld []string) []panel.Row {
 		rows = append(rows, panel.Row{Text: cmp.Or(reasons[key], key), State: panel.Paused})
 	}
 	return rows
+}
+
+func (v *livePage) showFailure(b *task.Blocked) (string, string) {
+	p := &v.Page
+	p.State = panel.Paused
+	p.Status = "正在等 " + b.Door
+	p.Detail = providerText(b)
+	if b.Kind == task.Budget {
+		v.button("p", "再给同样额度", "resume")
+		v.Confirm["p"] = "重新授予一个工作时长和调用次数区间？"
+		return "blocked", "question"
+	}
+	if b.Kind == task.Quota || b.Kind == task.Auth {
+		p.State = panel.Quota
+		v.button("p", "重新查询", "resume")
+		return "blocked", "auth"
+	}
+	v.button("p", "继续", "resume")
+	return "blocked", "question"
 }

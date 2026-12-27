@@ -20,6 +20,7 @@ import (
 )
 
 type Order struct {
+	Limits                                      *task.Limits       `json:",omitempty"`
 	Origin                                      string             `json:",omitempty"`
 	Answers                                     []Answer           `json:",omitempty"`
 	Changes                                     []agreement.Change `json:",omitempty"`
@@ -77,7 +78,7 @@ func (o Order) Spec() (task.Spec, error) {
 	if err != nil {
 		return task.Spec{}, err
 	}
-	return task.Spec{Order: o.Digest(), Base: o.Base, Main: o.Root, Tree: o.Tree, Name: p.Title, Segments: max(1, len(p.Segments)), Dev: o.Developer}, nil
+	return task.Spec{Limits: o.Limits, Order: o.Digest(), Base: o.Base, Main: o.Root, Tree: o.Tree, Name: p.Title, Segments: max(1, len(p.Segments)), Dev: o.Developer}, nil
 }
 
 var hashID = regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString
@@ -137,13 +138,15 @@ func Load(home, taskID string, spec task.Spec) (Order, error) {
 	if e != nil {
 		return o, e
 	}
-	if o.Task != taskID || actual.Order != spec.Order || actual.Base != spec.Base || actual.Tree != spec.Tree || actual.Main != spec.Main || actual.Segments != spec.Segments || actual.Name != spec.Name || !bytes.Equal(task.JSON(actual.Dev), task.JSON(spec.Dev)) {
+	if o.Task != taskID || actual.Order != spec.Order || actual.Base != spec.Base || actual.Tree != spec.Tree || actual.Main != spec.Main || actual.Segments != spec.Segments || actual.Name != spec.Name || !bytes.Equal(task.JSON(actual.Limits), task.JSON(spec.Limits)) || !bytes.Equal(task.JSON(actual.Dev), task.JSON(spec.Dev)) {
 		return o, errors.New("任务规格和批准不符")
 	}
 	return o, nil
 }
 
 type Input struct {
+	Retry                  string         `json:",omitempty"`
+	Allowance              *int           `json:",omitempty"`
 	Transfer               *task.Transfer `json:",omitempty"`
 	Order, Instance, Stage string
 	Key                    []string

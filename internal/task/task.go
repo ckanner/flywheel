@@ -41,10 +41,11 @@ type Certificate struct {
 	Pins                                  []string `json:",omitempty"`
 }
 type Spec struct {
-	Brief                         string `json:",omitempty"`
-	Order                         string `json:",omitempty"`
-	Base                          string `json:",omitempty"`
-	Main                          string `json:",omitempty"`
+	Limits                        *Limits `json:",omitempty"`
+	Brief                         string  `json:",omitempty"`
+	Order                         string  `json:",omitempty"`
+	Base                          string  `json:",omitempty"`
+	Main                          string  `json:",omitempty"`
 	Name, Tree                    string
 	Segments                      int
 	Reopen, Keep                  int
@@ -517,11 +518,12 @@ func Reply(request string, result any) {
 }
 
 type Message struct {
-	View        string `json:",omitempty"`
-	PlanEvent   string `json:",omitempty"`
-	Sender      Record `json:",omitzero"`
-	InputError  string `json:",omitempty"`
-	Provisional bool   `json:",omitempty"`
+	Sample      *Sample `json:",omitempty"`
+	View        string  `json:",omitempty"`
+	PlanEvent   string  `json:",omitempty"`
+	Sender      Record  `json:",omitzero"`
+	InputError  string  `json:",omitempty"`
+	Provisional bool    `json:",omitempty"`
 
 	SeatGen  Generation `json:",omitempty"`
 	JudgeGen Generation `json:",omitempty"`
@@ -656,6 +658,13 @@ type Ruling struct {
 }
 
 type State struct {
+	PlanPath     string                 `json:",omitempty"`
+	Granted      Allowance              `json:",omitzero"`
+	OpenReview   int                    `json:",omitempty"`
+	NewThread    bool                   `json:",omitempty"`
+	Meters       map[string]Sample      `json:",omitempty"`
+	Service      *Blocked               `json:",omitempty"`
+	Retrying     *Blocked               `json:",omitempty"`
 	HigherLaunch int                    `json:",omitempty"`
 	Plan         *PlanState             `json:",omitempty"`
 	CurrentBuild *Build                 `json:",omitempty"`

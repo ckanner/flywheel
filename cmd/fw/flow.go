@@ -15,7 +15,7 @@ import (
 )
 
 func (j *runner) flowInput() flow.Input {
-	i := flow.Input{Order: task.Config.Order, Instance: task.Instance(), Stage: j.Stage, Key: j.jobKey(), Reports: j.Reports}
+	i := flow.Input{Retry: j.retryKind(j.Stage), Allowance: j.callsLeft(), Order: task.Config.Order, Instance: task.Instance(), Stage: j.Stage, Key: j.jobKey(), Reports: j.Reports}
 	if j.Stage == "integrate" {
 		p := j.Delivery.Transfer
 		i.Transfer = &p
@@ -43,6 +43,9 @@ func stage(args []string) error {
 	}
 	task.LoadSpec()
 	tree := filepath.Join(filepath.Dir(out), "tree")
+	if kind == "capacity" {
+		return capacityStage(key, out, tree)
+	}
 	if kind == "publish" {
 		return publishStage(key, out, tree)
 	}
@@ -82,8 +85,17 @@ func (j *runner) readReceipt(d *facts, out string) error {
 		return err
 	}
 	if record.Hold != "" {
+		d.Attempted = len(record.Calls)
+		if record.Fault != nil {
+			d.Sample = &task.Sample{Door: record.Fault.Door, Fault: record.Fault}
+			if record.Fault.Kind != task.Budget {
+				d.Attempted++
+			}
+		}
 		d.HoldStage = true
-		d.Problem = record.Hold
+		if record.Fault == nil {
+			d.Problem = record.Hold
+		}
 		return nil
 	}
 	if record.Stage == "integrate" {

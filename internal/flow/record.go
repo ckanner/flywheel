@@ -18,7 +18,8 @@ import (
 // Keep large receipts out of events. A matching event retains their digest and
 // the exact trees needed for subsequent reviews, appeals and delivery.
 type Record struct {
-	Objection                   string `json:",omitempty"`
+	Fault                       *task.Failure `json:",omitempty"`
+	Objection                   string        `json:",omitempty"`
 	Stage, Order, Instance, Key string
 	Hold                        string                 `json:",omitempty"`
 	Checks                      *evidence.Checks       `json:",omitempty"`

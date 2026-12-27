@@ -15,6 +15,12 @@ def arg(name):
 
 
 def review():
+    home = Path(os.environ["CODEX_HOME"]).parent.parent
+    if (home/"drop-review").exists():
+        waiting = home/"drop-review"
+        waiting.rename(home/"signed-out")
+        print(json.dumps(dict(type="turn.failed",error=dict(code="authentication_failed",message="official login required"))))
+        sys.exit(1)
     assert "--json" in sys.argv and "--output-schema" in sys.argv
     page = json.loads(Path(".fw/review.json").read_text())
     if "request" in page:
@@ -100,6 +106,11 @@ def develop():
         send("UserPromptSubmit")
         sleeper = send("UserPromptSubmit", True)
         add(type="user", promptId=turn, message=dict(content=prompt))
+        if (chat.parent / "hang").exists():
+            with (chat.parent/"hung-turns").open("a") as log:
+                print(session, os.getpid(), "--resume" in sys.argv, file=log)
+            while True:
+                time.sleep(1)
         if plan:
             raw = Path(os.environ["FW_HOME"],"fixture.md").read_text()
             if "feedback.json" in prompt:
@@ -154,7 +165,16 @@ def develop():
             return
 
 
-if "exec" in sys.argv:
+if "app-server" in sys.argv:
+    home = Path(os.environ["CODEX_HOME"]).parent.parent
+    assert json.loads(input())["method"] == "initialize"
+    print(json.dumps(dict(id=1, result={})), flush=True)
+    assert json.loads(input())["method"] == "initialized"
+    assert json.loads(input())["method"] == "account/read"
+    account = None if (home/"signed-out").exists() else dict(type="chatgpt")
+    (home/"queried").write_text("ok" if account else "out")
+    print(json.dumps(dict(id=2, result=dict(account=account))), flush=True)
+elif "exec" in sys.argv:
     review()
 else:
     develop()

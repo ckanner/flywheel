@@ -35,7 +35,7 @@ func planStage(kind, key, out, tree string) error {
 		if i.Key() != key || i.Instance != task.Instance() {
 			return errors.New("约定评审已过期")
 		}
-		job := flow.Job{Input: flow.Input{Instance: i.Instance}, Spec: task.Config, Dir: task.Dir, Source: tree, Out: out, User: os.Getenv("HOME"), Home: task.Home, Binary: task.Self}
+		job := flow.Job{Input: flow.Input{Instance: i.Instance, Retry: i.Retry, Allowance: i.Allowance}, Spec: task.Config, Dir: task.Dir, Source: tree, Out: out, User: os.Getenv("HOME"), Home: task.Home, Binary: task.Self}
 		rep, e := job.RunPlan(ctx, b, i)
 		if e != nil {
 			rep.Hold = e.Error()
@@ -69,7 +69,7 @@ func planStage(kind, key, out, tree string) error {
 func (j *runner) draftJob() (kind, key string, in any) {
 	p := j.Plan
 	if p.Phase == task.PlanReview {
-		i := flow.PlanInput{Brief: task.Config.Brief, Instance: task.Instance(), Draft: p.Version, Prior: p.Report, Round: p.Round}
+		i := flow.PlanInput{Retry: j.retryKind("draft"), Allowance: j.callsLeft(), Brief: task.Config.Brief, Instance: task.Instance(), Draft: p.Version, Prior: p.Report, Round: p.Round}
 		return "draft", i.Key(), i
 	}
 	if p.Phase == task.PlanInstalling {
@@ -148,12 +148,18 @@ func (j *runner) finishDraft(b flow.Brief, p *task.PlanState) (*task.Build, erro
 		return nil, e
 	}
 	p.Calls += len(r.Calls)
-	if len(r.Calls) > 0 {
+	if r.Fault == nil && len(r.Calls) > 0 {
 		p.Report = r.ID()
 	}
 	if e = b.Live(p.Version); e != nil {
 		p.Phase, p.Problem = task.Chatting, e.Error()
 		return nil, nil
+	}
+	if r.Fault != nil {
+		if r.Fault.Kind != task.Budget {
+			p.Calls++
+		}
+		return nil, r.Fault
 	}
 	if r.Hold != "" {
 		return nil, errors.New(r.Hold)
@@ -300,6 +306,11 @@ func (j *runner) pollDraft(v map[string]bool) {
 				submitPlan(&p, d.Digest())
 			}
 		}
+	}
+	var fail *task.Failure
+	if errors.As(e, &fail) {
+		j.record("plan.change", facts{Plan: &p, ID: "draft", Sample: &task.Sample{Door: fail.Door, Fault: fail}})
+		return
 	}
 	if e != nil {
 		p.Phase, p.Problem = task.PlanHeld, e.Error()

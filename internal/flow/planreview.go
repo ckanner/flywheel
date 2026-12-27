@@ -15,6 +15,8 @@ import (
 )
 
 type PlanInput struct {
+	Retry                         string `json:",omitempty"`
+	Allowance                     *int   `json:",omitempty"`
 	Instance, Brief, Draft, Prior string
 	Round                         int
 }
@@ -32,6 +34,7 @@ type PlanReply struct {
 	Advice []string  `json:"advice"`
 }
 type PlanReport struct {
+	Fault          *task.Failure `json:",omitempty"`
 	Input          PlanInput
 	Calls          []Call
 	Answer         PlanReply
@@ -151,7 +154,7 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	defer cleanup()
 	for range 3 {
 		raw, err := s.call(ctx, &req, seat.Schema[PlanReply]())
-		r.Calls = s.rec.Calls
+		r.Calls, r.Fault = s.rec.Calls, s.rec.Fault
 		if err != nil {
 			return r, err
 		}

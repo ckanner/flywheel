@@ -189,12 +189,16 @@ func (s *run) request(root string) seat.Request {
 		c.Effort = "xhigh"
 	}
 	req := seat.Request{Client: c, Tree: root, Home: s.Home, User: s.User, Binary: s.Binary, Role: "review"}
-	if n := len(s.prior.Calls); n > 0 && s.prior.Calls[n-1].Door == c.Door {
+	if n := len(s.prior.Calls); s.Retry != task.ContextFull && n > 0 && s.prior.Calls[n-1].Door == c.Door {
 		req.Session = s.prior.Calls[n-1].Session
 	}
 	return req
 }
 func (s *run) call(ctx context.Context, req *seat.Request, schema []byte) ([]byte, error) {
+	if s.Allowance != nil && len(s.rec.Calls) >= *s.Allowance {
+		s.rec.Fault = &task.Failure{Door: req.Client.Door, Kind: task.Budget, Detail: "调用次数"}
+		return nil, s.rec.Fault
+	}
 	req.Dir = filepath.Join(s.Out, "call-"+task.Num(len(s.rec.Calls)+1))
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
@@ -204,6 +208,7 @@ func (s *run) call(ctx context.Context, req *seat.Request, schema []byte) ([]byt
 	}
 	reply, e := ask(ctx, *req, schema)
 	if e != nil {
+		s.rec.Fault = seat.Failure(req.Client.Door, e)
 		return nil, e
 	}
 	if reply.Session == "" || req.Session != "" && req.Session != reply.Session {

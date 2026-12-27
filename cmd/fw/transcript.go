@@ -294,15 +294,20 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 			}
 			task.Check(fmt.Errorf("%w：%v", &bad, err))
 		}
-		if e.Type == "start" || e.Type == "end" {
+		sample := seat.TranscriptSample(nativeDoor(), raw)
+		if e.Type == "start" || e.Type == "end" || sample != nil {
+			if e.Type == "more" {
+				e.Type = "meter"
+			}
 			advance()
 			after := next
 			cl := chatLine{
-				Kind:  e.Type,
-				Turn:  e.Turn,
-				How:   e.How,
-				Pos:   &task.LinePos{Path: path, Line: next.Line - 1, Offset: lineStart},
-				after: &after,
+				Kind:   e.Type,
+				Sample: sample,
+				Turn:   e.Turn,
+				How:    e.How,
+				Pos:    &task.LinePos{Path: path, Line: next.Line - 1, Offset: lineStart},
+				after:  &after,
 			}
 			if e.Type == "start" {
 				cl.Knock = j.matchKnockByPrompt(e.Prompt)
@@ -341,7 +346,7 @@ func (j *runner) uptoOffset(remaining []inboxItem) int64 {
 	away := false
 	for _, it := range remaining {
 		m := it.msg
-		if m.Launch == 0 || m.Op == "plan" || m.Launch != j.Gate.Launch || !m.SeatGen.Matches(j.Seats["dev"].Gen) {
+		if m.Launch == 0 || m.Op == "plan" || m.Op == "meter" || m.Launch != j.Gate.Launch || !m.SeatGen.Matches(j.Seats["dev"].Gen) {
 			continue
 		}
 		lack := hookLack(m)

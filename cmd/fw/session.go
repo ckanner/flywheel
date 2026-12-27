@@ -286,12 +286,13 @@ func unreadFiles(wait *gate.Wait, isolated, hasQuestion, hasDispute bool) []stri
 
 // chatLine 是从对话记录读出来的一行，用来在纯判断里重放三处读记录的时机。
 type chatLine struct {
-	Kind  string        `json:",omitempty"` // start, end
-	Turn  string        `json:",omitempty"`
-	How   string        `json:",omitempty"` // done, interrupted
-	Knock int           `json:",omitempty"`
-	Pos   *task.LinePos `json:",omitempty"`
-	after *task.Cursor  // 仅本次读取用来和该行同一条落盘，不进钩子事件
+	Sample *task.Sample  `json:",omitempty"`
+	Kind   string        `json:",omitempty"` // start, end
+	Turn   string        `json:",omitempty"`
+	How    string        `json:",omitempty"` // done, interrupted
+	Knock  int           `json:",omitempty"`
+	Pos    *task.LinePos `json:",omitempty"`
+	after  *task.Cursor  // 仅本次读取用来和该行同一条落盘，不进钩子事件
 }
 
 // sessionStepData 是落进流水里的一次纯判断输入；重放时直接再走一遍 sessionStep。
@@ -717,6 +718,9 @@ func sessionStep(in sessionInput) sessionOutput {
 			return
 		}
 		for _, l := range lines {
+			if l.Kind == "meter" {
+				continue
+			}
 			k := turnKey(obs.Gen, l.Turn, s.Thread)
 			hint, seen := s.LastGate.Pending[k]
 			confirmed := seen && l.Kind == "end" && l.Pos != nil && hint.Path == l.Pos.Path && hint.Size <= l.Pos.Offset

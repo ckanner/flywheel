@@ -29,10 +29,13 @@ func (j *runner) track(e event) {
 	if e.Data.Runtime != nil {
 		*u = u.Measured(*e.Data.Runtime)
 	}
+	u.Calls += e.Data.Attempted
 	mode := "work"
 	switch {
 	case s.StopComplete || s.Gate.Done:
 		mode = "done"
+	case s.Service != nil && s.Service.Kind == task.Quota:
+		mode = "quota"
 	case s.Gate.Paused || len(s.Held) > 0 || s.Planning() && (s.Plan.Phase == task.PlanWaiting || s.Plan.Phase == task.PlanHeld):
 		mode = "wait"
 	case s.Gate.Quota:
@@ -84,7 +87,7 @@ func (j *runner) track(e event) {
 		slices.Contains([]string{"answer", "ack", "decide", "rework", "merge", "approve", "revise", "amend", "baseline", "tier", "contract"}, e.Data.Message.Op) {
 		u.Decisions++
 	}
-	if e.Kind == "gate.check" {
+	if e.Kind == "gate.check" && s.OpenReview == 0 {
 		if len(u.History) >= 64 {
 			u.History = slices.Clone(u.History[len(u.History)-63:])
 		}
@@ -120,6 +123,22 @@ func paintUsage(p *panel.Page, s *task.State, now task.Runtime) {
 	ms := time.Millisecond
 	p.Work, p.Idle = time.Duration(u.WorkMS)*ms, time.Duration(u.WaitMS)*ms
 	p.Calls = u.Calls + u.Turns + u.PlanTurns
+	if len(s.Meters) > 0 {
+		section := panel.Section{Title: "最近一次用量"}
+		for _, door := range []string{"claude", "codex", "agy"} {
+			m, ok := s.Meters[door]
+			if !ok {
+				continue
+			}
+			section.Rows = append(section.Rows, panel.Row{Text: door + " · " + m.Capacity.String()})
+			if v := m.Tokens; v != nil {
+				section.Rows = append(section.Rows, panel.Row{Text: v.String()})
+			}
+		}
+		if len(section.Rows) > 0 {
+			p.Sections = append(p.Sections, section)
+		}
+	}
 	if u.Mode == "wait" && !s.Stopped && u.ModeStart > 0 {
 		p.Badge = "等了 " + panel.Duration(time.Duration(u.Elapsed-u.ModeStart)*ms)
 	}

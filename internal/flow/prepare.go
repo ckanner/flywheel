@@ -12,6 +12,7 @@ import (
 	"github.com/ckanner/flywheel/internal/agreement"
 	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/project"
+	"github.com/ckanner/flywheel/internal/seat"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -30,6 +31,11 @@ func (p Prepare) begin(ctx context.Context) (Order, error) {
 	if !filepath.IsAbs(p.Home) || !filepath.IsAbs(p.User) || !filepath.IsLocal(p.ID) || p.ID == "." || filepath.Base(p.ID) != p.ID || strings.ContainsAny(p.ID, " \t\n\r") {
 		return blank, errors.New("任务编号或目录无效")
 	}
+	runtimeConfig, e := seat.LoadConfig(p.Home)
+	if e != nil {
+		return blank, e
+	}
+	limits := runtimeConfig.Limits.Filled()
 	repo, e := project.Repository(ctx, p.Root)
 	if e != nil {
 		return blank, e
@@ -84,7 +90,7 @@ func (p Prepare) begin(ctx context.Context) (Order, error) {
 	if _, e = os.Lstat(tree + "/.fw"); !os.IsNotExist(e) {
 		return blank, errors.New("基线或副本占用了 .fw，须先处理")
 	}
-	return Order{Origin: repo.Origin(ctx), Task: p.ID, Root: repo.Dir, Tree: tree, Commit: commit, Base: base, Target: pr.Git.Into, Project: pr, Version: 1, Developer: p.Developer, Reviewer: p.Reviewer}, nil
+	return Order{Limits: &limits, Origin: repo.Origin(ctx), Task: p.ID, Root: repo.Dir, Tree: tree, Commit: commit, Base: base, Target: pr.Git.Into, Project: pr, Version: 1, Developer: p.Developer, Reviewer: p.Reviewer}, nil
 }
 
 func (p Prepare) Prepare(ctx context.Context) (Proposal, error) {

@@ -28,6 +28,7 @@ func (r Request) claude(interactive bool) Command {
 	if interactive {
 		sources = "project"
 		settings["hooks"] = r.hooks("claude")
+		settings["statusLine"] = map[string]any{"type": "command", "command": r.hook("claude") + " meter"}
 		if r.Role == "plan" {
 			if r.Client.QuietPlan {
 				sources = ""

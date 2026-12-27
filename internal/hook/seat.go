@@ -131,6 +131,9 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 		return
 	}
 	id := s.Thread
+	if s.NewThread {
+		id = ""
+	}
 	if role == "plan" {
 		id = s.PlanThread
 	}

@@ -37,26 +37,6 @@ func (b *limited) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-type ClientError struct {
-	Door   string
-	Reason string
-}
-
-func (e ClientError) Error() string { return e.Door + " " + e.Reason }
-func reason(raw string) string {
-	s := strings.ToLower(raw)
-	for _, p := range []struct{ word, txt string }{
-		{"rate_limit", "额度或限流"}, {"usage limit", "额度或限流"}, {"quota", "额度或限流"}, {"rate limit", "额度或限流"},
-		{"not logged in", "请登录"}, {"login required", "请登录"}, {"not authenticated", "请登录"}, {"unauthorized", "请登录"}, {"sign in", "请登录"},
-		{"context length", "上下文不足"}, {"context window", "上下文不足"}, {"timed out", "等待超时"}, {"sandbox", "沙箱或权限错误"},
-	} {
-		if strings.Contains(s, p.word) {
-			return p.txt
-		}
-	}
-	return "客户端没有交回完整结果"
-}
-
 func (r Request) Ask(ctx context.Context, schema []byte) (Reply, error) {
 	var z Reply
 	if len(schema) == 0 || strings.TrimSpace(r.Prompt) == "" || len(r.Prompt) > 100<<10 {
@@ -92,7 +72,7 @@ func (r Request) Ask(ctx context.Context, schema []byte) (Reply, error) {
 		if !errors.As(e, &exit) {
 			return z, e
 		}
-		return z, ClientError{r.Client.Door, reason(diag.buf.String() + "\n" + out.buf.String())}
+		return z, exitFailure(r.Client.Door, out.buf.Bytes())
 	}
 	res, e := r.decodeReply(out.buf.Bytes())
 	res.MS = time.Since(begin).Milliseconds()
@@ -133,7 +113,7 @@ func (r Request) decodeReply(raw []byte) (Reply, error) {
 				complete = true
 				v.Usage = event.Usage
 			case "turn.failed":
-				return v, ClientError{"codex", reason(string(line))}
+				return v, fault("codex", line)
 			}
 		}
 		if !complete || v.Session == "" {
@@ -157,7 +137,7 @@ func (r Request) decodeReply(raw []byte) (Reply, error) {
 			Usage         json.RawMessage
 		}
 		if json.Unmarshal(raw, &payload) != nil || payload.Type != "result" || payload.Subtype != "success" || payload.Error {
-			return v, ClientError{"claude", reason(string(raw))}
+			return v, fault("claude", raw)
 		}
 		v.Body, v.Session, v.Usage = payload.Body, payload.Session, payload.Usage
 	case "agy":
@@ -168,7 +148,7 @@ func (r Request) decodeReply(raw []byte) (Reply, error) {
 			Usage    json.RawMessage
 		}
 		if json.Unmarshal(raw, &payload) != nil || payload.Status != "SUCCESS" {
-			return v, ClientError{"agy", reason(string(raw))}
+			return v, fault("agy", raw)
 		}
 		v.Body, v.Session, v.Usage = payload.Response, payload.Session, payload.Usage
 		var embedded string
