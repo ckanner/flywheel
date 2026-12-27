@@ -21,6 +21,7 @@ type Proposal struct {
 	Revision string
 }
 type Prepare struct {
+	Incoming                               string
 	Also                                   map[string]string
 	Large                                  bool
 	Alternate                              string

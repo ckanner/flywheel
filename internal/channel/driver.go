@@ -40,17 +40,19 @@ type Observation struct {
 	Answer          report.Finding
 }
 type Driver struct {
-	Home    string
-	Rules   Rules
-	Store   *Store
-	Tasks   Tasks
-	GitHub  issue.Call
-	Hub     Hub
-	Now     func() time.Time
-	mu      sync.Mutex
-	working map[string]bool
-	errors  map[string]time.Time
-	checked map[string]time.Time
+	receipts map[string]bool
+	Lark     Messenger
+	Home     string
+	Rules    Rules
+	Store    *Store
+	Tasks    Tasks
+	GitHub   issue.Call
+	Hub      Hub
+	Now      func() time.Time
+	mu       sync.Mutex
+	working  map[string]bool
+	errors   map[string]time.Time
+	checked  map[string]time.Time
 }
 
 func (d *Driver) now() time.Time {
@@ -121,7 +123,7 @@ func (d *Driver) work() ([]pending, error) {
 		out = append(out, x)
 	}
 	for key, r := range v.Routes {
-		if active[key] || r.Lost || !r.Started || r.Source != "alert" {
+		if active[key] || r.Lost || !r.Started || r.Source != "alert" && !(r.Source == "lark" && !r.Build && d.enabled(r)) {
 			continue
 		}
 		out = append(out, pending{Entry: Entry{Topic: key}, Route: &r})
@@ -187,12 +189,18 @@ func (d *Driver) handle(ctx context.Context, j pending) error {
 		}
 		return d.Store.record(p, r, "lost")
 	}
+	if r != nil && r.Source == "lark" && d.binding(*r) == nil {
+		return errors.New("飞书话题的授权已变更，保留已接收的事件")
+	}
 	if r != nil && r.Source == "alert" {
 		if e := d.own(ctx, p, r); e != nil || r.Lost {
 			return e
 		}
 	}
 	if p.Key == "" {
+		if r.Source == "lark" {
+			return d.reply(ctx, *r)
+		}
 		return d.publish(ctx, *r)
 	}
 	f, e := d.Store.frame(p)
@@ -220,6 +228,16 @@ func (d *Driver) handle(ctx context.Context, j pending) error {
 	if !r.Started {
 		if r.First != p.Key {
 			return errors.New("需要先交接任务的首条材料")
+		}
+		if f.Type == Chat || r.Source == "lark" {
+			proof := Route{Topic: p.Topic}
+			m, ok := d.root(&proof, f)
+			if !ok || m.ID() != r.Initial || d.binding(*r) == nil || proof.Build != r.Build || d.Lark == nil {
+				return errors.New("无法重新核对消息和开工授权")
+			}
+			if e := d.Lark.Check(ctx); e != nil {
+				return e
+			}
 		}
 		inst, e := d.Tasks.Open(ctx, r.Launch)
 		if e != nil {
@@ -299,6 +317,12 @@ func (d *Driver) route(ctx context.Context, p Entry, f Frame) (*Route, error) {
 	r := Route{Topic: p.Topic, First: p.Key, Seen: map[string]bool{}}
 	var m flow.Material
 	switch f.Type {
+	case Chat:
+		msg, ok := d.root(&r, f)
+		if !ok {
+			return nil, nil
+		}
+		m = msg
 	case Alert:
 		if d.Rules.Alerts == nil || !f.Eligible || d.Hub == nil || f.Resolved {
 			return nil, nil
@@ -343,6 +367,8 @@ func (d *Driver) route(ctx context.Context, p Entry, f Frame) (*Route, error) {
 }
 func (d *Driver) more(ctx context.Context, r *Route, f Frame) (*flow.Material, error) {
 	switch f.Type {
+	case Chat:
+		return d.supplement(r, f), nil
 	case Issue:
 		x, e := d.github(ctx, f)
 		if e != nil || x == nil {

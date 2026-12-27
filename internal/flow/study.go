@@ -22,6 +22,7 @@ import (
 // Messages are evidence only. No control operation or acknowledgement is
 // represented in this format, even when a sender mentions a button by name.
 type Material struct {
+	Actor                         string `json:",omitempty"`
 	Source, Identity, Event, Text string
 	Resolved                      bool            `json:",omitempty"`
 	Episode                       json.RawMessage `json:",omitempty"`
@@ -29,6 +30,9 @@ type Material struct {
 
 func (m Material) Valid() bool {
 	if !slices.Contains([]string{"alert", "thread", "issue", "user", "lark"}, m.Source) || !textPresent(m.Event) || !textPresent(m.Identity) || report.Clean(m.Event) != m.Event || report.Clean(m.Identity) != m.Identity || len(m.Event) > 1024 || len(m.Identity) > 2048 || len(m.Text) > 256<<10 || len(m.Episode) > 1<<20 || (!textPresent(m.Text) && len(m.Episode) == 0) {
+		return false
+	}
+	if m.Actor != "" && (m.Source != "lark" || !textPresent(m.Actor) || len(m.Actor) > 128 || report.Clean(m.Actor) != m.Actor) {
 		return false
 	}
 	if m.Source != "alert" {

@@ -38,6 +38,13 @@ func (l localTasks) inspect(a channel.Launch) (string, task.Spec, error) {
 	if paletteRead(dir, "spec.json", &s) != nil || s.Main != a.Repo || paletteRead(dir, "mailbox.json", &instance) != nil || !task.ValidInstance(instance) {
 		return "", s, errOldPanel
 	}
+	if a.Build {
+		b, err := flow.LoadBrief(l.home, a.Task, s)
+		if err != nil || a.Source != "lark" || b.Unattended || b.Incoming == nil || b.Incoming.Source != "lark" || b.Incoming.ID() != a.Initial {
+			return "", s, errOldPanel
+		}
+		return instance, s, nil
+	}
 	if s.Inquiry == nil || s.Inquiry.Study == nil || s.Inquiry.Study.Source != a.Initial {
 		return "", s, errOldPanel
 	}
@@ -67,7 +74,16 @@ func (l localTasks) Open(ctx context.Context, a channel.Launch) (string, error) 
 	if a.Source == "alert" {
 		request = "查清这条告警的归属、影响和原因，核对恢复情况并给出下一步建议。"
 	}
-	e = l.invoke(ctx, a.Repo, "", "start", a.Task, "--repo", a.Repo, "--kind", "investigate", "--material", a.Initial, "--request", request)
+	kind, flag := "investigate", "--material"
+	if a.Source == "lark" {
+		request = "只读核对外部消息提出的问题，区分消息、实际观察和未知情况。"
+		if a.Build {
+			kind, flag, request = "build", "--chat-material", "根据外部材料提出方案，和我商量约定，等我确认。"
+		}
+	} else if a.Build {
+		return "", errOldPanel
+	}
+	e = l.invoke(ctx, a.Repo, "", "start", a.Task, "--repo", a.Repo, "--kind", kind, flag, a.Initial, "--request", request)
 	// A failed launcher can still have durably created the task.
 	inst, _, readErr := l.inspect(a)
 	if readErr == nil {
@@ -91,7 +107,8 @@ func (l localTasks) Follow(ctx context.Context, r channel.Route, hash string) er
 	if e != nil {
 		return e
 	}
-	if p.Stopped {
+	if p.Stopped || r.Build {
+		// External replies remain in the inbox. They cannot edit a live contract.
 		return nil
 	}
 	if p.Study == nil {
@@ -131,6 +148,13 @@ func listenerProjects(ctx context.Context, c channel.Rules) error {
 			return e
 		}
 	}
+	if c.Lark != nil {
+		for _, rule := range c.Lark.Chats {
+			if e := check(rule.Repo); e != nil {
+				return e
+			}
+		}
+	}
 	for _, rule := range c.Issues {
 		if e := check(rule.Repo); e != nil {
 			return e
@@ -149,30 +173,61 @@ func listen(args []string) error {
 	if e != nil {
 		return e
 	}
+	hub := rules.Alerts != nil || len(rules.Issues) > 0
+	var sources []string
+	if hub {
+		sources = append(sources, "hub")
+	}
+	if rules.Lark != nil {
+		sources = append(sources, "lark")
+	}
 	if len(args) == 1 && args[0] == "--status" {
-		s, e := channel.Open(task.Home, "hub")
-		if e != nil {
-			return e
+		all := map[string]channel.Status{}
+		for _, name := range sources {
+			s, e := channel.Open(task.Home, name)
+			if e != nil {
+				return e
+			}
+			st, e := s.Status()
+			if e != nil {
+				return e
+			}
+			all[name] = st
 		}
-		summary, e := s.Status()
-		if e == nil {
-			fmt.Println(string(task.JSON(summary)))
+		if len(all) == 1 && hub {
+			fmt.Println(string(task.JSON(all["hub"])))
+		} else {
+			fmt.Println(string(task.JSON(all)))
 		}
-		return e
+		return nil
 	}
 	if e = listenerProjects(ctx, rules); e != nil {
 		return e
 	}
-	sdk, e := sre.Load(task.Home)
-	if e != nil {
-		return e
+	inspect := len(args) == 1 && args[0] == "--check"
+	var sdk sre.Config
+	if hub {
+		sdk, e = sre.Load(task.Home)
+		if e != nil {
+			return e
+		}
+		ver, e := sdk.Version(ctx)
+		if e != nil {
+			return e
+		}
+		if inspect {
+			fmt.Printf("运维插件 %s %s，告警 %t，issue 仓库 %d。尚未连接。\n", ver.Version, ver.Build, rules.Alerts != nil, len(rules.Issues))
+		}
 	}
-	ver, e := sdk.Version(ctx)
-	if e != nil {
-		return e
+	if rules.Lark != nil {
+		if e = rules.Lark.Check(ctx); e != nil {
+			return e
+		}
+		if inspect {
+			fmt.Printf("飞书已核对应用和本地范围，共 %d 个会话，尚未接收或回复。\n", len(rules.Lark.Chats))
+		}
 	}
-	if len(args) == 1 && args[0] == "--check" {
-		fmt.Printf("运维插件 %s %s，告警 %t，issue 仓库 %d。尚未连接。\n", ver.Version, ver.Build, rules.Alerts != nil, len(rules.Issues))
+	if inspect {
 		return nil
 	}
 	h := host.FromEnv()
@@ -182,8 +237,7 @@ func listen(args []string) error {
 	if len(args) == 1 || os.Getenv("REX_BLOCK") == "" {
 		return h.Listener(ctx)
 	}
-	store, e := channel.Open(task.Home, "hub")
-	if e != nil {
+	if e = os.MkdirAll(filepath.Join(task.Home, "inbound"), 0700); e != nil {
 		return e
 	}
 	lock, e := proc.Lock(filepath.Join(task.Home, "inbound", "listener.lock"), time.Now().Add(2*time.Second))
@@ -191,16 +245,34 @@ func listen(args []string) error {
 		return errors.New("已有接收进程或无法独占接收目录")
 	}
 	defer lock.Close()
-	d := channel.Driver{Home: task.Home, Store: store, Rules: rules, Tasks: localTasks{task.Home}, GitHub: ghissue.CLI, Hub: sdk}
-	fmt.Println("飞轮 · 正在接收。按 Ctrl+C 停止接收，已开的任务保留。")
+	var wg sync.WaitGroup
+	ends := make(chan error, len(sources))
+	defer func() { cancel(); wg.Wait() }()
 	var mu sync.Mutex
-	var last time.Time
-	return d.Run(ctx, sdk, func(err error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if time.Since(last) > 10*time.Second {
-			fmt.Fprintln(os.Stderr, err)
-			last = time.Now()
+	last := map[string]time.Time{}
+	for _, name := range sources {
+		store, e := channel.Open(task.Home, name)
+		if e != nil {
+			return e
 		}
-	})
+		d := channel.Driver{Home: task.Home, Store: store, Rules: rules, Tasks: localTasks{task.Home}}
+		var stream channel.Stream
+		if name == "hub" {
+			stream, d.Hub, d.GitHub = sdk, sdk, ghissue.CLI
+		} else {
+			d.Lark = rules.Lark
+		}
+		wg.Go(func() {
+			ends <- d.Run(ctx, stream, func(err error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if time.Since(last[name]) > 10*time.Second {
+					fmt.Fprintln(os.Stderr, err)
+					last[name] = time.Now()
+				}
+			})
+		})
+	}
+	fmt.Println("飞轮 · 正在接收。按 Ctrl+C 停止接收，已开的任务保留。")
+	return <-ends
 }

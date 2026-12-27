@@ -49,6 +49,8 @@ type Launch struct {
 	Build                       bool
 }
 type Route struct {
+	Returning *Reply          `json:",omitempty"`
+	Bodies    map[string]bool `json:",omitempty"`
 	Launch
 	Topic, AlertID, Chat, Root, First, Account, Worker, Instance string
 	Lease                                                        sre.Lease `json:",omitzero"`
@@ -63,6 +65,7 @@ type Route struct {
 	Seen                                                         map[string]bool `json:",omitempty"`
 }
 type index struct {
+	Since    map[string]Watermark `json:",omitempty"`
 	Version  int
 	Cursor   Cursor
 	Received int64

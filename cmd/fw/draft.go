@@ -51,6 +51,7 @@ func startConversation(id, dir string, args []string) error {
 	second := f.String("alternate", "", "另一稿的提供方")
 	mode := f.String("kind", "build", "build、investigate、review、decide")
 	link := f.String("issue", "", "GitHub issue 链接")
+	incoming := f.String("chat-material", "", "讨论所据的外部消息编号")
 	material := f.String("material", "", "接收进程已经保存的材料编号")
 	fault := f.Bool("fault", false, "按故障核对结论")
 	investigator := f.String("investigator", "", "只读调查客户端")
@@ -93,6 +94,9 @@ func startConversation(id, dir string, args []string) error {
 		if *request == "" {
 			*request = issueQuestion
 		}
+	}
+	if *incoming != "" && (*mode != "build" || *material != "" || *link != "" || *auto || *revision != "" || *fromReport != "") {
+		return errors.New("外来消息只能开始讨论")
 	}
 	if *material != "" && (*mode != "investigate" || *link != "" || *fromReport != "") {
 		return errors.New("渠道材料仅供调查")
@@ -157,7 +161,7 @@ func startConversation(id, dir string, args []string) error {
 		}
 	}
 	host.FromEnv().CheckVersion()
-	p := flow.Prepare{Also: also, Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ReportTask: *fromReport, ReportRevision: *revision, ProjectPath: *cfg, DesignID: *art, Large: *large, Alternate: *second, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
+	p := flow.Prepare{Incoming: *incoming, Also: also, Home: task.Home, User: os.Getenv("HOME"), ID: id, Root: *root, ReportTask: *fromReport, ReportRevision: *revision, ProjectPath: *cfg, DesignID: *art, Large: *large, Alternate: *second, CheckPlanner: func(c task.Client) error { return checkClients(c) }}
 	s, e := p.Begin(context.Background(), *request, *planner, *dev, *auto)
 	if e != nil {
 		return e

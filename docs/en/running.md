@@ -284,6 +284,36 @@ Run `fw listen --check` to check local paths, configuration and adapter identity
 
 The listener opens an investigation on an eligible alert. Recovery and replies in its thread return to the same task. A confirmed report can update that card, an interruption can flag it for human attention. No claim means no update. Issue intake requires a hub that emits `github.issue`. Flywheel fetches the live discussion with `gh` and checks assignment or a configured label before opening an investigation. Comments never count as an approval. Replies, closing issues and starting repairs still need you. See the [verification record](../steps/4.md) (Chinese).
 
+### Receive tasks from Feishu
+
+This is independent of reminders. An installation using only this channel needs the official `lark-cli`, a profile for your app, a bot with long connection events (`im.message.receive_v1`), permission to see the designated conversations and their history, and permission to reply if enabled. It needs no alert plugin. Put the following in `$FW_HOME/channels.json` or add the `lark` object beside the hub feeds. Replace the sample IDs with IDs for the same app. Use an absolute trusted executable path in `program` if needed. Choose only projects and senders allowed to share material with the investigation and planning clients. Public searches may disclose text.
+
+```json
+{
+  "lark": {
+    "profile": "practice",
+    "app_id": "cli_practiceapp",
+    "chats": [{
+      "repo": "/work/service",
+      "chat_id": "oc_practicechat",
+      "owner": "ou_projectowner",
+      "senders": ["ou_investigator"],
+      "build": false,
+      "return": false
+    }]
+  }
+}
+```
+
+Run `fw listen --check`, then `fw listen --start` in your Rex environment. The check uses a local dry run. It cannot establish live permissions. Restart the listener after changing the binding. Each new binding starts at enrollment. History visible to the bot is recovered on connection, including replies. Edited or deleted historical messages are skipped. Coverage depends on app visibility, retention and the local clock.
+
+- Send a new text starting with `飞轮 查 ` followed by a question to start a read-only investigation. Only the named senders and owner qualify. Keep any required bot mention after the request.
+- To allow `飞轮 做 ` followed by a request, enable `build` and specify the owner matching the signed-in user of this app. Prepare the project's checks first. Only the owner can open a planning conversation. Approve its scope and delivery in Rex.
+- Replies to a known root feed the same investigation. Build replies stay in the inbox. Use `fw inbox TASK` for attributed messages. A message cannot approve, resume, amend, merge or publish.
+- `return` allows a short response in the original investigation thread after independent review. Only fixed descriptions of the observed result and a count of evidence items can leave through this route. If a reply receipt is missing, check `fw listen --status` and the original thread. Recovery checks the thread and suppresses a second send.
+
+[Verification record in Chinese](../steps/6.md)
+
 ### One delivery across multiple sessions
 
 Use `fw start` with `--large` to start with the large-task planner. The planner determines size after reading the code. For a large task, explain the size and list the segments after the acceptance criteria. Each requirement belongs to exactly one segment. Each segment must have at least one criterion of its own.

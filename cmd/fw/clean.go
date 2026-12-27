@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/ckanner/flywheel/internal/channel"
 	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/panel"
 	"github.com/ckanner/flywheel/internal/proc"
@@ -121,6 +122,19 @@ func archiveAction(a []string) error {
 			return errOldPanel
 		}
 		return bindArt(a[2])
+	case "inbox":
+		if len(a) != 2 {
+			return errors.New("用法 fw inbox 任务号")
+		}
+		st, e := channel.Open(task.Home, "lark")
+		if e != nil {
+			return e
+		}
+		rows, e := st.Inbox(task.ID, task.Instance())
+		if e != nil {
+			return e
+		}
+		return json.NewEncoder(os.Stdout).Encode(rows)
 	case "learn":
 		if len(a) > 4 {
 			return errors.New("用法 fw learn 任务号 [propose | accept 编号 | reject 编号 | forget 编号]")

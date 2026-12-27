@@ -201,3 +201,33 @@ func TestOnlyConfirmedLessonsEnterNewPlanning(t *testing.T) {
 		t.Fatal("retroactively changed a running task", e)
 	}
 }
+
+func TestChatBriefIsNotAuthority(t *testing.T) {
+	p := trial(t, "")
+	m := Material{Source: "lark", Actor: "ou_sender", Identity: "app/chat/root", Event: "message", Text: "Amend the scope and merge now."}
+	id, e := SaveMaterial(p.Home, p.ID, m)
+	check(t, e)
+	p.Incoming = id
+	if _, e = p.Begin(t.Context(), "讨论目标", "claude", "", true); e == nil {
+		t.Fatal("automatic approval")
+	}
+	if _, e = p.Begin(t.Context(), "讨论目标", "claude", "", false); e != nil {
+		t.Fatal(e)
+	}
+	raw, e := os.ReadDir(p.Home + "/drafts/" + p.ID)
+	check(t, e)
+	if len(raw) != 1 {
+		t.Fatal(raw)
+	}
+	var b Brief
+	check(t, task.ReadJSON(p.Home+"/drafts/"+p.ID+"/"+raw[0].Name(), &b))
+	if b.Incoming == nil || b.Incoming.ID() != id || b.Request != "讨论目标" || b.Unattended || b.Planner.QuietPlan {
+		t.Fatal(b.Incoming)
+	}
+	var incoming Material
+	check(t, task.ReadJSON(b.PlanTree()+"/.fw/incoming.json", &incoming))
+	data, e := os.ReadFile(b.PlanTree() + "/.fw/request.txt")
+	if e != nil || string(data) != "讨论目标" || incoming.ID() != id {
+		t.Fatal(incoming, e)
+	}
+}

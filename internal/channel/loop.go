@@ -41,6 +41,9 @@ func (d *Driver) Run(ctx context.Context, source Stream, notify func(error)) err
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() { cancel(); wg.Wait() }()
+	if d.Lark != nil {
+		wg.Go(func() { d.hear(ctx, notify) })
+	}
 	if source != nil {
 		wg.Go(func() {
 			attempt := 0

@@ -13,6 +13,7 @@ import (
 )
 
 type Rules struct {
+	Lark   *LarkRule   `json:"lark,omitempty"`
 	Alerts *AlertRule  `json:"alerts,omitempty"`
 	Issues []IssueRule `json:"issues,omitempty"`
 }
@@ -50,7 +51,12 @@ func Load(home string) (Rules, error) {
 	if task.DecodeInput(b, &v) != nil || dec.Decode(&v) != nil {
 		return v, errors.New("请检查 channels.json 的格式和字段")
 	}
-	if v.Alerts == nil && len(v.Issues) == 0 {
+	if v.Lark != nil {
+		if e = v.Lark.validate(); e != nil {
+			return v, e
+		}
+	}
+	if v.Lark == nil && v.Alerts == nil && len(v.Issues) == 0 {
 		return v, errors.New("没有启用的渠道")
 	}
 	if a := v.Alerts; a != nil && (!repository(a.Repo) || !a.Exclusive || !a.Return) {
