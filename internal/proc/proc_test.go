@@ -375,8 +375,24 @@ func TestSweepSparesStrangers(t *testing.T) {
 	t.Setenv("FW_HOME", t.TempDir())
 	task.Init("run", "T1")
 	task.Mk(task.Dir + "jobs")
-	c, stranger := ownGroup(t, "sleep 60 & wait")
-	defer func() { unix.Kill(-stranger.PID, unix.SIGKILL); c.Wait() }()
+	c, stranger := ownGroup(t, "sleep 60 & echo $! > child; wait")
+	// 确认子进程也已经进组，避免清场信号和 shell 的 fork 擦肩而过。
+	var member Record
+	defer func() {
+		if stranger.Alive() {
+			unix.Kill(-stranger.PID, unix.SIGKILL)
+		}
+		c.Wait()
+		if member.Alive() {
+			task.Must(member.Kill(false, soon()))
+		}
+	}()
+	waitFor(t, func() bool {
+		b, _ := os.ReadFile(task.Dir + "child")
+		pid, _ := strconv.Atoi(string(bytes.TrimSpace(b)))
+		member = Lookup(pid)
+		return member.Alive()
+	})
 	old := stranger
 	old.Born -= int64(time.Minute) // 登记的是一分钟前用过这个号的那个
 	task.Save(task.Dir+"jobs/x.json", s5Record("x", old))
@@ -387,7 +403,7 @@ func TestSweepSparesStrangers(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("一直在等别人的组空掉")
 	}
-	if !stranger.Alive() {
+	if !stranger.Alive() || !member.Alive() {
 		t.Error("杀了别人的进程")
 	}
 	if len(task.Files("jobs")) != 0 {

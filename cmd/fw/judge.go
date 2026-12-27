@@ -147,6 +147,9 @@ func judge(parent int, status *proc.Judge) {
 	defer j.cancel()
 	defer func() { j.stopReminder(time.Now().Add(proc.ExitWait)) }()
 	defer status.Leaving()
+	// 已经核对过原件。从第一次认领开始由 mail/result 按整次观察计数，
+	// 一眼里面的每次 Current/ReadInstance 不应再各等三眼。
+	task.PollReads()
 	status.Enter("认领信箱")
 	if len(status.Stops) != 0 || task.PendingStop() {
 		j.mailOp = "stop"
@@ -182,7 +185,6 @@ func judge(parent int, status *proc.Judge) {
 			j.finishPublic()
 		}
 	}
-	task.PollReads()
 	lock := status.TakeInbox()
 	if lock == nil {
 		return

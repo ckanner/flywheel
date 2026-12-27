@@ -158,6 +158,10 @@ func permitted(f *os.File, wait time.Duration) bool {
 
 func jobStartupLock(wait time.Duration) *os.File {
 	lock, err := Lock(task.Dir+"jobs.lock", time.Now().Add(wait))
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		// 子进程与裁判都能先看到超时。相同的锁故障应有相同的定位信息。
+		task.Check(fmt.Errorf("等待锁 %sjobs.lock 超时：%w", task.Dir, err))
+	}
 	task.Check(err)
 	return lock
 }

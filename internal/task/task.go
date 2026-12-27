@@ -329,6 +329,10 @@ func readJSON(path string, v any, strict bool) error {
 	if err != nil {
 		return err
 	}
+	return decodeJSON(path, b, v, strict)
+}
+func decodeJSON(path string, b []byte, v any, strict bool) error {
+	var err error
 	if strict {
 		err = DecodeInput(b, v)
 	} else if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {

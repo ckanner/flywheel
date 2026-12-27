@@ -227,14 +227,20 @@ func tryMail(op string, end time.Time, state *task.State, use func()) (string, p
 		end = time.Now().Add(2 * readLimit * time.Second)
 	}
 	for n := 1; ; n++ {
+		start := time.Now()
 		v, m := handleMail(op, end, state, use)
 		if v != "等" || op != "stop" && op != "release" || n >= readLimit || time.Until(end) <= time.Second {
 			return v, m
 		}
+		// 等忙锁本身已花去的一秒也算在两次尝试的间隔内。
+		pause := time.Second
+		if m.Busy && op == "stop" {
+			pause -= time.Since(start)
+		}
 		select {
 		case <-task.ParentGone():
 			return v, m
-		case <-time.After(time.Second):
+		case <-time.After(pause):
 		}
 	}
 }

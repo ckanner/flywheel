@@ -143,7 +143,8 @@ func (d facts) chatPaths(path func(string) string) facts {
 
 func replay(repair bool) *runner {
 	j := &runner{State: task.New(), unheardSince: map[string]int64{}}
-	for b := range bytes.Lines(task.Events(repair)) {
+	events := task.Events(repair)
+	for b := range bytes.Lines(events) {
 		var e event
 		task.Must(json.Unmarshal(b, &e))
 		if e.Kind == "" || e.Seq != j.Seq+1 {
@@ -155,6 +156,8 @@ func replay(repair bool) *runner {
 		j.Seq = e.Seq
 	}
 	j.syncView()
+	// Offline snapshots count only the complete events actually replayed.
+	j.EventsBytes = int64(len(events))
 	j.retire = false
 	return j
 }

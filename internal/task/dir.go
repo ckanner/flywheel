@@ -3,6 +3,7 @@ package task
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -246,8 +247,8 @@ func Current() bool {
 	// 清空目录不改变文件号。查不清时仍可用手里的目录收停止，不能据此认领信箱。
 	var id string
 	var saved identity
-	primary := ReadJSON(Dir+"mailbox.json", &id)
-	backup := ReadJSON(Dir+"host.json", &saved)
+	primary := currentFile(Dir+"mailbox.json", &id)
+	backup := currentFile(Dir+"host.json", &saved)
 	if primary == nil && ValidInstance(id) && id != bound {
 		return false
 	}
@@ -255,6 +256,25 @@ func Current() bool {
 		return false
 	}
 	return !os.IsNotExist(primary) || !os.IsNotExist(backup)
+}
+
+// Current 是每次写入前用两份登记检查“是否已换”的快照，不认领信箱。
+// 每次只看一次，否则一个损坏的编号能让每次报告读错本身也等两秒。
+// 真正使用编号仍须通过 BindInstance、CheckInstance 和原件核对。
+func currentFile(path string, v any) error {
+	f, err := readPath(path, func(p string) (*os.File, error) { return onceOpenFile(p, os.O_RDONLY, 0) })
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, JSONLimit+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > JSONLimit {
+		return io.ErrShortBuffer
+	}
+	return decodeJSON(path, b, v, false)
 }
 
 // 工作树、全局锁等不在任务目录里，仍由调用者指定位置。

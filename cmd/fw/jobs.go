@@ -481,7 +481,10 @@ func (j *runner) recoverGroups() string {
 	if end.IsZero() {
 		end = time.Now().Add(time.Second)
 	}
-	if j.Mailbox == "" || j.Stopped {
+	// 信箱没有放开时，不能再占剩下的停止期限去抢同一把锁。
+	// 清旧信箱只是一眼。不能核对的保留、报给人，后面的仍要逐份核对。
+	if j.Stopped && j.ReleaseWarning == "" || !j.Stopped && j.Mailbox == "" {
+		task.PollReads()
 		j.releasedNote = proc.Released(end)
 	}
 	if j.releasedNote != "" {

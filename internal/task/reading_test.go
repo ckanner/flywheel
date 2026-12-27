@@ -46,3 +46,46 @@ func TestReadDeadlineIncludesEarlierWaits(t *testing.T) {
 		t.Errorf("不能在文件读取上再套一层重试：%d %v", n, err)
 	}
 }
+
+func TestCurrentSnapshotNeverGrantsOwnership(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	t.Setenv(instanceEnv, "101-0123456789abcdef")
+	prev, before := root, original
+	Init("judge", "X1")
+	Must(os.MkdirAll(Dir, 0700))
+	Attach()
+	defer func() { root.Close(); root, original = prev, before }()
+	n, h := Dir+"mailbox.json", Dir+"host.json"
+	own, other := Instance(), "102-0123456789abcdef"
+	Must(os.WriteFile(n, JSON(own), 0600))
+	Save(h, identity{Task: ID, Instance: own, Tree: t.TempDir()})
+	if !Current() || CheckInstance(false) != nil {
+		t.Fatal("original instance refused")
+	}
+	Must(os.Chmod(n, 0))
+	defer os.Chmod(n, 0600)
+	if os.Geteuid() != 0 {
+		restore := RetryReads(time.Now().Add(10 * time.Second))
+		start := time.Now()
+		ok := Current()
+		restore()
+		if !ok || time.Since(start) >= time.Second || CheckInstance(false) == nil {
+			t.Fatal("unreadable number must not delay the loss check or authorize a claim")
+		}
+	}
+	Must(os.Chmod(n, 0600))
+	Must(os.WriteFile(n, JSON(other), 0600))
+	if Current() {
+		t.Fatal("changed number ignored")
+	}
+	Must(os.WriteFile(n, JSON(own), 0600))
+	Save(h, identity{Task: ID, Instance: other})
+	if Current() {
+		t.Fatal("changed backup ignored")
+	}
+	Must(os.Remove(n))
+	Must(os.Remove(h))
+	if Current() {
+		t.Fatal("empty directory still current")
+	}
+}
