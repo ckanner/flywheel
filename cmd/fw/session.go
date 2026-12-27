@@ -770,6 +770,29 @@ func sessionStep(in sessionInput) sessionOutput {
 		}
 		ownLines(obs.RewatchLines)
 	}
+	// An incomplete tail is reported in event order. Map order cannot decide
+	// which warning is shown first during replay.
+	unclearStarts := func() {
+		ids := map[string]bool{}
+		for k, waiting := range s.Unheard {
+			for id := range waiting {
+				if slices.Contains(ev.UnheardIDs, id) {
+					ids[id] = true
+					delete(waiting, id)
+				}
+			}
+			if len(waiting) == 0 {
+				delete(s.Unheard, k)
+				delete(out.Since, k)
+			}
+		}
+		for _, id := range ev.UnheardIDs {
+			if ids[id] {
+				bad("start", id, "")
+				delete(ids, id)
+			}
+		}
+	}
 	adopt := func(dim bool) {
 		s.Stuck = false
 		holdAt(s, "read", false, task.Moment{})
@@ -789,25 +812,7 @@ func sessionStep(in sessionInput) sessionOutput {
 		}
 		s.First = true
 		if dim && len(ev.UnheardIDs) > 0 {
-			for k, ids := range s.Unheard {
-				hit := false
-				for _, id := range ev.UnheardIDs {
-					if _, ok := ids[id]; ok {
-						hit = true
-						break
-					}
-				}
-				if !hit {
-					continue
-				}
-				delete(s.Unheard, k)
-				delete(out.Since, k)
-				for _, id := range ev.UnheardIDs {
-					if _, ok := ids[id]; ok {
-						bad("start", id, "往回翻够上限仍看不清这一轮")
-					}
-				}
-			}
+			unclearStarts()
 			return
 		}
 		if len(s.Unheard) > 0 {
@@ -1064,15 +1069,7 @@ func sessionStep(in sessionInput) sessionOutput {
 	case "chat.tail":
 		s.TailPending = false
 		if ev.Dim {
-			for k, ids := range s.Unheard {
-				for id := range ids {
-					if slices.Contains(ev.UnheardIDs, id) {
-						bad("start", id, "往回翻够上限仍看不清这一轮")
-						delete(s.Unheard, k)
-						delete(out.Since, k)
-					}
-				}
-			}
+			unclearStarts()
 		} else {
 			ownLines(ev.PreOwn)
 		}

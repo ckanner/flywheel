@@ -183,6 +183,17 @@ func TestLookingBackKeepsAWholeLine(t *testing.T) {
 			size := r7Size(chat)
 			v6Post(j, task.Message{Op: "session", Session: "s2", Source: "resume", ChatSize: &size}, chat, 1, true)
 			v6Post(j, task.Message{Op: "start", Session: "s2", Turn: "t3", Prompt: "第三句", ChatSize: &size}, chat, 2, false)
+			// Prefix verification may consume part of the first batch. The
+			// pending lookback must finish with one full batch and never release early.
+			if j.TailPending {
+				if j.Warning == "" {
+					t.Fatal("核对未完没有提示")
+				}
+				j.tick()
+			}
+			if j.TailPending {
+				t.Fatal("给足一轮仍未完成回查")
+			}
 			if j.Thread != "s2" {
 				t.Fatalf("没摆成要验的样子：%s", v5Show(j))
 			}

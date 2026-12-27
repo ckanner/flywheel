@@ -194,7 +194,7 @@ func TestKeysAreAnsweredWhileAHookIsHeld(t *testing.T) {
 				} else {
 					task.Must(os.WriteFile(j.Transcript, nil, 0o600))
 					hook = bnHook(j)
-					v5Looks(j, 4)
+					brAwaitShorter(j)
 					if _, e := os.Stat(hook); j.Problem == "" {
 						t.Fatalf("没摆成：该停着；钩子还在=%v", e == nil)
 					}
@@ -224,7 +224,7 @@ func TestKeysAreAnsweredWhileAHookIsHeld(t *testing.T) {
 func TestMergeRightAfterResumeWaitsForTheHooks(t *testing.T) {
 	j := t3Page(t)
 	task.Must(os.WriteFile(j.Transcript, nil, 0o600))
-	v5Looks(j, 4)
+	brAwaitShorter(j)
 	if j.Problem == "" {
 		t.Fatal("没摆成：记录变短了三眼，该停着")
 	}
@@ -347,5 +347,14 @@ func TestARefusalOnTheSpotRemembersWhenYouPressed(t *testing.T) {
 				t.Errorf("比那次返工早按的合并晚到，不该办：合并了=%v，答了=%v，%s", j.Gate.Done, done, v5Show(j))
 			}
 		})
+	}
+}
+
+func brAwaitShorter(j *runner) {
+	for i := 0; i < readLimit; i++ {
+		if i > 0 {
+			time.Sleep(time.Second + 10*time.Millisecond)
+		}
+		v5Looks(j, 1)
 	}
 }
