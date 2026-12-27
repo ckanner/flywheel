@@ -299,6 +299,7 @@ func TestTimeoutStreakResets(t *testing.T) {
 				}
 			} else {
 				j = rexFixture(t, "split")
+				task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
 				j.h.Blocks = map[string]string{"dev": "editor"}
 				j.Gate.Done = true // 只查窗格，不开客户端
 				sim := os.Getenv("FW_REX")

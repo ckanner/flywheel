@@ -19,16 +19,16 @@ import (
 // 评审退回 x 以后约定换成第 2 版，同一眼里看到第 1 版的旧问题和第 2 版对 x 的申诉：
 // 旧问题丢掉，申诉照样先核对，不能跟着一起丢、先发信让开发去改 x。（第五轮评审 G-F35）
 func TestAppealSurvivesDroppedQuestion(t *testing.T) {
-	j := newJudge(t)
-	j.record("restart", facts{})
-	j.record("step", facts{Code: "a"})
-	j.record("step", facts{Code: "a", Receipt: j.Gate.Letter.ID})
+	j := s4Judge(t)
+	t0 := j.snapshot()
+	j.record("step", facts{Code: t0.Code})
+	j.record("step", facts{Code: t0.Code, Receipt: j.Gate.Letter.ID})
 	j.record("check.result", facts{Result: &result{Fails: []issue{}}})
 	j.record("review.result", facts{Result: &result{Open: []issue{{ID: "x", Text: "待改"}}}})
-	if j.record("step", facts{Code: "a"}) != "return" {
+	if j.record("step", facts{Code: t0.Code}) != "return" {
 		t.Fatal("没摆成要验的样子：评审有意见，该退回")
 	}
-	j.record("step", facts{Code: "a"})
+	j.record("step", facts{Code: t0.Code})
 	j.record("ctl.contract", facts{ID: "v2", Message: &task.Message{Op: "contract", Args: []string{"2", "新约定"}}})
 	if j.Gate.Contract != 2 || len(j.Gate.Open) != 1 {
 		t.Fatalf("没摆成要验的样子：该换到第 2 版、x 还开着，实际第 %d 版，开着 %v", j.Gate.Contract, j.Gate.Open)
@@ -38,7 +38,6 @@ func TestAppealSurvivesDroppedQuestion(t *testing.T) {
 	inbox := mailDir() + "inbox"
 	letters, err := os.ReadDir(inbox)
 	task.Must(err)
-	t0 := task.Snapshot{Code: "a"}
 	d := j.observe(t0)
 	if d.Question == nil || d.Dispute == nil {
 		t.Fatal("没摆成要验的样子：旧问题和新申诉该同一眼读到")
