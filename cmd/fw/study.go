@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/channel"
 	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/proc"
@@ -40,6 +41,9 @@ func studyStage(kind, key, out, tree string) error {
 		return errors.New("调查请求已过期")
 	}
 	j := flow.StudyJob{InspectJob: flow.InspectJob{Spec: task.Config, Home: task.Home, ID: task.ID, User: os.Getenv("HOME"), Binary: task.Self, Tree: tree, Out: out}, Dir: task.Dir}
+	if e := channel.Enrich(&j); e != nil {
+		return e
+	}
 	res, e := j.Research(context.Background(), in)
 	if e != nil {
 		res.Problem = limitedNote(e.Error())

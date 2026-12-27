@@ -110,3 +110,21 @@ func TestExperimentStaysInDisposableSnapshot(t *testing.T) {
 		t.Fatal(v, e)
 	}
 }
+
+func TestObservedThreadOnly(t *testing.T) {
+	mock := new(observationStub)
+	s := Sources{Service: mock, Episode: json.RawMessage(`{"episodeId":"alarm","site":"test"}`)}
+	ask := func(a string) Evidence { return s.Query(t.Context(), Query{"feishu_get_thread_messages", a}) }
+	if ask("{}").Problem == "" {
+		t.Fatal("thread without observation")
+	}
+	s.ChatID, s.ThreadID = "c", "thread"
+	for _, q := range []string{"null", `{"chatId":"other"}`, `{"limit":51}`, `{"threadId":"other"}`} {
+		if ask(q).Problem == "" {
+			t.Fatal(q)
+		}
+	}
+	if mock.calls != 0 || ask(`{"limit":25}`).Problem != "" || mock.calls != 1 || !strings.Contains(mock.last, `"threadId":"thread"`) || !strings.Contains(mock.last, `"chatId":"c"`) {
+		t.Fatal(mock)
+	}
+}

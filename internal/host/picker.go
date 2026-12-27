@@ -14,7 +14,19 @@ func (h *Host) Picker(ctx context.Context, root string, argv ...string) error {
 		return errors.New("请选择 Rex 终端和项目目录")
 	}
 	h.CheckVersion()
-	cmd := []string{"new", "飞轮 · 选择", "--shell=none", "-c", root, "--env", "FW_HOME=" + task.Home, "--env", "REX_SERVER=" + h.Server}
+	return h.named(ctx, "飞轮 · 选择", root, argv)
+}
+
+// Listener keeps the exact two-argument command used by the Rex recovery rule.
+func (h *Host) Listener(ctx context.Context) error {
+	if h.Mode != "rex" || h.Server == "" || !filepath.IsAbs(task.Home) {
+		return errors.New("请选择 Rex 服务")
+	}
+	h.CheckVersion()
+	return h.named(ctx, "飞轮", task.Home, []string{"listen"})
+}
+func (h *Host) named(ctx context.Context, title, root string, argv []string) error {
+	cmd := []string{"new", title, "--shell=none", "-c", root, "--env", "FW_HOME=" + task.Home, "--env", "REX_SERVER=" + h.Server}
 	if h.Rex != "" {
 		cmd = append(cmd, "--env", "FW_REX="+h.Rex)
 	}

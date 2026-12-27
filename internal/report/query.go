@@ -27,6 +27,7 @@ type Service interface {
 type Sources struct {
 	Service            Service
 	Episode, History   json.RawMessage
+	ThreadID, ChatID   string
 	User, Home, Parent string
 	Repo               project.Git
 	Files              project.Material
@@ -160,6 +161,17 @@ func (s Sources) lookup(ctx context.Context, f *Evidence, q Query) error {
 		}
 		f.From, f.To = a.Start, a.End
 		args = task.JSON(a)
+	case "feishu_get_thread_messages":
+		var a struct {
+			Limit int `json:"limit"`
+		}
+		if s.ChatID == "" || s.ThreadID == "" || parseQuery(q.Args, &a) != nil || strings.TrimSpace(q.Args) == "null" || a.Limit < 0 || a.Limit > 50 {
+			return errors.New("请先等原告警话题送来消息，只能查询最近五十条")
+		}
+		if a.Limit == 0 {
+			a.Limit = 20
+		}
+		args = task.JSON(map[string]any{"episodeId": scope.EpisodeID, "threadId": s.ThreadID, "chatId": s.ChatID, "limit": a.Limit})
 	case "alert_get_context":
 		if q.Args != "{}" {
 			return errors.New("只能查询当前告警")

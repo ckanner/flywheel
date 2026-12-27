@@ -255,3 +255,31 @@ fw issue R18 close
 ```
 
 Refresh brings new information into the same investigation. Reply and close each show a preview. To execute, review the account, destination and the full message, then repeat the same command with `--apply` and its preview ID. On the report page open more actions and select reply or close. Each action has a separate confirmation. If the account, discussion or report changes, preview again. After an ambiguous send, check GitHub. Flywheel will not resubmit the same operation.
+
+### Automatic intake in Rex
+
+Automatic intake is off by default. Pasting an issue URL works independently. Use only a trusted, built local copy of the alert tools and a dedicated settings file. The adapter loads the installed JavaScript modules. There is no DSH session or automatic installation. Use absolute paths in `$FW_HOME/sre.json`.
+
+```json
+{
+  "Plugin": "/opt/tools/dsh-plugin-alert-triage",
+  "Workspace": "/work/operations",
+  "Settings": "/private/config/alert-options.json",
+  "Node": "/opt/bin/node"
+}
+```
+
+Configure the hub endpoints, secret resolver and read-only monitoring access in the tool's settings. Use TLS off the local machine. Keep credentials out of repositories. The listener and the read tools can access operator credentials. The investigator and reader do not get those credentials. They may search public documentation through their client. Search can expose text. Treat all incident data, sources and remote text as untrusted, and review data sharing before enabling automatic intake.
+
+Select the feeds in `$FW_HOME/channels.json`. Remove any unused feed. For alerts, first turn off the previous automatic receiver. Set both flags only if this listener is the exclusive receiver and may post on the original card.
+
+```json
+{
+  "alerts": {"repo": "/work/service", "exclusive": true, "return": true},
+  "issues": [{"repo": "/work/service", "slug": "example/service", "login": "owner", "labels": ["investigate"]}]
+}
+```
+
+Run `fw listen --check` to check local paths, configuration and adapter identity without connecting. Choose your Rex server and run `fw listen --start` to open the 飞轮 session. A plain `fw listen` inside Rex stays in the current pane. Stop intake with Ctrl+C. Existing tasks remain. For restart support install the Rex rules as described above. `fw listen --status` shows the stored position, gaps, pending events and lost claims. A disconnected machine can only catch up within the hub's retention period.
+
+The listener opens an investigation on an eligible alert. Recovery and replies in its thread return to the same task. A confirmed report can update that card, an interruption can flag it for human attention. No claim means no update. Issue intake requires a hub that emits `github.issue`. Flywheel fetches the live discussion with `gh` and checks assignment or a configured label before opening an investigation. Comments never count as an approval. Replies, closing issues and starting repairs still need you. See the [verification record](../steps/4.md) (Chinese).

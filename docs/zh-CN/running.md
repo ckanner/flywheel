@@ -182,3 +182,31 @@ fw issue R18 close
 ```
 
 刷新把新材料送回原调查。回复、关闭各自先预览。核对账号、目的地和全文后，在原命令末尾加 `--apply` 和这次预览编号。也可在报告页的更多操作里选回复或关闭，分别确认。账号、讨论或报告有变须重新预览。发送结果不明时先到 GitHub 核对，飞轮不会重复提交同一次操作。
+
+### 在 Rex 里自动接收
+
+默认关闭自动接收，手动贴 issue 链接不受影响。使用已构建、可信的本机告警工具和单独的设置文件。适配器直接载入安装好的 JavaScript 模块，无需启动 DSH 会话，也不会自动安装插件。在 `$FW_HOME/sre.json` 里写绝对路径。
+
+```json
+{
+  "Plugin": "/opt/tools/dsh-plugin-alert-triage",
+  "Workspace": "/work/operations",
+  "Settings": "/private/config/alert-options.json",
+  "Node": "/opt/bin/node"
+}
+```
+
+在工具设置里指定中枢地址、密钥来源和只读监控账号。连接其他机器必须用 TLS。凭据不要放在仓库里。接收器和只读工具可以使用运维凭据，调查与复核会话拿不到这些凭据。两者可以通过客户端搜索公开文档。搜索可能把文字发出去，外部材料、代码和网页内容都不可信，开启前请确认数据可以交给相应服务。
+
+在 `$FW_HOME/channels.json` 里选择要接的来源。不用的条目删掉。接收告警前先关闭原来的自动接收。确认由飞轮独占接收且允许它更新原卡片，才能把两个开关都打开。
+
+```json
+{
+  "alerts": {"repo": "/work/service", "exclusive": true, "return": true},
+  "issues": [{"repo": "/work/service", "slug": "example/service", "login": "owner", "labels": ["investigate"]}]
+}
+```
+
+先用 `fw listen --check` 在本机核对路径、配置和工具版本，这一步不会连接中枢。选好 Rex 服务后运行 `fw listen --start`，打开“飞轮”会话。在 Rex 窗格中直接运行 `fw listen` 就留在当前窗格里。按 Ctrl+C 停止接收，保留已开的任务。需要重启恢复时装好前面提到的 Rex 规则。`fw listen --status` 显示已存序号、断档数、待处理事件和失去的认领数。离线时只能补收中枢还留着的事件。
+
+符合条件的告警进入“弄清楚”。恢复事件、原话题追问都进原任务。核实后的结论可以更新原卡片，调查中断会提醒人工查看。失去认领就停止更新。自动接 issue 要求中枢支持 `github.issue`。飞轮用 `gh` 重新取讨论，核对指派人或配置的标签后才开调查。评论不能算批准。回复、关闭和开始修复仍由你决定。见[验收记录](../steps/4.md)。

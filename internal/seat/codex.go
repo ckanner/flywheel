@@ -22,6 +22,10 @@ func (r Request) codexConfig(interactive bool) string {
 	} else {
 		b.WriteString("approval_policy = \"never\"\n")
 	}
+	// Allow the client's search tool while the local shell remains offline.
+	if r.Role == "investigator" || r.Role == "report-review" {
+		b.WriteString("web_search = \"live\"\n")
+	}
 	fmt.Fprintf(&b, `default_permissions = "flywheel"
 [features]
 hooks = %t

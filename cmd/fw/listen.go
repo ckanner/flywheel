@@ -1,0 +1,206 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/ckanner/flywheel/internal/channel"
+	"github.com/ckanner/flywheel/internal/flow"
+	"github.com/ckanner/flywheel/internal/host"
+	ghissue "github.com/ckanner/flywheel/internal/issue"
+	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/project"
+	"github.com/ckanner/flywheel/internal/sre"
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+type localTasks struct{ home string }
+
+func (l localTasks) directory(a channel.Launch) string { return filepath.Join(l.home, "tasks", a.Task) }
+func (l localTasks) inspect(a channel.Launch) (string, task.Spec, error) {
+	dir := l.directory(a)
+	var s task.Spec
+	var instance string
+	if info, e := os.Lstat(dir); e != nil {
+		return "", s, e
+	} else if !info.IsDir() {
+		return "", s, errOldPanel
+	}
+	if paletteRead(dir, "spec.json", &s) != nil || s.Main != a.Repo || paletteRead(dir, "mailbox.json", &instance) != nil || !task.ValidInstance(instance) {
+		return "", s, errOldPanel
+	}
+	if s.Inquiry == nil || s.Inquiry.Study == nil || s.Inquiry.Study.Source != a.Initial {
+		return "", s, errOldPanel
+	}
+	return instance, s, nil
+}
+func (l localTasks) invoke(ctx context.Context, repo, version string, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, task.Self, args...)
+	c.Dir = repo
+	c.Env = append(os.Environ(), "FW_HOME="+l.home, panelEnv+"="+version)
+	// The listener does not expose clients' output or incoming material in Rex.
+	c.Stdout, c.Stderr = io.Discard, io.Discard
+	c.WaitDelay = time.Second
+	return c.Run()
+}
+func (l localTasks) Open(ctx context.Context, a channel.Launch) (string, error) {
+	inst, _, e := l.inspect(a)
+	if e == nil || !os.IsNotExist(e) {
+		return inst, e
+	}
+	m, e := flow.ReadMaterial(l.home, a.Task, a.Initial)
+	if e != nil || m.Source != a.Source {
+		return "", errOldPanel
+	}
+	request := issueQuestion
+	if a.Source == "alert" {
+		request = "查清这条告警的归属、影响和原因，核对恢复情况并给出下一步建议。"
+	}
+	e = l.invoke(ctx, a.Repo, "", "start", a.Task, "--repo", a.Repo, "--kind", "investigate", "--material", a.Initial, "--request", request)
+	// A failed launcher can still have durably created the task.
+	inst, _, readErr := l.inspect(a)
+	if readErr == nil {
+		return inst, nil
+	}
+	return "", errors.Join(e, readErr)
+}
+func (l localTasks) state(r channel.Route) (task.Spec, *task.State, error) {
+	inst, s, e := l.inspect(r.Launch)
+	if e != nil || inst != r.Instance {
+		return s, nil, errOldPanel
+	}
+	var p published
+	if paletteRead(l.directory(r.Launch), "state.json", &p) != nil || p.State == nil || p.Gate == nil {
+		return s, nil, errOldPanel
+	}
+	return s, p.State, nil
+}
+func (l localTasks) Follow(ctx context.Context, r channel.Route, hash string) error {
+	s, p, e := l.state(r)
+	if e != nil {
+		return e
+	}
+	if p.Stopped {
+		return nil
+	}
+	if p.Study == nil {
+		return errOldPanel
+	}
+	return l.invoke(ctx, r.Repo, pageVersion(r.Instance, s.Version(), p), "ctl", "study-input", r.Task, hash)
+}
+func (l localTasks) Inspect(ctx context.Context, r channel.Route) (channel.Observation, error) {
+	_, s, e := l.state(r)
+	o := channel.Observation{Instance: r.Instance, State: s}
+	if e != nil {
+		return o, e
+	}
+	if s.Stopped || !s.FinishedStudy() || s.Study.Paper == r.Last {
+		return o, nil
+	}
+	// Reopen the evidence, frozen source and independent judgment before
+	// returning a conclusion to a hub. State alone cannot certify a finding.
+	link, b, e := flow.Link(ctx, l.home, r.Repo, r.Task, s.Study.Paper)
+	if e != nil || link.Instance != r.Instance || link.Preliminary {
+		return o, errOldPanel
+	}
+	o.Paper, o.Answer, o.Scene = link.Paper, b.Paper.Answer, b.Scene
+	return o, nil
+}
+
+func listenerProjects(ctx context.Context, c channel.Rules) error {
+	check := func(root string) error {
+		g, e := project.Repository(ctx, root)
+		if e != nil || g.Dir != root {
+			return errors.New("渠道的项目路径需要指向实际的 Git 仓库根目录")
+		}
+		return nil
+	}
+	if c.Alerts != nil {
+		if e := check(c.Alerts.Repo); e != nil {
+			return e
+		}
+	}
+	for _, rule := range c.Issues {
+		if e := check(rule.Repo); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func listen(args []string) error {
+	if len(args) > 1 || len(args) == 1 && args[0] != "--check" && args[0] != "--status" && args[0] != "--start" {
+		return errors.New("用法 fw listen [--check | --status | --start]")
+	}
+	task.Init("listen", "channels")
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer cancel()
+	rules, e := channel.Load(task.Home)
+	if e != nil {
+		return e
+	}
+	if len(args) == 1 && args[0] == "--status" {
+		s, e := channel.Open(task.Home, "hub")
+		if e != nil {
+			return e
+		}
+		summary, e := s.Status()
+		if e == nil {
+			fmt.Println(string(task.JSON(summary)))
+		}
+		return e
+	}
+	if e = listenerProjects(ctx, rules); e != nil {
+		return e
+	}
+	sdk, e := sre.Load(task.Home)
+	if e != nil {
+		return e
+	}
+	ver, e := sdk.Version(ctx)
+	if e != nil {
+		return e
+	}
+	if len(args) == 1 && args[0] == "--check" {
+		fmt.Printf("运维插件 %s %s，告警 %t，issue 仓库 %d。尚未连接。\n", ver.Version, ver.Build, rules.Alerts != nil, len(rules.Issues))
+		return nil
+	}
+	h := host.FromEnv()
+	if h.Mode != "rex" || h.Server == "" {
+		return errors.New("请指定 Rex 服务")
+	}
+	if len(args) == 1 || os.Getenv("REX_BLOCK") == "" {
+		return h.Listener(ctx)
+	}
+	store, e := channel.Open(task.Home, "hub")
+	if e != nil {
+		return e
+	}
+	lock, e := proc.Lock(filepath.Join(task.Home, "inbound", "listener.lock"), time.Now().Add(2*time.Second))
+	if e != nil {
+		return errors.New("已有接收进程或无法独占接收目录")
+	}
+	defer lock.Close()
+	d := channel.Driver{Home: task.Home, Store: store, Rules: rules, Tasks: localTasks{task.Home}, GitHub: ghissue.CLI, Hub: sdk}
+	fmt.Println("飞轮 · 正在接收。按 Ctrl+C 停止接收，已开的任务保留。")
+	var mu sync.Mutex
+	var last time.Time
+	return d.Run(ctx, sdk, func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(last) > 10*time.Second {
+			fmt.Fprintln(os.Stderr, err)
+			last = time.Now()
+		}
+	})
+}

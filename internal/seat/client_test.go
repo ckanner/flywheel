@@ -215,3 +215,33 @@ func TestPlanningPolicies(t *testing.T) {
 		}
 	}
 }
+
+func TestReportSearchWithoutShellEgress(t *testing.T) {
+	for _, role := range []string{"investigator", "report-review"} {
+		r := testRequest(t, "codex")
+		r.Role = role
+		cfg := r.codexConfig(false)
+		if !strings.Contains(cfg, `web_search = "live"`) || !strings.Contains(cfg, "[permissions.flywheel.network]\nenabled = false") || strings.Contains(cfg, `"." = "write"`) {
+			t.Fatal("search must not grant terminal access")
+		}
+		r = testRequest(t, "claude")
+		r.Role = role
+		cmd, e := r.Start([]byte(`{"type":"object"}`))
+		if e != nil || !slices.Contains(cmd.Args, "Read,Glob,Grep,WebSearch") {
+			t.Fatal("unexpected tools", e)
+		}
+		var p struct {
+			Permissions struct{ Allow, Deny []string }
+		}
+		for path, v := range cmd.Files {
+			if strings.HasPrefix(filepath.Base(path), "settings-") {
+				if e = json.Unmarshal(v, &p); e != nil {
+					t.Fatal(e)
+				}
+			}
+		}
+		if !slices.Contains(p.Permissions.Allow, "WebSearch") || !slices.Contains(p.Permissions.Deny, "Bash") || !slices.Contains(p.Permissions.Deny, "WebFetch") || !slices.Contains(p.Permissions.Deny, "Edit") {
+			t.Fatal(p)
+		}
+	}
+}

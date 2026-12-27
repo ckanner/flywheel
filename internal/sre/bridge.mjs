@@ -47,10 +47,18 @@ async function query(q, clients) {
   if (!allowed.includes(q.name)) throw Error('not a read tool')
   const { createTriageTools } = await plugin('tools')
   const { createMcpServer } = await plugin('mcp')
-  const tools = createTriageTools({settings:clients.settings,hubClient:clients.hub,grafanaClient:clients.grafana,stateStore:clients.stateStore})
+  let args=q.args
+  let getBoundContext
+  if (q.name==='feishu_get_thread_messages') {
+    const {threadId,chatId,episodeId,limit}=q.args
+    if (!threadId || !chatId || !episodeId) throw Error('thread is not bound')
+    getBoundContext=()=>({episodeId,threadContext:{chatId,threadId}})
+    args={limit}
+  }
+  const tools = createTriageTools({settings:clients.settings,hubClient:clients.hub,grafanaClient:clients.grafana,stateStore:clients.stateStore,getBoundContext})
     .filter(t => t.name === q.name)
   const server = createMcpServer({tools})
-  const response = await server.handleMessage({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:q.name,arguments:q.args}},AbortSignal.timeout(23000))
+  const response = await server.handleMessage({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:q.name,arguments:args}},AbortSignal.timeout(23000))
   if (response?.error || !response?.result || response.result.isError) throw Error('query unavailable')
   return response.result.structuredContent
 }
@@ -63,16 +71,16 @@ async function source({settings,secrets}) {
   const ws=await openWebSocket({url:url.href,headers:token?{Authorization:'Bearer '+token}:{},
    onMessage(line) {
      const f=JSON.parse(line)
-     if (f.type==='hello') {send({type:f.type,boot:f.bootId});return}
+     if (f.type==='hello') {send({type:f.type,boot:f.bootId,latest:f.latestSeq});return}
      const event={boot:f.bootId,seq:f.seq,type:f.type}
      if (f.type==='episode.event') {
        const e=f.episode
-       Object.assign(event,{id:e.episodeId,eligible:eligible(e,Date.now()),resolved:e.status==='resolved',
-         identity:e.episodeId+'|'+f.eventKind+'|'+(e.version??e.updatedAtMs??f.seq),payload:redactValue(e)})
+       Object.assign(event,{id:e.episodeId,kind:f.eventKind,chat:e.chatId,root:e.cardMessageId,eligible:eligible(e,Date.now()),resolved:e.status==='resolved',
+         identity:e.episodeId+'|'+f.eventKind+'|'+(e.version??e.lastUpdatedAtMs??f.seq),payload:redactValue(e)})
      } else if (f.type==='thread.reply') {
-       Object.assign(event,{id:f.episodeId,payload:redactValue(f.messages),identity:f.rootMessageId+'|'+f.messages.map(m=>m.messageId).join('|')})
+       Object.assign(event,{id:f.episodeId,threadId:f.threadId,chat:f.chatId,root:f.rootMessageId,kind:f.channel,payload:redactValue(f.messages),identity:f.rootMessageId+'|'+f.messages.map(m=>m.messageId).join('|')})
      } else if (f.type==='github.issue') {
-       Object.assign(event,{id:f.url,identity:f.deliveryId,payload:{url:f.url}})
+       Object.assign(event,{id:f.url,actor:f.sender,identity:f.deliveryId,payload:{url:f.url}})
      }
      send(event)
    }})
@@ -102,6 +110,10 @@ async function main() {
   if(op==='stream')return source(clients)
   const {hub}=clients
   const signal=AbortSignal.timeout(15000)
+  if(op==='receipt'){
+    const {episodeId,chatId,cardMessageId,claimedBy,triageState,analysis}=await hub.getEpisode(input.id,signal)
+    return proof({episodeId,chatId,cardMessageId,claimedBy,triageState,analysis})
+  }
   if(op==='claim')return send(await hub.claimEpisode(input.id,input.body,signal))
   if(op==='renew')return send(await hub.heartbeatEpisode(input.id,input.body,signal))
   if(op==='complete'){
@@ -112,6 +124,6 @@ async function main() {
   throw Error('unsupported operation')
 }
 try {await main()} catch(e) {
-  process.stderr.write(e?.status===409?'claim unavailable':'operation unavailable')
-  process.exitCode=e?.status===409?9:1
+  process.stderr.write([404,409].includes(e?.status)?'claim unavailable':'operation unavailable')
+  process.exitCode=[404,409].includes(e?.status)?9:1
 }

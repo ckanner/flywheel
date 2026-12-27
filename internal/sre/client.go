@@ -204,6 +204,7 @@ func (c Config) Stream(ctx context.Context, boot string, seq int64, receive func
 }
 
 type Lease struct {
+	Completed        bool `json:",omitempty"`
 	EpisodeID        string
 	LeaseToken       string
 	LeaseExpiresAtMS int64
@@ -219,7 +220,7 @@ func (c Config) Claim(ctx context.Context, id, worker, session string) (Lease, e
 	return v, e
 }
 func (c Config) Renew(ctx context.Context, v Lease, worker, session string) (Lease, error) {
-	if !v.OK || v.LeaseToken == "" || v.LeaseExpiresAtMS <= time.Now().UnixMilli() {
+	if v.Completed || !v.OK || v.LeaseToken == "" || v.LeaseExpiresAtMS <= time.Now().UnixMilli() {
 		return Lease{}, ErrLost
 	}
 	var receipt Lease
@@ -237,6 +238,20 @@ func (c Config) Complete(ctx context.Context, v Lease, worker string, analysis a
 	if v.LeaseExpiresAtMS <= time.Now().UnixMilli() || !v.OK || v.LeaseToken == "" {
 		return ErrLost
 	}
+	return c.submit(ctx, v, worker, analysis)
+}
+
+// After the first confirmed completion the hub no longer renews this lease.
+// Only the same owner and original capability can amend that same card.
+// A missing or conflicting record disarms the route. Never send a fallback
+// anchor that could create a record after the hub has forgotten it.
+func (c Config) Update(ctx context.Context, v Lease, worker string, analysis any) error {
+	if !v.Completed || !v.OK || v.LeaseToken == "" || v.EpisodeID == "" {
+		return ErrLost
+	}
+	return c.submit(ctx, v, worker, analysis)
+}
+func (c Config) submit(ctx context.Context, v Lease, worker string, analysis any) error {
 	var receipt struct {
 		OK        bool
 		EpisodeID string
@@ -248,4 +263,19 @@ func (c Config) Complete(ctx context.Context, v Lease, worker string, analysis a
 		return ErrLost
 	}
 	return nil
+}
+
+// Receipt reads only the ownership and analysis of this episode. It never
+// sends a replacement when the original card has vanished.
+type Receipt struct {
+	EpisodeID, ChatID, CardMessageID, ClaimedBy, TriageState string
+	Analysis                                                 json.RawMessage
+}
+
+func (c Config) Receipt(ctx context.Context, id string) (r Receipt, e error) {
+	e = c.run(ctx, "receipt", map[string]string{"id": id}, &r)
+	if e == nil && (r.EpisodeID != id || r.TriageState == "") {
+		e = ErrUnavailable
+	}
+	return
 }

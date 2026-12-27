@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/channel"
 	"github.com/ckanner/flywheel/internal/flow"
 	ghissue "github.com/ckanner/flywheel/internal/issue"
 	"github.com/ckanner/flywheel/internal/panel"
@@ -18,11 +19,6 @@ import (
 )
 
 const issueQuestion = "弄清这条 issue 说的是什么，涉及哪里，影响多大，建议如何处理。核实讨论和关联的合并请求。"
-
-func issueMaterial(x ghissue.Snapshot) (flow.Material, error) {
-	text, e := x.Data()
-	return flow.Material{Source: "issue", Identity: x.URL, Event: x.Digest(), Text: text}, e
-}
 
 func fromIssue(ctx context.Context, link string) (flow.Material, error) {
 	r, e := ghissue.Parse(link)
@@ -33,7 +29,7 @@ func fromIssue(ctx context.Context, link string) (flow.Material, error) {
 	if e != nil {
 		return flow.Material{}, e
 	}
-	return issueMaterial(x)
+	return channel.IssueMaterial(x)
 }
 
 // A pasted issue is always a request for an investigation. No classifier
