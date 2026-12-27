@@ -50,9 +50,13 @@ type published struct {
 }
 
 type runner struct {
-	content contentScan
-	scan    chatScan
-	status  *proc.Judge
+	oversize      string
+	logNote       string
+	retentionNote string
+	releasedNote  string
+	content       contentScan
+	scan          chatScan
+	status        *proc.Judge
 	*task.State
 	h *host.Host
 	// 只有裁判主循环决定是否收结果，后台只负责执行和收尾。
@@ -241,6 +245,7 @@ func judge(parent int, status *proc.Judge) {
 		// 即使不再轮询业务（包括已交付），守护和客户端都退出后也得有人核空。
 		if (!j.Cleanup || !slices.Contains(j.Held, "seat")) && task.Awake() >= nextGuards {
 			j.look("检查守护", j.collectGuards)
+			j.sweepLeftovers()
 			nextGuards = task.Awake() + 1000
 		}
 		if j.issues[mailSource].count == 0 && j.Mailbox == "" && task.Awake() >= next {
@@ -325,8 +330,7 @@ func (j *runner) publish() {
 	}
 	syncHookProblem(j.State)
 	j.Unread = j.computeUnread()
-	j.Warning = j.warnings()
-	task.Save(task.Dir+"state.json", published{j.State, j.Warning})
+	j.writeState()
 	j.draw()
 }
 
@@ -1218,7 +1222,9 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	if !j.Gate.Done && m.Op == "reopen" && len(m.Args) == 1 && !j.prepareReopen(m.Args[0], &d) {
 		return "", false
 	}
-	if !j.Gate.Done && isPageOp(m.Op) {
+	if !j.Gate.Done && isPageOp(m.Op) && j.oversize != "" {
+		d.Refusal = j.oversize
+	} else if !j.Gate.Done && isPageOp(m.Op) {
 		ready, wait := j.checkPage(&d)
 		if wait != "" {
 			j.requestWait = wait
@@ -1492,7 +1498,7 @@ func (j *runner) warnings() string {
 	if j.PlanWarning != "" {
 		reasons = append(reasons, j.PlanWarning)
 	}
-	for _, msg := range []string{j.content.checking, j.content.warning, j.content.pinWarning} {
+	for _, msg := range []string{j.content.checking, j.content.warning, j.content.pinWarning, j.logNote, j.releasedNote, j.retentionNote} {
 		if msg != "" {
 			reasons = append(reasons, msg)
 		}

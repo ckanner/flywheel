@@ -136,8 +136,14 @@ func (j *runner) start(t task.Snapshot) {
 	}
 	dir := task.Dir + "rounds/" + task.Num(n) + "/" + s.Stage + "-" + task.Token()
 	tree, out := dir+"/tree", dir+"/out"
+	// 暂停等请求会用 panic 中断只读命令。交给进程组之前，这一份仍由铺副本的人负责。
+	handed := false
+	defer func() {
+		if !handed {
+			removeTree(tree)
+		}
+	}()
 	if err := t.FreezeForCheck(tree); err != nil {
-		removeTree(tree)
 		if task.ReadIssue(err) {
 			// 每一眼的副本名都不同，同一次检查不能因此永远只有第一次失败。
 			j.result("铺检查副本", &os.PathError{Op: "铺" + s.Stage + "副本", Path: task.Dir + "rounds/", Err: err})
@@ -153,6 +159,7 @@ func (j *runner) start(t task.Snapshot) {
 	if s.Stage == "verify" || s.Stage == "appeal" {
 		env = append(env, "FW_ISSUE="+s.Dispute.Issue, "FW_EVIDENCE="+s.Dispute.Evidence)
 	}
+	handed = true
 	j.job = proc.Start(s.Stage, cmd, tree, out, env, j.jobKey()...)
 }
 
@@ -188,6 +195,7 @@ func (j *runner) completed() *facts {
 	}
 	ok, err := job.Result()
 	var d facts
+	d.Output = strings.TrimPrefix(job.Out, task.Dir)
 	if ok {
 		var r result
 		path := job.Out + "/result.json"
@@ -434,5 +442,14 @@ func (j *runner) recoverGroups() string {
 		return j.Problem
 	}
 	removeCopies(end, j.status)
+	if end.IsZero() {
+		end = time.Now().Add(time.Second)
+	}
+	if j.Mailbox == "" || j.Stopped {
+		j.releasedNote = proc.Released(end)
+	}
+	if j.releasedNote != "" {
+		j.publish()
+	}
 	return ""
 }

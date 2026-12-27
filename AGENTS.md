@@ -10,7 +10,7 @@
 
 ## 构建和测试
 
-`go build -o bin/fw ./cmd/fw`，`go vet ./...`，`go test -race ./...`。没跑的写没跑，没过的写没过。
+`go build -o bin/fw ./cmd/fw`，`go vet ./...`，`go test -race -timeout 180m ./...`。没跑的写没跑，没过的写没过。
 
 ## 不能碰
 

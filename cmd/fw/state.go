@@ -48,7 +48,7 @@ func printState() {
 		result.published = published{State: &task.State{}}
 		result.Snapshot = true
 		if restored, why := rebuild(); why == nil {
-			result.State = restored
+			result.State = visibleState(restored)
 			result.Warning = restored.JobWarning
 		} else if !active {
 			result.Problem = fmt.Sprintf("%v，%v", err, why)
@@ -80,6 +80,10 @@ func printState() {
 		result.Line, result.Needs, result.Snapshot = "已停止", false, true
 		if issue == nil {
 			result.PaneWarning = host.PaneWarning()
+			task.Config.Keep = task.OptionalSpec().Keep
+			if left := leftovers(result.State, result.Warning, true); left != "" {
+				result.Warning = strings.TrimSpace(result.Warning + "\n" + left)
+			}
 			if copies := leftoverCopies(); copies != "" {
 				result.Warning = strings.TrimSpace(result.Warning + "\n" + copies)
 			}
@@ -206,6 +210,13 @@ func printState() {
 		}
 	}
 	result.MailProof = nil
+	var size oversizeNotice
+	if e := task.ReadJSON(task.Dir+"oversize.json", &size); e == nil && size.Seq > result.Seq {
+		result.Needs, result.Snapshot = true, true
+		result.Warning = strings.TrimSpace(result.Warning + "\n" + size.Reason)
+	} else if e != nil && !os.IsNotExist(e) {
+		result.Warning = strings.TrimSpace(result.Warning + "\n" + e.Error())
+	}
 	_, err = fmt.Println(string(task.JSON(result)))
 	task.Must(err)
 }

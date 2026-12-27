@@ -170,6 +170,12 @@ func (j *Judge) Listen() func() {
 // 也不依赖上一代裁判留下的内存记录。答复的临时文件只有本协程会写。
 func sweepProbes(previous []string) []string {
 	for _, path := range previous {
+		if r := task.FileOwner(path); r.PID != 0 {
+			var live bool
+			if Protect(func() { live = r.Alive() }) != nil || live {
+				continue
+			}
+		}
 		task.Unlink(path)
 	}
 	paths, _ := task.List("in/probe")

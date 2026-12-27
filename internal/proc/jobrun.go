@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -91,6 +92,10 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 		}
 		save()
 		j.success = ok && j.failure == nil && j.cleanup.Load() == nil
+		// 到这里组已核空，输出也已交清。队列只保留没成功的那几份。
+		if j.success && j.Kind == "queue" && filepath.Dir(j.Out) == task.Dir+"queue" && task.ValidInstance(filepath.Base(j.Out)) {
+			_ = task.RemoveAll(j.Out)
+		}
 		if !ok && j.failure == nil && j.cleanup.Load() == nil {
 			if phase == "running" {
 				if last := LastLine(r.Out + "/worker.out"); last != "" {

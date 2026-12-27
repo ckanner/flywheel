@@ -55,7 +55,11 @@ func WakeLog() (*os.File, error) {
 
 func logOutput(cmd *exec.Cmd, path string) *os.File {
 	task.Point("output")
-	f, err := task.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	flags := os.O_CREATE | os.O_EXCL | os.O_WRONLY
+	if strings.Contains(path, "-guard-") {
+		flags |= unix.O_EXLOCK
+	}
+	f, err := task.OpenFile(path, flags, 0600)
 	task.Must(err)
 	cmd.Stdout, cmd.Stderr = f, f
 	return f

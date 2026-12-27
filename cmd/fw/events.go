@@ -22,6 +22,7 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
+	Output       string           `json:",omitempty"`
 	Cursor       *task.Cursor     `json:",omitempty"`
 	Gen          task.Generation  `json:",omitempty"`
 	Letter       int              `json:",omitempty"`
@@ -601,6 +602,19 @@ func (j *runner) apply(e *event) string {
 		}
 	case "transcript.read":
 	case "check.result", "review.result", "verify.result", "appeal.result":
+		if d.Output != "" {
+			if s.Outputs == nil {
+				s.Outputs = map[string]string{}
+			}
+			if s.Stage == "check" {
+				delete(s.Outputs, "verify")
+				delete(s.Outputs, "appeal")
+			}
+			if s.Stage == "review" {
+				delete(s.Outputs, "review")
+			}
+			s.Outputs[s.Stage] = d.Output
+		}
 		j.finish(d.Result, w, zeroIfNil(d.Moment))
 		s.JobWarning = d.Problem
 		if d.WriteFail && d.Result == nil && s.Stage != "verify" {

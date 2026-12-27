@@ -29,7 +29,7 @@ type Client struct {
 type Spec struct {
 	Name, Tree                    string
 	Segments                      int
-	Reopen                        int
+	Reopen, Keep                  int
 	Dev, Plan                     Client
 	Check, Review, Verify, Appeal []string
 	MS                            struct{ Poll, Grace, Lost, Hook, Git, Rex, Judge, Seat, Run, Ready, Wake, Job, Startup, Quiet, Orphan, Refresh int }
@@ -286,12 +286,14 @@ func present(err error) bool {
 	return true
 }
 
+const JSONLimit = 16 << 20
+
 func ReadJSON(path string, v any) error {
 	_, spec := v.(*Spec)
 	return readJSON(path, v, spec)
 }
 func readJSON(path string, v any, strict bool) error {
-	b, err := ReadFile(path, 16<<20)
+	b, err := ReadFile(path, JSONLimit)
 	if err != nil {
 		return err
 	}
@@ -377,7 +379,7 @@ func put(path string, b []byte, mode os.FileMode, current func() bool) bool {
 	}
 	mustWrite(dir, err)
 	defer d.Close()
-	tmpPath := path + "." + Token() + ".tmp"
+	tmpPath := path + "." + ownedToken() + ".tmp"
 	tmp := filepath.Base(tmpPath)
 	Point("write")
 	f, err := d.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
@@ -426,7 +428,11 @@ func List(dir string) ([]string, error) {
 }
 
 func Post(dir string, m Message) string {
-	path := Dir + dir + Token() + ".json"
+	id := Token()
+	if dir == "in/probe/" {
+		id = ownedToken()
+	}
+	path := Dir + dir + id + ".json"
 	Save(path, m)
 	return path
 }
@@ -618,12 +624,14 @@ type Ruling struct {
 }
 
 type State struct {
-	Delivered   string   `json:",omitempty"`
-	PlanWarning string   `json:",omitempty"`
-	HookProblem string   `json:",omitempty"`
-	HookAsked   []string `json:",omitempty"`
-	Unread      []string `json:",omitempty"`
-	Rulings     []Ruling `json:",omitempty"`
+	Outputs     map[string]string `json:"outputs,omitempty"`
+	EventsBytes int64             `json:"events_bytes,omitempty"`
+	Delivered   string            `json:",omitempty"`
+	PlanWarning string            `json:",omitempty"`
+	HookProblem string            `json:",omitempty"`
+	HookAsked   []string          `json:",omitempty"`
+	Unread      []string          `json:",omitempty"`
+	Rulings     []Ruling          `json:",omitempty"`
 
 	Seq        int               `json:"seq"`
 	Gate       *gate.State       `json:"gate"`

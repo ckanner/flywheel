@@ -221,6 +221,10 @@ func main() {
 			v, why := releaseMail("release", time.Time{})
 			switch v {
 			case "放", "空", "归":
+				task.Config.Keep = task.OptionalSpec().Keep
+				if left := proc.Released(time.Now().Add(time.Second)); left != "" {
+					fmt.Fprintln(os.Stderr, left)
+				}
 				if why != "" {
 					fmt.Fprintln(os.Stderr, why)
 				}
@@ -265,6 +269,13 @@ func main() {
 			var copies string
 			if lock, err := proc.Lock(task.Dir+"run.lock", end); err == nil {
 				copies = removeCopies(end, nil)
+				var saved published
+				if task.ReadJSON(task.Dir+"state.json", &saved) == nil && saved.State != nil && saved.StopComplete {
+					task.Config.Keep = task.OptionalSpec().Keep
+					if left := leftovers(saved.State, saved.Warning, false); left != "" {
+						fmt.Fprintln(os.Stderr, left)
+					}
+				}
 				lock.Close()
 			} else {
 				copies = leftoverCopies()
@@ -389,6 +400,9 @@ func create(path string) {
 	b, e := task.ReadFile(path, 16<<20)
 	task.Must(e)
 	task.Must(task.DecodeInput(b, &task.Config))
+	if task.Config.Keep < 0 {
+		panic("keep 不能为负数")
+	}
 	if task.Config.Reopen < 0 {
 		panic("reopen 不能为负数")
 	}
