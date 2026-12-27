@@ -882,13 +882,16 @@ func New() *State {
 		Chats:     map[string]Cursor{},
 	}
 }
-func Append(data []byte) {
+
+// Append returns the durable line length including its newline, only after sync.
+func Append(data []byte) int64 {
 	Point("event")
 	path := Dir + "events.jsonl"
 	f, err := OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
 	// 裁判已试算了这一步，不能把写入失败当作一次可跳过的读取失败。
 	Must(err)
 	syncWrite(path, f, append(data, '\n'))
+	return int64(len(data)) + 1
 }
 
 // Root 只知道相对名，目录改过名时也不能用文件句柄上的旧路径。

@@ -439,3 +439,30 @@ func TestLateKnockAfterCodeChanged(t *testing.T) {
 		}
 	}
 }
+
+func TestCountCommittedEventsAcrossReplay(t *testing.T) {
+	j := newJudge(t)
+	j.record("restart", facts{})
+	j.record("ctl.pause", facts{ID: "a", Message: &task.Message{Op: "pause"}})
+	path := task.Dir + "events.jsonl"
+	full := task.Events(false)
+	if len(full) == 0 {
+		t.Fatal("no durable records")
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	task.Must(err)
+	_, err = file.WriteString(`{"seq":`)
+	task.Must(err)
+	task.Must(file.Close())
+	for _, repair := range []bool{false, true} {
+		back := replay(repair)
+		if j.EventsBytes != int64(len(full)) || back.EventsBytes != j.EventsBytes || !bytes.Equal(task.JSON(j.State), task.JSON(back.State)) {
+			t.Fatalf("live %d replay %d durable %d", j.EventsBytes, back.EventsBytes, len(full))
+		}
+		j = back
+	}
+	j.record("ctl.resume", facts{ID: "b", Message: &task.Message{Op: "resume"}})
+	if j.EventsBytes <= int64(len(full)) || j.EventsBytes != int64(len(task.Events(false))) || j.EventsBytes != replay(false).EventsBytes {
+		t.Fatal("new events after tail repair")
+	}
+}

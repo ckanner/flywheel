@@ -258,7 +258,7 @@ func (j *runner) record(kind string, d facts) string {
 			e.Data.Letter, e.Data.Knock, e.Data.Items = l.ID, l.Knock, l.Items
 		}
 		e.Data = e.Data.chatPaths(task.StoreChatPath)
-		task.Append(task.JSON(e))
+		j.EventsBytes += task.Append(task.JSON(e))
 		j.track(e)
 		j.Seq = e.Seq
 		j.publish()
