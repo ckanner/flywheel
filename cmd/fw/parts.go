@@ -123,6 +123,9 @@ func (c child) observe(p *atlas.Part, x atlas.Block, parent, instance string, no
 		p.State, p.Tree, p.End, p.Page = "done", d.Tree, d.End, d.Page
 		p.Candidate = candidate(c.inst, c.spec.Order, d.Page, d.Tree)
 		p.Message = "已合并"
+		if s.Delivery != nil && s.Delivery.Folder != "" {
+			p.Message = "已交付到文件夹"
+		}
 		if x.Completion == "observe" {
 			p.State, p.Message = "observe", x.What
 			if p.Due == 0 {

@@ -91,6 +91,13 @@ func (p Prepare) inspect(ctx context.Context) (Order, error) {
 	if e != nil {
 		return blank, e
 	}
+	folder, e := repo.BindFolder(ctx, p.Home, commit)
+	if e != nil {
+		return blank, e
+	}
+	if folder != nil && (pr.Git.From != "main" || pr.Git.Into != "main" || len(pr.Paths.Bring) > 0 || repo.Origin(ctx) != "") {
+		return blank, errors.New("文件夹只使用私有 main 快照，不能外带文件或连接远端")
+	}
 	cfg, e := filepath.EvalSymlinks(p.ProjectPath)
 	if e != nil {
 		return blank, e
@@ -98,7 +105,11 @@ func (p Prepare) inspect(ctx context.Context) (Order, error) {
 	if cfg, e = filepath.Abs(cfg); e != nil {
 		return blank, e
 	}
-	if rel, e := filepath.Rel(repo.Dir, cfg); e == nil && filepath.IsLocal(rel) {
+	configRoot := repo.Dir
+	if folder != nil {
+		configRoot = folder.Dir
+	}
+	if rel, e := filepath.Rel(configRoot, cfg); e == nil && filepath.IsLocal(rel) {
 		raw, err := repo.Run(ctx, "show", commit+":"+filepath.ToSlash(rel))
 		if rel != "project.toml" || err != nil || raw != strings.TrimSuffix(string(data), "\n") {
 			return blank, errors.New("仓库内的 project.toml 必须与起点提交一致")
@@ -106,7 +117,7 @@ func (p Prepare) inspect(ctx context.Context) (Order, error) {
 	}
 	prefix := filepath.Join(p.Home, "work", p.ID)
 	tree := prefix + "/tree"
-	return Order{Settings: cfg, Limits: &limits, Origin: repo.Origin(ctx), Task: p.ID, Root: repo.Dir, Tree: tree, Commit: commit, Base: base, Target: pr.Git.Into, Project: pr, Version: 1, Developer: p.Developer, Reviewer: p.Reviewer}, nil
+	return Order{Folder: folder, Settings: cfg, Limits: &limits, Origin: repo.Origin(ctx), Task: p.ID, Root: repo.Dir, Tree: tree, Commit: commit, Base: base, Target: pr.Git.Into, Project: pr, Version: 1, Developer: p.Developer, Reviewer: p.Reviewer}, nil
 }
 
 func (p Prepare) Prepare(ctx context.Context) (Proposal, error) {
@@ -232,6 +243,9 @@ func (p Proposal) approve(ctx context.Context, home string, choices map[string]s
 	}
 	if e := CheckOrigin(home, o.FromReport); e != nil {
 		return none, e
+	}
+	if err = o.Folder.Live(ctx, home, project.Git{Dir: o.Root}, o.Commit); err != nil {
+		return none, err
 	}
 	if e := o.verifyArt(home); e != nil {
 		return none, e

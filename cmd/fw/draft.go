@@ -38,6 +38,7 @@ func checkClients(dev task.Client, others ...task.Client) error {
 func startConversation(id, dir string, args []string) error {
 	f := flag.NewFlagSet("fw start", flag.ContinueOnError)
 	root := f.String("repo", ".", "仓库")
+	folder := f.String("folder", "", "没有版本库的项目文件夹")
 	also := map[string]string{}
 	f.Func("also", "总图可用的其他仓库，别名=目录，可重复", func(arg string) error {
 		k, v, ok := strings.Cut(arg, "=")
@@ -72,6 +73,9 @@ func startConversation(id, dir string, args []string) error {
 	}
 	if f.NArg() != 0 {
 		return errors.New("用法 fw start 任务号 --repo 仓库 --project 项目配置 --request 原话 [--unattended]")
+	}
+	if e := selectRoot(context.Background(), f, root, *folder); e != nil {
+		return e
 	}
 	if *request == "" && *link == "" {
 		b, e := io.ReadAll(io.LimitReader(os.Stdin, (64<<10)+1))

@@ -39,6 +39,7 @@ func manual(args []string) error {
 	ctx := context.Background()
 	if op == "prepare" {
 		root := flags.String("repo", ".", "仓库")
+		folder := flags.String("folder", "", "没有版本库的项目文件夹")
 		path := flags.String("page", "", "手写约定文件")
 		projectPath := flags.String("project", "", "确认过的项目配置")
 		developer := flags.String("developer", "", "开发客户端")
@@ -48,6 +49,9 @@ func manual(args []string) error {
 		}
 		if flags.NArg() != 0 || *path == "" {
 			return errors.New("用法 fw prepare 任务号 --repo 仓库 --page 约定 --project 项目配置")
+		}
+		if e = selectRoot(ctx, flags, root, *folder); e != nil {
+			return e
 		}
 		if *projectPath == "" {
 			*projectPath, e = flow.DefaultConfig(ctx, task.Home, *root)

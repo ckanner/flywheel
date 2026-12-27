@@ -321,7 +321,7 @@ func (j Job) AuthorizePart(ctx context.Context, b Brief, m Order, v *atlas.Board
 		return none, e
 	}
 	current := old
-	current.Base, current.Commit = o.Base, o.Commit
+	current.Base, current.Commit, current.Folder = o.Base, o.Commit, o.Folder
 	current.Initial, e = j.inherited(ctx, p, m, x, current, page)
 	if e != nil {
 		return none, e

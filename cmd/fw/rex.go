@@ -21,6 +21,7 @@ import (
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/kind"
 	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/project"
 	"github.com/ckanner/flywheel/internal/seat"
 	"github.com/ckanner/flywheel/internal/task"
 	rexplugin "github.com/ckanner/flywheel/plugins/rex/flywheel"
@@ -331,7 +332,14 @@ func rexEntry(a []string) error {
 			return err
 		}
 		return send(picker(menu, cfg))
-	case a[0] == "project" && (len(a) == 2 || len(a) == 3):
+	case a[0] == "source" && len(a) == 2:
+		root, e := projectPath(a[1])
+		if e != nil {
+			return e
+		}
+		_, e = project.Repository(context.Background(), root)
+		return send(map[string]bool{"git": e == nil})
+	case (a[0] == "project" || a[0] == "project-folder") && (len(a) == 2 || len(a) == 3):
 		root, e := projectPath(a[1])
 		if e != nil {
 			return e
@@ -340,18 +348,29 @@ func rexEntry(a []string) error {
 		if len(a) == 3 {
 			apply = a[2]
 		}
+		if a[0] == "project-folder" {
+			g, err := project.OpenFolder(context.Background(), task.Home, root)
+			if err != nil {
+				return err
+			}
+			root = g.Dir
+		}
 		setup, e := flow.Configure(context.Background(), task.Home, root, apply)
 		if e != nil {
 			return e
 		}
 		return send(setup)
-	case a[0] == "begin" && (len(a) == 4 || len(a) == 5):
+	case (a[0] == "begin" || a[0] == "begin-folder") && (len(a) == 4 || len(a) == 5):
 		root, e := projectPath(a[1])
 		if e != nil {
 			return e
 		}
 		id := "F" + strings.SplitN(task.Token(), "-", 2)[1]
-		args := []string{"start", id, "--repo", root, "--request", a[3]}
+		flag := "--repo"
+		if a[0] == "begin-folder" {
+			flag = "--folder"
+		}
+		args := []string{"start", id, flag, root, "--request", a[3]}
 		menu, err := kind.Available()
 		if err != nil {
 			return err

@@ -38,12 +38,21 @@ local function start(ctx)
   end
   local repo = ask("确认项目目录",path)
   if not repo then return end
+  local project,begin="project","begin"
+  if not call("source",repo).git then
+    local yes=pick("按普通文件夹打开？",{
+      {id="cancel",title="返回检查目录"},
+      {id="folder",title="在私有目录建快照",note="包含被忽略的文件。请确认可以交给客户端。交付后会保留原件。"}
+    })
+    if yes~="folder" then return end
+    project,begin="project-folder","begin-folder"
+  end
   if mode=="review" then
     local author = pick("谁写的",{{id="human",title="人写的"},{id="codex",title="Codex"},{id="claude",title="Claude"},{id="agy",title="Gemini"}})
     if not author then return end
-    return call("begin",repo,mode,text,author)
+    return call(begin,repo,mode,text,author)
   end
-  local config=call("project",repo)
+  local config=call(project,repo)
   if config.preview and config.preview~="" then
     if not config.commands or #config.commands==0 then
       return inform("未找到检查命令，请先准备配置 " .. config.path)
@@ -53,9 +62,9 @@ local function start(ctx)
       {id="yes",title="确认检查并保存",note=config.content}
     })
     if yes~="yes" then return end
-    call("project",repo,config.preview)
+    call(project,repo,config.preview)
   end
-  local r=call("begin",repo,mode,text)
+  local r=call(begin,repo,mode,text)
   return r
 end
 local function menu(scope)

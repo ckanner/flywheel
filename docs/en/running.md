@@ -39,6 +39,34 @@ small or medium code task with no design, outstanding choices or unexplained
 baseline failures. It never authorizes a merge. A client's first project trust
 prompt and interactive sign-in still require attention.
 
+## Work in an ordinary folder
+
+In Rex, choose the folder option outside a Git checkout. On the command line,
+use `--folder` instead of `--repo` with `project`, `start` or `prepare`.
+
+```bash
+fw project --folder ./notes
+# Review the preview first. Supply its digest with --apply to save the settings.
+fw start T4 --folder ./notes --request "Show a label for an empty list"
+```
+
+Use a dedicated, trusted folder. Check **all** files before the preview.
+The private Git snapshot in `$FW_HOME/folders/` includes ignored files. Clients
+working on the task can see their contents. Keep credentials and unrelated data
+out. The folder must be separate from the data directory. Only your regular
+files and directories are supported, with up to 20,000 entries including the
+root, 16 MiB per file and 64 MiB total. Links, special files, client settings,
+common secret paths, `node_modules` and `.venv` are refused. Both branches in
+`[git]` must be `main`. Leave `paths.bring` empty. No remote is configured.
+
+Close editors and leave the folder before confirming `m`. Review the paths on
+the page. For a change, Flywheel stages the checked result on the same volume,
+rechecks the original and swaps the two directories atomically on supported
+macOS filesystems. Reopen the folder afterwards. An existing process can still
+write to the old directory in the sibling `.fw-backup-…/original`. Keep that
+backup until you have compared both copies. If confirmation is interrupted,
+check the panel and both directories before making further changes.
+
 ## Start with a hand-written agreement
 
 ```bash

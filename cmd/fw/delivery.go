@@ -72,12 +72,27 @@ func (j *runner) recoverDelivery() error {
 		return errors.New("无法核对未完成的交付")
 	}
 	repo := project.Git{Dir: task.Config.Main}
-	head, err := repo.Resolve(context.Background(), p.Branch)
-	if err != nil {
-		return err
+	ctx := context.Background()
+	verified := false
+	why := "上一次交付没有确认目标位置"
+	if p.Folder != "" {
+		o, err := flow.Load(task.Home, task.ID, task.Config)
+		if err != nil || o.Folder == nil || o.Folder.Dir != p.Folder || p.End != p.Head && p.Backup != o.Folder.Backup(p) {
+			return errors.New("文件夹交付记录与批准的任务不符")
+		}
+		verified, err = o.Folder.Recovered(ctx, task.Home, repo, p)
+		if err != nil {
+			why = err.Error()
+		}
+	} else {
+		head, err := repo.Resolve(ctx, p.Branch)
+		if err != nil {
+			return err
+		}
+		verified = head == p.End
 	}
-	if head != p.End {
-		p.Status, p.Problem = task.Refused, "上一次交付没有确认目标位置"
+	if !verified {
+		p.Status, p.Problem = task.Refused, why
 		j.planDelivery(p)
 		return nil
 	}
@@ -114,6 +129,9 @@ func (j *runner) mergeApproved(d *facts) (wait bool, err error) {
 		return false, err
 	}
 	repo := project.Git{Dir: o.Root}
+	if err = o.Folder.Live(ctx, task.Home, repo, o.Commit); err != nil {
+		return false, err
+	}
 	if err = repo.Verify(ctx, o.Commit, o.Tree); err != nil {
 		return false, err
 	}
@@ -132,6 +150,9 @@ func (j *runner) mergeApproved(d *facts) (wait bool, err error) {
 	head, err := repo.Resolve(ctx, o.Target)
 	if err != nil {
 		return false, err
+	}
+	if o.Folder != nil && head != o.Commit {
+		return false, errors.New("文件夹已有新的交付，需重新确认")
 	}
 	p := task.Delivery{Page: g.Wait.ID, Request: d.ID}
 	if same && prior.Head == head && prior.Status == task.Reviewed {
@@ -176,9 +197,20 @@ func (j *runner) mergeApproved(d *facts) (wait bool, err error) {
 		return true, nil
 	}
 	p.Status = task.Applying
+	if o.Folder != nil {
+		p.Folder = o.Folder.Dir
+		if p.Head != p.End {
+			p.Backup = o.Folder.Backup(p)
+		}
+	}
 	j.planDelivery(p)
 	task.Point("delivery-before-apply")
-	if err = repo.Apply(ctx, p.Transfer); err != nil {
+	if o.Folder == nil {
+		err = repo.Apply(ctx, p.Transfer)
+	} else {
+		err = o.Folder.Apply(ctx, task.Home, repo, p)
+	}
+	if err != nil {
 		// ErrMoved is returned only before any write. Keep the old review
 		// available for comparison, then replan against the actual head.
 		// A lost receipt, on the other hand, must never trigger a retry.

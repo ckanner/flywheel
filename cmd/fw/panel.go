@@ -48,6 +48,9 @@ func (j *runner) panel() {
 		s.Line = s.Report.Title + " · " + s.Report.Summary
 	case g.Done:
 		s.Line = "已合并 " + shortCode(s.Delivered)
+		if s.Delivery != nil && s.Delivery.Folder != "" {
+			s.Line = "已交付到文件夹 " + shortCode(s.Delivered)
+		}
 	case s.Mailbox != "":
 		s.Line, s.Needs = s.Mailbox, true
 	case s.Service != nil:

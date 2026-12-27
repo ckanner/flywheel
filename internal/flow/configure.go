@@ -34,7 +34,15 @@ func ProjectPath(ctx context.Context, home, root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, name := range configPaths(home, g) {
+	names := configPaths(home, g)
+	folder, e := g.FolderSource(home)
+	if e != nil {
+		return "", e
+	}
+	if folder != "" {
+		names[0] = filepath.Join(folder, "project.toml")
+	}
+	for _, name := range names {
 		if st, e := os.Lstat(name); e == nil {
 			if !st.Mode().IsRegular() {
 				return "", errors.New("项目配置不是普通文件")
@@ -56,6 +64,13 @@ func Configure(ctx context.Context, home, root, apply string) (Setup, error) {
 		return v, e
 	}
 	v.Root = g.Dir
+	src, e := g.FolderSource(home)
+	if e != nil {
+		return v, e
+	}
+	if src != "" {
+		v.Root = src
+	}
 	if name, err := ProjectPath(ctx, home, root); err == nil {
 		raw, e := evidence.Read(filepath.Dir(name), filepath.Base(name), 1<<20)
 		if e != nil {
@@ -141,6 +156,11 @@ func Configure(ctx context.Context, home, root, apply string) (Setup, error) {
 	if len(v.Commands) == 0 {
 		return v, fmt.Errorf("不能从项目推断检查命令，需手动提供项目配置 %s", v.Path)
 	}
+	if src != "" {
+		if _, e := g.BindFolder(ctx, home, head); e != nil {
+			return v, e
+		}
+	}
 	if apply != v.Preview {
 		return v, errors.New("分支、项目或建议已变化，未写入")
 	}
@@ -172,5 +192,11 @@ func DefaultConfig(ctx context.Context, home, root string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	return "", fmt.Errorf("首次使用，尚未写入 %s。先核对建议，再执行 fw project --repo %s --apply %s 或使用 --project 指定配置\n%s", v.Path, task.ShellArg(v.Root), v.Preview, v.Content)
+	flag := "--repo"
+	if v.Root != root {
+		if g, e := project.Repository(ctx, root); e == nil && v.Root != g.Dir {
+			flag = "--folder"
+		}
+	}
+	return "", fmt.Errorf("首次使用，尚未写入 %s。先核对建议，再执行 fw project %s %s --apply %s 或使用 --project 指定配置\n%s", v.Path, flag, task.ShellArg(v.Root), v.Preview, v.Content)
 }

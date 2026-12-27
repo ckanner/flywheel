@@ -97,8 +97,17 @@ func (v *livePage) waitFor(s *task.State, o flow.Order, page agreement.Page) str
 				v.Inputs["2"] = "还差什么？"
 			}
 		}
-		v.button("m", "合并", "merge", id)
-		v.Confirm["m"] = "合并到 " + o.Target + "，压成一个提交？"
+		if o.Folder != nil {
+			v.button("m", "交付到文件夹", "merge", id)
+			v.Confirm["m"] = "确认替换 " + o.Folder.Dir + "，在同级目录保留原件？"
+			p.Sections = append(p.Sections, textSection("交付到文件夹", o.Folder.Dir+"\n已有编辑会暂停交付。交付后请重新打开编辑器和终端中的目录。"))
+			if len(waiting) == 0 {
+				p.Detail = fmt.Sprintf("第 %d 版约定 · %s → 文件夹", g.Contract, shortCode(a.Key.Code))
+			}
+		} else {
+			v.button("m", "合并", "merge", id)
+			v.Confirm["m"] = "合并到 " + o.Target + "，压成一个提交？"
+		}
 		if len(waiting) > 0 {
 			p.Actions[0].Disabled = "先确认返工 " + strings.Join(waiting, "、")
 		} else if s.Session != "idle" {
@@ -246,6 +255,12 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 		if d := s.Delivery; d != nil && d.Status == task.Applied {
 			p.Status = "已合并到 " + d.Branch
 			p.Detail = shortCode(d.From) + " → " + shortCode(d.End)
+			if d.Folder != "" {
+				p.Status, p.Detail = "已交付到文件夹", d.Folder
+				if d.Backup != "" {
+					p.Sections = append(p.Sections, textSection("交付前的原件", d.Backup))
+				}
+			}
 		}
 	case s.Service != nil:
 		state, kind = v.showFailure(s.Service)

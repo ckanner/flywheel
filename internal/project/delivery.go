@@ -26,7 +26,11 @@ func (g Git) commit(ctx context.Context, tree, parent, subject string) (string, 
 	if err != nil {
 		return "", err
 	}
-	id, err := g.Run(ctx, "-c", "user.name="+name, "-c", "user.email="+email, "commit-tree", "--no-gpg-sign", tree, "-p", parent, "-m", subject)
+	args := []string{"-c", "user.name=" + name, "-c", "user.email=" + email, "commit-tree", "--no-gpg-sign", tree}
+	if parent != "" {
+		args = append(args, "-p", parent)
+	}
+	id, err := g.Run(ctx, append(args, "-m", subject)...)
 	if err != nil {
 		return "", err
 	}

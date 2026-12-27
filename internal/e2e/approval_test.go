@@ -24,6 +24,7 @@ import (
 
 // Check the real seat, job registration, stage command and replay across
 // process boundaries. Only the official client processes are substituted.
+func TestApprovedFolder(t *testing.T)           { approvedLoop(t, "folder") }
 func TestApprovedNeon(t *testing.T)             { approvedLoop(t, "neon") }
 func TestApprovedMovedBeforeApply(t *testing.T) { approvedLoop(t, "moved") }
 func TestApprovedNativeLoop(t *testing.T)       { approvedLoop(t, "direct") }
@@ -102,11 +103,20 @@ func approvedLoop(t *testing.T, mode string) {
 		}
 		return b
 	}
-	prep := invoke(true, "prepare", l.task, "--repo", ".", "--page", l.dir+"/task.md", "--project", l.dir+"/project.toml", "--developer", writer)
+	kind, projectDir := "--repo", "."
+	if mode == "folder" {
+		root = l.dir + "/plain"
+		l.ok(os.Mkdir(root, 0700))
+		for _, name := range []string{"code.txt", "test_word.py"} {
+			l.write(root+"/"+name, read(l.tree+"/"+name))
+		}
+		kind, projectDir = "--folder", root
+	}
+	prep := invoke(true, "prepare", l.task, kind, projectDir, "--page", l.dir+"/task.md", "--project", l.dir+"/project.toml", "--developer", writer)
 	var v0 flow.Proposal
 	l.ok(json.Unmarshal(prep, &v0))
 	o := v0.Order
-	if o.Root != l.tree || o.Before.Observed["A1"].OK || len(o.Before.Questions) != 0 || o.Reviewer.Door != "codex" || v0.Revision != o.Digest() {
+	if (mode != "folder" && o.Root != l.tree) || (mode == "folder" && (o.Root == root || o.Folder == nil || o.Folder.Dir != root)) || o.Before.Observed["A1"].OK || len(o.Before.Questions) != 0 || o.Reviewer.Door != "codex" || v0.Revision != o.Digest() {
 		t.Fatal("wrong order")
 	}
 	if b := invoke(false, "approve", l.task, "--revision", strings.Repeat("0", 64)); !strings.Contains(string(b), "送审版本") {
@@ -206,7 +216,7 @@ func approvedLoop(t *testing.T, mode string) {
 	if s.wait() != "deliver" || len(s.Held) > 0 {
 		l.fail("未到交付页 %+v", s)
 	}
-	if read(clone+"/code.txt") != "correct" || read(o.Root+"/code.txt") != "开工" {
+	if read(clone+"/code.txt") != "correct" || read(root+"/code.txt") != "开工" {
 		t.Fatal("wrong tree")
 	}
 	var v task.State
@@ -271,6 +281,23 @@ func approvedLoop(t *testing.T, mode string) {
 	cmd.Env = append(l.env(), "FW_OUT="+dir+cert.Dir)
 	if b, e := cmd.CombinedOutput(); e == nil || !strings.Contains(string(b), "登记") {
 		t.Fatalf("unregistered stage %s %v", b, e)
+	}
+	if mode == "folder" {
+		l.arm("judge", "folder-exchanged", 1)
+		l.ctl("merge", task.Num(s.Gate.Wait.ID))
+		l.wasKilled()
+		l.until("确认原目录和备份", func(v status) bool { return v.Gate.Done })
+		var done task.State
+		l.ok(task.ReadJSON(dir+"state.json", &done))
+		d := done.Delivery
+		if d == nil || d.Status != task.Applied || d.Folder != root || d.Backup != o.Folder.Backup(*d) || done.Delivered != s.Gate.Wait.Key.Code || read(root+"/code.txt") != "correct" || read(d.Backup+"/code.txt") != "开工" {
+			l.fail("文件夹交付收据不符 %+v", d)
+		}
+		if _, e := os.Lstat(root + "/.git"); !os.IsNotExist(e) {
+			l.fail("在原目录初始化了 Git")
+		}
+		l.do("stop")
+		return
 	}
 	if mode == "integrate" || mode == "again" {
 		l.write(root+"/other", "new")

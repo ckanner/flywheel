@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ckanner/flywheel/internal/project"
 )
 
 func TestConfigureFromFrozenFiles(t *testing.T) {
@@ -83,5 +85,65 @@ func TestConfigureCannotWriteThroughLink(t *testing.T) {
 	}
 	if entries, e := os.ReadDir(other); e != nil || len(entries) != 0 {
 		t.Fatal("wrote through link")
+	}
+}
+
+func TestFolderConfigAndStalePermissions(t *testing.T) {
+	ctx := t.Context()
+	p := trial(t, "")
+	dir := filepath.Dir(p.Root) + "/plain"
+	for _, name := range []string{"clamp.py", "test_clamp.py"} {
+		data, e := os.ReadFile(filepath.Join(p.Root, name))
+		check(t, e)
+		put(t, dir, name, string(data))
+	}
+	g, e := project.OpenFolder(ctx, p.Home, dir)
+	check(t, e)
+	setup, e := Configure(ctx, p.Home, g.Dir, "")
+	check(t, e)
+	if setup.Root != dir || setup.Preview == "" || len(setup.Commands) != 1 {
+		t.Fatal(setup)
+	}
+	if _, e = DefaultConfig(ctx, p.Home, g.Dir); e == nil || !strings.Contains(e.Error(), "--folder") {
+		t.Fatal(e)
+	}
+	put(t, dir, "notes", "one")
+	if _, e = Configure(ctx, p.Home, g.Dir, setup.Preview); e == nil {
+		t.Fatal("accepted stale preview")
+	}
+	g, e = project.OpenFolder(ctx, p.Home, dir)
+	check(t, e)
+	next, e := Configure(ctx, p.Home, g.Dir, "")
+	check(t, e)
+	if next.Preview == setup.Preview {
+		t.Fatal("failed to bind imported files")
+	}
+	if _, e = Configure(ctx, p.Home, g.Dir, next.Preview); e != nil {
+		t.Fatal(e)
+	}
+	if name, e := DefaultConfig(ctx, p.Home, g.Dir); e != nil || name != next.Path || !strings.HasPrefix(name, p.Home+"/projects/") {
+		t.Fatal(name, e)
+	}
+	raw, e := os.ReadFile(p.ProjectPath)
+	check(t, e)
+	put(t, dir, "project.toml", string(raw))
+	g, e = project.OpenFolder(ctx, p.Home, dir)
+	check(t, e)
+	p.Root = g.Dir
+	p.ProjectPath, e = DefaultConfig(ctx, p.Home, g.Dir)
+	if e != nil || p.ProjectPath != dir+"/project.toml" {
+		t.Fatal(p.ProjectPath, e)
+	}
+	v, e := p.Prepare(ctx)
+	check(t, e)
+	if v.Order.Folder == nil || v.Order.Folder.Dir != dir {
+		t.Fatal(v.Order.Folder)
+	}
+	put(t, dir, "notes", "changed after preview")
+	if _, e = v.Approve(ctx, p.Home, nil); e == nil {
+		t.Fatal("accepted changed original")
+	}
+	if _, e = os.Lstat(dir + "/.git"); !os.IsNotExist(e) {
+		t.Fatal("initialized original")
 	}
 }

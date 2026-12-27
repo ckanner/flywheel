@@ -659,9 +659,19 @@ func await(m task.Message, restart func()) bool {
 				panic(hook.Exit{Code: 4, Reason: reply.Reason})
 			}
 			if m.Op == "merge" {
-				var state struct{ Delivered string }
+				var state struct {
+					Delivered string
+					Delivery  *task.Delivery
+				}
 				if task.ReadJSON(task.Dir+"state.json", &state) == nil && state.Delivered != "" {
-					fmt.Println("已合并", shortCode(state.Delivered))
+					if d := state.Delivery; d != nil && d.Folder != "" {
+						fmt.Println("已交付到文件夹", d.Folder, shortCode(state.Delivered))
+						if d.Backup != "" {
+							fmt.Println("原件", d.Backup)
+						}
+					} else {
+						fmt.Println("已合并", shortCode(state.Delivered))
+					}
 				}
 			}
 			return true

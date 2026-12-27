@@ -11,6 +11,7 @@ func (p Transfer) NeedsCheck() bool { return p.Code != p.Tree }
 // The intent precedes the ref update. Restart can therefore distinguish
 // an already applied commit from a plan which still needs validation.
 type Delivery struct {
+	Folder, Backup string `json:",omitempty"`
 	Transfer
 	Page    int
 	Request string

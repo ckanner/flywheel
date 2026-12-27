@@ -172,6 +172,9 @@ func (b Brief) installRevision(ctx context.Context, home string, v Proposal, g G
 	if e != nil {
 		return none, e
 	}
+	if err := o.Folder.Live(ctx, home, project.Git{Dir: o.Root}, o.Commit); err != nil {
+		return none, err
+	}
 	if err := (project.Git{Dir: o.Root}).Verify(ctx, o.Commit, o.Tree); err != nil {
 		return none, err
 	}

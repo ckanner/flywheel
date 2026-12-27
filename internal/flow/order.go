@@ -17,11 +17,13 @@ import (
 	"github.com/ckanner/flywheel/internal/atlas"
 	"github.com/ckanner/flywheel/internal/design"
 	"github.com/ckanner/flywheel/internal/evidence"
+	"github.com/ckanner/flywheel/internal/project"
 	"github.com/ckanner/flywheel/internal/seat"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
 type Order struct {
+	Folder                                      *project.Folder    `json:",omitempty"`
 	Settings, SplitFrom, Initial                string             `json:",omitempty"`
 	Map                                         *ProjectMap        `json:",omitempty"`
 	Part                                        *atlas.Link        `json:",omitempty"`
@@ -50,6 +52,9 @@ func (o Order) Page() (agreement.Page, error) {
 	p, e := agreement.Parse(o.Raw)
 	if e != nil {
 		return p, e
+	}
+	if f := o.Folder; f != nil && (!filepath.IsAbs(f.Dir) || !hashID(f.Seal) || f.Commit != o.Commit || o.Origin != "" || o.Target != "main" || o.Project.Git.From != "main" || len(o.Project.Paths.Bring) != 0) {
+		return p, errors.New("文件夹的来源和起点不符")
 	}
 	if o.Initial != "" && (o.Part == nil || !evidence.ObjectID(o.Initial)) || o.SplitFrom != "" && (o.Map == nil || !evidence.ObjectID(o.SplitFrom)) {
 		return p, errors.New("移交基线或归属不符")

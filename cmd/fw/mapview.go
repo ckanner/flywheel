@@ -202,13 +202,21 @@ func (v *livePage) boardActions(b *atlas.Board, m atlas.Map, x atlas.Block, item
 				if _, err := b.Joint(m, x.ID, q.ID); err == nil && q.Needs == "" {
 					next, err := flow.Proposed(task.Home, q.Slot, q.Proposal)
 					if err == nil && next.SignedID() == "" {
-						add("j", "合并 "+x.ID+" 并开 "+q.ID, "确认本块人工检查项，合并并有条件批准下一块？", "chain", q.ID)
+						if current.order.Folder != nil {
+							add("j", "交付 "+x.ID+" 并开 "+q.ID, "确认人工检查项、备份并替换 "+current.order.Folder.Dir+"，有条件批准下一块？", "chain", q.ID)
+						} else {
+							add("j", "合并 "+x.ID+" 并开 "+q.ID, "确认本块人工检查项，合并并有条件批准下一块？", "chain", q.ID)
+						}
 						break
 					}
 				}
 			}
 		}
-		add("m", "只合并 "+x.ID, "确认人工检查项并合并当前候选？", "ship")
+		if current.order.Folder != nil {
+			add("m", "只交付 "+x.ID, "确认人工检查项、备份并替换 "+current.order.Folder.Dir+"？", "ship")
+		} else {
+			add("m", "只合并 "+x.ID, "确认人工检查项并合并当前候选？", "ship")
+		}
 	case "waiting":
 		o, e := flow.Proposed(task.Home, item.Slot, item.Proposal)
 		if e != nil {
