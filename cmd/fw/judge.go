@@ -605,7 +605,7 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 	ev := sessionEvent{
 		Kind: "hook", ID: id, Op: m.Op, SID: m.Session, Turn: m.Turn, Path: m.Path,
 		Source: m.Source, Lack: lack, ErrVal: m.Error, ChatSize: m.ChatSize,
-		HookAlive: hookAlive, Quota: m.Error == "quota", Born: born,
+		HookAlive: hookAlive, Provisional: m.Provisional, Quota: m.Error == "quota", Born: born,
 		SeatGen: m.SeatGen, Launch: m.Launch,
 	}
 	if lack != "" {

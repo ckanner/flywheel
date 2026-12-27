@@ -12,6 +12,7 @@ import (
 
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/seat"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -136,7 +137,7 @@ func currentClient(r proc.Record, launch int) bool {
 }
 
 // 原始消息里 prompt 可以是空串，转成收件夹里的 Message 后就无法区分空串和缺字段了。
-func readHook(m *task.Message, kind string) string {
+func readHook(m *task.Message, kind string, raw []byte) string {
 	var in struct {
 		Session  string `json:"session_id"`
 		Path     string `json:"transcript_path"`
@@ -147,7 +148,7 @@ func readHook(m *task.Message, kind string) string {
 		Error    string
 		Event    string `json:"hook_event_name"`
 	}
-	if err := json.NewDecoder(io.LimitReader(os.Stdin, 16<<20)).Decode(&in); err != nil {
+	if err := json.Unmarshal(raw, &in); err != nil {
 		return err.Error()
 	}
 	m.Session, m.Path, m.Source, m.Error, m.Turn = in.Session, in.Path, in.Source, in.Error, in.Turn
@@ -179,6 +180,9 @@ func readHook(m *task.Message, kind string) string {
 	if in.Event == "StopFailure" && in.Error == "" {
 		return "缺少 error"
 	}
+	if in.Event == "Interrupt" {
+		m.Error = "interrupted"
+	}
 	return ""
 }
 
@@ -198,7 +202,47 @@ func Hook(kind string) {
 	if client.PID != m.PID || !client.SeatGen.Matches(m.SeatGen) || !client.Alive() {
 		return
 	}
-	m.InputError = readHook(&m, kind)
+	c := task.Config.Dev
+	if role == "plan" {
+		c = task.Config.Plan
+	}
+	if c.Native && !fromClient(c.Door, client) {
+		return
+	}
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, (16<<20)+1))
+	if err != nil {
+		m.InputError = err.Error()
+	} else if len(raw) > 16<<20 {
+		m.InputError = "钩子输入超过 16 MiB"
+	}
+	if c.Native {
+		if kind == "" {
+			event, why := seat.HookKind(raw)
+			if why != "" {
+				if m.InputError == "" {
+					m.InputError = why
+				}
+				kind = "start"
+			} else {
+				kind = event
+			}
+		} else if kind != "wait" || c.Door != "claude" {
+			return
+		}
+		m.Op = kind
+		request(c, role, m.Launch, "", "").Capture(raw, kind)
+	}
+	if m.InputError == "" {
+		m.InputError = readHook(&m, kind, raw)
+	}
+	// A Stop callback can still be rejected by another hook. The transcript
+	// closes the turn only after the client accepts it.
+	if c.Native && kind == "stop" && m.InputError == "" && (m.Error == "" || m.Error == "interrupted") {
+		m.Provisional = true
+	}
+	if c.Native && (m.Error == "rate_limit" || m.Error == "usage_limit" || m.Error == "authentication_failed") {
+		m.Error = "quota"
+	}
 	if role == "plan" {
 		if kind != "session" && kind != "start" {
 			return
@@ -280,6 +324,13 @@ func Queue(s *task.State, r proc.Record) *proc.JobRun {
 	task.Mk(out)
 	cmd := append(task.Config.Dev.Command, "queue", "--thread", s.Thread, "--message", Note(s.Gate.Letter))
 	vars := append(env("dev", s.Gate.Launch), "FW_OUT="+out)
+	if task.Config.Dev.Native {
+		req := request(task.Config.Dev, "dev", s.Gate.Launch, s.Thread, Note(s.Gate.Letter))
+		c := req.Queue()
+		task.Check(req.Prepare(c))
+		vars = append(c.Env, "FW_HOME="+task.Home, task.InstanceEnv(), "FW_OUT="+out)
+		cmd = c.Args
+	}
 	task.Point("knock")
 	return proc.Start("queue", cmd, task.Config.Tree, out, vars, QueueKey(s, r)...)
 }

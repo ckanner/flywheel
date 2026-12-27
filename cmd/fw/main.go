@@ -50,6 +50,13 @@ func main() {
 	}()
 	startBorn, startBoot = task.Stamp()
 	a := os.Args[1:]
+	if len(a) == 2 && a[0] == "connect" {
+		connect(a[1])
+		return
+	}
+	if len(a) == 2 && a[0] == "hook" && os.Getenv("FW_TASK") == "" {
+		return
+	}
 	if len(a) < 2 {
 		panic(hook.Exit{Code: 1, Reason: "用法 fw ctl <命令> <任务>"})
 	}
@@ -350,7 +357,11 @@ func main() {
 			proc.Guard(a[2])
 		case "hook":
 			task.RetryReads(stopStart.Add(task.HookWait()))
-			hook.Hook(a[2])
+			if len(a) == 2 {
+				hook.Hook("")
+			} else {
+				hook.Hook(a[2])
+			}
 		case "seat":
 			host.Load().CheckBlock(task.Generation(a[4]))
 			hook.Seat(a[2], number(a[3]), task.Generation(a[4]), func() *task.State { return replay(false).State })

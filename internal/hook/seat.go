@@ -126,24 +126,33 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 		id = s.PlanThread
 	}
 	args := slices.Clone(client.Command)
-	file := clientDir(role, n) + "/hooks.json"
-	task.Save(file, settings(client.Door))
-	if client.Door == "claude" {
-		if id == "" {
-			b := make([]byte, 16)
-			rand.Read(b)
-			b[6] = b[6]&15 | 64
-			b[8] = b[8]&63 | 128
-			args = append(args, "--session-id", fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]))
-		} else {
-			args = append(args, "--resume", id)
-		}
-		args = append(args, "--settings", file)
-	} else if id != "" {
-		args = append(args, "resume", id)
-	}
+	variables := env(role, n)
+	note := ""
 	if role == "dev" && Pending(s) {
-		args = append(args, Note(s.Gate.Letter))
+		note = Note(s.Gate.Letter)
+	}
+	if client.Native {
+		args, variables = native(client, role, n, id, note)
+	} else {
+		file := clientDir(role, n) + "/hooks.json"
+		task.Save(file, settings(client.Door))
+		if client.Door == "claude" {
+			if id == "" {
+				b := make([]byte, 16)
+				rand.Read(b)
+				b[6] = b[6]&15 | 64
+				b[8] = b[8]&63 | 128
+				args = append(args, "--session-id", fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]))
+			} else {
+				args = append(args, "--resume", id)
+			}
+			args = append(args, "--settings", file)
+		} else if id != "" {
+			args = append(args, "resume", id)
+		}
+		if note != "" {
+			args = append(args, note)
+		}
 	}
 	task.Point("client")
 	if !task.Current() {
@@ -153,5 +162,5 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 	lock, err := proc.UseMail()
 	task.Check(err)
 	defer lock.Close()
-	task.Must(syscall.Exec(exe, args, append(env(role, n), "FW_SEAT_GEN="+string(r.SeatGen))))
+	task.Must(syscall.Exec(exe, args, append(variables, "FW_SEAT_GEN="+string(r.SeatGen))))
 }

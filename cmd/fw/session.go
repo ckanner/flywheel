@@ -305,27 +305,28 @@ type sessionEvent struct {
 	Kind string `json:",omitempty"` // hook, line, rewrite, adopt, pause, resume, hold, quota, page, tick, look, leaving, exited, grace.done, reborn, reboot
 
 	// hook
-	ID        string          `json:",omitempty"`
-	Op        string          `json:",omitempty"` // start, stop, session
-	SID       string          `json:",omitempty"`
-	Turn      string          `json:",omitempty"`
-	Path      string          `json:",omitempty"`
-	Source    string          `json:",omitempty"`
-	Lack      string          `json:",omitempty"`
-	Reminder  string          `json:",omitempty"`
-	ErrVal    string          `json:",omitempty"`
-	ChatSize  *int64          `json:",omitempty"`
-	Knock     int             `json:",omitempty"`
-	HookAlive bool            `json:",omitempty"`
-	Quota     bool            `json:",omitempty"`
-	Dim       bool            `json:",omitempty"` // 往回翻满上限仍看不清
-	KnownLast bool            `json:",omitempty"` // 压缩前末尾那一轮是否已写结束
-	TailKind  string          `json:",omitempty"`
-	TailTurn  string          `json:",omitempty"`
-	TailPos   *task.LinePos   `json:",omitempty"`
-	Born      task.Moment     `json:",omitempty"`
-	SeatGen   task.Generation `json:",omitempty"`
-	Launch    int             `json:",omitempty"`
+	ID          string          `json:",omitempty"`
+	Op          string          `json:",omitempty"` // start, stop, session
+	SID         string          `json:",omitempty"`
+	Turn        string          `json:",omitempty"`
+	Path        string          `json:",omitempty"`
+	Source      string          `json:",omitempty"`
+	Lack        string          `json:",omitempty"`
+	Reminder    string          `json:",omitempty"`
+	ErrVal      string          `json:",omitempty"`
+	ChatSize    *int64          `json:",omitempty"`
+	Knock       int             `json:",omitempty"`
+	HookAlive   bool            `json:",omitempty"`
+	Provisional bool            `json:",omitempty"`
+	Quota       bool            `json:",omitempty"`
+	Dim         bool            `json:",omitempty"` // 往回翻满上限仍看不清
+	KnownLast   bool            `json:",omitempty"` // 压缩前末尾那一轮是否已写结束
+	TailKind    string          `json:",omitempty"`
+	TailTurn    string          `json:",omitempty"`
+	TailPos     *task.LinePos   `json:",omitempty"`
+	Born        task.Moment     `json:",omitempty"`
+	SeatGen     task.Generation `json:",omitempty"`
+	Launch      int             `json:",omitempty"`
 
 	// 一条钩子中间三处读记录（对照 model.py 的 take）：
 	// 1) 一进来：PreOwn（own 往回翻，不进最后一道关）→ PreLines（records(upto())，进最后一道关）
@@ -717,8 +718,23 @@ func sessionStep(in sessionInput) sessionOutput {
 		}
 		for _, l := range lines {
 			k := turnKey(obs.Gen, l.Turn, s.Thread)
+			hint, seen := s.LastGate.Pending[k]
+			confirmed := seen && l.Kind == "end" && l.Pos != nil && hint.Path == l.Pos.Path && hint.Size <= l.Pos.Offset
+			if confirmed {
+				// Keep the original hook time. A later interruption or question must
+				// not be settled by the delayed end line of an earlier turn.
+				lastHook(&s.LastGate, s.Boots, "stop", k, s.Thread, l.Turn, hint.ID, hint.Born, hint.Path, hint.Size, "", false, obs.Awake, true)
+				delete(s.LastGate.Pending, k)
+			}
 			lastLine(&s.LastGate, s.Boots, l.Kind, k, s.Thread, l.Turn, l.How, l.Pos, obs.Now, obs.Awake)
 			applyLine(l)
+			if confirmed && ev.Kind == "line" && l.How == "done" && s.Turn != "" && curKey() == k && s.LastGate.Open[k] == nil {
+				more := maps.Clone(s.TurnMore)
+				closeTurn(task.Moment{}, false)
+				if len(more) > 0 {
+					waitTurn(k, more)
+				}
+			}
 		}
 	}
 	squeezed := func(id string, born task.Moment) {
@@ -906,6 +922,19 @@ func sessionStep(in sessionInput) sessionOutput {
 		k := turnKey(obs.Gen, ev.Turn, ev.SID)
 		_, knownSID := s.Paths[ev.SID]
 		known := knownSID || ev.KnownLast
+		if ev.Provisional && ev.Op == "stop" && lack == "" {
+			if _, done := s.LastGate.Done[k]; !done && !(s.Turn != "" && curKey() == k && s.End != 0) {
+				if s.LastGate.Pending == nil {
+					s.LastGate.Pending = map[string]task.StopHint{}
+				}
+				h := s.LastGate.Pending[k]
+				if h.ID == "" || compareMoment(ev.Born, h.Born, s.Boots) > 0 {
+					s.LastGate.Pending[k] = task.StopHint{ID: ev.ID, Path: ev.Path, Size: size, Born: ev.Born}
+				}
+				s.LastGate.Stir = obs.Awake
+				break
+			}
+		}
 		lastHook(&s.LastGate, s.Boots, ev.Op, k, ev.SID, ev.Turn, ev.ID, ev.Born, ev.Path, size, ev.Source, lack != "", obs.Awake, known)
 		if lack != "" {
 			ev.Lack = lack

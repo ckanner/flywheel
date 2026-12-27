@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
+	"github.com/ckanner/flywheel/internal/seat"
 	"io"
 	"os"
 	"slices"
@@ -16,20 +16,11 @@ import (
 
 // 对话记录的读取、往回翻、压缩尾行与重看。全部只读盘并把行交给 sessionStep。
 
-type rawChatLine struct {
-	Type   string `json:"type"`
-	Turn   string `json:"turn"`
-	Prompt string `json:"prompt"`
-	How    string `json:"how"`
-}
-
-func parseChatLine(line []byte) (rawChatLine, error) {
-	var e rawChatLine
-	err := json.Unmarshal(line, &e)
-	if err == nil && (e.Type == "" || (e.Type == "start" || e.Type == "end") && e.Turn == "") {
-		err = fmt.Errorf("对话记录缺少类型或轮次")
+func nativeDoor() string {
+	if task.Config.Dev.Native {
+		return task.Config.Dev.Door
 	}
-	return e, err
+	return ""
 }
 
 // 从 [max(floor, end-limit), end) 读取完整行。
@@ -77,6 +68,7 @@ func readBackLines(path string, floor, endOffset, limit int64, matchKnock func(s
 		}
 	}
 	off := start
+	var nativeTurn string
 	check := task.ScanCheckpoint()
 	for raw := range bytes.Lines(buf) {
 		check()
@@ -84,7 +76,7 @@ func readBackLines(path string, floor, endOffset, limit int64, matchKnock func(s
 			off += int64(len(raw))
 			continue
 		}
-		e, err := parseChatLine(raw)
+		e, err := seat.Decode(nativeDoor(), raw, &nativeTurn)
 		if err == nil && (e.Type == "start" || e.Type == "end" || e.Type == "more") {
 			cl := chatLine{
 				Kind: e.Type,
@@ -268,7 +260,7 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 				continue
 			}
 		}
-		e, err := parseChatLine(raw)
+		e, err := seat.Decode(nativeDoor(), raw, &next.NativeTurn)
 		if err != nil && raw[len(raw)-1] != '\n' {
 			if closed {
 				next.Partial = true
@@ -320,7 +312,7 @@ func (j *runner) matchKnockByPrompt(prompt string) int {
 	for _, knock := range l.Knocks {
 		letter := *l
 		letter.Knock = knock
-		if prompt == hook.Note(&letter) {
+		if seat.Matches(nativeDoor(), prompt, hook.Note(&letter)) {
 			return knock
 		}
 	}
@@ -384,13 +376,14 @@ func (j *runner) findTurnStartOffset(path, turn string, fromOff, toOff int64) in
 	n, _ := io.ReadFull(f, buf)
 	j.scan.budget -= int64(n)
 	off := fromOff
+	var nativeTurn string
 	check := task.ScanCheckpoint()
 	for raw := range bytes.Lines(buf[:n]) {
 		check()
 		if len(raw) == 0 || raw[len(raw)-1] != '\n' {
 			break
 		}
-		if e, err := parseChatLine(raw); err == nil && e.Turn == turn {
+		if e, err := seat.Decode(nativeDoor(), raw, &nativeTurn); err == nil && e.Turn == turn {
 			return off
 		}
 		off += int64(len(raw))

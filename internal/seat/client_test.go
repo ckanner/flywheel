@@ -1,0 +1,119 @@
+package seat
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ckanner/flywheel/internal/task"
+)
+
+func testRequest(t *testing.T, door string) Request {
+	t.Helper()
+	root := t.TempDir()
+	return Request{Client: task.Client{Door: door, Command: []string{door}, Native: true, Model: "sample", Effort: "high"}, Tree: filepath.Join(root, "repo"), Main: filepath.Join(root, "main"), Home: filepath.Join(root, "fw"), User: root, Dir: filepath.Join(root, "job"), Binary: filepath.Join(root, "my fw"), Role: "dev", Prompt: "read the file"}
+}
+func TestNativeCommandsAndProfiles(t *testing.T) {
+	for _, door := range []string{"codex", "claude", "agy"} {
+		t.Run(door, func(t *testing.T) {
+			t.Setenv("REX_SERVER", "should not be copied")
+			t.Setenv("AWS_PROFILE", "should not be copied")
+			t.Setenv("OSC7577_TOKEN", "should not be copied")
+			t.Setenv("FW_BEARER", "should not be copied")
+			r := testRequest(t, door)
+			for _, resume := range []string{"", "thread"} {
+				r.Session = resume
+				for _, schema := range []string{"", `{"type":"object"}`} {
+					cmd, err := r.Start([]byte(schema))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if strings.Contains(strings.Join(cmd.Env, ","), "should not be copied") || cmd.Args[0] != door || cmd.Args[len(cmd.Args)-1] != r.Prompt || slices.Contains(cmd.Args, "-c") || strings.Contains(strings.Join(cmd.Args, " "), "dangerously") {
+						t.Fatalf("unsafe argv: %v", cmd.Args)
+					}
+					if resume != "" && !slices.Contains(cmd.Args, "thread") {
+						t.Fatalf("no resume: %v", cmd.Args)
+					}
+					if err = r.Prepare(cmd); err != nil {
+						t.Fatal(err)
+					}
+					if err = r.Prepare(cmd); err != nil {
+						t.Fatal(err)
+					}
+					for path, raw := range cmd.Files {
+						if filepath.Base(path) == "schema.json" {
+							continue
+						}
+						for _, part := range []string{".git", ".claude", ".agents", ".mcp.json", ".codex", ".gemini", ".npmrc"} {
+							if schema != "" && door == "codex" && part == ".mcp.json" {
+								continue
+							}
+							if schema != "" && door == "codex" && (part == ".agents") {
+								continue
+							}
+							if !bytes.Contains(raw, []byte(part)) {
+								t.Errorf("missing %s in %s", part, path)
+							}
+						}
+						if door == "codex" {
+							for _, s := range []string{"network_proxy = true", `"*" = "allow"`, "allow_local_binding = true"} {
+								if !bytes.Contains(raw, []byte(s)) {
+									t.Fatal(s)
+								}
+							}
+							if !slices.Contains(cmd.Args, "--no-daemon") || slices.Contains(r.Queue().Args, "--no-daemon") {
+								t.Fatal("daemon policy")
+							}
+						} else if !json.Valid(raw) {
+							t.Fatal("invalid settings")
+						}
+					}
+					r.Dir = t.TempDir()
+				}
+			}
+		})
+	}
+}
+
+func TestDedicatedCodexTrust(t *testing.T) {
+	r := testRequest(t, "codex")
+	if err := r.Bootstrap(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckHooks(); err == nil {
+		t.Fatal("missing consent")
+	}
+	raw, err := os.ReadFile(r.TrustFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("StopFailure")) || bytes.Count(raw, []byte("hook codex")) != 4 {
+		t.Fatal(string(raw))
+	}
+	r.Tree = t.TempDir()
+	if !bytes.Equal(raw, r.CodexHooks()) {
+		t.Fatal("command depends on task")
+	}
+	if err = os.WriteFile(r.TrustFile(), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.InstallHooks(); err == nil {
+		t.Fatal("overwrote edited hooks")
+	}
+	if b, _ := os.ReadFile(r.TrustFile()); string(b) != "changed" {
+		t.Fatal("changed hooks")
+	}
+}
+
+func TestNativeUserItem(t *testing.T) {
+	var turn string
+	raw := []byte(`{"type":"event_msg","payload":{"type":"item_completed","turn_id":"X","item":{"type":"UserMessage","content":[{"type":"text","text":"note"}]}}}`)
+	got, err := Decode("codex", raw, &turn)
+	if err != nil || got.Prompt != "note" || turn != "X" || got.Type != "start" {
+		t.Fatal(got, turn, err)
+	}
+}

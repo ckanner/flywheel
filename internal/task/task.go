@@ -23,10 +23,15 @@ var Home, Dir, ID, Role, Self string
 var Config Spec
 
 type Client struct {
-	Door    string
-	Command []string
+	Door         string
+	Command      []string
+	Native       bool   `json:",omitempty"`
+	Model        string `json:",omitempty"`
+	Effort       string `json:",omitempty"`
+	CaptureHooks bool   `json:",omitempty"`
 }
 type Spec struct {
+	Main                          string `json:",omitempty"`
 	Name, Tree                    string
 	Segments                      int
 	Reopen, Keep                  int
@@ -125,16 +130,25 @@ type LastOpen struct {
 	Again bool     `json:",omitempty"`
 }
 
+// StopHint is a native hook callback, before the client knows whether
+// another hook has blocked this turn from ending.
+type StopHint struct {
+	ID, Path string
+	Size     int64
+	Born     Moment
+}
+
 // LastState 是最后一道关的账本。只有 Stir（醒着的钟）不随流水恢复，重起从头等 ms.quiet。
 type LastState struct {
-	Open  map[string]*LastOpen `json:",omitempty"`
-	Over  map[string]Moment    `json:",omitempty"`
-	Done  map[string]*LinePos  `json:",omitempty"`
-	End   Moment               `json:",omitempty"`
-	Moved Moment               `json:",omitempty"`
-	SID   string               `json:",omitempty"`
-	Got   map[string]bool      `json:",omitempty"`
-	Stir  int64                `json:"-"`
+	Pending map[string]StopHint  `json:",omitempty"`
+	Open    map[string]*LastOpen `json:",omitempty"`
+	Over    map[string]Moment    `json:",omitempty"`
+	Done    map[string]*LinePos  `json:",omitempty"`
+	End     Moment               `json:",omitempty"`
+	Moved   Moment               `json:",omitempty"`
+	SID     string               `json:",omitempty"`
+	Got     map[string]bool      `json:",omitempty"`
+	Stir    int64                `json:"-"`
 }
 
 func Num(i int) string { return strconv.Itoa(i) }
@@ -489,8 +503,9 @@ func Reply(request string, result any) {
 }
 
 type Message struct {
-	Sender     Record `json:",omitzero"`
-	InputError string `json:",omitempty"`
+	Sender      Record `json:",omitzero"`
+	InputError  string `json:",omitempty"`
+	Provisional bool   `json:",omitempty"`
 
 	SeatGen  Generation `json:",omitempty"`
 	JudgeGen Generation `json:",omitempty"`
@@ -605,14 +620,15 @@ func ChatSizePtr(path string) *int64 {
 }
 
 type Cursor struct {
-	Digest   string     `json:",omitempty"`
-	ResetGen Generation `json:",omitempty"`
-	Path     string
-	Gen      Generation
-	Offset   int64
-	Line     int
-	Partial  bool `json:",omitempty"`
-	NoLF     bool `json:",omitempty"`
+	NativeTurn string     `json:",omitempty"`
+	Digest     string     `json:",omitempty"`
+	ResetGen   Generation `json:",omitempty"`
+	Path       string
+	Gen        Generation
+	Offset     int64
+	Line       int
+	Partial    bool `json:",omitempty"`
+	NoLF       bool `json:",omitempty"`
 }
 
 type Ruling struct {
