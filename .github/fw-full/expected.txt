@@ -22,6 +22,7 @@ e2e red TestQueryKidOutlivesItsLeader
 e2e red TestQueryRecordOfSomeoneElseIsSpared
 e2e red TestReapedOrphanLockIsStillRespected
 e2e red TestSlowContentCheckIsSaid
+e2e red TestStopOnlyCrashNamesRetry
 e2e red TestStopOutwaitsTheStuckOrphan
 e2e red TestStuckOrphanIsReplaced
 e2e red TestUncollectedQueryIsNotForgotten
@@ -44,6 +45,7 @@ unit red TestAckAndReworkReadContentToo
 unit red TestContentRefreshEveryMinuteByDefault
 unit red TestEditAfterFinalReadDeliversTheFrozenOne
 unit red TestFailedContentRefreshOnlyWarns
+unit red TestFinishedStateDoesNotScanInbox
 unit red TestFrozenCopyIsWhatWasSeen
 unit red TestHugeCopyStopsForYou
 unit red TestHugeRepositoryStopsForYou
@@ -55,6 +57,7 @@ unit red TestMissedEditIsFoundByContentRefresh
 unit red TestOldPositionWithoutDigestIsAccepted
 unit red TestOneDecisionReadsContentOnce
 unit red TestPageNeverStandsOnStaleContent
+unit red TestParkedParentPreservesUnreadableFailure
 unit red TestPipeInPlaceOfAFileIsNotWaitedFor
 unit red TestRefIsDroppedOnlyIfStillTheOldOne
 unit red TestReplacedTranscriptDoesNotMerge
