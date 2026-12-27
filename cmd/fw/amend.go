@@ -23,7 +23,11 @@ func (j *runner) prepareAmend(d *facts) error {
 	if e != nil {
 		return e
 	}
-	if e = checkClients(b.Planner); e != nil {
+	planner := b.Planner
+	if task.Config.Team != nil && task.Config.Team.Plan != nil {
+		planner = task.Config.Planner()
+	}
+	if e = checkClients(planner); e != nil {
 		return e
 	}
 	if b.Base.Version != g.Contract {

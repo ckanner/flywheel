@@ -239,7 +239,7 @@ func (j *runner) sendPlan(b flow.Brief, p *task.PlanState) error {
 	if e := b.Feedback(b.FeedbackFor(p.Version, p.Feedback)); e != nil {
 		return e
 	}
-	if b.Planner.Door == "codex" {
+	if task.Config.Planner().Door == "codex" {
 		j.job = hook.PlanQueue(j.State, r)
 		return nil
 	}
