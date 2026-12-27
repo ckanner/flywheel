@@ -23,6 +23,8 @@ var Home, Dir, ID, Role, Self string
 var Config Spec
 
 type Client struct {
+	NextModel    string `json:",omitempty"`
+	NextEffort   string `json:",omitempty"`
 	Door         string
 	Command      []string
 	Native       bool   `json:",omitempty"`
@@ -654,6 +656,7 @@ type Ruling struct {
 }
 
 type State struct {
+	HigherLaunch int                    `json:",omitempty"`
 	Plan         *PlanState             `json:",omitempty"`
 	CurrentBuild *Build                 `json:",omitempty"`
 	ObservedChat bool                   `json:",omitempty"`

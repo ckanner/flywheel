@@ -49,6 +49,14 @@ func Mail(s *task.State, l *gate.Letter) {
 	}
 	text := fmt.Sprintf("# 第 %d 封信\n状态：%s\n约定：第 %d 版\n", l.ID, status, l.Key.Contract)
 	if status == "有效" {
+		if task.Config.Order != "" && s.HigherLaunch == l.Launch && l.Launch > 1 {
+			text += fmt.Sprintf("\n从第 %d 次交回后升档。先读 .fw/task.md 和当前代码，继续处理下列仍未解决的问题。上次返修没有取得进展。\n", s.Rounds)
+			if s.Usage != nil {
+				for _, r := range s.Usage.History[max(0, len(s.Usage.History)-3):] {
+					text += fmt.Sprintf("- 第 %d 次 · %s\n", r.Number, r.Outcome)
+				}
+			}
+		}
 		text += "\n要办的：\n"
 		multiline := false
 		for _, i := range l.Items {

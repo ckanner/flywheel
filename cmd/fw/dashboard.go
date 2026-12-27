@@ -163,7 +163,11 @@ func (v *livePage) work(s *task.State, o flow.Order, page agreement.Page) {
 	} else if w := s.Gate.Wait; w == nil && finalizing(s) {
 		p.Now = []panel.Row{{Text: "检查", State: panel.Verified}, {Text: "评审", State: panel.Verified}, {Text: "交付前复核", State: panel.Working}}
 	} else if w == nil {
-		p.Now = []panel.Row{{Text: "开发", Right: o.Developer.Door, State: panel.Working}}
+		dev := o.Developer
+		if s.HigherLaunch > 1 && s.Gate.Launch == s.HigherLaunch {
+			dev = dev.Stronger()
+		}
+		p.Now = []panel.Row{{Text: "开发", Right: dev.Door, Note: dev.Model + " " + dev.Effort, State: panel.Working}}
 		if l := s.Gate.Letter; l != nil {
 			for _, it := range l.Items {
 				if it.Kind == "fix" || it.Kind == "ruled" {

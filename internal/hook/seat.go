@@ -145,6 +145,9 @@ func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 		note = Note(s.Gate.Letter)
 	}
 	if client.Native {
+		if role == "dev" && n == s.HigherLaunch {
+			client = client.Stronger()
+		}
 		args, variables = native(client, role, n, id, note, s)
 	} else {
 		file := clientDir(role, n) + "/hooks.json"

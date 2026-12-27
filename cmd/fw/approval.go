@@ -177,6 +177,11 @@ func approvalPage(v *livePage, q *task.PlanState, o flow.Order, page agreement.P
 	}{{"开发", o.Developer}, {"评审", o.Reviewer}} {
 		team.Rows = append(team.Rows, panel.Row{Text: x.title + " · " + x.c.Door, Note: x.c.Model + " " + x.c.Effort})
 	}
+	next := "没有更高档，停下来等你"
+	if !o.Developer.AtTop() && o.Developer.Native {
+		next = o.Developer.NextModel + " " + o.Developer.NextEffort + " · 新会话"
+	}
+	team.Rows = append(team.Rows, panel.Row{Text: "没进展时", Note: next})
 	p.Sections = append(p.Sections, team)
 	v.button("a", "批准", "approve", q.Report)
 	if len(missing) > 0 {

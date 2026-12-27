@@ -64,6 +64,13 @@ def develop():
     os.environ.update(CLAUDE_PID=str(os.getpid()), CLAUDE_CODE_ENTRYPOINT="cli")
     plan = os.environ["FW_SEAT"] == "plan"
     chat = Path(os.environ["FW_HOME"]) / ("planning.jsonl" if plan else "fixture.jsonl")
+    escalate = (Path(os.environ["FW_HOME"]) / "escalate").exists()
+    if escalate:
+        n = int(os.environ["FW_LAUNCH"])
+        assert n in (1, 2)
+        assert arg("--model") == ("claude-opus-5-5" if n == 1 else "claude-fable-5-2")
+        assert "--resume" not in sys.argv
+        chat = chat.with_name("tier-%d.jsonl" % n)
     chat.touch()
     session = arg("--resume") if "--resume" in sys.argv else arg("--session-id")
     prompt = sys.argv[-1]
@@ -130,6 +137,11 @@ def develop():
         else:
             assert "- fix F1" in letter and "- fix F2" not in letter, letter
             content = "correct"
+        if escalate:
+            if os.environ["FW_LAUNCH"] == "2":
+                assert "升档" in letter and ".fw/task.md" in letter
+                assert "- fix A1" in letter
+            content = "incorrect"
         Path("code.txt").write_text(content)
         Path(".fw/cases.json").write_text(json.dumps({"A1.1":"test_word.py#test_word"}))
         Path(".fw/mail/done").mkdir(exist_ok=True)

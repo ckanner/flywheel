@@ -1651,7 +1651,7 @@ func (j *runner) awaitingQuiet(d facts, t task.Snapshot) bool {
 		lastLacks(&s.LastGate, task.Awake(), task.QuietWait().Milliseconds()) != "安静" {
 		return false
 	}
-	action, _ := gatePreview(g, gate.Seen{Code: t.Code, Table: t.Table, Session: s.Session})
+	action, _ := gatePreview(g, gate.Seen{NoUpgrade: j.atTop(), Code: t.Code, Table: t.Table, Session: s.Session})
 	return action == "deliver"
 }
 
@@ -1843,7 +1843,7 @@ func (j *runner) advance(d facts, t task.Snapshot) {
 	for {
 		d.Lost = j.blocking.PID == 0 && !s.Opening && hook.Pending(s) && g.Letter.Knock == s.Knock && j.sentAt != 0 && task.Awake()-j.sentAt >= task.LostWait().Milliseconds()
 		// 换启动号、摆新交付页之前，先过最后一道关和坏开始闸。
-		w := gate.Seen{Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
+		w := gate.Seen{NoUpgrade: j.atTop(), Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
 		if d.Question != nil && d.QuestionFile != nil && !s.UsedFiles[d.QuestionFile.String()] {
 			w.Question = &gate.Question{Contract: d.Question.Contract}
 		} else if d.Dispute != nil && d.DisputeFile != nil && !s.UsedFiles[d.DisputeFile.String()] && g.Wait == nil &&

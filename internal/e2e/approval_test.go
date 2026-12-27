@@ -20,6 +20,7 @@ import (
 func TestApprovedMovedBeforeApply(t *testing.T) { approvedLoop(t, "moved") }
 func TestApprovedNativeLoop(t *testing.T)       { approvedLoop(t, "direct") }
 func TestApprovedIntegration(t *testing.T)      { approvedLoop(t, "integrate") }
+func TestApprovedEscalation(t *testing.T)       { approvedLoop(t, "escalate") }
 func TestApprovedPublication(t *testing.T)      { approvedLoop(t, "push") }
 func TestApprovedReconfirmation(t *testing.T)   { approvedLoop(t, "again") }
 func TestApprovedLostMergeReceipt(t *testing.T) { approvedLoop(t, "restart") }
@@ -90,9 +91,29 @@ func approvedLoop(t *testing.T, mode string) {
 	if b := invoke(false, "approve", l.task, "--revision", strings.Repeat("0", 64)); !strings.Contains(string(b), "送审版本") {
 		t.Fatalf("stale: %s", b)
 	}
+	if mode == "escalate" {
+		l.write(l.home+"/escalate", "")
+	}
 	invoke(true, "approve", l.task, "--revision", v0.Revision)
 	clone := o.Tree
 	l.tree = clone
+	if mode == "escalate" {
+		s := l.until("同一家升档一次后等人", func(s status) bool { return s.wait() == "stuck" || len(s.Held) > 0 })
+		if s.wait() != "stuck" || s.Gate.Wait.Arg != "noprogress" || s.Gate.Launch != 2 {
+			l.fail("升级不符 %+v", s)
+		}
+		var got task.State
+		l.ok(task.ReadJSON(l.home+"/tasks/"+l.task+"/state.json", &got))
+		if got.HigherLaunch != 2 || got.Session != "idle" || got.Delivered != "" || read(root+"/code.txt") != "开工" {
+			l.fail("卡住时不应该继续")
+		}
+		l.killJudge()
+		l.until("重启后仍等人", func(v status) bool {
+			return v.wait() == "stuck" && v.Gate.Wait.ID == s.Gate.Wait.ID && v.Gate.Launch == 2
+		})
+		l.settled()
+		return
+	}
 	s := l.until("检查、评审、修复、待交付", func(s status) bool { return s.wait() == "deliver" || len(s.Held) > 0 })
 	if s.wait() != "deliver" || len(s.Held) > 0 {
 		l.fail("未到交付页 %+v", s)

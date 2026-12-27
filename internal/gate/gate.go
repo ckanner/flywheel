@@ -58,6 +58,7 @@ type State struct {
 	N                                   int
 }
 type Seen struct {
+	NoUpgrade   bool
 	Code, Table string
 	Session     string
 	Question    *Question
@@ -202,6 +203,9 @@ func (s *State) Step(w Seen) string {
 		s.tell(union(r.Fails, r.Open))
 		if !stuck {
 			return "return"
+		}
+		if w.NoUpgrade {
+			return s.ask("stuck", "noprogress")
 		}
 		if s.Upgraded {
 			return s.ask("stuck", "noprogress")

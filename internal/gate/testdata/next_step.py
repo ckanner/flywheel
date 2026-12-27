@@ -161,6 +161,9 @@ class Judge:
         return bool(ON["no_close"] and left and not gone or ON["recur"] and back)
 
     def no_progress(s):
+        # 只有批准时明确列出的同一家高档可以自动启用。
+        if getattr(s.w, "no_upgrade", False) is True:
+            return s.ask("stuck", s.num(), "noprogress")
         if not s.upgraded or not ON["one_upgrade"]:
             s.upgraded = True; s.launch += 1; s.w.new_session()
             if ON["carry_open"]: s.tell(s.open | s.fails)                  # 新会话什么都没见过，没关的全给它
@@ -648,6 +651,10 @@ def campaign(n, first=0):
 
 
 def main(n):
+    class Top:
+        no_upgrade = True
+    top = Judge(Top())
+    assert top.no_progress() == "ask" and top.wait[0] == "stuck" and top.launch == 1
     from multiprocessing import Pool, cpu_count
     bad = scripts(); seen = {}; size = 2000
     with Pool(max(1, cpu_count() - 2)) as pool:            # 多核一起跑

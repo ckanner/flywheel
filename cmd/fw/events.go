@@ -23,6 +23,7 @@ type event struct {
 	Data facts  `json:"data"`
 }
 type facts struct {
+	NoUpgrade    bool              `json:",omitempty"`
 	Runtime      *task.Runtime     `json:",omitempty"`
 	Plan         *task.PlanState   `json:",omitempty"`
 	Build        *task.Build       `json:",omitempty"`
@@ -164,8 +165,15 @@ func (j *runner) syncView() {
 	j.view = j.currentView()
 }
 
+// Capture the tier limit with the event. A later amendment can select
+// another client. Replay must use the choices in effect at the time.
+func (j *runner) atTop() bool {
+	return task.Config.Dev.AtTop() || j.HigherLaunch > 0 && j.Gate != nil && j.HigherLaunch == j.Gate.Launch
+}
+
 // 先试算。只有状态改变才追加，确认落盘以后才更新信箱和对外的现状。
 func (j *runner) record(kind string, d facts) string {
+	d.NoUpgrade = j.atTop()
 	e := event{j.Seq + 1, task.Now(), kind, d}
 	before := task.JSON(j.State)
 	beforeProgress, beforeRetry := j.Progress, j.LastRetry
@@ -382,7 +390,7 @@ func (j *runner) applyRetry(name string, dead []string) {
 
 func (j *runner) apply(e *event) string {
 	s, g, d := j.State, j.Gate, e.Data
-	w := gate.Seen{Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
+	w := gate.Seen{NoUpgrade: d.NoUpgrade, Code: d.Code, Table: d.Table, Session: s.Session, Lost: d.Lost, Receipt: func(n int) bool { return n == d.Receipt }}
 	old, launch := g.Letter, g.Launch
 	oldWasDone := old != nil && old.State == "done"
 	if c := d.Cursor; c != nil {
@@ -680,6 +688,11 @@ func (j *runner) apply(e *event) string {
 		s.MarkProgress("letter:" + task.Num(old.ID))
 	}
 	if launch != g.Launch {
+		if action == "upgrade" {
+			s.HigherLaunch = g.Launch
+		} else {
+			s.HigherLaunch = 0
+		}
 		j.retireRequests(d)
 		// 换启动号：通过 sessionStep 结掉旧轮并进入隔离，不直接改 session 字段。
 		var now task.Moment

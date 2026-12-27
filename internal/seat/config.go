@@ -57,6 +57,12 @@ func (c Config) Select(door, model, effort string) task.Client {
 	}
 	return task.Client{Door: door, Native: true, Command: []string{program}, Model: model, Effort: effort}
 }
+func higher(base, next task.Client) task.Client {
+	if base.Door == next.Door && next.Model != "" && (base.Model != next.Model || base.Effort != next.Effort) {
+		base.NextModel, base.NextEffort = next.Model, next.Effort
+	}
+	return base
+}
 func (c Config) Pair(level, developer string) (task.Client, task.Client, error) {
 	if developer == "" {
 		developer = "claude"
@@ -73,7 +79,15 @@ func (c Config) Pair(level, developer string) (task.Client, task.Client, error) 
 		if level == "难" {
 			model = "claude-fable-5-2"
 		}
-		return c.Select("claude", model, "high"), c.Select("codex", "gpt-6.2-sol", "high"), nil
+		next, effort := "claude-fable-5-2", "high"
+		if level == "日常" {
+			next = "claude-opus-5-5"
+		}
+		if level == "难" {
+			effort = "xhigh"
+		}
+		dev := higher(c.Select("claude", model, "high"), c.Select("claude", next, effort))
+		return dev, c.Select("codex", "gpt-6.2-sol", "high"), nil
 	case "codex":
 		model, effort := "gpt-6.2-sol", "high"
 		if level == "日常" {
@@ -82,7 +96,15 @@ func (c Config) Pair(level, developer string) (task.Client, task.Client, error) 
 		if level == "难" {
 			model = "gpt-6.3-astra"
 		}
-		return c.Select("codex", model, effort), c.Select("claude", "claude-opus-5-5", "high"), nil
+		next, stronger := "gpt-6.3-astra", "high"
+		if level == "日常" {
+			next = model
+		}
+		if level == "难" {
+			stronger = "xhigh"
+		}
+		dev := higher(c.Select("codex", model, effort), c.Select("codex", next, stronger))
+		return dev, c.Select("claude", "claude-opus-5-5", "high"), nil
 	}
 	return task.Client{}, task.Client{}, fmt.Errorf("尚不支持的开发客户端 %q", developer)
 }

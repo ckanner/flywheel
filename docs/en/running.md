@@ -134,3 +134,7 @@ Use `fw show T1 d` for the changes, `fw show T1 e` for acceptance evidence
 or `fw show T1 l` for recent events. Each returns the panel data as JSON.
 Run `git diff <start> <end>` for the full diff or
 `git worktree add --detach <new-directory> <end>` to restore the delivery.
+
+## When progress stalls
+
+Check the proposed developer and its next tier before approval. If failures repeat without progress, Flywheel can start one stronger session with the same provider. It keeps the code, unresolved findings and comparison history. A repeated stall or a missing higher tier requires your decision. Restarting the judge does not reset this limit.
