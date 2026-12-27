@@ -171,9 +171,13 @@ func (c Config) Validate(ctx context.Context, analysis any) error {
 // Stream leaves the cursor to the durable consumer. Advancing it inside
 // a WebSocket callback could lose the event during initial task creation.
 func (c Config) Stream(ctx context.Context, boot string, seq int64, receive func([]byte) error) error {
+	return c.StreamWithIssues(ctx, boot, seq, "", receive)
+}
+
+func (c Config) StreamWithIssues(ctx context.Context, boot string, seq int64, key string, receive func([]byte) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := c.command(ctx, "stream", map[string]any{"boot": boot, "seq": seq})
+	cmd := c.command(ctx, "stream", map[string]any{"boot": boot, "seq": seq, "issueToken": key})
 	pipe, e := cmd.StdoutPipe()
 	if e != nil {
 		return e

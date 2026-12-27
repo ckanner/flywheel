@@ -13,9 +13,10 @@ import (
 )
 
 type Rules struct {
-	Lark   *LarkRule   `json:"lark,omitempty"`
-	Alerts *AlertRule  `json:"alerts,omitempty"`
-	Issues []IssueRule `json:"issues,omitempty"`
+	IssueStream string      `json:"issue_stream,omitempty"`
+	Lark        *LarkRule   `json:"lark,omitempty"`
+	Alerts      *AlertRule  `json:"alerts,omitempty"`
+	Issues      []IssueRule `json:"issues,omitempty"`
 }
 type AlertRule struct {
 	Repo      string `json:"repo"`
@@ -55,6 +56,9 @@ func Load(home string) (Rules, error) {
 		if e = v.Lark.validate(); e != nil {
 			return v, e
 		}
+	}
+	if v.IssueStream != "" && (len(v.Issues) == 0 || v.Alerts != nil) {
+		return v, errors.New("issue_stream 只适用于单独接收 issue 的中枢连接")
 	}
 	if v.Lark == nil && v.Alerts == nil && len(v.Issues) == 0 {
 		return v, errors.New("没有启用的渠道")

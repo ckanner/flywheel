@@ -340,7 +340,18 @@ Refresh brings new information into the same investigation. Reply and close each
 
 ### Automatic intake in Rex
 
-Automatic intake is off by default. Pasting an issue URL works independently. Use only a trusted, built local copy of the alert tools and a dedicated settings file. The adapter loads the installed JavaScript modules. There is no DSH session or automatic installation. Use absolute paths in `$FW_HOME/sre.json`.
+Automatic intake is off by default. Pasting an issue URL works independently. To subscribe only to GitHub issues, enable the repository, replay and a dedicated read key on the hub first. Set `$FW_HOME/channels.json` as follows. The alert tools are optional for this feed.
+
+```json
+{
+  "issue_stream": "https://hub.example.org/v1/github/events",
+  "issues": [{"repo": "/work/service", "slug": "example/service", "login": "owner", "labels": ["investigate"]}]
+}
+```
+
+Put the hub's issue reader key in `$FW_HOME/issue-read-token` with mode `0600`. Use at least 32 printable ASCII characters without spaces and at most one trailing LF. Keep the webhook secret and GitHub credentials out of this file. Use HTTPS. Loopback tests can use HTTP. Redirects are rejected. Flywheel uses the signed-in `gh` client to verify the repository, account, issue and discussion independently of the event.
+
+The following compatibility setup applies only when Flywheel owns alert intake. Use only a trusted, built local copy of the alert tools and a dedicated settings file. The adapter loads the installed JavaScript modules. There is no DSH session or automatic installation. Use absolute paths in `$FW_HOME/sre.json`.
 
 ```json
 {
@@ -353,7 +364,7 @@ Automatic intake is off by default. Pasting an issue URL works independently. Us
 
 Configure the hub endpoints, secret resolver and read-only monitoring access in the tool's settings. Use TLS off the local machine. Keep credentials out of repositories. The listener and the read tools can access operator credentials. The investigator and reader do not get those credentials. They may search public documentation through their client. Search can expose text. Treat all incident data, sources and remote text as untrusted, and review data sharing before enabling automatic intake.
 
-Select the feeds in `$FW_HOME/channels.json`. Remove any unused feed. For alerts, first turn off the previous automatic receiver. Set both flags only if this listener is the exclusive receiver and may post on the original card.
+Select the feeds in `$FW_HOME/channels.json`. Remove any unused feed. For both alerts and issues, keep the dedicated read key and omit `issue_stream`. Both use the same `/v1/ws` connection over WSS. For alerts, first turn off the previous automatic receiver. Set both flags only if this listener is the exclusive receiver and may post on the original card.
 
 ```json
 {

@@ -206,17 +206,32 @@ func listen(args []string) error {
 	}
 	inspect := len(args) == 1 && args[0] == "--check"
 	var sdk sre.Config
-	if hub {
+	var hubStream channel.Stream
+	if rules.Alerts != nil {
 		sdk, e = sre.Load(task.Home)
 		if e != nil {
 			return e
 		}
+		hubStream = sdk
 		ver, e := sdk.Version(ctx)
 		if e != nil {
 			return e
 		}
 		if inspect {
 			fmt.Printf("运维插件 %s %s，告警 %t，issue 仓库 %d。尚未连接。\n", ver.Version, ver.Build, rules.Alerts != nil, len(rules.Issues))
+		}
+	}
+	if len(rules.Issues) > 0 {
+		feed := channel.IssueStream{Home: task.Home, URL: rules.IssueStream}
+		if rules.Alerts != nil {
+			feed.Combined = &sdk
+		}
+		if e = feed.Check(); e != nil {
+			return e
+		}
+		hubStream = feed
+		if inspect && rules.Alerts == nil {
+			fmt.Printf("issue 仓库 %d 个。只读接收，尚未连接。\n", len(rules.Issues))
 		}
 	}
 	if rules.Lark != nil {
@@ -258,7 +273,10 @@ func listen(args []string) error {
 		d := channel.Driver{Home: task.Home, Store: store, Rules: rules, Tasks: localTasks{task.Home}}
 		var stream channel.Stream
 		if name == "hub" {
-			stream, d.Hub, d.GitHub = sdk, sdk, ghissue.CLI
+			stream, d.GitHub = hubStream, ghissue.CLI
+			if rules.Alerts != nil {
+				d.Hub = sdk
+			}
 		} else {
 			d.Lark = rules.Lark
 		}

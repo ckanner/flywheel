@@ -889,7 +889,8 @@ calls = 400
 
 `fw listen` 在选定的 Rex 服务里接收中枢推送。命令和私有配置见[操作指南](zh-CN/running.md#在-rex-里自动接收)。同一个 `FW_HOME` 只允许一个接收器。`--check` 不连接中枢，也无法证明登录、回写权限或其他接收器已停用。
 
-- 中枢连接带 `boot_id` 与 `after_seq`。先收 `hello`。事件源是 `episode.event`、`thread.reply`，以及可选的 `github.issue`（`bootId`、`seq`、`deliveryId`、`url`、`sender`）。启动编号变了才从头补收。同一启动内出现跳号计入 Missing。
+- 中枢连接带 `boot_id` 与 `after_seq`。先收 `hello`。事件源是 `episode.event`、`thread.reply`，以及可选的 `github.issue`（`bootId`、`seq`、`deliveryId`、`url`）。启动编号变了才从头补收。同一启动内出现跳号计入 Missing。
+- 中枢的 GitHub 入口只接受专用只读凭据，保存为 `issue-read-token`。只接 issue 时使用 `issue_stream` 指定的 `/v1/github/events`，GET 带 Bearer 鉴权，读取逐行 JSON，空行保持连接。两类同接使用告警 WebSocket，另带 `github_issues=1` 和 `X-Issue-Token`。不同订阅的启动编号和序号相互独立。只保留最近 512 条 issue 通知，超过该范围要手动核对。中枢功能未启用时可直接贴链接。
 - `inbound/hub/events` 先落完整事件，再原子替换 `index.json` 内的接收序号、去重表和队列。任务实例和第一条材料对得上才算交接完。外部文字不会写进命令行或直接回答程序提问。卡片和群必须匹配，只有一条卡片归属时才补全缺失的告警编号。
 - 每个告警单独记认领者、有效期和续期时间。只有接收进程保存认领凭据。回写前核对实例、报告、复核、队列和认领。先记发送意图，后核对结果。结果不明先从中枢回读同一张卡。已完成后只能用原认领更新原卡，绝不另建。失去认领后保留本地任务。最多给取现场工具传入同仓库、同指纹七日内最近三条已确认结论。
 - 运维工具通过本机 Node 运行，模型只可申请当前告警详情、当前站点的指标和日志、原话题消息。只有见过经核对的话题编号后才允许查询话题，模型不能指定群或话题。受控试验只在无网副本中运行。客户端的公开网页搜索与试验分开。中枢连接和卡片回写仅供接收器。

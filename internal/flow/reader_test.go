@@ -36,7 +36,7 @@ func checkReaderAccess(t *testing.T, req seat.Request, schema []byte) {
 			t.Fatal("evidence is inside a denied path", denied)
 		}
 	}
-	for _, name := range []string{"tasks", "clients", "sre.json", "inbound"} {
+	for _, name := range []string{"tasks", "clients", "sre.json", "inbound", "issue-read-token"} {
 		if !slices.Contains(fs.DenyRead, filepath.Join(req.Home, name)) {
 			t.Fatal("private location visible", name)
 		}

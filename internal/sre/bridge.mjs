@@ -68,7 +68,15 @@ async function source({settings,secrets}) {
   url.searchParams.set('after_seq',String(input.seq))
   url.searchParams.set('boot_id',input.boot)
   const token=await secrets.getHubClientToken(AbortSignal.timeout(10000))
-  const ws=await openWebSocket({url:url.href,headers:token?{Authorization:'Bearer '+token}:{},
+  const headers=token?{Authorization:'Bearer '+token}:{}
+  if(input.issueToken){
+    if(!token || token===input.issueToken)throw Error('missing isolated credential')
+    if(url.username || url.password || url.hash || url.pathname!=='/v1/ws' ||
+       (url.protocol!=='wss:' && !(url.protocol==='ws:' && ['127.0.0.1','[::1]'].includes(url.hostname))))throw Error('invalid combined endpoint')
+    url.searchParams.set('github_issues','1')
+    headers['X-Issue-Token']=input.issueToken
+  }
+  const ws=await openWebSocket({url:url.href,headers,
    onMessage(line) {
      const f=JSON.parse(line)
      if (f.type==='hello') {send({type:f.type,boot:f.bootId,latest:f.latestSeq});return}
@@ -80,7 +88,7 @@ async function source({settings,secrets}) {
      } else if (f.type==='thread.reply') {
        Object.assign(event,{id:f.episodeId,threadId:f.threadId,chat:f.chatId,root:f.rootMessageId,kind:f.channel,payload:redactValue(f.messages),identity:f.rootMessageId+'|'+f.messages.map(m=>m.messageId).join('|')})
      } else if (f.type==='github.issue') {
-       Object.assign(event,{id:f.url,actor:f.sender,identity:f.deliveryId,payload:{url:f.url}})
+       Object.assign(event,{id:f.url,identity:f.deliveryId,payload:{url:f.url}})
      }
      send(event)
    }})
