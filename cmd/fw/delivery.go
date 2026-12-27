@@ -160,6 +160,8 @@ func (j *runner) mergeApproved(d *facts) (wait bool, err error) {
 	if p.Branch != o.Target || p.From != o.Commit || p.Code != t.Code {
 		return false, errors.New("交付计划已经失效")
 	}
+	task.PinTree(p.From)
+	task.PinTree(p.End)
 	// Check the live material again after all potentially slow work.
 	if ready, why := j.checkPage(d); why != "" {
 		j.requestWait = why

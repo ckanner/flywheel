@@ -51,6 +51,12 @@ func main() {
 	}()
 	startBorn, startBoot = task.Stamp()
 	a := os.Args[1:]
+	if len(a) > 0 && (a[0] == "clean" || a[0] == "show" || a[0] == "clean-pane") {
+		if e := archiveAction(a); e != nil {
+			panic(hook.Exit{Code: 1, Reason: e.Error()})
+		}
+		return
+	}
 	if len(a) > 0 && a[0] == "view" {
 		if len(a) != 4 {
 			panic(hook.Exit{Code: 1, Reason: "请从任务面板打开视图"})

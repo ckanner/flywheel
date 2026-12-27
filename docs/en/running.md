@@ -120,3 +120,17 @@ supports push. Use your normal GitHub CLI login. An existing branch at another
 commit is never updated. If a receipt is lost, verify the remote entry and
 confirm again. The next attempt checks that entry before creating anything.
 Neither action merges a PR or changes your local destination branch.
+
+## Keep or remove worktrees
+
+Worktrees stay after a merge. Press `k` and confirm to stop this task and remove
+its worktrees. Alternatively preview with `fw clean T1` and use the displayed
+`--apply` command. The code and planning checkouts must match their frozen
+versions. Edits, staged work, extra files and changes to local copies block
+cleanup. After an interruption check the preview and confirm again. Metadata
+and references to the starting and final commits are kept.
+
+Use `fw show T1 d` for the changes, `fw show T1 e` for acceptance evidence
+or `fw show T1 l` for recent events. Each returns the panel data as JSON.
+Run `git diff <start> <end>` for the full diff or
+`git worktree add --detach <new-directory> <end>` to restore the delivery.

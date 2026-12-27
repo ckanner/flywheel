@@ -18,9 +18,20 @@ import (
 // upstream addition or deletion cannot be compared to the developer's
 // directory. Reject filters that would make the tested bytes different.
 func (t Snapshot) FreezeIntegrated(dir string) error {
+	raw := git("", "", "ls-tree", "-rz", "--full-tree", t.Code)
+	if err := t.Freeze(dir); err != nil {
+		return err
+	}
+	return VerifyFiles(dir, raw, func(p string, f fs.DirEntry) (bool, error) { return p == ".fw/cases.json", nil })
+}
+
+// VerifyFiles compares every tracked byte, including symlink targets,
+// directly to the object list and rejects unexpected files. The caller
+// declares any separately preserved metadata explicitly.
+func VerifyFiles(dir, raw string, except func(string, fs.DirEntry) (bool, error)) error {
 	type blob struct{ mode, oid string }
 	entries := map[string]blob{}
-	for row := range strings.SplitSeq(git("", "", "ls-tree", "-rz", "--full-tree", t.Code), "\x00") {
+	for row := range strings.SplitSeq(raw, "\x00") {
 		if row == "" {
 			continue
 		}
@@ -32,15 +43,27 @@ func (t Snapshot) FreezeIntegrated(dir string) error {
 		}
 		entries[path] = blob{parts[0], parts[2]}
 	}
-	if err := t.Freeze(dir); err != nil {
-		return err
-	}
 	check := ScanCheckpoint()
 	buf := make([]byte, 64<<10)
 	err := fs.WalkDir(FS(dir), ".", func(p string, f fs.DirEntry, err error) error {
 		check()
-		if err != nil || f.IsDir() || p == ".fw/cases.json" {
+		if err != nil {
 			return err
+		}
+		if _, tracked := entries[p]; !tracked {
+			skip, e := except(p, f)
+			if e != nil {
+				return e
+			}
+			if skip {
+				if f.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+		}
+		if f.IsDir() {
+			return nil
 		}
 		e, ok := entries[p]
 		if !ok {

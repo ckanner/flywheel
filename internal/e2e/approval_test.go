@@ -271,6 +271,25 @@ func approvedLoop(t *testing.T, mode string) {
 		}
 	}
 	l.settled()
+	if mode == "push" {
+		diff := string(invoke(true, "show", l.task, "d"))
+		proof := string(invoke(true, "show", l.task, "e"))
+		preview := strings.Fields(string(invoke(true, "clean", l.task)))
+		key := preview[len(preview)-1]
+		invoke(false, "clean", l.task, "--apply", "stale")
+		// The next command will delete the task checkout. Use the same
+		// invocation identity from the main directory instead.
+		l.tree = root
+		invoke(true, "clean", l.task, "--apply", key)
+		if _, err := os.Lstat(clone); !os.IsNotExist(err) {
+			l.fail("工作树没有清掉 %v", err)
+		}
+		if diff == "" || proof == "" || !strings.Contains(diff, "correct") || !strings.Contains(proof, "A1") ||
+			!strings.Contains(string(invoke(true, "show", l.task, "d")), "correct") ||
+			!strings.Contains(string(invoke(true, "show", l.task, "e")), "A1") {
+			l.fail("清理后改动或证据丢失")
+		}
+	}
 }
 
 func TestDiscussAndApprove(t *testing.T) { discuss(t, false, false) }

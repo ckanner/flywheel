@@ -256,6 +256,11 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 		if g.Done {
 			v.button("d", "改动")
 			v.button("e", "证据")
+			if d := s.Delivery; d != nil && d.Status == task.Applied {
+				v.button("k", "清理工作树", "drawer", "k")
+				v.Confirm["k"] = "停止这件事并清理已交付的工作树？保留记录和证据。"
+				p.Hint = "要清理工作树吗？不操作就保留。"
+			}
 			v.button("?", "更多")
 		}
 	}

@@ -133,7 +133,9 @@ func (j *runner) protectReports(keep map[string]bool) {
 		return
 	}
 	keep[task.Config.Base] = true
-	if deliveryPage(j.State) {
+	if deliveryPage(j.State) || j.Delivery != nil && j.Delivery.Status == task.Applied {
+		keep[j.Delivery.From] = true
+		keep[j.Delivery.Code] = true
 		keep[j.Delivery.Tree] = true
 		keep[j.Delivery.End] = true
 	}
