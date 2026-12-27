@@ -87,7 +87,9 @@ var runtimeMutants = []mutant{
 	{"信里多行的原话压成一行", "internal/hook/hook.go", `strings.ReplaceAll(desc, "\n", "\n  ")`, `strings.ReplaceAll(desc, "\n", " ")`, "TestR6ExactWords", [2]string{}, "信里送到的是"},
 	{"按合并的那个被杀了，裁判自己当它合并成了", "cmd/fw/judge.go", "\t\tdue := len(paths) > 0 ||", "\t\tif _, e := os.Stat(task.Home + \"/killed\"); e == nil && len(paths) == 0 && j.h != nil && j.Gate.Wait != nil && j.Gate.Wait.Kind == \"deliver\" && !j.Gate.Done {\n\t\t\tj.Gate.Done = true\n\t\t\tj.publish()\n\t\t}\n\t\tdue := len(paths) > 0 ||", "TestMergeKilledBeforeItIsPosted", [2]string{}, "没有一下答复成了"},
 	{"没点头的返工，合并时替你点了", "cmd/fw/control.go", "\tcase \"merge\":\n", "\tcase \"merge\":\n\t\tfor r := range g.Rework {\n\t\t\tg.Ack(id, r, w)\n\t\t}\n", "TestKillLongWay", [2]string{}, "还没点头，合并就收下了"},
-	{"待关的旧格不算", "internal/host/pane.go", `visible := h.hasBlock(ctx, p.Block)`, `visible := p.Phase == "ready" && h.HasBlock(p.Block)`, "TestWakeLeavesNoSecondPane/moved", [2]string{}, "旧格没关就开了新的"},
+	{"待关的旧格不算", "internal/host/pane.go", `visible = h.hasBlock(ctx, p.Block)
+	}`, `visible = p.Phase == "ready" && h.hasBlock(ctx, p.Block)
+	}`, "TestWakeLeavesNoSecondPane/moved", [2]string{}, "旧格没关就开了新的"},
 	// 第五轮返工改的：谁能起、连哪个 Rex
 	{"过期的开格编号照样起", "internal/proc/proc.go", "\t\tif !Starting(\"run\", 0, g) {\n\t\t\ttask.ExpiredPane()\n\t\t}\n", "\t\tStarting(\"run\", 0, g)\n", "TestRunOfAnEarlierPaneWritesNothing", [2]string{}, "过期的编号，没说该怎么办"},
 	{"拿到运行锁以后不再核对", "internal/proc/proc.go", "} else if current() {\n\t\tsupervise(lock, stop)", "} else if true || current() {\n\t\tsupervise(lock, stop)", "TestRunReplacedWhileWaitingForTheLock", [2]string{}, "它还接手了"},
@@ -151,7 +153,7 @@ var runtimeMutants = []mutant{
 	{"列不出来当成一格都没有", "internal/host/rex.go", `!= nil || rows == nil {`, `!= nil {`, "TestIncompletePaneLists", [2]string{}, "列表是 null：报错 <nil>"},
 	{"起稳也算早退，办完了信也停", "cmd/fw/events.go", `if e.Kind == "healthy" {`, `if false {`, "TestClientReopensWithProgressKeepGoing", [2]string{}, "每次之间都办完了一封信"},
 	{"等信的钩子写不进去，不说是哪个文件", "internal/hook/hook.go", "\t\ttask.Save(p, w)\n", "\t\tif proc.Protect(func() { task.Save(p, w) }) != nil {\n\t\t\tfmt.Fprintln(os.Stderr, \"等信的登记写不进去\")\n\t\t\tos.Exit(1)\n\t\t}\n", "TestHookSaysWhichFileItCannotWrite", [2]string{}, "没说是哪个文件、为什么"},
-	{"输的那一格早没了，还是每眼都全量列格", "internal/host/pane.go", "\t\tif winner != nil {\n\t\t\ttask.Remove(p.Gen.Lost())\n\t\t}\n\t\treturn\n", "\t\treturn\n", "TestLoserThatIsGoneCostsNoFullListing", [2]string{}, "不相干的会话列不出，却报成这件事的错"},
+	{"输的那一格早没了，还是每眼都全量列格", "internal/host/pane.go", `h.lostAfter = time.Now().Add(3 * time.Second)`, `h.lostAfter = time.Time{}`, "TestLoserThatIsGoneCostsNoFullListing", [2]string{}, "眼把别的会话也列了一遍"},
 	{"你关掉的那一格，看不见了也不记、不停", "cmd/fw/judge.go", "\t\t\tj.record(kind, facts{ID: role, Moment: &m})\n", "\t\t\tif v[id] {\n\t\t\t\tj.record(kind, facts{ID: role, Moment: &m})\n\t\t\t}\n", "TestClosingMeansPauseWhateverTheUndo/dev，能撤销2秒",
 		[2]string{"if id := j.h.Blocks[role]; !reopen && id != \"\" && !j.h.HasBlock(id) {", "if id := j.h.Blocks[role]; false && id != \"\" {"}, "等不到：停在那儿等你"},
 }
