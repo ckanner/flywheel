@@ -176,6 +176,10 @@ func TestMailboxTroubleEndsWithACommand(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			r4Doors(t, "none", func(t *testing.T, l *lab) {
+				if what == "编号文件没了" && l.door == "codex" {
+					// 第二次开始未配对，才能验证丢了停止时必须找人确认。
+					l.book("turn-hooks", rule{"when": "-", "times": 1, "hooks": []string{"dup-start"}})
+				}
 				l.r5One()
 				c.breaks(l)
 				l.release("一干着")

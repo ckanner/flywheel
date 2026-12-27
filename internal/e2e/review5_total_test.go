@@ -392,7 +392,7 @@ func TestTimesInTheLogDecideNothing(t *testing.T) {
 		{"停下的钩子没来", func(l *lab) {
 			l.spec["ms"] = map[string]int{"poll": 50, "grace": 4000, "lost": 60000, "hook": 5000}
 			l.book("turn", rule{"when": "start 1", "code": "甲"})
-			l.book("turn-hooks", rule{"when": "-", "times": 1, "hooks": []string{"drop-stop"}})
+			l.book("turn-hooks", rule{"when": "-", "times": 1, "hooks": l.r5MissingStop()})
 		}, func(l *lab) {
 			l.until("记录里写了结束，在等停下的钩子", func(s status) bool { return s.Session == "grace" && l.count(ev("turn-end")) == 1 })
 		}, 4 * time.Second},

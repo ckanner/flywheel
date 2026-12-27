@@ -110,7 +110,16 @@ func (l *lab) r5Stays(first *gate.Letter, what string) {
 	}
 }
 
-// r5NoStop 停下的钩子没来：Codex 摆交付页以前问你一次，你看过、按继续（docs/files.md“最后一道关”，Test06Hooks 里也是这样）。
+// 两个时钟场景都观察同一个宽限期。保留一条能自动交付的对照，
+// Codex 再发一次开始，覆盖同轮第二条输入必须确认的分支。
+func (l *lab) r5MissingStop() []string {
+	if l.door == "codex" {
+		return []string{"dup-start", "drop-stop"}
+	}
+	return []string{"drop-stop"}
+}
+
+// r5NoStop 停下的钩子没来：有第二次开始的 Codex 摆交付页以前问你一次，你看过、按继续（docs/files.md“最后一道关”，Test06Hooks 里也是这样）。
 // Claude 不用问，多问了，后面就等不到交付页。
 func (l *lab) r5NoStop() {
 	l.Helper()
@@ -173,7 +182,7 @@ func TestWallClockJumpIsNotElapsedTime(t *testing.T) {
 			jump := l.r5Clock()
 			l.spec["ms"] = map[string]int{"poll": 50, "grace": 4000, "lost": 60000, "hook": 5000}
 			l.book("turn", rule{"when": "start 1", "code": "甲"})
-			l.book("turn-hooks", rule{"when": "-", "times": 1, "hooks": []string{"drop-stop"}})
+			l.book("turn-hooks", rule{"when": "-", "times": 1, "hooks": l.r5MissingStop()})
 			l.open()
 			l.until("记录里写了结束，在等停下的钩子", func(s status) bool { return s.Session == "grace" && l.count(ev("turn-end")) == 1 })
 			jump(time.Hour)

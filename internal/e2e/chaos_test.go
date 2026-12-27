@@ -342,6 +342,7 @@ func Test05UserKeepsTalking(t *testing.T) {
 func Test06Hooks(t *testing.T) {
 	t.Parallel()
 	for name, hooks := range map[string][]string{"晚到": {"late-stop"}, "停下的来两次": {"dup-stop"}, "开始的来两次": {"dup-start"}, "停下的不来": {"drop-stop"},
+		"晚到且重复开始": {"dup-start", "late-stop"}, "重复开始缺停止": {"dup-start", "drop-stop"},
 		"开始的不来": {"drop-start"}, "都不来": {"drop-start", "drop-stop"}, "停下的先到": {"stop-first"}, "开始的慢半拍": {"slow-start"}} {
 		t.Run(name, func(t *testing.T) {
 			doors(t, func(t *testing.T, l *lab) {
@@ -359,13 +360,13 @@ func Test06Hooks(t *testing.T) {
 					l.merge(expect{stuck: []string{"nodoor"}})
 					return
 				}
-				if l.door == "codex" && slices.Contains([]string{"晚到", "停下的不来"}, name) {
-					// Codex 先写开始那一行再叫钩子，和“同一轮又来了一句”长得一样，停下的钩子没来，单凭结尾行说不准是不是真停了：
+				if slices.Contains(hooks, "dup-start") && (slices.Contains(hooks, "drop-stop") || slices.Contains(hooks, "late-stop")) {
+					// 一次完全配对的敲门能凭结尾行结束。第二次开始有歧义，少了停止就不能自动交付。
 					// 摆交付页以前问你一次，看过、按了继续就接着走（docs/files.md“最后一道关”，模型 Last）
 					l.until("停下来请你看一眼开发那一格", func(s status) bool { return slices.Equal(s.Held, []string{"hook"}) && s.wait() == "" })
 					l.do("resume")
 				}
-				if name == "晚到" {
+				if slices.Contains(hooks, "late-stop") {
 					l.untilWait("deliver")
 					l.release("late-stop") // 全都办完了，停下的钩子这时才到
 					time.Sleep(300 * time.Millisecond)

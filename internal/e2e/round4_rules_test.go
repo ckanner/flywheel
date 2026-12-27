@@ -157,7 +157,11 @@ func (l *lab) r4Idle() {
 // 1a 客户端在对话记录里写下“开始”就崩，裁判那时正等着座位锁、还不知道这一轮；重开以后才从对话记录读到它。
 // 这一轮是上一个客户端的，跟着它一起结掉：新客户端活着，也不能让会话一直显示在忙、交付页一直摆不出来。
 func TestStartWrittenByDeadClientEnds(t *testing.T) {
+	// Closed is deliberately omitted from the compact public projection.
+	// Observe the actual ledger in this build only, without changing transitions.
+	fw := r4OverlayFw(t, "observe-closed", "../../cmd/fw/visible.go", "v := visibleState(j.State)", "v := visibleState(j.State)\n\tv.Closed = j.Closed")
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
+		l.r4Use(fw)
 		l.oneReturn()
 		l.open()
 		l.untilWait("deliver")

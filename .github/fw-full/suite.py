@@ -15,7 +15,7 @@ import concurrent.futures, json, os, pathlib, re, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 KINDS = {'e2e': '端到端', 'unit': '单元'}
-BATCH, LANES = 6, 2  # 端到端几条一批（单元每个包一批）；几批同时跑，和本机一样是两路
+BATCH, UNIT_BATCH, LANES = 6, 32, 2  # 每批有独立的进程清理与超时检查，两个批次可同时跑
 DONE = re.compile(r'^--- (PASS|FAIL|SKIP): (Test\w*) \(([\d.]+)s\)', re.M)
 # 不挂在哪一条测试名下的毛病：留下了进程、整批到点、程序崩了。整批退出不是 0 的时候才看
 LOOSE = re.compile(r'^(?:FAIL 收场核对|FAIL：|panic: |fatal error: |signal: ).*', re.M)
@@ -88,7 +88,7 @@ def run(src, out, i, n):
             if (kind, t) in off: continue
             if turn % n == i - 1: mine.append(t)
             turn += 1
-        size = BATCH if kind == 'e2e' else len(mine) or 1
+        size = BATCH if kind == 'e2e' else UNIT_BATCH
         todo += [(kind, pkg, dir, exe, mine[b:b + size], f'{pkg}-{b // size + 1:02d}') for b in range(0, len(mine), size)]
     def batch(kind, pkg, dir, exe, names, tag):
         at = time.time(); got, loose = go(kind, dir, exe, names, out / (tag + '.out'))

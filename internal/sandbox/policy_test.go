@@ -46,7 +46,12 @@ print("ok")`, map[bool]string{true: "yes", false: "no"}[write], secret, sock})
 		}
 		c := exec.Command(cmd[0], cmd[1:]...)
 		c.Dir, c.Env = root, Environment(cache)
-		if out, e := c.CombinedOutput(); e != nil || strings.TrimSpace(string(out)) != "ok" {
+		// The launcher's own xcrun cache warnings go to stderr on CI.
+		// Check the child process's exit status and exact stdout separately.
+		var diag strings.Builder
+		c.Stderr = &diag
+		if out, e := c.Output(); e != nil || strings.TrimSpace(string(out)) != "ok" {
+			t.Log(diag.String())
 			t.Fatalf("writable %v: %v %s", write, e, out)
 		}
 	}

@@ -22,8 +22,8 @@ func (l *lab) s10Warning() string {
 // 机器很忙，座位起来了、活着，就是迟迟没登记，过了 ms.seat：只提醒，不当早退、不再开一个、不停下来；登记上以后提醒就没了。
 func TestLiveSeatPastRegistrationDeadline(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
-		l.r4Use(r4OverlayFw(t, "slow-seat", "../hook/seat.go", "	task.Must(os.Chdir(task.Config.Tree))\n",
-			"	if f, e := os.OpenFile(task.Home+\"/seats-started\", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); e == nil {\n		f.WriteString(\"x\")\n		f.Close()\n	}\n	time.Sleep(4 * time.Second)\n	task.Must(os.Chdir(task.Config.Tree))\n"))
+		l.r4Use(r4OverlayFw(t, "slow-seat", "../hook/seat.go", "	task.Must(os.Chdir(cwd))\n",
+			"	if f, e := os.OpenFile(task.Home+\"/seats-started\", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); e == nil {\n		f.WriteString(\"x\")\n		f.Close()\n	}\n	time.Sleep(4 * time.Second)\n	task.Must(os.Chdir(cwd))\n"))
 		l.spec["ms"].(map[string]int)["seat"] = 1500
 		l.oneReturn()
 		l.open()

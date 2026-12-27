@@ -161,8 +161,8 @@ func TestStopWithUnreadableRunRecord(t *testing.T) {
 // 做选择表时看到的：座位起来得慢（机器忙），一秒多还没登记，不能当成“一起来就退”再开一个，更不能连着三次停下来叫人。
 func TestSlowSeatIsNotAnEarlyExit(t *testing.T) {
 	r4Doors(t, "none", func(t *testing.T, l *lab) {
-		l.r4Use(r4OverlayFw(t, "slow-seat", "../hook/seat.go", "	task.Must(os.Chdir(task.Config.Tree))\n",
-			"	if f, e := os.OpenFile(task.Home+\"/seats-started\", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); e == nil {\n		f.WriteString(\"x\")\n		f.Close()\n	}\n	time.Sleep(4 * time.Second)\n	task.Must(os.Chdir(task.Config.Tree))\n"))
+		l.r4Use(r4OverlayFw(t, "slow-seat", "../hook/seat.go", "	task.Must(os.Chdir(cwd))\n",
+			"	if f, e := os.OpenFile(task.Home+\"/seats-started\", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); e == nil {\n		f.WriteString(\"x\")\n		f.Close()\n	}\n	time.Sleep(4 * time.Second)\n	task.Must(os.Chdir(cwd))\n"))
 		l.oneReturn()
 		l.open()
 		l.untilLog("慢慢起来、办完了第一封信", 1, ev("did"))
