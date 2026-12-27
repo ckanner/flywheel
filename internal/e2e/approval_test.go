@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -566,8 +567,16 @@ func discussScenario(t *testing.T, auto, amend, art, split bool) {
 		if !restored.Finished() || restored.Plan.Signed != imported.ID || read(root+"/code.txt") != "开工" {
 			l.fail("失去签收")
 		}
-		if _, e := os.Lstat(l.tree + "/.fw"); !os.IsNotExist(e) {
-			t.Fatal("opened a developer")
+		// The planner owns .fw/plan.lock in the same control directory.
+		// Check actual installation and launch evidence, including an
+		// immediately exiting developer, after recovery.
+		for _, path := range []string{l.tree + "/.fw/task.md", l.tree + "/.fw/agreement", l.home + "/fixture.jsonl", l.home + "/tasks/" + l.task + "/seat-dev.out"} {
+			if _, e := os.Lstat(path); !os.IsNotExist(e) {
+				t.Fatal("unexpected development artifact", filepath.Base(path), e)
+			}
+		}
+		if restored.Usage == nil || restored.Usage.Reviews != 0 || restored.Usage.Turns != 0 {
+			t.Fatal("unexpected developer activity")
 		}
 		invoke(true, "design", "show", imported.ID)
 		return

@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,7 +19,15 @@ func operationFixture(t *testing.T) (Order, Job) {
 	t.Helper()
 	o, j := fixture(t)
 	o.Raw += "- A3 [操作] 命令行把负数变成 1 （R1）\n  - A3.1 输入 -5 看到 result=1\n"
-	o.Project.App = agreement.Application{Mode: "cli", Isolated: true, Start: `/usr/bin/python3 -B -c 'import sys,clamp;print("result="+str(clamp.limit(int(sys.argv[1]))))'`}
+	// Invoke the interpreter directly. The macOS /usr/bin shim writes
+	// xcrun cache warnings into the very stream we must compare exactly.
+	out, err := exec.CommandContext(t.Context(), "/usr/bin/xcrun", "--find", "python3").Output()
+	check(t, err)
+	python := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(python) || strings.ContainsAny(python, "'\r\n") {
+		t.Fatal("missing Python interpreter")
+	}
+	o.Project.App = agreement.Application{Mode: "cli", Isolated: true, Start: "'" + python + `' -B -c 'import sys,clamp;print("result="+str(clamp.limit(int(sys.argv[1]))))'`}
 	p, err := agreement.Parse(o.Raw)
 	check(t, err)
 	draft, err := measure(t.Context(), j.Home, j.User, o, p, o.Root)

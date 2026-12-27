@@ -254,6 +254,14 @@ func (s Sources) try(ctx context.Context, raw string) (string, error) {
 	if e = files.Write(work); e != nil {
 		return "", e
 	}
+	// Material.Write normally prepares a read-only review. This disposable
+	// copy belongs to the experiment. Allow writes here before starting any
+	// subprocess, without relaxing permissions in the source or other copies.
+	for name := range files.Files {
+		if e = os.Chmod(filepath.Join(work, name), 0600); e != nil {
+			return "", e
+		}
+	}
 	hidden := append(sandbox.Private(s.User, s.Home), s.User, s.Repo.Dir, "/Users", "/Volumes", "/private/var/folders", "/private/tmp")
 	args, e := sandbox.Command(work, cache, hidden, true, []string{"/bin/sh", "-c", x.Command})
 	if e != nil {

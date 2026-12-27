@@ -55,7 +55,7 @@ func (j *runner) guardUsage(now task.Runtime) bool {
 	} else if s.Session != "busy" || s.End != 0 {
 		turn = ""
 	}
-	if u.Mode != "work" || turn == "" || s.Reopen != "" || j.h == nil || j.h.Mode == "none" || s.Mailbox != "" || j.blind || j.hookHeld {
+	if u.Mode != "work" || turn == "" || s.Reopen != "" || j.h == nil || s.Mailbox != "" || j.blind || j.hookHeld {
 		j.watch = quietWatch{}
 		return false
 	}
@@ -64,7 +64,7 @@ func (j *runner) guardUsage(now task.Runtime) bool {
 	}
 	j.watch.next = now.ActiveMS + min(5000, l.Stall*1000)
 	r := j.seat(role, n)
-	if r.Block == "" || !r.Alive() {
+	if r.Block == "" && j.h.Mode != "none" || !r.Alive() {
 		j.watch.key = ""
 		return false
 	}

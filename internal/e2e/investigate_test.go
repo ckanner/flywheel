@@ -40,7 +40,7 @@ else:
  print(json.dumps(dict(type="thread.started",thread_id="research")))
  print(json.dumps(dict(type="turn.completed",usage=dict(input_tokens=2))))
 `), 0700))
-	l.write(l.home+"/config.toml", fmt.Sprintf("[codex]\nprogram=%q\n[claude]\nprogram=%q\n", exe, exe))
+	l.write(l.home+"/config.toml", fmt.Sprintf("[clients.codex]\nprogram=%q\n[clients.claude]\nprogram=%q\n", exe, exe))
 	l.write(l.tree+"/code.txt", "unrelated change")
 	invoke := func(ok bool, args ...string) string {
 		t.Helper()

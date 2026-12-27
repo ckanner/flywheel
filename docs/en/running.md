@@ -143,7 +143,7 @@ Check the proposed developer and its next tier before approval. If failures repe
 
 The private `config.toml` can set `stall_seconds` (780), `work_seconds` (28800) and `calls` (400) in `[limits]`. Zero uses the default. New tasks retain those settings. Time spent asleep, waiting for you or waiting for quota is excluded from active work. Continue at the resource limit to authorize another allowance of the same size. There is no round limit. Counts reflect observed turns and reported calls. Internal retries and a background call lost before its receipt may be invisible.
 
-Flywheel watches a live turn for changes in its Rex screen and transcript. If both stop, it reopens the same conversation once. A second stall requires your decision. Open the quota action to see the last available readings. For an expired login, sign in with the official client. A reset date prompts a fresh check. Unknown or incomplete quota data cannot clear a previously exhausted window. Claude quota recovery needs a fresh status line from its session. A separate manual pause stays in effect.
+Flywheel watches a live turn for changes in its Rex screen and transcript. Headless tests observe the registered seat’s output file and transcript. If both stop, it reopens the same conversation once. A second stall requires your decision. Open the quota action to see the last available readings. For an expired login, sign in with the official client. A reset date prompts a fresh check. Unknown or incomplete quota data cannot clear a previously exhausted window. Claude quota recovery needs a fresh status line from its session. A separate manual pause stays in effect.
 
 ## Review a branch without starting a build
 

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"syscall"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/task"
@@ -14,6 +16,22 @@ import (
 // Only the live screen of the registered block. Full scrollback is expensive
 // and can contain unrelated history. Never include its text in diagnostics.
 func (h *Host) Activity(role, block string) (string, error) {
+	if h != nil && h.Mode == "none" {
+		// Headless seats use append-only stdout/stderr instead of a Rex
+		// screen. A missing or replaced output is never proof of inactivity.
+		if role != "dev" && role != "plan" || block != "" {
+			return "", errors.New("没有对应的本地输出")
+		}
+		st, err := os.Lstat(task.Dir + "seat-" + role + ".out")
+		if err != nil || !st.Mode().IsRegular() {
+			return "", errors.New("无法核对本地输出")
+		}
+		info, ok := st.Sys().(*syscall.Stat_t)
+		if !ok {
+			return "", errors.New("无法核对本地输出归属")
+		}
+		return fmt.Sprintf("%d/%d/%d/%d", info.Dev, info.Ino, st.ModTime().UnixNano(), st.Size()), nil
+	}
 	if h == nil || block == "" || h.Server == "" || h.Session == "" || h.Blocks[role] != block {
 		return "", errors.New("没有对应的终端")
 	}

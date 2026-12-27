@@ -27,6 +27,10 @@ func TestHeadlessOutput(t *testing.T) {
 	} {
 		path := task.Dir + tc.file
 		task.Put(path, []byte("旧输出\n"), 0600)
+		first, err := h.Activity(tc.role, "")
+		if (err == nil) != (tc.role != "run") {
+			t.Fatal(tc.role, first, err)
+		}
 		h.Open(tc.role, 2)
 		want := "旧输出\n" + tc.args + " " + string(h.Panes[tc.role].Gen) + "\n错误\n"
 		for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -35,6 +39,15 @@ func TestHeadlessOutput(t *testing.T) {
 				t.Fatal(err)
 			}
 			if string(got) == want {
+				if tc.role != "run" {
+					next, err := h.Activity(tc.role, "")
+					if err != nil || next == "" || next == first {
+						t.Fatal(first, next, err)
+					}
+					if _, err = h.Activity(tc.role, "foreign"); err == nil {
+						t.Fatal("an unrelated block counted as a local seat")
+					}
+				}
 				break
 			}
 			if time.Now().After(end) {
