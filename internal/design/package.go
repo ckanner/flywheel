@@ -271,6 +271,30 @@ func (b Bundle) Copy(home, dir string) error {
 	})
 }
 func (b Bundle) Verify(dir string) error { return scan(dir, b, true, nil) }
+
+// Preview reopens every file against the signed manifest. Never serve a
+// directory or an arbitrary path from the designer's package.
+func (b Bundle) Preview(home string, p *exercise.Preview) error {
+	p.Entry = b.Manifest.Entry
+	p.Assets = map[string][]byte{}
+	if e := scan(b.Root(home), b, true, func(name string, raw []byte) error {
+		p.Assets[name] = raw
+		return nil
+	}); e != nil {
+		return e
+	}
+	for _, page := range b.Manifest.Pages {
+		names := append(page.states(), page.Before)
+		for i, name := range names {
+			if name != "" {
+				caption := page.ID + " " + page.Title + " · " + []string{"空", "进行中", "出错", "完成", "原版"}[i]
+				p.Pictures = append(p.Pictures, exercise.Picture{Caption: caption, Data: p.Assets[name]})
+			}
+		}
+	}
+	return nil
+}
+
 func (b Bundle) Pictures(home string) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	e := scan(b.Root(home), b, true, func(n string, v []byte) error {

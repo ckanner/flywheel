@@ -325,7 +325,7 @@ func Launch(ctx context.Context, name string, args []string, setup func(*exec.Cm
 
 // 子进程退出后，后代仍可能握着管道的写端。不再等它时把同组后代一起收掉。
 func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd)) ([]byte, error) {
-	return runGroup(ctx, name, args, setup, nil)
+	return runGroup(ctx, name, args, setup, nil, nil)
 }
 
 // RunForExit is for standalone checks, before a task has a registered
@@ -333,14 +333,42 @@ func Run(ctx context.Context, name string, args []string, setup func(*exec.Cmd))
 // timeout or failure to drain the command group remains an error.
 func RunForExit(ctx context.Context, name string, args []string, setup func(*exec.Cmd)) (int, error) {
 	exit := 0
-	_, err := runGroup(ctx, name, args, setup, &exit)
+	_, err := runGroup(ctx, name, args, setup, &exit, nil)
 	if err != nil {
 		return -1, err
 	}
 	return exit, nil
 }
 
-func runGroup(ctx context.Context, name string, args []string, setup func(*exec.Cmd), status *int) ([]byte, error) {
+// ServePreview returns only after the process group has an identity. The
+// caller closes it exactly once and waits for descendants before cleaning
+// the disposable application directory.
+func ServePreview(ctx context.Context, name string, args []string, setup func(*exec.Cmd)) (Record, func() error, error) {
+	life, cancel := context.WithCancel(ctx)
+	started := make(chan Record, 1)
+	done := make(chan error, 1)
+	go func() {
+		defer func() {
+			if v := recover(); v != nil {
+				done <- fmt.Errorf("无法启动预览 %v", v)
+			}
+		}()
+		_, err := runGroup(life, name, args, setup, nil, started)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		cancel()
+		if err == nil {
+			err = errors.New("应用提前退出")
+		}
+		return Record{}, nil, err
+	case r := <-started:
+		return r, func() error { cancel(); return <-done }, nil
+	}
+}
+
+func runGroup(ctx context.Context, name string, args []string, setup func(*exec.Cmd), status *int, started chan<- Record) ([]byte, error) {
 	callerCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -395,6 +423,9 @@ func runGroup(ctx context.Context, name string, args []string, setup func(*exec.
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%s：%w", name, err)
+	}
+	if started != nil {
+		started <- leader
 	}
 	var drainErr error
 	waited := false
@@ -459,7 +490,7 @@ func runGroup(ctx context.Context, name string, args []string, setup func(*exec.
 			parts = append(parts, err)
 		}
 	}
-	if callerCtx.Err() != nil && !errors.Is(err, callerCtx.Err()) {
+	if callerCtx.Err() != nil && !errors.Is(err, callerCtx.Err()) && !(started != nil && callerCtx.Err() == context.Canceled) {
 		parts = append(parts, callerCtx.Err())
 	}
 	if drainErr != nil {

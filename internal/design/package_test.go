@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/ckanner/flywheel/internal/agreement"
+	"github.com/ckanner/flywheel/internal/exercise"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -51,6 +52,10 @@ func TestDesignImportIsAClosedSet(t *testing.T) {
 	}
 	if _, e := os.Stat(b.Root(root) + "/notes.txt"); !os.IsNotExist(e) {
 		t.Fatal("received an extra file")
+	}
+	var gallery exercise.Preview
+	if e := b.Preview(root, &gallery); e != nil || len(gallery.Assets) != 1 || len(gallery.Pictures) != 1 || !exercise.Image(gallery.Pictures[0].Data) || !strings.Contains(gallery.Pictures[0].Caption, "填单") {
+		t.Fatal(e)
 	}
 	copy := t.TempDir()
 	if e := b.Copy(root, copy); e != nil {

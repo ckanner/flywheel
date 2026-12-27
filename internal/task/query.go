@@ -20,7 +20,7 @@ type query struct {
 
 // 先堵住子进程，调用者在登记之前退出也不会漏跑一条命令。
 func gateQuery(c *exec.Cmd) (string, *os.File, *os.File, error) {
-	if Role != "judge" && Role != "wake" {
+	if Role != "judge" && Role != "wake" && Role != "preview" {
 		return "", nil, nil, nil
 	}
 	if c.Err != nil {

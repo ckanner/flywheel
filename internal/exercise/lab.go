@@ -62,6 +62,7 @@ type workspace struct {
 	Lab
 	work, cache, profile, origin, port string
 	client                             *http.Client
+	manual                             bool
 }
 
 func snapshot(dir string) (string, error) {
@@ -124,6 +125,13 @@ func (l Lab) prepare(r *Report) (*workspace, func() error, error) {
 	}
 	if l.App.Interface(compare) != r.Mode || len(r.Observations) > 0 || len(r.Marks) > 0 {
 		return nil, nil, errors.New("验收设置与本轮约定不符")
+	}
+	return l.isolate()
+}
+
+func (l Lab) isolate() (*workspace, func() error, error) {
+	if !filepath.IsAbs(l.Source) || !filepath.IsAbs(l.Out) || !filepath.IsAbs(l.User) || !filepath.IsAbs(l.Home) || !filepath.IsAbs(l.Dir) {
+		return nil, nil, errors.New("缺少隔离目录")
 	}
 	if !l.App.Isolated {
 		return nil, nil, errors.New("没做实机验收，尚未确认使用隔离数据和测试接收端")
@@ -289,7 +297,7 @@ func ownsListener(ctx context.Context, owner task.Record, port string) bool {
 	return false
 }
 
-func (w *workspace) serve(ctx context.Context, visit func(string, func() bool) error) error {
+func (w *workspace) serve(ctx context.Context, visit func(string, func() bool) error) (result error) {
 	listener, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		return e
@@ -310,22 +318,31 @@ func (w *workspace) serve(ctx context.Context, visit func(string, func() bool) e
 	defer tr.CloseIdleConnections()
 	w.client = &http.Client{Timeout: 10 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	argv := w.argv("exec " + w.App.Start)
-	// Keep the service in the registered stage process group. The parent
-	// guard reaps descendants even after a forced termination of this stage.
-	c := exec.Command(argv[0], argv[1:]...)
-	c.Env, c.Dir = w.environment(), w.work
-	if e = c.Start(); e != nil {
-		return e
-	}
-	owner := task.Lookup(c.Process.Pid)
-	done := make(chan error, 1)
-	go func() { done <- c.Wait() }()
-	defer func() {
-		if owner.Alive() {
-			_ = c.Process.Kill()
+	var owner task.Record
+	if w.manual {
+		var stop func() error
+		owner, stop, e = task.ServePreview(ctx, argv[0], argv[1:], func(c *exec.Cmd) { c.Env, c.Dir = w.environment(), w.work })
+		if e != nil {
+			return e
 		}
-		<-done
-	}()
+		defer func() { result = errors.Join(result, stop()) }()
+	} else {
+		// The automated trial belongs to the stage's registered process group.
+		c := exec.Command(argv[0], argv[1:]...)
+		c.Env, c.Dir = w.environment(), w.work
+		if e = c.Start(); e != nil {
+			return e
+		}
+		owner = task.Lookup(c.Process.Pid)
+		done := make(chan error, 1)
+		go func() { done <- c.Wait() }()
+		defer func() {
+			if owner.Alive() {
+				_ = c.Process.Kill()
+			}
+			<-done
+		}()
+	}
 	owns := func() bool { return ownsListener(ctx, owner, w.port) }
 	ready := strings.TrimPrefix(strings.ReplaceAll(w.App.Ready, "$PORT", w.port), w.origin)
 	until, cancel := context.WithTimeout(ctx, 45*time.Second)

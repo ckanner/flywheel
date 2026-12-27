@@ -29,7 +29,11 @@ func viewKeys(v *livePage, changes bool) {
 	v.more("l", "日志", "drawer", "l")
 }
 func viewTask(id, kind, version string) error {
-	task.Init("view", id)
+	if kind == "v" {
+		task.Init("preview", id)
+	} else {
+		task.Init("view", id)
+	}
 	if !task.Attach() {
 		return errOldPanel
 	}
@@ -47,6 +51,9 @@ func viewTask(id, kind, version string) error {
 	c := task.OptionalSpec()
 	c.Activate(s.CurrentBuild)
 	ctx := context.Background()
+	if kind == "v" {
+		return previewTask(c, s, version, true)
+	}
 	page, e := drawer(ctx, id, c, s, kind)
 	if e != nil {
 		return e
@@ -224,6 +231,28 @@ func caseRows(s *task.State, c task.Spec) ([]panel.Section, error) {
 				}
 				section.Rows = append(section.Rows, row)
 			}
+		}
+		if r.Checks != nil {
+			for _, x := range r.Checks.Exempt {
+				section.Rows = append(section.Rows, panel.Row{Text: "已放过的旧失败 · " + x})
+			}
+		}
+		if r.Review != nil {
+			for _, x := range r.Review.New {
+				note := "未采纳为阻塞项"
+				if x.Admission.Admitted {
+					note = "已采纳为阻塞项"
+				}
+				section.Rows = append(section.Rows, panel.Row{Text: x.Finding.ID + " " + x.Finding.Fix, Note: note})
+			}
+		}
+		var notes deliveryNotes
+		notes.add(r)
+		for _, x := range notes.items {
+			section.Rows = append(section.Rows, panel.Row{Text: "建议 " + x.ID + " · " + x.Text})
+		}
+		for _, x := range notes.left {
+			section.Rows = append(section.Rows, panel.Row{Text: x})
 		}
 		for _, v := range r.Matrix {
 			section.Rows = append(section.Rows, panel.Row{Text: v.ID + " " + v.Conclusion, Note: v.Where})

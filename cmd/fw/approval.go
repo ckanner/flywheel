@@ -39,6 +39,7 @@ func (d *dashboard) view(p published) livePage {
 	if p.Gate.Done && !p.Stopped && p.Usage != nil && len(p.Usage.Corrections) > 0 {
 		v.lessons(p.State, o)
 	}
+	d.showNotes(&v, o, p.State)
 	if o.Examiners != nil && (p.Stage == "review" || p.Stage == "integrate") {
 		if _, e := flow.LiveWindow(task.Dir, task.Instance()); e == nil {
 			v.Page.Status = "等 Codex 桌面端实际操作"
@@ -113,6 +114,7 @@ func describePlan(s published, spec task.Spec, b flow.Brief, id, instance string
 			o.Developer, o.Reviewer = spec.Writer(), spec.CodeReader(o.Reviewer)
 		}
 		approvalPage(&v, q, o, page, r)
+		v.offerPreview(o, true)
 		v.button("r", "退回补充", "revise", q.Report)
 		v.Inputs["r"] = "哪里需要补充"
 		v.more("p", "暂停", "pause")

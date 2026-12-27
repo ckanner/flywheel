@@ -160,3 +160,82 @@ HTTPServer(("127.0.0.1",int(os.environ["PORT"])),App).serve_forever()
 		t.Fatal(e)
 	}
 }
+
+func TestLocalPreviewCannotApproveOrForwardRedirects(t *testing.T) {
+	l, _ := fixture(t, "browser")
+	if e := os.WriteFile(l.Source+"/api.py", []byte(service), 0600); e != nil {
+		t.Fatal(e)
+	}
+	l.App.Start = "/usr/bin/python3 -B api.py"
+	l.App.Ready = "http://127.0.0.1:$PORT/health"
+	data, e := base64.StdEncoding.DecodeString(strip(t, "12345678"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	p := Preview{Entry: "mock.html", Assets: map[string][]byte{"mock.html": []byte("mock screen"), "bad.exe": []byte("skip")}, Title: "<script>alert(1)</script>", Pictures: []Picture{{Caption: "<img src=evil>", Data: data}}, Checks: []string{"first item"}}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	client := http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 3 * time.Second}
+	fetch := func(link string, status int) string {
+		r, e := client.Get(link)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer r.Body.Close()
+		if r.StatusCode != status {
+			t.Fatalf("status %d, wanted %d", r.StatusCode, status)
+		}
+		b, e := io.ReadAll(r.Body)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return string(b)
+	}
+	opened := ""
+	e = p.Show(ctx, &l, func(link string) error {
+		opened = link
+		raw := fetch(link, 200)
+		if strings.Contains(raw, "<script>") || strings.Contains(raw, "<img src=evil>") || !strings.Contains(raw, "first item") || !strings.Contains(raw, "sandbox=\"allow-scripts allow-forms\"") {
+			t.Fatal("unescaped content or missing sandbox")
+		}
+		if fetch(link+"/0", 200) != string(data) {
+			t.Fatal("image mismatch")
+		}
+		if fetch(link+"/mock/mock.html", 200) != "mock screen" {
+			t.Fatal("incorrect design")
+		}
+		fetch(link+"/mock/bad.exe", 404)
+		fetch(link+"/mock/other.html", 404)
+		fetch(link+"x", 404)
+		fetch(link+"?x", 404)
+		res, e := client.Post(link, "application/json", strings.NewReader("{}"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		res.Body.Close()
+		if res.StatusCode != 404 {
+			t.Fatal("unexpected write")
+		}
+		matches := regexp.MustCompile(`src="(http://127.0.0.1:[0-9]+)/"`).FindStringSubmatch(raw)
+		if len(matches) != 2 {
+			t.Fatal("missing guest")
+		}
+		if fetch(matches[1]+"/health", 200) != "page /health" {
+			t.Fatal("wrong instance")
+		}
+		fetch(matches[1]+"/jump", 502)
+		cancel()
+		return nil
+	})
+	if e != nil || opened == "" {
+		t.Fatal(e, opened)
+	}
+	if res, e := client.Get(opened); e == nil {
+		res.Body.Close()
+		t.Fatal("still live")
+	}
+	l.App.Isolated = false
+	if e = p.Show(t.Context(), &l, func(string) error { t.Fatal("unisolated"); return nil }); e == nil {
+		t.Fatal("no isolation")
+	}
+}

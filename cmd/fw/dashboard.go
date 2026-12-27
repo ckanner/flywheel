@@ -141,8 +141,14 @@ func (v *livePage) waitFor(s *task.State, o flow.Order, page agreement.Page) str
 		}
 		if len(human.Rows) > 0 {
 			p.Sections = append(p.Sections, human)
+			start := cmp.Or(o.Project.App.Start, "按条目说明核对")
+			p.Sections = append(p.Sections, textSection("v · 打开已验版本", "工作目录 "+o.Tree+"\n启动 "+start+"\n预览使用已验快照，实际目录以预览页为准。"))
 			if len(waiting) == 0 {
-				p.Status = fmt.Sprintf("验过了，看 %d 条就能交付", len(human.Rows))
+				if !deliveryPage(s) {
+					p.Status = fmt.Sprintf("验过了，看 %d 条就能交付", len(human.Rows))
+				} else if s.Delivery.Status == task.Reviewed {
+					p.Status = fmt.Sprintf("合成版本已验过，请重看 %d 条再确认", len(human.Rows))
+				}
 			}
 		}
 		for _, file := range s.Unread {
@@ -238,6 +244,7 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 		p.Status = "设计稿已签收 · 未启动开发"
 		p.Detail = "接着做时在 fw start 加 --design " + key
 		designSections(p, o.Design)
+		v.offerPreview(o, true)
 		v.button("z", "放大", "zoom")
 		v.button("?", "更多")
 		viewKeys(&v, false)
@@ -299,6 +306,11 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 	}
 	if !s.Stopped {
 		viewKeys(&v, true)
+		if g.Done || g.Wait != nil && g.Wait.Kind == "deliver" && s.Stage == "" && !g.Paused && !g.Quota && len(s.Held) == 0 && s.Service == nil {
+			if o.Project.App.Start != "" || o.Design != nil || slices.ContainsFunc(page.Criteria, func(c agreement.Criterion) bool { return c.Kind == agreement.Human }) {
+				v.offerPreview(o, false)
+			}
+		}
 		if g.Done {
 			v.button("d", "改动")
 			v.button("e", "证据")

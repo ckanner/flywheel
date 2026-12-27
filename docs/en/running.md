@@ -100,6 +100,28 @@ recorded in accepted stage receipts. It cannot measure retries internal to a
 provider. Time is elapsed wall time split by task state, with quota waits
 tracked separately.
 
+### Inspect a delivery
+
+On the delivery page, `e` opens the receipts, including review findings,
+withdrawals, waived failures and operation results. Use `f` to request rework on
+one or more suggestions in scope. Enter the displayed numbers separated by
+commas. The task goes through checks again. Use `t` to save selected suggestions
+in `$FW_HOME/tasks/<task>/next/`. This only writes a local draft. Review the
+text before using it as input for a new task.
+
+Press `v` and confirm to open a temporary preview in the default browser.
+Before approval it only displays the bound design. At delivery it can also
+show screenshots, instructions for human checks and the checked application.
+For a web service or desktop app, the approved `app.start` runs only with
+`isolated = true` and only on a new copy of the verified tree. Web previews wait
+for `app.ready` and use an isolated frame. A desktop program opens its own
+window. For a CLI, follow the displayed command and expected results. A new
+integration result replaces the original candidate in the preview.
+
+Run `fw show T2 v` for a local link without opening the browser. Keep the
+terminal open. Return, a change of page, or the 20-minute timeout ends the
+preview. Previewing cannot approve work or supply automated acceptance evidence.
+
 ## Merge locally
 
 Press `m` on the delivery page and confirm, or run `fw ctl merge T1 <page-number>`.

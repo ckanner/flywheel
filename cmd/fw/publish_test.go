@@ -54,3 +54,34 @@ func TestDashboardPublicActions(t *testing.T) {
 	s.Public.URL = o.Origin + "/pull/2"
 	action(makePage(), "g")
 }
+
+func TestHumanDeliveryRequiresNewIntegratedPreview(t *testing.T) {
+	s := task.New()
+	s.Gate.Wait = &gate.Wait{Kind: "deliver", ID: 6, Key: &gate.Key{Code: "abc"}}
+	s.Session = "idle"
+	o := flow.Order{Target: "main", Tree: "/example"}
+	o.Project.App = agreement.Application{Mode: "browser", Start: "app", Isolated: true}
+	page := agreement.Page{Title: "manual", Criteria: []agreement.Criterion{{ID: "A1", Kind: agreement.Human, Text: "read result"}}}
+	view := func() livePage {
+		return describePage(published{State: s}, task.Spec{Order: "ok"}, o, page, "T1", "instance")
+	}
+	before := view()
+	i := terminal.Intent{Version: before.Version, Key: "v"}
+	a, e := before.command(i)
+	if e != nil || !slices.Equal(a, []string{"drawer", "v"}) || !strings.Contains(before.Confirm["v"], "app") {
+		t.Fatal(a, e)
+	}
+	s.Delivery = &task.Delivery{Transfer: task.Transfer{Code: "abc", Tree: "def", Head: "target"}, Page: 6, Status: task.Reviewed}
+	after := view()
+	if _, e := after.command(i); e == nil || !strings.Contains(after.Page.Status, "重看") {
+		t.Fatal(e, after.Page.Status)
+	}
+	if _, e := previewProof(t.TempDir(), "x", s, task.Spec{Order: "ok"}, page); e == nil {
+		t.Fatal("preview without receipt")
+	}
+	s.Delivery.Status = task.Refused
+	s.Delivery.Problem = "review declined"
+	if got := view().Page.Status; got != "review declined" {
+		t.Fatal(got)
+	}
+}

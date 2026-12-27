@@ -13,7 +13,7 @@ import (
 // Show creates an ordinary Rex terminal in a floating layer of the
 // *originating* window. It has no writable seat or continuation rule.
 func (h *Host) Show(ctx context.Context, origin, kind, version string) error {
-	title := map[string]string{"d": "改动", "l": "日志", "e": "证据", "k": "清理"}[kind]
+	title := map[string]string{"d": "改动", "l": "日志", "e": "证据", "k": "清理", "v": "预览"}[kind]
 	if title == "" || h.Mode != "rex" || origin == "" || h.Session == "" || origin != h.Blocks["run"] || origin != h.Panes["run"].Block || version == "" {
 		return errors.New("原面板不在，无法查看")
 	}

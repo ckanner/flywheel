@@ -73,6 +73,7 @@ type bulletin struct {
 	when time.Time
 }
 type dashboard struct {
+	notes    atomic.Pointer[deliveryNotes]
 	spec     task.Spec
 	origin   string
 	notice   atomic.Pointer[bulletin]
@@ -154,6 +155,10 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 			result.Note, e = d.issueAction(ctx, p, args)
 			task.Check(e)
 			return
+		case "remember":
+			result.Note, e = rememberForLater(i.Version, args[1])
+			task.Check(e)
+			return
 		case "learn":
 			spec := d.spec
 			spec.Activate(p.CurrentBuild)
@@ -198,6 +203,7 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 }
 
 type livePage struct {
+	notes *deliveryNotes
 	terminal.Screen
 	mailVersion string
 	bindings    map[string][]string
@@ -225,6 +231,19 @@ func (v livePage) command(i terminal.Intent) ([]string, error) {
 		args = append(args, i.Text)
 	} else if i.Text != "" {
 		return nil, errOldPanel
+	}
+	if args[0] == "suggest" || args[0] == "remember" {
+		if v.notes == nil || v.notes.version != v.Version || v.Inputs[i.Key] == "" {
+			return nil, errOldPanel
+		}
+		message, e := v.notes.choose(i.Text)
+		if e != nil {
+			return nil, e
+		}
+		args[len(args)-1] = message
+		if args[0] == "suggest" {
+			args[0] = "rework"
+		}
 	}
 	return args, nil
 }

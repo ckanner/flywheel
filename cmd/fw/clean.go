@@ -104,7 +104,11 @@ func archiveAction(a []string) error {
 	if len(a) < 2 {
 		return errors.New("需要任务编号")
 	}
-	task.Init("view", a[1])
+	if len(a) == 3 && a[0] == "show" && a[2] == "v" {
+		task.Init("preview", a[1])
+	} else {
+		task.Init("view", a[1])
+	}
 	if !task.Attach() {
 		return errOldPanel
 	}
@@ -194,7 +198,7 @@ func archiveAction(a []string) error {
 		return json.NewEncoder(os.Stdout).Encode(o)
 	case "show":
 		if len(a) != 3 {
-			return errors.New("用法 fw show 任务号 d|l|e")
+			return errors.New("用法 fw show 任务号 d|l|e|v")
 		}
 		p, e := readPublished()
 		if e != nil {
@@ -202,6 +206,9 @@ func archiveAction(a []string) error {
 		}
 		c := task.OptionalSpec()
 		c.Activate(p.CurrentBuild)
+		if a[2] == "v" {
+			return previewTask(c, p.State, pageVersion(task.Instance(), c.Version(), p.State), false)
+		}
 		page, e := drawer(ctx, a[1], c, p.State, a[2])
 		if e != nil {
 			return e
