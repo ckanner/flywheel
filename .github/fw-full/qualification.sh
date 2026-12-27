@@ -89,6 +89,9 @@ case "$job" in
     run_group ./internal/e2e '^TestRuntimeMutants$' runtime
     ;;
   race)
+    # 保留整条门禁和每个包的并行子测试。不同包按顺序跑，避免同时
+    # 抢终端和进程表。子进程不用在退出前额外等一秒，仍检查数据竞争。
+    export GOFLAGS="-p=1" GORACE="atexit_sleep_ms=0"
     go test -race -timeout 180m ./...
     ;;
   repeat-[1-5])

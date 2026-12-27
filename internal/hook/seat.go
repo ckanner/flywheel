@@ -39,6 +39,11 @@ func CleanEnv() []string {
 			clean = append(clean, kv)
 		}
 	}
+	// Test builds also instrument the queue and worker processes. The
+	// detector's exit delay must not exhaust a real queue deadline.
+	if test := strings.TrimSpace(task.HookEnv); test != "" {
+		clean = append(clean, test)
+	}
 	return clean
 }
 func env(role string, n int) []string {
