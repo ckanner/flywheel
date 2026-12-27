@@ -86,12 +86,12 @@ func TestKilledPairLeavesNoQuery(t *testing.T) {
 	}
 }
 
-// 先登记、再放行：登记还没写成就被强杀，那条命令一步都不许跑。杀在这一眼头一条 git 以后的头两个落点上：
-// 照规矩写的，这两步是写登记，命令还等在管道上，自己退；先起了再补登记的，命令已经在跑，没人认得它。
-// 登记不走落点的程序杀不到那一刻，过一会儿改由这里强杀，结果一样要收干净。
+// 先登记、再放行：登记还没写成就被强杀，那条命令一步都不许跑；写好了、还没放行也一样，这时登记已经是全的，接班的照它收。
+// 两个时刻各有一个落点：写登记以前 query，写好了、放行以前 query-go。停在那里看清楚再杀，不靠撞。
+// 先起了再补登记的，停在头一个落点时命令已经在跑，没人认得它。
 func TestQueryIsBookedBeforeItRuns(t *testing.T) {
-	for n := 1; n <= 2; n++ {
-		t.Run(strconv.Itoa(n), func(t *testing.T) {
+	for _, at := range []string{"query", "query-go"} {
+		t.Run(at, func(t *testing.T) {
 			t.Parallel()
 			l := newLab(t, "claude", "none")
 			hang := l.r5SlowGit()
@@ -100,14 +100,37 @@ func TestQueryIsBookedBeforeItRuns(t *testing.T) {
 			jb := born(judge)
 			l.s5Freeze(judge, jb) // 停住它再一起摆好：不然会有一条 git 赶在上弦以前就卡住
 			l.write(hang, "")
-			l.armAfter("judge", "git", n)
+			l.write(l.home+"/kill.json", fmt.Sprintf(`{"role": "judge", "name": %q, "n": 1, "do": "stop"}`, at))
 			l.ok(unix.Kill(judge, unix.SIGCONT))
-			for end := time.Now().Add(5 * time.Second); born(judge) == jb && time.Now().Before(end); {
-				time.Sleep(10 * time.Millisecond)
+			var v victim
+			for end := time.Now().Add(10 * time.Second); v.Pid == 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+				json.Unmarshal([]byte(read(l.home+"/stopped")), &v)
 			}
-			if born(judge) == jb {
-				l.kill(judge, jb)
+			if v.Pid != 0 && (v.Pid != judge || v.Born != jb || v.Name != at) {
+				l.unset("要停住的是裁判 %d 的 %s，停住的是 %+v", judge, at, v)
 			}
+			if v.Pid == 0 {
+				t.Errorf("起只读命令没走过落点 %s：登记和放行之间那一刻看不见", at)
+			} else if at == "query-go" { // 登记该写全了：照它找得到一个还等在管道上的
+				whole := false
+				for _, path := range l.r5Queries() {
+					text := read(path)
+					for _, p := range l.procs() {
+						whole = whole || p.Parent == judge && json.Valid([]byte(text)) && regexp.MustCompile(`\b`+strconv.Itoa(p.Pid)+`\b`).MatchString(text)
+					}
+				}
+				if !whole {
+					t.Errorf("就要放行了，queries/ 里却没有一份写全的登记指着裁判刚起的那一个：%q", l.r5Queries())
+				}
+			}
+			if v.Pid != 0 {
+				time.Sleep(time.Second) // 已经在跑的，够它报出自己是谁
+				if seen := read(hang + ".seen"); seen != "" {
+					t.Errorf("裁判还停在 %s，那条命令已经跑起来了：%s", at, seen)
+				}
+			}
+			l.ok(os.Remove(l.home + "/kill.json"))
+			l.kill(judge, jb)
 			l.ok(os.Remove(hang))
 			time.Sleep(time.Second) // 已经在跑的，够它报出自己是谁；还等在管道上的，什么都不会写
 			number := func(path string) (int, int64) {
@@ -127,9 +150,8 @@ func TestQueryIsBookedBeforeItRuns(t *testing.T) {
 						}
 					}
 				})
-				l.r5Gone("登记写成以前裁判就没了，那条命令却跑了起来", git, max(gb, 1), kid, max(kb, 1))
+				l.r5Gone("放行以前裁判就没了，那条命令却跑了起来", git, max(gb, 1), kid, max(kb, 1))
 			}
-			os.Remove(l.home + "/kill.json")
 			l.settled()
 		})
 	}
@@ -363,6 +385,12 @@ func TestQueryKidOutlivesItsLeader(t *testing.T) {
 		t.Errorf("那条 git 自己没了，它起的 %d（组 %d）还在，没人收，也没人说：%.600s", kid, group, heard)
 	}
 	l.settled()
+}
+
+// r5Queries 是眼下留着的只读命令登记。
+func (l *lab) r5Queries() []string {
+	paths, _ := filepath.Glob(l.taskDir() + "/queries/*.json")
+	return paths
 }
 
 // r5Records 是任务目录里写着这条命令进程号的登记。放在哪儿、叫什么由程序定；流水、现状、父子自己的登记不算。
