@@ -223,7 +223,9 @@ func Hook(kind string) {
 		}
 		lock.Close()
 		defer task.Remove(p)
-		for end := time.Now().Add(7 * 24 * time.Hour); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		end := time.Now().Add(7 * 24 * time.Hour)
+		task.RetryReads(end)
+		for ; time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 			if b, e := task.ReadFile(p+".wake", 1<<20); e == nil {
 				var saved waiter
 				if !task.Read(p, &saved) || saved != w || !currentClient(client, m.Launch) {
@@ -253,7 +255,7 @@ func Hook(kind string) {
 	m.HookPID, m.HookBorn = r.PID, r.Born
 	path := Post(m)
 	var delivery Delivery
-	for end := time.Now().Add(task.HookWait()); ; time.Sleep(15 * time.Millisecond) {
+	for end := task.ReadDeadline(time.Now().Add(task.HookWait())); ; time.Sleep(15 * time.Millisecond) {
 		if _, e := task.Stat(path); os.IsNotExist(e) {
 			return
 		} else {

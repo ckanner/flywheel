@@ -34,6 +34,12 @@ func (r JobRecord) path() string { return task.Dir + "jobs/" + r.Gen + ".json" }
 var errJobChanged = errors.New("任务归属已变")
 
 func readJob(path string) (JobRecord, error) {
+	return readJobBefore(path, time.Time{})
+}
+func readJobBefore(path string, end time.Time) (JobRecord, error) {
+	return task.ReadOnceOrRetry(end, func() (JobRecord, error) { return loadJob(path) })
+}
+func loadJob(path string) (JobRecord, error) {
 	var r JobRecord
 	if err := task.ReadJSON(path, &r); err != nil {
 		return r, err
@@ -373,11 +379,13 @@ func cleanJob(path string, expected *JobRecord, end time.Time, note func(error))
 	if expected != nil {
 		r, err = expected.current()
 	} else {
-		r, err = readJob(path)
+		r, err = readJobBefore(path, end)
 	}
 	if err != nil {
 		if !os.IsNotExist(err) {
-			report(lockErr)
+			if !task.ReadIssue(err) || !errors.Is(lockErr, unix.EWOULDBLOCK) {
+				report(lockErr)
+			}
 			report(err)
 		}
 		// 登记已丢时只认自己手里的身份。清理可以成功，执行结果不能采信。

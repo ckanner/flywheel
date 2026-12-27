@@ -310,6 +310,13 @@ func checkChange(name string) error {
 
 // 信箱、座位和对话记录都可能在检查和打开之间被换掉。先不等待地打开，再检查实际读的文件。
 func OpenFile(path string, flags int, mode os.FileMode) (*os.File, error) {
+	if flags&(os.O_EXCL|os.O_TRUNC|os.O_APPEND|os.O_WRONLY) != 0 {
+		return onceOpenFile(path, flags, mode)
+	}
+	return SystemRead(func() (*os.File, error) { return onceOpenFile(path, flags, mode) })
+}
+
+func onceOpenFile(path string, flags int, mode os.FileMode) (*os.File, error) {
 	if flags&(os.O_RDWR|os.O_WRONLY) != 0 {
 		return openPath(path, flags, mode)
 	}
@@ -360,6 +367,10 @@ func openPath(path string, flags int, mode os.FileMode) (*os.File, error) {
 func open(path string) (*os.File, error) { return OpenFile(path, os.O_RDONLY, 0) }
 
 func Stat(path string) (os.FileInfo, error) {
+	return SystemRead(func() (os.FileInfo, error) { return onceStat(path) })
+}
+
+func onceStat(path string) (os.FileInfo, error) {
 	if name, ok := relative(path); ok {
 		if err := checkDir(filepath.Dir(name)); err != nil {
 			return nil, err
@@ -370,6 +381,10 @@ func Stat(path string) (os.FileInfo, error) {
 }
 
 func Lstat(path string) (os.FileInfo, error) {
+	return SystemRead(func() (os.FileInfo, error) { return onceLstat(path) })
+}
+
+func onceLstat(path string) (os.FileInfo, error) {
 	if name, ok := relative(path); ok {
 		if err := checkDir(filepath.Dir(name)); err != nil {
 			return nil, err
@@ -403,6 +418,10 @@ func RemoveAll(path string) error {
 }
 
 func ReadDir(path string) ([]os.DirEntry, error) {
+	return SystemRead(func() ([]os.DirEntry, error) { return onceReadDir(path) })
+}
+
+func onceReadDir(path string) ([]os.DirEntry, error) {
 	if name, ok := relative(path); ok {
 		if err := checkDir(name); err != nil {
 			return nil, err

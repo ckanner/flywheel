@@ -37,10 +37,10 @@ func blindFw(t *testing.T) string {
 		return edit{file, head, head + " if err := Reading(path); err != nil { " + fail + " };"}
 	}
 	return overlayFw(t, "blind", []edit{
-		at(dir, "func OpenFile(path string, flags int, mode os.FileMode) (*os.File, error) {", "return nil, err"),
-		at(dir, "func Stat(path string) (os.FileInfo, error) {", "return nil, err"),
-		at(dir, "func Lstat(path string) (os.FileInfo, error) {", "return nil, err"),
-		at(dir, "func ReadDir(path string) ([]os.DirEntry, error) {", "return nil, err"),
+		at(dir, "func onceOpenFile(path string, flags int, mode os.FileMode) (*os.File, error) {", "return nil, err"),
+		at(dir, "func onceStat(path string) (os.FileInfo, error) {", "return nil, err"),
+		at(dir, "func onceLstat(path string) (os.FileInfo, error) {", "return nil, err"),
+		at(dir, "func onceReadDir(path string) ([]os.DirEntry, error) {", "return nil, err"),
 		{dir, "func RemoveAll(path string) error {", `func RemoveAll(path string) error { if err := Reading("/删/"+path); err != nil { return err };`},
 		{"../task/tree.go", "tree := FS(dir)", `tree := FS(dir); if e := Reading("/铺/"+dir); e != nil { return e }`},
 		{"../proc/mailbox.go", "info, err := os.Lstat(m.Path)", "info, err := os.Lstat(m.Path); if e := task.Reading(m.Path); e != nil { err = e }"},

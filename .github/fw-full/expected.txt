@@ -22,18 +22,7 @@ unit skip TestSleeps
 unit skip TestSlowSecondStep
 unit skip TestToolMailAgainstBefore
 
-# 下面三组挪到第 1a-2 步做，在 1a-1 里一直是红的，交付时也是。使用者 2026-12-26 定（原则六、八），2026-12-25 定（系统读不了）。
-
-# 系统读不了，不当结论
-e2e red TestFindAnswersAfterOneUnreadableLook
-e2e red TestHookLooksThreeTimes
-e2e red TestOneUnreadableLookIsNoVerdict
-e2e red TestQueuedKnockLooksAgain
-e2e red TestShortLivedProcessesLookThreeTimes
-e2e red TestStopLooksAgain
-e2e red TestThreeUnreadableLooksStop
-e2e red TestUnreadableFailureRecordParksTheParent
-e2e red TestWaitingHookLooksAgain
+# 第 1a-2 步的剩余故障用例。
 
 # 原则六：开关格
 unit red TestAbandonedRetireDoesNotStopJudge

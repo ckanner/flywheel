@@ -166,6 +166,7 @@ func judge(parent int, status *proc.Judge) {
 	if task.Orphaned() {
 		return
 	}
+	task.PollReads()
 	lock := status.TakeInbox()
 	if lock == nil {
 		return
@@ -176,7 +177,19 @@ func judge(parent int, status *proc.Judge) {
 		return
 	}
 	for !task.Orphaned() && task.Current() {
-		paths := task.Files("in")
+		var paths []string
+		if !j.look("收件夹", func() {
+			var err error
+			paths, err = task.List("in")
+			task.Check(err)
+		}) {
+			status.Enter("列收件夹")
+			// 在这一秒里可以回答多次探针，但收到询问不能让下一次读提前。
+			for end := time.Now().Add(time.Second); time.Now().Before(end) && !task.Orphaned(); {
+				status.Answer(proc.Answer{Ready: j.h != nil, Waiting: true, Phase: j.Warning}, time.Until(end))
+			}
+			continue
+		}
 		if len(paths) > 0 {
 			status.Enter(cmp.Or(j.requestWait, "处理请求"))
 		} else if status.Phase == "轮询" {
@@ -1077,6 +1090,13 @@ func (j *runner) retryCleanup() {
 func (j *runner) prepareResume(d *facts) bool {
 	j.clearNotice()
 	at := keyMoment(*d.Message)
+	if slices.Contains(j.Held, "read") && canLiftHold(j.State, "read", at) && !j.Cleanup && j.job == nil {
+		// 上次清扫可能只读到部分登记。收妥以前不能解除暂停，也不能开启新的工作。
+		if issue := j.recoverGroups(); issue != "" {
+			d.Refusal = "继续未能核对进程：" + issue
+			return true
+		}
+	}
 	if j.Cleanup && canLiftHold(j.State, "jobs", at) && canLiftHold(j.State, "seat", at) {
 		j.retryCleanup()
 	} else if !j.Cleanup && j.Problem != "" && j.Mailbox == "" && slices.Contains(j.Held, "seat") && canLiftHold(j.State, "seat", at) {
@@ -1819,7 +1839,7 @@ func (j *runner) sweepRole(role string, all bool, end time.Time) error {
 
 func (j *runner) checked(source, kind string, err error) bool {
 	var lock *os.PathError
-	if err != nil && (!errors.As(err, &lock) || lock.Err != os.ErrDeadlineExceeded) {
+	if err != nil && !task.ReadIssue(err) && (!errors.As(err, &lock) || lock.Err != os.ErrDeadlineExceeded) {
 		j.report(kind, err)
 		return false
 	}
@@ -1835,7 +1855,11 @@ func (j *runner) collectGuards() {
 			continue
 		}
 		task.Check(err)
-		j.report("seat", proc.GroupFree(role, false, end))
+		err = proc.GroupFree(role, false, end)
+		if task.ReadIssue(err) {
+			task.Check(err)
+		}
+		j.report("seat", err)
 	}
 }
 
@@ -1915,7 +1939,7 @@ func (j *runner) clients(visible map[string]bool) {
 				return
 			}
 			j.replaceSeat(role, n, role == reopen, end)
-			if j.Cleanup || slices.Contains(s.Held, "startup") {
+			if j.Cleanup || j.issues["启动座位 "+role].count > 0 || j.issues["等组锁 "+role].count > 0 || slices.Contains(s.Held, "startup") {
 				return
 			}
 			continue

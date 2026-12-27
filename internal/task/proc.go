@@ -40,7 +40,7 @@ func (r *Record) Read(path string) bool {
 
 func Lookup(pid int) Record {
 	r, err := lookup(pid, false)
-	Must(err)
+	Check(err)
 	return r
 }
 
@@ -48,12 +48,18 @@ func lookup(pid int, allowZombie bool) (Record, error) {
 	if pid <= 0 {
 		return Record{}, nil
 	}
-	k, e := unix.SysctlKinfoProc("kern.proc.pid", pid)
-	if e == unix.EIO || e == unix.ESRCH {
+	k, e := SystemRead(func() (*unix.KinfoProc, error) {
+		k, e := unix.SysctlKinfoProc("kern.proc.pid", pid)
+		if e == unix.EIO || e == unix.ESRCH {
+			return nil, nil
+		}
+		return k, e
+	})
+	if k == nil && e == nil {
 		return Record{}, nil
 	}
 	if e != nil {
-		return Record{}, e
+		return Record{}, &os.PathError{Op: "查进程", Path: Num(pid), Err: e}
 	}
 	if int(k.Proc.P_pid) != pid || (!allowZombie && k.Proc.P_stat == 5) {
 		return Record{}, nil
@@ -138,7 +144,10 @@ func getsid(pid int) (int, error) { return Getsid(pid) }
 func session(pids []int) (int, error) {
 	sid := 0
 	for _, pid := range pids {
-		id, err := getsid(pid)
+		id, err := SystemRead(func() (int, error) {
+			id, err := getsid(pid)
+			return id, err
+		})
 		if err != nil {
 			return 0, fmt.Errorf("无法核对进程 %d 的会话：%w", pid, err)
 		}
@@ -175,9 +184,17 @@ func (r Record) drainChecked(end time.Time) error {
 	var strangerSID int
 	var stranger []Record
 	for quiet := 0; quiet < 3; {
-		group, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", r.PID)
+		// 收组可能在后台执行，没有轮询的下一眼。只重试读取，绝不重放发信号。
+		until := readUntil.Load()
+		if until == nil && Role == "judge" {
+			until = &end
+		}
+		group, err := readWithin(until, func() ([]unix.KinfoProc, error) {
+			group, err := unix.SysctlKinfoProcSlice("kern.proc.pgrp", r.PID)
+			return group, err
+		})
 		if err != nil {
-			return fmt.Errorf("无法列出组 %d：%w", r.PID, err)
+			return fmt.Errorf("无法列出组 %d：%w", r.PID, &os.PathError{Op: "列进程组", Path: Num(r.PID), Err: err})
 		}
 		var live []int
 		var members []Record

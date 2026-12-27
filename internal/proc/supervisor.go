@@ -249,17 +249,7 @@ func (s *supervisor) clearReg(clear func(*RunRecord)) {
 
 // 系统读不了看三眼、每眼隔一秒；内容坏了当场停。停住记在 run.json 的 Held，不碰 failure.json。
 func (s *supervisor) readStop() (bool, bool) {
-	var done bool
-	var err error
-	for i := range 3 {
-		done, err = ReadStop()
-		if err == nil || !MailIO(err) {
-			break
-		}
-		if i < 2 {
-			time.Sleep(time.Second)
-		}
-	}
+	done, err := ReadStop()
 	if err == nil {
 		if s.reg.Held.At != 0 && !s.reg.Held.Crash {
 			s.clearReg(func(r *RunRecord) { r.Held = stopNote{} })
@@ -271,10 +261,30 @@ func (s *supervisor) readStop() (bool, bool) {
 }
 
 func (s *supervisor) holdStop(err error) {
-	if s.reg.Gen == "" && !s.reg.StopOnly && !strings.Contains(err.Error(), filepath.Clean(task.Dir+"run.json")) {
+	s.hold(UnreadableStop(err))
+}
+
+func (s *supervisor) loadFailure() bool {
+	var f Failure
+	err := task.ReadJSON(task.Dir+"failure.json", &f)
+	if err == nil || os.IsNotExist(err) {
+		s.f = f
+		return true
+	}
+	reason := fmt.Sprintf("读取故障记录失败：%v", err)
+	if task.ReadIssue(err) {
+		reason += "。请先修好权限或磁盘，再执行 "
+	} else {
+		reason += "。确认后挪走这个文件，再执行 "
+	}
+	s.hold(reason + task.Ctl("find", task.ID, task.Home))
+	return false
+}
+
+func (s *supervisor) hold(reason string) {
+	if s.reg.Gen == "" && !s.reg.StopOnly && !strings.Contains(reason, filepath.Clean(task.Dir+"run.json")) {
 		Protect(func() { s.register(true) })
 	}
-	reason := UnreadableStop(err)
 	if s.reg.Held.At == 0 || (!s.reg.Held.Crash && s.reg.Held.Reason != reason) {
 		s.reg.Held = stopNote{Reason: reason, At: task.Now()}
 		if s.reg.Gen != "" {
@@ -501,10 +511,16 @@ func (s *supervisor) requests() (start bool) {
 				start = true
 				return
 			case s.reg.Held.At != 0 && !s.reg.Held.Crash:
-				if done, ok := s.readStop(); ok && !done {
-					start = true
-				} else if !ok {
+				if done, ok := s.readStop(); !ok {
 					task.Reply(p, s.reg.Held.Reason)
+				} else if done {
+					task.Reply(p, Stopped)
+					s.clearReg(func(r *RunRecord) { r.Held, r.StopFailed, r.Exit = stopNote{}, stopNote{}, Stopped })
+					start = true
+				} else if !s.loadFailure() {
+					task.Reply(p, s.reg.Held.Reason)
+				} else {
+					start = !s.f.Held
 				}
 				return
 			case s.reg.Held.Crash:
@@ -585,8 +601,10 @@ func supervise(lock *os.File, stopOnly bool) {
 	if stopOnly { // 标准错误是 run.out，退出前写完答复失败的原因。
 		s.show = func(text string) { fmt.Fprint(os.Stderr, text) }
 	}
-	if err := task.ReadJSON(task.Dir+"failure.json", &s.f); err != nil && !os.IsNotExist(err) {
-		s.f = Failure{Held: true, At: task.Now(), Role: "run", Phase: "读取故障记录", Reason: err.Error(), Count: 1}
+	if !stopOnly {
+		s.loadFailure()
+	} else {
+		_ = task.ReadJSON(task.Dir+"failure.json", &s.f)
 	}
 	if !stopOnly {
 		var old RunRecord

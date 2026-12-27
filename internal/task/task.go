@@ -217,11 +217,9 @@ func ReadAfter(path string, offset, limit int64) ([]byte, error) {
 		if info.Size() == offset {
 			return nil, nil
 		}
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return nil, err
-		}
 	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	// 读取中途出错时从同一份文件的原偏移重读，不能接着半次的文件位置拼出结果。
+	b, err := SystemRead(func() ([]byte, error) { return io.ReadAll(io.NewSectionReader(f, offset, limit+1)) })
 	if err == nil && int64(len(b)) > limit {
 		return b[:limit], io.ErrShortBuffer
 	}

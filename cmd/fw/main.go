@@ -34,7 +34,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(127)
 	}
-	startBorn, startBoot = task.Stamp()
 	defer func() {
 		if e := recover(); e != nil {
 			if exit, ok := e.(hook.Exit); ok {
@@ -49,6 +48,7 @@ func main() {
 			os.Exit(1)
 		}
 	}()
+	startBorn, startBoot = task.Stamp()
 	a := os.Args[1:]
 	if len(a) < 2 {
 		panic(hook.Exit{Code: 1, Reason: "用法 fw ctl <命令> <任务>"})
@@ -73,6 +73,16 @@ func main() {
 	}
 	task.Init(role, id)
 	stopStart := time.Now()
+	if role != "ctl" && role != "wake" {
+		var deadline time.Time
+		if role == "hook" {
+			deadline = stopStart.Add(task.HookWait())
+		}
+		if role == "run" && len(a) == 3 && strings.HasPrefix(a[2], "--stop") {
+			deadline = stopStart.Add(stopWait)
+		}
+		task.RetryReads(deadline)
+	}
 	if op == "stop" {
 		// 收客户端会连同在它那一格敲的 ctl 一起收掉。另起会话，关完格才写终端。
 		const child, born = "_FW_STOP_CHILD", "_FW_STOP_START"
@@ -328,6 +338,7 @@ func main() {
 		case "guard":
 			proc.Guard(a[2])
 		case "hook":
+			task.RetryReads(stopStart.Add(task.HookWait()))
 			hook.Hook(a[2])
 		case "seat":
 			host.Load().CheckBlock(task.Generation(a[4]))

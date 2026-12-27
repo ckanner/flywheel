@@ -138,10 +138,16 @@ func (j *runner) start(t task.Snapshot) {
 	tree, out := dir+"/tree", dir+"/out"
 	if err := t.FreezeForCheck(tree); err != nil {
 		removeTree(tree)
-		m := nowMoment()
-		j.record("unreadable", facts{ID: err.Error(), Moment: &m})
+		if task.ReadIssue(err) {
+			// 每一眼的副本名都不同，同一次检查不能因此永远只有第一次失败。
+			j.result("铺检查副本", &os.PathError{Op: "铺" + s.Stage + "副本", Path: task.Dir + "rounds/", Err: err})
+		} else {
+			m := nowMoment()
+			j.record("unreadable", facts{ID: err.Error(), Moment: &m})
+		}
 		return
 	}
+	j.result("铺检查副本", nil)
 	task.Mk(out)
 	env := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_SEGMENT="+task.Num(g.Segment), "FW_CONTRACT="+task.Num(g.Contract), "FW_TREE="+t.Code, "FW_CASES="+tree+"/.fw/cases.json", "FW_OUT="+out)
 	if s.Stage == "verify" || s.Stage == "appeal" {
@@ -161,7 +167,12 @@ func (j *runner) releaseJob() string {
 	j.job = nil
 	if job != nil {
 		if err := job.Stop(time.Now().Add(proc.ExitWait)); err != nil {
-			j.report("jobs", err)
+			if task.ReadIssue(err) {
+				m := nowMoment()
+				j.record("unreadable", facts{ID: err.Error(), Moment: &m})
+			} else {
+				j.report("jobs", err)
+			}
 		} else if job.Kind != "queue" {
 			return filepath.Join(filepath.Dir(job.Out), "tree")
 		}
@@ -189,6 +200,9 @@ func (j *runner) completed() *facts {
 			}
 			d.Result = &r
 		})
+	}
+	if task.ReadIssue(err) {
+		task.Check(err)
 	}
 	if err != nil && !os.IsNotExist(err) {
 		d.Problem = err.Error()
@@ -374,10 +388,11 @@ func (j *runner) sweepQueries(end time.Time) error {
 	})
 }
 
-func (j *runner) recoverGroups() {
+func (j *runner) recoverGroups() string {
 	var end time.Time
 	if j.Stopped {
 		end = time.Now().Add(stopWait)
+		defer task.RetryReads(end)()
 		j.report("jobs", j.sweepQueries(end))
 		j.report("jobs", proc.StopJobs(j.job, end))
 		j.job = nil
@@ -385,7 +400,7 @@ func (j *runner) recoverGroups() {
 		if j.sweep(true, end) {
 			v, m := tryMail("stop", end, nil, nil)
 			if task.Orphaned() {
-				return
+				return ""
 			}
 			j.record("stopped", mailTrouble{m, v}.facts())
 			// 重放停止时还没认领窗格。回收不是收组的前提。
@@ -399,8 +414,15 @@ func (j *runner) recoverGroups() {
 		}
 	} else {
 		sweepEnd := time.Now().Add(proc.ExitWait)
-		j.report("jobs", j.sweepQueries(sweepEnd))
+		defer task.RetryReads(sweepEnd)()
+		queries := j.sweepQueries(sweepEnd)
 		jobs, seat := proc.Sweep(sweepEnd)
+		jobs = errors.Join(queries, jobs)
+		if problem := errors.Join(jobs, seat); task.ReadIssue(problem) {
+			m := nowMoment()
+			j.record("unreadable", facts{ID: problem.Error(), Moment: &m})
+			return problem.Error()
+		}
 		retrySeats := slices.Contains(j.Held, "seat") && j.Mailbox == ""
 		j.report("seat", seat)
 		j.report("jobs", jobs)
@@ -409,7 +431,8 @@ func (j *runner) recoverGroups() {
 		}
 	}
 	if j.Cleanup || task.Orphaned() {
-		return
+		return j.Problem
 	}
 	removeCopies(end, j.status)
+	return ""
 }

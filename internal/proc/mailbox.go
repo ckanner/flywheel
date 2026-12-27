@@ -118,6 +118,7 @@ type MailEvidence struct {
 	ID, Path, Issue, ClientIssue  string
 	Failed, Retry, ClientIO, Live bool
 	Broken                        []string
+	cause                         error
 }
 
 // JSON 解析失败也带 PathError。文件和目录用反时已知道路径不对，也不用再等。
@@ -127,7 +128,11 @@ func MailIO(err error) bool {
 }
 
 func (m *MailEvidence) location() {
-	info, err := os.Lstat(m.Path)
+	info, err := task.SystemRead(func() (os.FileInfo, error) {
+		info, err := os.Lstat(m.Path)
+		return info, err
+	})
+	m.cause = err
 	switch {
 	case os.IsNotExist(err):
 		m.There = "没了"
@@ -304,12 +309,17 @@ func inspectOwner(op string) MailEvidence {
 	var h struct{ Home, Task, Instance string }
 	path := task.Dir + "host.json"
 	if err := task.ReadJSON(path, &h); err != nil {
+		m.cause = err
 		m.Home, m.Path, m.Issue, m.Retry = "查不清", task.Dir, err.Error(), MailIO(err)
 	} else if !filepath.IsAbs(h.Home) || filepath.Base(h.Task) != h.Task || h.Task == "" || h.Instance != task.Instance() {
 		m.Home, m.Path, m.Issue = "查不清", task.Dir, path+" 的 Home、Task 或 Instance 无效"
 	} else {
 		other := MailEvidence{MailScene: MailScene{Box: "本号"}, ID: h.Instance, Path: filepath.Join(h.Home, "tasks", h.Task)}
 		other.location()
+		// 原登记这一眼读不了，查备用地址成功也不能抹掉原来那次读错。
+		if other.cause != nil {
+			m.cause = other.cause
+		}
 		switch {
 		case other.Place == "本处":
 		case other.There == "在":
@@ -338,6 +348,9 @@ func CheckOriginal() error {
 	case "副":
 		return m.CopyError()
 	case "疑":
+		if m.cause != nil && !os.IsNotExist(m.cause) {
+			return fmt.Errorf("无法核对原件 %s：%w", m.Path, m.cause)
+		}
 		return fmt.Errorf("无法核对原件 %s：%s", m.Path, m.Issue)
 	}
 	return nil
