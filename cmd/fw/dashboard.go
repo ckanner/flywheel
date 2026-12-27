@@ -201,9 +201,15 @@ func (v *livePage) work(s *task.State, o flow.Order, page agreement.Page) {
 			}
 		}
 	}
+	due := map[string]bool{}
+	for _, c := range page.ForSegment(s.Gate.Segment) {
+		due[c.ID] = true
+	}
 	for _, c := range page.Criteria {
 		r := panel.Row{Text: c.ID + " " + c.Text, Right: c.Kind}
 		switch {
+		case !due[c.ID]:
+			r.State = panel.Next
 		case c.Kind == agreement.Human:
 			r.State = panel.Waiting
 		case s.Gate.Done || finalizing(s) || s.Gate.Wait != nil && s.Gate.Wait.Kind == "deliver":

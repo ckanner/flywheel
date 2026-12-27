@@ -122,3 +122,33 @@ func TestUsageCountsOnlyKnownAwakeIntervals(t *testing.T) {
 		t.Fatal("task kept running")
 	}
 }
+
+func TestDashboardShowsOnlyDueChecksAsPassing(t *testing.T) {
+	page := agreement.Page{Segments: []agreement.Segment{{ID: "S1", Requirements: []string{"R1"}}, {ID: "S2", Requirements: []string{"R2"}}}, Criteria: []agreement.Criterion{
+		{ID: "A1", Kind: agreement.Check, Requirements: []string{"R1"}},
+		{ID: "A2", Kind: agreement.Check, Requirements: []string{"R2"}},
+		{ID: "A3", Kind: agreement.Review, Requirements: []string{"R1", "R2"}},
+	}}
+	s := task.New()
+	view := func(stage string, segment int) livePage {
+		var v livePage
+		s.Stage = stage
+		s.Gate.Segment = segment
+		v.work(s, flow.Order{}, page)
+		return v
+	}
+	first := view("review", 1).Page.Checks
+	if first[0].State != panel.Verified || first[1].State != panel.Next || first[2].State != panel.Next {
+		t.Fatal(first)
+	}
+	again := view("check", 2).Page.Checks
+	if again[0].State != panel.Working || again[1].State != panel.Working {
+		t.Fatal(again)
+	}
+	for _, i := range []int{2, 3} {
+		rows := view("review", i).Page.Checks
+		if rows[0].State != panel.Verified || rows[1].State != panel.Verified || rows[2].State != panel.Working {
+			t.Fatal(rows)
+		}
+	}
+}
