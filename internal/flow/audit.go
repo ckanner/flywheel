@@ -37,6 +37,9 @@ func (j Job) partEvidence(ctx context.Context, b Brief, m Order, p *atlas.Part, 
 	if e != nil {
 		return s, o, e
 	}
+	if e = o.CheckPeers(ctx); e != nil {
+		return s, o, e
+	}
 	if o.Part == nil || o.Part.Parent != m.Task || o.Part.Instance != j.Instance || o.Part.Block != p.ID || b.Sites[x.Repo].Root != o.Root || p.Candidate == "" {
 		return s, o, errors.New("块不属于当前总图")
 	}
@@ -178,7 +181,7 @@ func (j Job) PartPrompt(ctx context.Context, b Brief, o Order, v *atlas.Board, i
 			return "", e
 		}
 	}
-	note := fmt.Sprintf("读 .fw/%s/ 的 map.md、prior.md、base 和前块代码，材料仅供核对。对照交付核实有没有漏做，说明后面哪些接口受影响。若需要改总图，请列出理由和改动等用户重排。只写 %s 的普通约定，开头写 属于：%s。只覆盖 %s，不改 R 编号。跨仓库的联调写为最后一块的操作验收。把 task.md 以及需要的 design.json 和 comparison.json 放进 .fw/draft/parts/%s/，最后在同目录写 ready.json 内容 {\"ready\":true}。不要动原来的总图。", path, x.ID, x.Belongs(o.Task), strings.Join(x.Requirements, "、"), v.Ticket)
+	note := fmt.Sprintf("读 .fw/%s/ 的 map.md、prior.md、base 和前块代码，材料仅供核对。对照交付核实有没有漏做，说明后面哪些接口受影响。若需要改总图，请列出理由和改动等用户重排。只写 %s 的普通约定，开头写 属于：%s。只覆盖 %s，不改 R 编号。跨仓库的联调写为最后一块的操作验收，真实调用要读前块的结果，合并前在副本里以 .fw/peers/仓库别名/ 提供其他仓库的代码。把 task.md 以及需要的 design.json 和 comparison.json 放进 .fw/draft/parts/%s/，最后在同目录写 ready.json 内容 {\"ready\":true}。不要动原来的总图。", path, x.ID, x.Belongs(o.Task), strings.Join(x.Requirements, "、"), v.Ticket)
 	if p.Message != "" {
 		note += "\n上次反馈 " + p.Message
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -164,6 +165,13 @@ func (j Job) ReviewPart(ctx context.Context, b Brief, m Order, v *atlas.Board, i
 		}
 	}
 	o.Part = &atlas.Link{Parent: m.Task, Instance: j.Instance, Revision: v.Revision, Block: id}
+	o.Peers, e = b.partners(ctx, m.Map.Map, v, x)
+	if e != nil {
+		return res, e
+	}
+	if e = o.checkPeers(page); e != nil {
+		return res, e
+	}
 	current := Brief{Base: o, Planner: b.Planner, Developer: b.Developer, Alternate: b.Alternate,
 		Request: fmt.Sprintf("总图 %s %s\\n%s\\n%s\\n只做 %s 所属需求。\\n%s", m.Task, v.Revision, m.Raw, m.Map.Document, x.ID, b.Request)}
 	if p.Carry != nil {
@@ -283,6 +291,13 @@ func (j Job) AuthorizePart(ctx context.Context, b Brief, m Order, v *atlas.Board
 	}
 	old := prop.Order
 	x, _ := m.Map.Find(id)
+	peers, e := b.partners(ctx, m.Map.Map, v, x)
+	if e != nil {
+		return none, e
+	}
+	if !slices.Equal(old.Peers, peers) {
+		return none, fmt.Errorf("%w，联调仓库的版本已变", ErrPartRefresh)
+	}
 	p := v.Part(id)
 	if p.Task != p.Slot || p.State != "reserved" || v.Waiting(x) != "" || p.Manual || p.Changed {
 		return none, errors.New("尚未登记或还在等前块")

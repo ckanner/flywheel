@@ -276,12 +276,25 @@ func (s *run) operate(ctx context.Context) error {
 		return err
 	}
 	l := exercise.Lab{Lab: s.suite.Lab, App: o.Project.App, Source: s.Source, Out: filepath.Join(s.Out, "proof")}
+	if len(o.Peers) > 0 {
+		root, e := os.MkdirTemp(s.Out, "integration-")
+		if e != nil {
+			return e
+		}
+		defer os.RemoveAll(root)
+		if e = o.exercisePeers(ctx, &l, filepath.Join(root, "code")); e != nil {
+			return e
+		}
+	}
 	if r.Visual() {
 		err = s.useWindow(ctx, l, &r)
 	} else {
 		err = s.useProgram(ctx, l, &r)
 	}
 	if err != nil {
+		return err
+	}
+	if err = o.CheckPeers(ctx); err != nil {
 		return err
 	}
 	return s.interpret(ctx, r, reader, l)

@@ -79,7 +79,7 @@ func (b Brief) mapInstructions() string {
 需要多次交付才选超大。task.md 设置“交：总图”“大小：超大”“样子：不用 总图不改界面”，不写碰到，所有 R 编号都写上，各有 [评审] 验收，说明如何整体验证。超大也要比较另一稿，方向已固定则写清不出另一稿的理由。
 同时写 .fw/draft/map.md，只放一个标明 json 的 Markdown 代码块。结构示例
 {"goal":"最终可见的结果","why":"这样分的原因","interfaces":["两块约定的接口或独立的理由"],"blocks":[{"id":"B1","title":"第一块","repo":"main","after":[],"requirements":["R1"],"completion":"merge","what":"","days":0},{"id":"B2","title":"第二块","repo":"main","after":["B1"],"requirements":["R2"],"completion":"observe","what":"要观察的结果","days":3}],"excluded":[]}
-每个 R 归一块。确实要留给用户确认不做的写在 excluded。completion 只用 merge（合并）、design（签收稿件）、observe（合并后观察，填 what 和 days，等待用户确认）。一块只用一个仓库。别名和配置由用户指定，不能自己加。第一块依赖为空，第一份详细约定另写在 .fw/draft/first.md。使用普通约定，标题下加“属于：` + b.Base.Task + ` 第 1 块”，按 B 编号填写，R 沿用总图编号。后续收到总图反馈才写指定的块。依赖块发生变化时要核实接口并调整后续，漏做的要在新块补，不要替用户签收或合并。项目配置如下
+每个 R 归一块。确实要留给用户确认不做的写在 excluded。completion 只用 merge（合并）、design（签收稿件）、observe（合并后观察，填 what 和 days，等待用户确认）。一块只用一个仓库。涉及多仓代码时，最后一个代码块要依赖其余所有代码块，联调写成它的操作验收。运行时会把前面仓库的版本放到 .fw/peers/别名/ 只读目录。别名和配置由用户指定，不能自己加。第一块依赖为空，第一份详细约定另写在 .fw/draft/first.md。使用普通约定，标题下加“属于：` + b.Base.Task + ` 第 1 块”，按 B 编号填写，R 沿用总图编号。后续收到总图反馈才写指定的块。依赖块发生变化时要核实接口并调整后续，漏做的要在新块补，不要替用户签收或合并。项目配置如下
 ` + string(task.JSON(b.projects()))
 }
 func (b Brief) PartOf() bool { return b.Base.Part != nil }

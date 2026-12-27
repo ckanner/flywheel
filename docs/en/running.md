@@ -442,6 +442,10 @@ Ask the planner for a project map and the first agreement when the work needs mu
 fw start T20 --repo . --large --also web=../web --request 'Deliver in two parts. Merge the export API, then connect and exercise the download button'
 ```
 
+When two or more repositories deliver code, make one final code part depend on every other code part, directly or through its predecessors. Include an `[操作]` check in that part. During the exercise, use `.fw/peers/main/` to read the frozen API source from the primary repository, for example. Replace `main` with the relevant alias. The application gets read-only copies with protected files omitted. Ordinary checks run in the current repository alone.
+
+Flywheel checks each peer's target tree again before delivery. If it changed, review the agreement and run integration again. Merges are separate Git operations. A failure in a later repository leaves earlier merges in place.
+
 Confirm every exclusion individually. The first part may start from the initial approval when its reviewed agreement still matches and there are no extra choices. Each child has separate development and review records. Later agreements are written after inspecting upstream candidates. A design sign-off, new failures or outstanding choices require confirmation.
 
 * Press `j` to confirm the manual checks, merge locally and conditionally approve the next agreement, or `m` to merge only. Pushing still needs a separate decision. The next part repeats its preflight on the actual base. Rework, overlapping changes or new problems require a fresh look.

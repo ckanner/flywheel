@@ -55,6 +55,7 @@ func (r Report) CheckScript(s Script) error {
 
 type Lab struct {
 	evidence.Lab
+	Peers       map[string]string
 	App         agreement.Application
 	Source, Out string
 }
@@ -77,9 +78,6 @@ func snapshot(dir string) (string, error) {
 		rel, err := filepath.Rel(dir, path)
 		if err != nil {
 			return err
-		}
-		if rel == ".fw" {
-			return fs.SkipDir
 		}
 		st, err := d.Info()
 		if err != nil {
@@ -150,8 +148,17 @@ func (l Lab) isolate() (*workspace, func() error, error) {
 	if e = os.Mkdir(w.cache, 0700); e != nil {
 		return nil, nil, e
 	}
-	if e = sandbox.CopyTree(l.Source, w.work, func(p string) bool { return strings.EqualFold(p, ".fw") || sandbox.Protected(p) }); e != nil {
+	skip := func(p string) bool { return strings.EqualFold(p, ".fw") || sandbox.Protected(p) }
+	if e = sandbox.CopyTree(l.Source, w.work, skip); e != nil {
 		return nil, nil, e
+	}
+	for alias, dir := range l.Peers {
+		if !filepath.IsLocal(alias) || filepath.Base(alias) != alias || alias == "." || !filepath.IsAbs(dir) {
+			return nil, nil, errors.New("联调副本路径不正确")
+		}
+		if e = sandbox.CopyTree(dir, filepath.Join(w.work, ".fw/peers", alias), skip); e != nil {
+			return nil, nil, e
+		}
 	}
 	hidden := append(sandbox.Private(l.User, l.Home), l.Hidden...)
 	w.profile, e = sandbox.Profile(w.work, w.cache, hidden, false)

@@ -196,3 +196,49 @@ func TestEvidenceIsReadableWithoutChangingBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinedApplicationUsesReadOnlyPeers(t *testing.T) {
+	l, r := fixture(t, "cli")
+	peer := t.TempDir()
+	l.Peers = map[string]string{"main": peer}
+	for path, data := range map[string]string{
+		peer + "/value.txt": "from other repo", peer + "/.mcp.json": "private",
+		l.Source + "/client.py": `from pathlib import Path
+root=Path(".fw/peers/main")
+assert not (root/".mcp.json").exists()
+file=root/"value.txt"
+print(file.read_text())
+try:
+ file.write_text("changed")
+except OSError:
+ print("frozen")
+`,
+	} {
+		if e := os.WriteFile(path, []byte(data), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	l.App.Start = "/usr/bin/python3 -B client.py"
+	if e := l.Use(t.Context(), &r, Script{Moves: []Move{{ID: "A1.1"}}}); e != nil {
+		t.Fatal(e)
+	}
+	if o := r.Observations[0]; o.Status != 0 || !strings.Contains(o.Seen, "from other repo\nfrozen") {
+		t.Fatal(o)
+	}
+	// Even edits performed outside the application invalidate the receipt.
+	l.Out = l.Home + "/next"
+	w, close, e := l.isolate()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(w.work+"/.fw/peers/main/value.txt", []byte("tamper"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if close() == nil {
+		t.Fatal("accepted changed dependency")
+	}
+	l.Peers = map[string]string{"../outside": peer}
+	if _, _, e = l.isolate(); e == nil {
+		t.Fatal("path escape")
+	}
+}

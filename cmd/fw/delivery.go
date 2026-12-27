@@ -196,6 +196,9 @@ func (j *runner) mergeApproved(d *facts) (wait bool, err error) {
 	if blocked, _, _ := heldBack(j.State, lastLacks(&j.LastGate, task.Awake(), task.QuietWait().Milliseconds()) != "安静"); blocked || task.Orphaned() || task.ControlPending(task.Dir+"in/", false) {
 		return true, nil
 	}
+	if err = o.CheckPeers(ctx); err != nil {
+		return false, err
+	}
 	p.Status = task.Applying
 	if o.Folder != nil {
 		p.Folder = o.Folder.Dir

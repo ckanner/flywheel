@@ -136,7 +136,8 @@ func (m Map) Validate(p agreement.Page, known func(string) bool) error {
 			return fmt.Errorf("%s 的依赖重复、缺失或成环", b.ID)
 		}
 	}
-	return nil
+	_, err := m.Integration()
+	return err
 }
 func fingerprint(x any) string {
 	data, e := json.Marshal(x)

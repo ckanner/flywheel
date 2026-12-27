@@ -222,3 +222,22 @@ func TestUpstreamChangeInvalidatesOnlyDependentWork(t *testing.T) {
 		t.Fatal("restored without approval", e)
 	}
 }
+
+func TestIntegrationMustCoverEveryCodeRepository(t *testing.T) {
+	m, p := example()
+	if id, err := m.Integration(); err != nil || id != "B2" {
+		t.Fatal(id, err)
+	}
+	m.Blocks[2].Completion = "merge"
+	if m.Validate(p, nil) == nil {
+		t.Fatal("accepted independent code after integration")
+	}
+	m.Blocks[2].After = []string{"B2"}
+	if id, err := m.Integration(); err != nil || id != "B3" {
+		t.Fatal(id, err)
+	}
+	m.Blocks[1].Repo = "main"
+	if id, err := m.Integration(); err != nil || id != "" {
+		t.Fatal(id, err)
+	}
+}

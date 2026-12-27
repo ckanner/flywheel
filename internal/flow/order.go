@@ -23,6 +23,7 @@ import (
 )
 
 type Order struct {
+	Peers                                       []Peer             `json:",omitempty"`
 	Folder                                      *project.Folder    `json:",omitempty"`
 	Settings, SplitFrom, Initial                string             `json:",omitempty"`
 	Map                                         *ProjectMap        `json:",omitempty"`
@@ -75,6 +76,9 @@ func (o Order) Page() (agreement.Page, error) {
 		return p, err
 	}
 	if err := o.Design.Validate(p); err != nil {
+		return p, err
+	}
+	if err := o.checkPeers(p); err != nil {
 		return p, err
 	}
 	if err := o.validateMembership(p); err != nil {
