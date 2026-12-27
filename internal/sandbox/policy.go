@@ -1,0 +1,83 @@
+// Package sandbox owns disposable copies and the paths protected in all roles.
+package sandbox
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+var Settings = []string{".git", ".mcp.json", ".agents", ".gemini", ".claude", ".codex"}
+
+// Private must also cover the login files of clients other than the current one.
+func Private(home, fwHome string) []string {
+	var paths []string
+	for _, rel := range []string{".aws", ".ssh", ".gnupg", ".config/gh", ".config/gcloud", ".config/rex", ".kube", ".docker", ".git-credentials", ".npmrc", ".netrc", ".claude", ".claude.json", ".codex", ".gemini", ".flywheel", "Library/Keychains", "Library/Application Support/com.superlogical.rex"} {
+		paths = append(paths, filepath.Join(home, rel))
+	}
+	if fwHome != "" {
+		paths = append(paths, fwHome)
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
+func Protected(path string) bool {
+	name, _, _ := strings.Cut(filepath.ToSlash(filepath.Clean(path)), "/")
+	return slices.Contains(Settings, strings.ToLower(name))
+}
+
+// Profile gives an untrusted check a fresh working copy and a private cache.
+// Never substitute a shell-level directory change if Seatbelt fails.
+func Profile(work, cache string, hidden []string, writable bool) (string, error) {
+	var b strings.Builder
+	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n")
+	allow := []string{cache}
+	if writable {
+		allow = append(allow, work)
+	}
+	for _, p := range allow {
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil || !filepath.IsAbs(real) || real == "/" {
+			return "", fmt.Errorf("沙箱目录无效 %q", p)
+		}
+		fmt.Fprintf(&b, "(allow file-write* (subpath %s))\n", strconv.Quote(real))
+	}
+	b.WriteString(`(allow file-write-data (literal "/dev/null") (literal "/dev/tty"))
+(deny network* (local unix-socket) (remote unix-socket))
+(deny process-info* (target others))
+(deny signal (target others))
+`)
+	for _, dir := range append(slices.Clone(hidden), filepath.Join(work, ".git")) {
+		if dir == "" || !filepath.IsAbs(dir) {
+			return "", fmt.Errorf("保护路径无效 %q", dir)
+		}
+		if real, e := filepath.EvalSymlinks(dir); e == nil {
+			dir = real
+		}
+		fmt.Fprintf(&b, "(deny file-read* file-write* (subpath %s))\n", strconv.Quote(dir))
+	}
+	return b.String(), nil
+}
+func Command(work, cache string, hidden []string, writable bool, argv []string) ([]string, error) {
+	if len(argv) == 0 || argv[0] == "" {
+		return nil, fmt.Errorf("检查命令为空")
+	}
+	profile, e := Profile(work, cache, hidden, writable)
+	if e != nil {
+		return nil, e
+	}
+	return append([]string{"/usr/bin/sandbox-exec", "-p", profile}, argv...), nil
+}
+func Environment(cache string) []string {
+	var env []string
+	for _, key := range []string{"PATH", "LANG", "LC_ALL", "USER", "SHELL"} {
+		if v, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+v)
+		}
+	}
+	return append(env, "HOME="+cache, "TMPDIR="+cache, "XDG_CACHE_HOME="+cache, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0", "CI=true")
+}
