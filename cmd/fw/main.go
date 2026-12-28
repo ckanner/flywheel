@@ -315,8 +315,8 @@ func main() {
 		}
 		proc.RunWithScreen(task.Generation(a[2]), screen)
 	case "wake":
-		hook.RunWake(task.Generation(a[2]), func(born int64, boot string) string {
-			return find(host.Load(), wakeHeld(), born, boot)
+		hook.RunWake(task.Generation(a[2]), func(born int64, boot string, started int64) string {
+			return find(host.Load(), wakeHeld(), born, boot, started)
 		})
 	case "ctl":
 		screen, failure := checkPanelVersion(os.Getenv(panelEnv))
@@ -601,7 +601,7 @@ func ctl(op string, args []string) string {
 	var failure proc.Failure
 	held := task.Read(task.Dir+"failure.json", &failure) && failure.Held
 	if op == "find" {
-		return find(host.Load(), held || proc.Registration().Held.At != 0, startBorn, startBoot)
+		return find(host.Load(), held || proc.Registration().Held.At != 0, startBorn, startBoot, task.Now())
 	}
 	if held {
 		panic(failure.String())
@@ -636,7 +636,7 @@ func readyNote(a proc.Answer) string {
 	return ""
 }
 
-func find(h *host.Host, held bool, born int64, boot string) string {
+func find(h *host.Host, held bool, born int64, boot string, started int64) string {
 	if !held && h.Mode != "none" {
 		// 格子恢复时 Blocks 可能还是旧位置。只问父进程自己登记的格号。
 		r := proc.Registration()
@@ -646,7 +646,7 @@ func find(h *host.Host, held bool, born int64, boot string) string {
 			}
 		}
 	}
-	h.Wake(true)
+	h.WakeAt(started)
 	// 等答复和前后两次等就绪共用一次接手机会。
 	tookOver := false
 	restart := func() {
@@ -654,7 +654,7 @@ func find(h *host.Host, held bool, born int64, boot string) string {
 			task.Check(fmt.Errorf("接手的父进程也已退出，找回未完成"))
 		}
 		tookOver = true
-		h.Wake(true)
+		h.WakeAt(started)
 	}
 	current := host.Load()
 	parentHeld := false

@@ -205,6 +205,24 @@ func StartStop() <-chan error {
 
 // 只等父进程报到，确认用户关了窗格才返回 false。交回 host.lock 后再问裁判就绪。
 func (h *Host) Wake(force bool) bool {
+	if force {
+		return h.WakeAt(task.Now())
+	}
+	return h.WakeAt(0)
+}
+
+// WakeAt takes the original find time in Unix milliseconds, or zero for
+// automatic delivery. A queued find cannot retry a competing failed stop.
+func (h *Host) WakeAt(started int64) bool {
+	force := started != 0
+	checkStop := func() {
+		if force {
+			if why := proc.StopStatus(started); why != "" {
+				task.Check(errors.New(why))
+			}
+		}
+	}
+	checkStop()
 	r := proc.Registration()
 	// A startup or failed-stop status can be cleared while the probe is
 	// outstanding. Recheck that same generation instead of waiting for its
@@ -228,6 +246,7 @@ func (h *Host) Wake(force bool) bool {
 	end := time.Now().Add(task.WakeWait())
 	defer proc.MustLock(task.Dir+"host.lock", end).Close()
 	r = proc.Registration()
+	checkStop()
 	CheckOpening()
 	if r.Alive() {
 		return true
