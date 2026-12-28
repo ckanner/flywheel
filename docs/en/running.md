@@ -413,6 +413,7 @@ Run `fw listen --check`, then `fw listen --start` in your Rex environment. The c
 
 - Send a new text starting with `飞轮 查 ` followed by a question to start a read-only investigation. Only the named senders and owner qualify. Keep any required bot mention after the request.
 - To allow `飞轮 做 ` followed by a request, enable `build` and specify the owner matching the signed-in user of this app. Prepare the project's checks first. Only the owner can open a planning conversation. Approve its scope and delivery in Rex.
+- The configured models see the message text. Keep secrets out of it. Flywheel replaces thread, message and sender IDs in the supplied metadata with aliases scoped to that thread. This does not hide identities typed in the text.
 - Replies to a known root feed the same investigation. Build replies stay in the inbox. Use `fw inbox TASK` for attributed messages. A message cannot approve, resume, amend, merge or publish.
 - `return` allows a short response in the original investigation thread after independent review. Only fixed descriptions of the observed result and a count of evidence items can leave through this route. If a reply receipt is missing, check `fw listen --status` and the original thread. Recovery checks the thread and suppresses a second send.
 

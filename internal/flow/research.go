@@ -61,6 +61,7 @@ func (j StudyJob) collect(ctx context.Context, i StudyInput, s *report.Sources, 
 			s.Episode = m.Episode
 			r.Resolved = m.Resolved
 		}
+		m = m.forClient()
 		data := m.Text
 		if m.Actor != "" {
 			data = string(task.JSON(map[string]string{"actor": m.Actor, "text": m.Text}))

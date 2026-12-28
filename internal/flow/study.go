@@ -47,6 +47,24 @@ func (m Material) Valid() bool {
 func textPresent(s string) bool {
 	return strings.TrimSpace(s) != "" && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
+
+// forClient leaves delivery and attribution IDs in the local archive.
+// The same participant gets a stable alias only within one root topic.
+func (m Material) forClient() Material {
+	if m.Source != "lark" {
+		return m
+	}
+	alias := func(kind, raw string) string {
+		return kind + "-" + digest([]string{m.Identity, kind, raw})[:20]
+	}
+	if m.Actor != "" {
+		m.Actor = alias("participant", m.Actor)
+	}
+	m.Event = alias("message", m.Event)
+	m.Identity = alias("topic", m.Identity)
+	return m
+}
+
 func (m Material) ID() string        { return digest(m) }
 func objects(home, id string) string { return filepath.Join(home, "investigations", id) }
 func SaveMaterial(home, id string, m Material) (string, error) {

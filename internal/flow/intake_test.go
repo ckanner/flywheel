@@ -227,7 +227,7 @@ func TestChatBriefIsNotAuthority(t *testing.T) {
 	var incoming Material
 	check(t, task.ReadJSON(b.PlanTree()+"/.fw/incoming.json", &incoming))
 	data, e := os.ReadFile(b.PlanTree() + "/.fw/request.txt")
-	if e != nil || string(data) != "讨论目标" || incoming.ID() != id {
+	if e != nil || string(data) != "讨论目标" || incoming.ID() != m.forClient().ID() || incoming.Text != m.Text || incoming.Actor == m.Actor || incoming.Event == m.Event || incoming.Identity == m.Identity {
 		t.Fatal(incoming, e)
 	}
 }

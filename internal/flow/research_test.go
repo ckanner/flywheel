@@ -144,3 +144,35 @@ func TestInvestigationNudgesAndMissingReview(t *testing.T) {
 		t.Fatal(next)
 	}
 }
+
+func TestLarkProviderCopiesAreScopedToTheTopic(t *testing.T) {
+	p := trial(t, "")
+	msg := Material{Source: "lark", Identity: "demoApp/demoChat/demoRoot", Event: "demoMessage", Actor: "demoPerson", Text: "How long is this?"}
+	spec, err := p.Investigate(t.Context(), SearchRequest{Request: "Check duration", Initial: &msg})
+	check(t, err)
+	original, err := ReadMaterial(p.Home, p.ID, spec.Inquiry.Study.Source)
+	check(t, err)
+	if original.ID() != msg.ID() {
+		t.Fatal("lost the local delivery identity")
+	}
+	other := msg
+	other.Event = "otherEvent"
+	if other.forClient().Actor != msg.forClient().Actor || other.forClient().Event == msg.forClient().Event {
+		t.Fatal("inconsistent aliases within a thread")
+	}
+	other.Identity = "demoApp/demoChat/anotherRoot"
+	if other.forClient().Actor == msg.forClient().Actor {
+		t.Fatal("shared sender alias across threads")
+	}
+	j := StudyJob{InspectJob: InspectJob{Spec: spec, Home: p.Home, ID: p.ID}}
+	in := StudyInput{Prior: StartStudy(*spec.Inquiry)}
+	in.Prior.Snapshot = "already-collected"
+	var rec report.Record
+	check(t, j.collect(t.Context(), in, &report.Sources{}, &rec))
+	if len(rec.Facts) != 1 || !rec.Facts[0].External || !strings.Contains(rec.Facts[0].Text, msg.Text) || !strings.Contains(rec.Facts[0].Text, msg.forClient().Actor) || rec.Facts[0].Query != msg.forClient().Event {
+		t.Fatal("evidence does not preserve attribution and content")
+	}
+	if strings.Contains(string(task.JSON(rec)), "demo") || strings.Contains(string(task.JSON(msg.forClient())), "demo") {
+		t.Fatal("private routing data in provider material")
+	}
+}
