@@ -245,3 +245,21 @@ func TestReportSearchWithoutShellEgress(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeHooksUseOnlyBuildTimeRaceOptions(t *testing.T) {
+	t.Setenv("GORACE", "log_path=must-not-forward")
+	env := testRequest(t, "claude").base().Env
+	var got []string
+	for _, v := range env {
+		if strings.HasPrefix(v, "GORACE=") {
+			got = append(got, v)
+		}
+	}
+	want := []string{}
+	if strings.TrimSpace(task.HookEnv) != "" {
+		want = append(want, "GORACE=atexit_sleep_ms=0")
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal(got)
+	}
+}

@@ -72,6 +72,12 @@ func (r Request) base() Command {
 			env = append(env, key+"="+v)
 		}
 	}
+	// Native hooks inherit this environment instead of hook.CleanEnv.
+	// Only an instrumented test binary sets HookEnv. Never forward the
+	// caller's GORACE options (which can include a file destination).
+	if option := strings.TrimSpace(task.HookEnv); option != "" {
+		env = append(env, option)
+	}
 	env = append(env, "HOME="+r.User)
 	return Command{Args: slices.Clone(r.Client.Command), Env: env, Files: map[string][]byte{}}
 }
