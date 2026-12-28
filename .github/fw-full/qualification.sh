@@ -63,18 +63,20 @@ case "$job" in
       for long in true false; do test -s "$out/$door-$long.json"; done
     done
     ;;
-  kill-short-claude|kill-short-codex|kill-long-claude|kill-long-codex|kill-long-claude-[1-9]*|kill-long-codex-[1-9]*)
+  kill-short-*|kill-long-*)
+    [[ "$job" =~ ^kill-(short|long)-(claude|codex)(-([1-9][0-9]*))?$ ]] || exit 2
+    route=${BASH_REMATCH[1]}
+    door=${BASH_REMATCH[2]}
+    part=${BASH_REMATCH[4]:-}
     name=TestKillEverywhere
-    door=${job##*-}
-    if [[ "$job" == kill-long-* ]]; then
+    count=${FW_SHORT_PARTS:-2}
+    if [[ "$route" == long ]]; then
       name=TestKillLongWay
-      if [[ "$door" != claude && "$door" != codex ]]; then
-        [[ "$door" =~ ^[1-9][0-9]*$ && "$job" =~ ^kill-long-(claude|codex)-[1-9][0-9]*$ ]] || exit 2
-        export FW_KILL_REV="$(git rev-parse HEAD)" FW_KILL_IMPORT="$RUNNER_TEMP/reference"
-        export FW_KILL_PART="$door/${FW_LONG_PARTS:-5}" FW_KILL_REPORT="$out/part.json"
-        door=${job#kill-long-}
-        door=${door%-*}
-      fi
+      count=${FW_LONG_PARTS:-5}
+    fi
+    if [[ -n "$part" ]]; then
+      export FW_KILL_REV="$(git rev-parse HEAD)" FW_KILL_IMPORT="$RUNNER_TEMP/reference"
+      export FW_KILL_PART="$part/$count" FW_KILL_REPORT="$out/part.json"
     fi
     export FW_KILL_ALL=1
     run_group ./internal/e2e "^$name$/^$door$" kills

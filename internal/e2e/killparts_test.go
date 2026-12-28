@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-// The long path is too large for one hosted runner. All machines consume
-// the very same observed path, including every repeated write and probe.
+// The long path excludes probes already covered by the short one. Both
+// campaigns must therefore use the very same recording of the short path.
 type killReference struct {
 	Revision, Host, Door, Happened string
 	Long                           bool
@@ -72,6 +72,8 @@ func killBaseline(t *testing.T, door string, long bool) *ref {
 
 type partReport struct {
 	Revision, Door, Plan                    string
+	Long                                    bool
+	Targets                                 []string
 	Part, Parts, Total, Run, Missed, Spared int
 }
 
@@ -95,10 +97,10 @@ func batch(t *testing.T, door string, long bool, ref *ref, whole, step int) part
 	if raw == "" {
 		return report
 	}
-	if !long || step != 1 || os.Getenv("FW_KILL_ALL") != "1" || os.Getenv("FW_KILL_IMPORT") == "" || os.Getenv("FW_KILL_REPORT") == "" {
-		t.Fatal("分片必须使用同一份长路中断计划，逐个执行并出具报告")
+	if step != 1 || os.Getenv("FW_KILL_ALL") != "1" || os.Getenv("FW_KILL_IMPORT") == "" || os.Getenv("FW_KILL_REPORT") == "" {
+		t.Fatal("分片必须使用同一份中断计划，逐个执行并出具报告")
 	}
-	report.Revision, report.Door = os.Getenv("FW_KILL_REV"), door
+	report.Revision, report.Door, report.Long = os.Getenv("FW_KILL_REV"), door, long
 	h := sha256.New()
 	for _, p := range ref.all {
 		fmt.Fprintf(h, "%s %s %s %s %s\n", p.role, p.inst, p.pid, p.name, p.place)
@@ -107,15 +109,16 @@ func batch(t *testing.T, door string, long bool, ref *ref, whole, step int) part
 	t.Logf("共 %d 项，分片 %s 应执行 %d 项", whole, raw, report.size())
 	return report
 }
-func (r partReport) write(t *testing.T, run, missed, spared int) {
+func (r partReport) write(t *testing.T, targets []string, missed, spared int) {
 	if r.Parts == 1 {
 		return
 	}
+	run := len(targets)
 	if run != r.size() || missed != 0 || t.Failed() {
 		t.Errorf("分片 %d 缺失或失败，计划 %d 执行 %d 未命中 %d", r.Part, r.size(), run, missed)
 		return
 	}
-	r.Run, r.Missed, r.Spared = run, missed, spared
+	r.Run, r.Missed, r.Spared, r.Targets = run, missed, spared, targets
 	b, e := json.Marshal(r)
 	if e == nil {
 		e = os.WriteFile(os.Getenv("FW_KILL_REPORT"), b, 0600)

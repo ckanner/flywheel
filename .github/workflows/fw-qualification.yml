@@ -23,6 +23,7 @@ permissions:
 env:
   FW_E2E_HOST: none
   FW_HOST: none
+  FW_SHORT_PARTS: "2"
   FW_LONG_PARTS: "5"
 
 jobs:
@@ -42,8 +43,11 @@ jobs:
           python3 - <<'PY'
           import json, os
           groups = {
-              "failure": [f"kill-short-{door}" for door in ("claude","codex")] + [
-                  f"kill-long-{door}-{i}" for door in ("claude","codex") for i in range(1, int(os.environ["FW_LONG_PARTS"]) + 1)
+              "failure": [
+                  f"kill-{route}-{door}-{i}"
+                  for route in ("short", "long")
+                  for door in ("claude","codex")
+                  for i in range(1, int(os.environ[f"FW_{route.upper()}_PARTS"]) + 1)
               ] + ["busy", "recovery"],
               "repeat": [f"repeat-{i}" for i in range(1,6)],
               "models": ["mutants", "sessions"],
@@ -101,7 +105,7 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: go.sum
       - uses: actions/download-artifact@v4
-        if: startsWith(matrix.job, 'kill-long-')
+        if: startsWith(matrix.job, 'kill-')
         with:
           name: reference
           path: ${{ runner.temp }}/reference
@@ -114,7 +118,9 @@ jobs:
         if: always()
         with:
           name: ${{ matrix.job }}
-          path: ${{ runner.temp }}/qualification
+          path: |
+            ${{ runner.temp }}/qualification
+            !${{ runner.temp }}/qualification/parts/bins/**
           retention-days: 14
           if-no-files-found: error
 
@@ -128,7 +134,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: kill-long-*
+          name: reference
+          path: ${{ runner.temp }}/parts/reference
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kill-*
           path: ${{ runner.temp }}/parts
       - run: |
           python3 -B .github/fw-full/test_parts.py

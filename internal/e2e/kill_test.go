@@ -612,10 +612,10 @@ func killAll(t *testing.T, long bool, step int, final string) {
 			whole := part.size()
 			var mu sync.Mutex
 			planned, exact, earlier := 0, 0, 0
-			var missed, loosened, first []string // 杀得不准的，一个一行：要杀的和真杀的各是哪种局面
+			var targets, missed, loosened, first []string // 杀得不准的，一个一行：要杀的和真杀的各是哪种局面
 			var spared []sparedPoint
 			t.Cleanup(func() {
-				part.write(t, planned, len(missed), len(spared))
+				part.write(t, targets, len(missed), len(spared))
 				slices.Sort(missed)
 				for _, line := range spareReport(door, spared) { // 单独几行，一行一个：交卷时要看的就是这几行
 					t.Log(line)
@@ -664,6 +664,9 @@ func killAll(t *testing.T, long bool, step int, final string) {
 					}
 					mu.Lock()
 					defer mu.Unlock()
+					// Count a target only after its interruption and recovery
+					// assertions return, not when the subtest is scheduled.
+					targets = append(targets, fmt.Sprintf("%s/%d", p.inst, p.n))
 					switch how {
 					case "loosened":
 						loosened = append(loosened, what+"，真杀的是 "+hit)
