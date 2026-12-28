@@ -63,14 +63,15 @@ case "$job" in
       for long in true false; do test -s "$out/$door-$long.json"; done
     done
     ;;
-  kill-short-claude|kill-short-codex|kill-long-claude|kill-long-codex|kill-long-claude-[123]|kill-long-codex-[123])
+  kill-short-claude|kill-short-codex|kill-long-claude|kill-long-codex|kill-long-claude-[1-9]*|kill-long-codex-[1-9]*)
     name=TestKillEverywhere
     door=${job##*-}
     if [[ "$job" == kill-long-* ]]; then
       name=TestKillLongWay
-      if [[ "$door" =~ ^[123]$ ]]; then
+      if [[ "$door" != claude && "$door" != codex ]]; then
+        [[ "$door" =~ ^[1-9][0-9]*$ && "$job" =~ ^kill-long-(claude|codex)-[1-9][0-9]*$ ]] || exit 2
         export FW_KILL_REV="$(git rev-parse HEAD)" FW_KILL_IMPORT="$RUNNER_TEMP/reference"
-        export FW_KILL_PART="$door/3" FW_KILL_REPORT="$out/part.json"
+        export FW_KILL_PART="$door/${FW_LONG_PARTS:-5}" FW_KILL_REPORT="$out/part.json"
         door=${job#kill-long-}
         door=${door%-*}
       fi

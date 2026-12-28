@@ -1,11 +1,14 @@
 """Require one full disjoint kill plan per client at a single revision."""
 import json
+import os
 from pathlib import Path
 import re
 import sys
 
 
-def check(root, revision, parts=3):
+def check(root, revision, parts=5):
+    if type(parts) is not int or parts < 2:
+        raise ValueError("invalid partition count")
     wanted = {f"kill-long-{door}-{i}" for door in ("codex", "claude") for i in range(1, parts + 1)}
     files = {p.parent.name: p for p in Path(root).glob("*/part.json")}
     if files.keys() != wanted:
@@ -35,4 +38,4 @@ def check(root, revision, parts=3):
 
 
 if __name__ == "__main__":
-    check(*sys.argv[1:])
+    check(*sys.argv[1:], parts=int(os.getenv("FW_LONG_PARTS", "5")))

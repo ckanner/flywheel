@@ -23,6 +23,7 @@ permissions:
 env:
   FW_E2E_HOST: none
   FW_HOST: none
+  FW_LONG_PARTS: "5"
 
 jobs:
   plan:
@@ -42,7 +43,7 @@ jobs:
           import json, os
           groups = {
               "failure": [f"kill-short-{door}" for door in ("claude","codex")] + [
-                  f"kill-long-{door}-{i}" for door in ("claude","codex") for i in range(1,4)
+                  f"kill-long-{door}-{i}" for door in ("claude","codex") for i in range(1, int(os.environ["FW_LONG_PARTS"]) + 1)
               ] + ["busy", "recovery"],
               "repeat": [f"repeat-{i}" for i in range(1,6)],
               "models": ["mutants", "sessions"],
