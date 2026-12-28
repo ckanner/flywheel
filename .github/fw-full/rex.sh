@@ -24,4 +24,6 @@ run_rex seats 10 '^Test(HealthyClientReopened|HealthyWhileJudgeAway|P02ClientDie
 FW_TEST_FORCE_REX=1 run_rex find 7 '^Test(ResumeAfterTheClientDiedOpensYours|FindWhileStoppedSaysItIsThereAndWhyItStopped|FindSaysWhatTheOldJudgeIsDoing|ClientReopensHaveATotal|FindSaysWhyTheClientIsNotReopened|ClientReopensWithProgressKeepGoing|FindAfterFailedStopSaysWhatIsLeft)$'
 run_rex panes 12 '^Test(ClosingMeansPauseWhateverTheUndo|15EverythingClosed|15PausedStaysPaused|26ClosePanes|26ReopenDev|P14MergeRightAfterClosingDev|P08ReopenDevWhileBusy|ClosedPaneSaysWhatToType|PanesRexWouldNotRunAgain|CrashedRunIsNotYourClosing|StopNeedsNoPane|P17TabMovedToAnotherSession)$'
 run_rex recovery 3 '^Test(KilledWhileWaking|KilledJudgeLeavesNoRexQuery|RestoredPaneWaitsPastRunDeadline)$'
+run_rex journeys 20 '^Test(Discuss|Investigate|Approved)'
+run_rex exclusive 3 '^Test(BenchUndo|TwoStopsAtOnceBothAskYouToLook|RecountAfterStopLeavesNoPaneUnsaid)$'
 exit "$failed"

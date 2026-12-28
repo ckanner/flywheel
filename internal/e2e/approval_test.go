@@ -270,6 +270,8 @@ func approvedLoop(t *testing.T, mode string) {
 			return len(v.Held) == 0 && v.wait() == "deliver" && v.Gate.Wait.ID == s.Gate.Wait.ID
 		})
 		if mode == "direct" {
+			l.exerciseMenu(invoke, s.Gate.Wait.ID)
+			waitFor("blocked", "permission")
 			// Rex keeps processes alive for Undo. While the panel is
 			// absent the palette has to offer recovery, not a pause toggle.
 			undo := l.closePane("run")
