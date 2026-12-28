@@ -57,6 +57,20 @@ func TestFinalPartFreezesPeerFromApprovalToMerge(t *testing.T) {
 	if string(data) != "def limit(n): return max(1,n)\n" {
 		t.Fatal("leaked working tree")
 	}
+	review := t.TempDir()
+	check(t, os.Mkdir(filepath.Join(review, ".fw"), 0700))
+	check(t, o.reviewPeers(ctx, review))
+	peerCopy := filepath.Join(review, ".fw/peers/main/clamp.py")
+	view, err := os.ReadFile(peerCopy)
+	check(t, err)
+	info, err := os.Stat(peerCopy)
+	check(t, err)
+	if string(view) != string(data) || info.Mode().Perm()&0222 != 0 {
+		t.Fatal("wrong review copy or writable")
+	}
+	if o.reviewPeers(ctx, review) == nil {
+		t.Fatal("reused an existing peer directory")
+	}
 	git(t, root, "commit", "-qam", "replace interface")
 	if o.CheckPeers(ctx) == nil {
 		t.Fatal("peer changed after verification")

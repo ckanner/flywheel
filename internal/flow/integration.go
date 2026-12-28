@@ -131,3 +131,30 @@ func (o Order) exercisePeers(ctx context.Context, lab *exercise.Lab, root string
 	}
 	return nil
 }
+
+// Reviewers need to check the interface that will be exercised, including
+// a predecessor that is still awaiting joint approval. Export only readable
+// text from the frozen tree. The exercise has a separate execution sandbox.
+func (o Order) reviewPeers(ctx context.Context, root string) error {
+	if len(o.Peers) == 0 {
+		return nil
+	}
+	dir := filepath.Join(root, ".fw", "peers")
+	if e := os.Mkdir(dir, 0700); e != nil {
+		return e
+	}
+	for _, p := range o.Peers {
+		g, e := project.Repository(ctx, p.Root)
+		if e != nil || g.Dir != p.Root || !atlas.Alias(p.Alias) || !evidence.ObjectID(p.Tree) {
+			return errors.New("联调接口的只读副本来源无效")
+		}
+		m, e := g.Material(ctx, p.Tree, "")
+		if e != nil {
+			return e
+		}
+		if e = m.Write(filepath.Join(dir, p.Alias)); e != nil {
+			return e
+		}
+	}
+	return nil
+}

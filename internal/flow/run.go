@@ -246,6 +246,13 @@ func (s *run) reviewCode(ctx context.Context, checks evidence.Checks) error {
 	if len(checks.ForReview) > 0 {
 		data["attention"] = checks.ForReview
 	}
+	if len(s.order.Peers) > 0 {
+		trees := map[string]string{}
+		for _, p := range s.order.Peers {
+			trees[p.Alias] = p.Tree
+		}
+		data["peerTrees"], data["fixedStart"] = trees, s.order.Project.App.Start
+	}
 	instructions := reviewInstructions
 	schema := ReviewSchema()
 	if whole(s.suite.Page, s.suite.Segment) {
@@ -265,7 +272,7 @@ func (s *run) reviewCode(ctx context.Context, checks evidence.Checks) error {
 		data["integration"] = map[string]any{"prior": s.Transfer.Code, "head": s.Transfer.Head, "merged": s.Transfer.Tree}
 		instructions += "\n这是同一任务合入目标分支的复查。只判断目标分支的改动和本任务是否相互影响，逐条给出合成版本的判断和证据。"
 	}
-	req, cleanup, err := s.workspace(data, instructions)
+	req, cleanup, err := s.workspace(ctx, data, instructions)
 	if err != nil {
 		return err
 	}

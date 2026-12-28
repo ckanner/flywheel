@@ -233,7 +233,7 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 		contextData["changes"] = d.Changes
 		instructions += "\n这是中途修订。核对旧版、用户补充和修改表，确保旧要求没有被悄悄遗漏。"
 	}
-	req, cleanup, e := s.workspace(contextData, instructions)
+	req, cleanup, e := s.workspace(ctx, contextData, instructions)
 	if e != nil {
 		return r, e
 	}
