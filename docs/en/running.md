@@ -131,6 +131,11 @@ Each input goes to a fresh copy on standard input. On success, combined standard
 
 ## Use the panel
 
+The panel uses the terminal background to select the light or dark palette.
+It rechecks on focus and about every two seconds. If the terminal does not
+report a background it keeps the basic palette. Set `FW_REDUCE_MOTION=1`
+before opening a task to disable animation. The layout adapts as you resize.
+
 The right-hand terminal block is the status of the whole task. The other block
 is the development client's own terminal. You can type there during independent
 checks. Numbers select an option and Enter submits it. Use `0` for a written

@@ -46,7 +46,7 @@ type completed struct {
 	err error
 }
 type animate time.Time
-type refresh struct{}
+type refresh time.Time
 type release struct{ action Intent }
 type model struct {
 	option                                     int
@@ -56,14 +56,14 @@ type model struct {
 	frame                                      panel.Frame
 	view                                       tea.View
 	size                                       panel.Viewport
-	started, change                            time.Time
+	started, change, colorAt                   time.Time
 	queued                                     *Intent
 	selected, editing, input, notice           string
 	more, loading, busy, ticking, disconnected bool
 }
 
 func newModel(ctx context.Context, src Source, now time.Time) *model {
-	m := &model{ctx: ctx, src: src, started: now, change: now, disconnected: true}
+	m := &model{ctx: ctx, src: src, started: now, change: now, colorAt: now, disconnected: true}
 	m.screen.Page = panel.Page{State: panel.Paused, Status: "正在读取任务"}
 	m.size.Width, m.size.Height = 48, 16
 	m.render()
@@ -80,7 +80,7 @@ func (m *model) read() tea.Cmd {
 	}
 }
 func poll() tea.Cmd {
-	return tea.Tick(450*time.Millisecond, func(time.Time) tea.Msg { return refresh{} })
+	return tea.Tick(450*time.Millisecond, func(t time.Time) tea.Msg { return refresh(t) })
 }
 func (m *model) Init() tea.Cmd  { return tea.Batch(tea.RequestBackgroundColor, m.read(), poll()) }
 func (m *model) View() tea.View { return m.view }
@@ -443,15 +443,27 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.size.Width, m.size.Height = v.Width, v.Height
 	case tea.BackgroundColorMsg:
-		m.size.Theme = panel.Light
-		if v.IsDark() {
-			m.size.Theme = panel.Dark
+		if v.Color == nil {
+			return m, nil
 		}
+		theme := panel.Light
+		if v.IsDark() {
+			theme = panel.Dark
+		}
+		render = m.size.Theme != theme
+		m.size.Theme = theme
 	case tea.FocusMsg:
 		cmd = tea.Batch(tea.RequestBackgroundColor, m.read())
 		render = false
 	case refresh:
-		cmd = tea.Batch(poll(), m.read())
+		// Rex can change the background of a focused block without a
+		// focus event. Reuse the existing timer even with motion disabled.
+		var color tea.Cmd
+		if time.Time(v).Sub(m.colorAt) >= 2*time.Second {
+			color = tea.RequestBackgroundColor
+			m.colorAt = time.Time(v)
+		}
+		cmd = tea.Batch(poll(), m.read(), color)
 		render = false
 	case snapshot:
 		return m, tea.Batch(m.accept(v), m.motion())

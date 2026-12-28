@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"errors"
+	"image/color"
 	"strings"
 	"testing"
 	"time"
@@ -231,5 +232,38 @@ func TestApprovalChoiceIsVersioned(t *testing.T) {
 	d.refresh()
 	if d.press("enter") != nil || len(d.calls) != 1 {
 		t.Fatal("reused a stale selection")
+	}
+}
+
+func TestThemeChangesWhileTheSameBlockKeepsFocus(t *testing.T) {
+	d := setup(t)
+	d.Update(tea.BackgroundColorMsg{Color: color.White})
+	d.press("m")
+	if d.size.Theme != panel.Light || d.queued == nil {
+		t.Fatal("expected light confirmation screen")
+	}
+	old := d.View().Content
+	start := d.started
+	d.Update(refresh(start.Add(time.Second)))
+	if !d.colorAt.Equal(start) {
+		t.Fatal("theme was probed on every read")
+	}
+	_, cmd := d.Update(refresh(start.Add(2300 * time.Millisecond)))
+	if cmd == nil {
+		t.Fatal("no refresh command")
+	}
+	// The outstanding snapshot prevents a duplicate read. The remaining
+	// commands are the normal timer and the background query.
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(batch) != 2 || batch[1]() != tea.RequestBackgroundColor() {
+		t.Fatal("missing background query")
+	}
+	d.Update(tea.BackgroundColorMsg{Color: color.Black})
+	if d.size.Theme != panel.Dark || d.View().Content == old || d.queued == nil || d.queued.Key != "m" || len(d.calls) != 0 {
+		t.Fatal("theme update must repaint without approving or dropping the queued action")
+	}
+	d.Update(tea.BackgroundColorMsg{})
+	if d.size.Theme != panel.Dark {
+		t.Fatal("empty reply changed theme")
 	}
 }
