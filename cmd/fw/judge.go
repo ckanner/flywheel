@@ -144,6 +144,14 @@ func isPageOp(op string) bool {
 	return isIrreversibleOp(op)
 }
 
+// The first ready answer can precede the regular status report. Both must
+// distinguish a clean restart with an outstanding cleanup hold from one
+// that only needs the asynchronous retry notice.
+func (j *runner) readiness(a proc.Answer) proc.Answer {
+	a.CleanupHold = j.cleanupJobs
+	return a
+}
+
 func judge(parent int, status *proc.Judge) {
 	status.Enter("重放 events.jsonl")
 	j := replay(true)
@@ -211,7 +219,7 @@ func judge(parent int, status *proc.Judge) {
 			status.Enter("列收件夹")
 			// 在这一秒里可以回答多次探针，但收到询问不能让下一次读提前。
 			for end := time.Now().Add(time.Second); time.Now().Before(end) && !task.Orphaned(); {
-				status.Answer(proc.Answer{Ready: j.h != nil, Waiting: true, Phase: j.Warning}, time.Until(end))
+				status.Answer(j.readiness(proc.Answer{Ready: j.h != nil, Waiting: true, Phase: j.Warning}), time.Until(end))
 			}
 			continue
 		}
@@ -282,7 +290,7 @@ func judge(parent int, status *proc.Judge) {
 					if slices.Contains(j.Held, "startup") {
 						why = j.StartupLine
 					}
-					status.Answer(proc.Answer{Ready: true, Phase: why}, schedule.readyWait())
+					status.Answer(j.readiness(proc.Answer{Ready: true, Phase: why}), schedule.readyWait())
 					schedule.afterReady()
 					status.Enter("轮询")
 					j.tick()
@@ -313,7 +321,7 @@ func judge(parent int, status *proc.Judge) {
 		} else if status.Recovered == 0 {
 			status.Recover()
 		}
-		status.Answer(proc.Answer{Ready: ready, Mailbox: j.Mailbox != "" || waiting != "", Waiting: waiting != "", Phase: why, Cleanup: j.Cleanup}, 15*time.Millisecond)
+		status.Answer(j.readiness(proc.Answer{Ready: ready, Mailbox: j.Mailbox != "" || waiting != "", Waiting: waiting != "", Phase: why, Cleanup: j.Cleanup}), 15*time.Millisecond)
 	}
 }
 

@@ -51,15 +51,20 @@ const Closing = "收尾"
 func probeWait() time.Duration { return max(300*time.Millisecond, task.RunWait()/10) }
 
 type Answer struct {
-	JudgeGen task.Generation
-	RunGen   task.Generation `json:",omitempty"`
-	Ready    bool
-	Cleanup  bool
-	Mailbox  bool
-	Waiting  bool
-	Held     bool `json:",omitempty"`
-	Phase    string
+	JudgeGen    task.Generation
+	RunGen      task.Generation `json:",omitempty"`
+	Ready       bool
+	Cleanup     bool
+	CleanupHold bool `json:",omitempty"`
+	Mailbox     bool
+	Waiting     bool
+	Held        bool `json:",omitempty"`
+	Phase       string
 }
+
+// A swept group can still require an acknowledged find to clear its hold.
+// A fire-and-forget retry only resets the crash counter.
+func (a Answer) NeedsFind() bool { return a.Cleanup || a.CleanupHold || a.Mailbox }
 
 // 登记只用来选收件人。每次询问都有新名字，收到答复还要核实父子身份没换。
 func (r RunRecord) Ask() Answer {

@@ -3,6 +3,8 @@ package main
 import (
 	"slices"
 	"testing"
+
+	"github.com/ckanner/flywheel/internal/proc"
 )
 
 // 进程收尾先发现归属变了，写下暂停。下一任裁判启动时已经收妥，
@@ -33,12 +35,22 @@ func TestFindAfterJobSweep(t *testing.T) {
 					}
 					j = replay(false)
 				}
+				if restart {
+					a := j.readiness(proc.Answer{Ready: true})
+					if !a.Ready || a.Cleanup || a.NeedsFind() != (pre != "jobs") {
+						t.Fatalf("找回请求选错通路：%+v，原暂停 %q", a, pre)
+					}
+				}
+				j.record("user.retry", facts{ID: "find-after-sweep.json"})
 				for i := range 2 {
 					msg, done := j.find()
 					if !slices.Equal(j.Held, want) || j.Gate.Paused != (pre != "") || j.Cleanup || j.Problem != "" {
 						t.Fatalf("第 %d 次找回（%q %t）剩下 %v，暂停 %t，清理 %t，问题 %q；要保留 %v", i+1, msg, done, j.Held, j.Gate.Paused, j.Cleanup, j.Problem, want)
 					}
 					j = replay(false)
+					if j.readiness(proc.Answer{Ready: true}).NeedsFind() {
+						t.Fatal("找回完成后还在要求重试清理")
+					}
 				}
 			})
 		}

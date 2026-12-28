@@ -667,7 +667,7 @@ func find(h *host.Host, held bool, born int64, boot string) string {
 	}
 	a := proc.WaitReady(restart)
 	if !retried {
-		if a.Cleanup || a.Mailbox {
+		if a.NeedsFind() {
 			await(task.Message{Op: "find", Born: born, Boot: boot}, restart)
 			a = proc.WaitReady(restart)
 		} else {
