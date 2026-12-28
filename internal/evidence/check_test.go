@@ -53,18 +53,18 @@ func TestNewTestOnOpeningTree(t *testing.T) {
 		}
 		return c
 	}
-	if c := run(); len(c.Fails) > 0 || len(c.ForReview) > 0 || c.Cases["A1.1"].Outcome != Pass {
+	if c := run(); len(c.Fails) > 0 || len(c.ForReview) > 0 || c.Cases["A1.1"].Outcome != Pass || c.Replay["A1"].Exit == 0 || len(c.Replay["A1"].Digest) != 64 || c.Replay["A1"].Outcomes["test_negative"] != Failed {
 		t.Fatal(c)
 	}
 	if _, err := os.Stat(s.Original + "/test_sign.py"); !os.IsNotExist(err) {
 		t.Fatal("changed original code")
 	}
 	write(t, s.Original, "maths.py", "def positive(n): return abs(n)\n")
-	if c := run(); len(c.Fails) != 1 || !strings.Contains(c.Fails[0].Text, "没有复现") {
+	if c := run(); len(c.Fails) != 1 || c.Replay["A1"].Outcomes["test_negative"] != Pass || !strings.Contains(c.Fails[0].Text, "没有复现") {
 		t.Fatal(c)
 	}
 	write(t, s.Original, "maths.py", "def older(n): return n\n")
-	if c := run(); len(c.ForReview) != 1 {
+	if c := run(); len(c.ForReview) != 1 || c.Replay["A1"].Outcomes["test_negative"] == Failed {
 		t.Fatal("missing API treated as a reproduced regression", c)
 	}
 	write(t, s.Source, "test_sign.py", strings.Replace(negTest, " def test_negative", " @unittest.skip('incomplete')\n def test_negative", 1))

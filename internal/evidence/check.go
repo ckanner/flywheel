@@ -46,7 +46,16 @@ type Before struct {
 	Observed   map[string]Measurement
 	Questions  []Failure
 }
+
+// Comparison keeps the actual outcomes of the mapped tests on the original
+// implementation. A failing command by itself might just be an import error.
+type Comparison struct {
+	Exit     int
+	Digest   string
+	Outcomes map[string]Outcome
+}
 type Checks struct {
+	Replay    map[string]Comparison `json:",omitempty"`
 	Items     map[string]Measurement
 	Fails     []Failure
 	Exempt    []string
@@ -348,6 +357,16 @@ func (s Suite) Check(ctx context.Context) (Checks, error) {
 				infra = append(infra, fmt.Errorf("%s 无法在基线上核验测试 %w", a.ID, err))
 				continue
 			}
+			if c.Replay == nil {
+				c.Replay = make(map[string]Comparison)
+			}
+			comparison := Comparison{Exit: old.Exit, Digest: old.Digest, Outcomes: make(map[string]Outcome)}
+			for _, v := range tests {
+				if event, ok := events[v.Name]; ok {
+					comparison.Outcomes[v.Name] = event.Outcome
+				}
+			}
+			c.Replay[a.ID] = comparison
 			if a.Expect == agreement.NowPasses {
 				for _, v := range tests {
 					if events[v.Name].Outcome != Pass {
