@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ckanner/flywheel/internal/task"
+	"golang.org/x/sys/unix"
 )
 
 // 第十六轮评审（AM01–AM14）：停止也有总数；停没停妥读不明，就是不知道；写不成、读不明都不许带走父进程。
@@ -144,9 +145,16 @@ func TestClearingAStopFailureDoesNotStopTheJudge(t *testing.T) {
 	parent := s3Run(t)
 	var child Record
 	waitFor(t, func() bool { return task.Read(task.Dir+"child", &child) && child.Alive() })
-	task.Must(os.Rename(task.Dir+"run.json", task.Dir+"原来的"))
-	task.Mk(task.Dir + "run.json")
-	task.Put(task.Dir+"run.json/x", nil, 0o600) // 目录里有东西，原子改名也盖不掉
+	// 两次都用交换。先删目录再放回旧文件，会盖掉父进程在两步之间刚写好的登记。
+	current, spare := task.Dir+"run.json", task.Dir+"占位"
+	task.Mk(spare)
+	task.Put(spare+"/x", nil, 0o600)
+	swap := func() { task.Must(unix.RenamexNp(current, spare, unix.RENAME_SWAP)) }
+	swap()
+	var want RunRecord
+	if !task.Read(spare, &want) || want.PID != parent.PID || want.StopFailed != old.StopFailed {
+		t.Fatalf("没摆成：父进程没有带上原来的停止失败记录：%+v", want)
+	}
 	task.Put(task.Dir+"s3-go", nil, 0o600)
 	waitFor(t, func() bool {
 		var j Judge
@@ -156,9 +164,16 @@ func TestClearingAStopFailureDoesNotStopTheJudge(t *testing.T) {
 	if !parent.Alive() || !child.Alive() || s3Starts() != 1 {
 		t.Fatalf("登记一次写不进去，父进程在=%v、裁判在=%v，起了 %d 次", parent.Alive(), child.Alive(), s3Starts())
 	}
-	task.Must(os.RemoveAll(task.Dir + "run.json"))
-	task.Must(os.Rename(task.Dir+"原来的", task.Dir+"run.json"))
-	waitFor(t, func() bool { var r RunRecord; return task.Read(task.Dir+"run.json", &r) && r.StopFailed.At == 0 })
+	swap()
+	want.StopFailed = stopNote{}
+	var got RunRecord
+	waitFor(t, func() bool {
+		got = RunRecord{}
+		return task.Read(current, &got) && got.StopFailed.At == 0
+	})
+	if got != want || !parent.Alive() || !child.Alive() || s3Starts() != 1 {
+		t.Fatalf("恢复后只该清掉停止失败那一条，父进程和裁判照旧：%+v，想要 %+v，起了 %d 次", got, want, s3Starts())
+	}
 }
 
 // AM10 裁判死了，现状那份文件的内容又是坏的：不知道停没停妥，不再起裁判；父进程也不走，停住等人，话里说清哪个文件、怎么办。

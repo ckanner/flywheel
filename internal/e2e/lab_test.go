@@ -171,6 +171,7 @@ type status struct {
 	Texts    map[string]string `json:"texts"`
 	Line     string            `json:"line"`
 	NeedsYou bool              `json:"needs_you"`
+	Unread   []string
 	Seats    map[string]struct{ Phase string }
 	Failure  struct { // 就是 failure.json
 		Count, Total int

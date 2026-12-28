@@ -128,11 +128,10 @@ case "$job" in
     if grep -q '^--- SKIP: Test' "$file"; then status=1; fi
     if (( status )); then exit 1; fi
     ;;
-  race)
-    # 保留整条门禁和每个包的并行子测试。不同包按顺序跑，避免同时
-    # 抢终端和进程表。子进程不用在退出前额外等一秒，仍检查数据竞争。
+  race|race-*)
+    # Each group keeps the original per-command deadline and all subtests.
     export GOFLAGS="-p=1" GORACE="atexit_sleep_ms=0"
-    go test -race -count=1 -timeout 180m ./...
+    python3 -B .github/fw-full/race.py "$job" "$out" "$revision"
     ;;
   repeat-[1-5])
     for shard in 1 2 3 4 5; do

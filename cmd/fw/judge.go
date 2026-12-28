@@ -1262,7 +1262,7 @@ func (j *runner) decide(name string, m task.Message) (string, bool) {
 	if why, decided := j.Decisions[name]; decided {
 		return why, true
 	}
-	if m.View != "" && m.View != pageVersion(task.Instance(), task.Config.Version(), j.State) && !(m.Op == "merge" && deliveryPage(j.State) && j.Delivery.Request == name) {
+	if m.View != "" && !j.matchesView(m) && !(m.Op == "merge" && deliveryPage(j.State) && j.Delivery.Request == name) {
 		j.record("ctl."+m.Op, facts{ID: name, Message: &m, Refusal: "这一版已经变了"})
 		return j.Decisions[name], true
 	}
@@ -1728,7 +1728,7 @@ func (j *runner) tick() {
 	if task.Orphaned() {
 		return
 	}
-	j.refresh()
+	j.refreshDelivery()
 	j.h.Collect(false)
 }
 

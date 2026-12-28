@@ -27,7 +27,7 @@ run_rex seats 10 28 '^Test(HealthyClientReopened|HealthyWhileJudgeAway|P02Client
 FW_TEST_FORCE_REX=1 run_rex find 7 14 '^Test(ResumeAfterTheClientDiedOpensYours|FindWhileStoppedSaysItIsThereAndWhyItStopped|FindSaysWhatTheOldJudgeIsDoing|ClientReopensHaveATotal|FindSaysWhyTheClientIsNotReopened|ClientReopensWithProgressKeepGoing|FindAfterFailedStopSaysWhatIsLeft)$'
 run_rex panes 12 56 '^Test(ClosingMeansPauseWhateverTheUndo|15EverythingClosed|15PausedStaysPaused|26ClosePanes|26ReopenDev|P14MergeRightAfterClosingDev|P08ReopenDevWhileBusy|ClosedPaneSaysWhatToType|PanesRexWouldNotRunAgain|CrashedRunIsNotYourClosing|StopNeedsNoPane|P17TabMovedToAnotherSession)$'
 run_rex recovery 3 11 '^Test(KilledWhileWaking|KilledJudgeLeavesNoRexQuery|RestoredPaneWaitsPastRunDeadline)$'
-run_rex notifications 3 6 '^Test(LateKnockDuringDispute|ThirdNotificationAfterTwoSilentTurns|33NoReceipt)$'
+run_rex notifications 4 8 '^Test(LateKnockDuringDispute|ThirdNotificationAfterTwoSilentTurns|33NoReceipt|DeliveryTracksUnreadFiles)$'
 run_rex journeys 21 2 '^Test(Discuss|Investigate|Approved)'
 run_rex exclusive 3 2 '^Test(BenchUndo|TwoStopsAtOnceBothAskYouToLook|RecountAfterStopLeavesNoPaneUnsaid)$'
 # The headless suite skips these Rex branches inside otherwise passing tests.

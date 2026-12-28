@@ -251,7 +251,9 @@ def run(seed):
         launch = j.launch
         w.settle()
         assert not w.missed
-        if not j.paused: w.away = False
+        # 旧客户端退出时，结掉它的末轮还可能触发读文件失败。等这一步走完才知道有没有重开客户端。
+        if name == "reseat": w.away = j.paused
+        elif not j.paused: w.away = False
         if j.launch != launch and "Old" not in k and r.random() < .5 and "old" not in SKIP: k["Old"] = dict(leftover(), Late=True)
         ops.append(dict(Op=name, Acts=w.acts, Want=view(w), Session="s%d" % w.sid, **k))
 
@@ -418,7 +420,7 @@ def run(seed):
             switched()
         elif e == "reseat":                             # 客户端没了，再开一格，接回同一个会话
             if w.session == "busy" and r.random() < .6: left()
-            w.stop(False); w.past, w.away = [], j.paused
+            w.stop(False); w.past = []
             w.doubt = False                                 # 按过 Esc 留给你的那一分钟照旧
             history()
         elif e == "join":

@@ -415,6 +415,25 @@ func (o *outerWorld) finish(p *outerOp, how string) {
 	}
 }
 
+// outerUnread 从练习工作树独立列出未办的文件，不走裁判的发布路径。
+func outerUnread(j *runner) []string {
+	if j.Gate.Wait == nil || j.Gate.Wait.Kind != "deliver" || j.Isolated || j.Mailbox != "" {
+		return nil
+	}
+	var live []string
+	for _, name := range []string{"question.json", "dispute.json"} {
+		info, err := os.Stat(task.Mail(name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		task.Must(err)
+		if !j.UsedFiles[task.FileIDOf(info).String()] {
+			live = append(live, name)
+		}
+	}
+	return live
+}
+
 // outerBrief 一步写成一行，没用上的不写。
 func outerBrief(p outerOp) string {
 	var all map[string]any
@@ -446,6 +465,9 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 		wait, ok := "0", true
 		if w := o.j.Gate.Wait; w != nil {
 			wait = task.Num(w.ID)
+		}
+		if (p.Op == "talk" || p.Op == "turn" || p.Op == "join") && !proc.ClientAt("dev", o.j.Gate.Launch).Alive() {
+			return n, fmt.Sprintf("客户端尚未重开，不能从已退出的进程发送 %s", p.Op)
 		}
 		if p.Spoil != "" {
 			o.spoil(p.Spoil)
@@ -627,11 +649,18 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			ok = o.ask("quota", p.Op)
 			o.dwell()
 		case "restart":
-			was, h := string(task.JSON(o.j.State)), o.j.h
-			if o.j = replay(true); string(task.JSON(o.j.State)) != was {
+			// spoil 可以恰好在退出前挪回原件。重启后的页面应反映此刻的文件，
+			// 而非上一次发布时尚在盘上的临时文件。其余字段仍与原状态直接比。
+			atRestart := *o.j.State
+			atRestart.Unread = outerUnread(o.j)
+			was, h := string(task.JSON(&atRestart)), o.j.h
+			o.j = replay(true)
+			o.j.h = h
+			// 与裁判启动时一样，在原工作树上重新核对信箱、发布现状。Unread 只在发布时现算。
+			o.j.publish()
+			if string(task.JSON(o.j.State)) != was {
 				return n, fmt.Sprintf("重放出来的不一样\n原来 %s\n重放 %s", was, task.JSON(o.j.State))
 			}
-			o.j.h = h
 			o.j.record("restart", facts{})
 		default:
 			t.Fatalf("不认得的操作 %q", p.Op)
@@ -646,6 +675,9 @@ func outerRun(t *testing.T, ops []outerOp) (done int, why string) {
 			o.gated++
 		}
 		j := o.j
+		if live := outerUnread(j); !slices.Equal(live, j.Unread) {
+			return n, fmt.Sprintf("交付页未读清单与工作树不一致，想要 %v，实际 %v", live, j.Unread)
+		}
 		want := string(task.JSON(p.Want))
 		trail = append(trail, outerBrief(p))
 		got := outerState(j)

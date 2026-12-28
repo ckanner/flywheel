@@ -43,6 +43,29 @@ func pageVersion(instance, order string, s *task.State) string {
 	g := s.Gate
 	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.MapHold, s.Parked, s.Service, pageOptional(s.HeldAt), pageOptional(s.HookAsked), s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Delivery, s.Public, s.Shelved, pageOptional(s.Reports), pageOptional(s.Unread), s.Plan, s.Report, s.Study, s.CurrentBuild})))
 }
+
+// An idle tree can gain or lose a pending request without a new event.
+// Keep this out of refresh(), which is also called while handling mailbox errors.
+func (j *runner) refreshDelivery() {
+	if !slices.Equal(j.Unread, j.computeUnread()) {
+		j.publish()
+		return
+	}
+	j.refresh()
+}
+
+// A request file can arrive or disappear after the last display update.
+// Recheck its presence before acting on a versioned delivery button.
+func (j *runner) matchesView(m task.Message) bool {
+	if isPageOp(m.Op) {
+		files, err := j.readUnread()
+		if err != nil || !slices.Equal(files, j.Unread) {
+			return false
+		}
+	}
+	return m.View == pageVersion(task.Instance(), task.Config.Version(), j.State)
+}
+
 func readPublished() (published, error) {
 	var p published
 	if !task.Current() {

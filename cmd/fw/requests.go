@@ -129,17 +129,26 @@ func (j *runner) mailBlind() bool {
 
 // Unread 每一眼现算：交付页摆着、未隔离、且那份文件在盘上还没办过，不解码内容。
 func (j *runner) computeUnread() []string {
+	files, err := j.readUnread()
+	if err != nil {
+		// 没核对到目录时保留上一眼的提示，不能把读失败当成文件已撤回。
+		return j.Unread
+	}
+	return files
+}
+
+func (j *runner) readUnread() ([]string, error) {
 	if j.Gate.Wait == nil || j.Gate.Wait.Kind != "deliver" || j.Isolated || j.Mailbox != "" {
-		return nil
+		return nil, nil
 	}
 	var hasQ, hasD bool
-	_ = task.Try(func() {
+	err := task.Try(func() {
 		j.withMail(func() {
 			hasQ = pendingRequestFile(j.State, "question")
 			hasD = pendingRequestFile(j.State, "dispute")
 		})
 	})
-	return unreadFiles(j.Gate.Wait, j.Isolated, hasQ, hasD)
+	return unreadFiles(j.Gate.Wait, j.Isolated, hasQ, hasD), err
 }
 
 func (j *runner) pendingDispute() bool {

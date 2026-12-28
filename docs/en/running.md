@@ -206,6 +206,11 @@ If two turns end without a receipt for the same work, Flywheel voids the letter 
 
 ### Inspect a delivery
 
+If the developer leaves a question or dispute after delivery, the panel lists
+the unread files. The list also changes when a file disappears. If a button
+reports that the page has changed, review the current notice and choose again.
+A file in this list has not been evaluated. You can still merge from the updated page.
+
 On the delivery page, `e` opens the receipts, including review findings,
 withdrawals, waived failures and operation results. Use `f` to request rework on
 one or more suggestions in scope. Enter the displayed numbers separated by
