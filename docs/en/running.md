@@ -2,6 +2,13 @@
 
 [简体中文](../zh-CN/running.md) · [Home](../../README.md)
 
+- **First task** — [Check your setup](#check-your-setup), [start in Rex](#start-in-rex), [use the panel](#use-the-panel) and [inspect a delivery](#inspect-a-delivery).
+- **Long tasks** — [Handle interruptions](#limits-and-interruptions), [split the work into sessions](#one-delivery-across-multiple-sessions) or [deliver in parts](#deliver-in-separate-parts).
+- **Read-only work** — [Review a branch](#review-a-branch-without-starting-a-build), [investigate a question](#investigate-a-question) or [check a GitHub issue](#investigate-a-github-issue).
+- **Channels** — [Reminders](#optional-one-way-reminders), [automatic intake](#automatic-intake-in-rex) and [Feishu tasks](#receive-tasks-from-feishu) are optional. [Incident handling](#turn-incident-handling-on-or-off) is off by default.
+
+## Before you connect
+
 Run `fw --help` for the list of common actions before connecting any client.
 Set `FW_HOME` to a private absolute path for local orders, check results and
 client state. Give `FW_REX` the absolute path of the installed Rex CLI. Set
@@ -386,7 +393,7 @@ Use the full `id` from the import as `design_id`. To add a design later, run `fw
 
 Design review comes first. The planner must explain how each suggestion was handled. Check the original and the replies together before pressing `a`. For design alone use `交：设计稿` and `样子：要出稿`. Signing completes the task. Reuse the ID in a later `fw start`. For implementation, each pictured state needs its own step under `[操作，和稿并排比]`. The evidence reader sees both the original and the actual screenshot. Automatic approval stays off for all design work.
 
-### Investigate a question
+## Investigate a question
 
 ```sh
 fw start R17 --repo . --kind investigate --ref HEAD --request 'Where is a negative limit rejected?'
@@ -438,7 +445,7 @@ The list reads only `~/.local/state/meclaw-oncall/episodes.json` or the snapshot
 
 If you use a custom state directory, set `MECLAW_ONCALL_STATE_DIR` to the same absolute path when starting Flywheel and the plugin. Flywheel forwards the path to its own Rex panes and workers so they can protect that directory. With `alerts` enabled, it checks the local daemon lock at startup and again before each new claim. A busy lock blocks new claims. After a delay, the listener checks the original alert against the current eligibility window before retrying a claim. `fw listen --status` counts an event as pending until handoff. The task count includes only confirmed launches. The hub still owns existing leases. This check cannot detect a plugin on another machine.
 
-### Automatic intake in Rex
+## Automatic intake in Rex
 
 Automatic intake is off by default. Pasting an issue URL works independently. To subscribe only to GitHub issues, enable the repository, replay and a dedicated read key on the hub first. Set `$FW_HOME/channels.json` as follows. The alert tools are optional for this feed.
 
@@ -508,7 +515,7 @@ Run `fw listen --check`, then `fw listen --start` in your Rex environment. The c
 
 [Verification record in Chinese](../steps/6.md)
 
-### One delivery across multiple sessions
+## One delivery across multiple sessions
 
 Use `fw start` with `--large` to start with the large-task planner. The planner determines size after reading the code. For a large task, explain the size and list the segments after the acceptance criteria. Each requirement belongs to exactly one segment. Each segment must have at least one criterion of its own.
 
@@ -524,7 +531,7 @@ For application checks, each segment uses GPT-6.2 Sol at high effort. The final 
 
 Each segment starts a new developer session with previous work and test mappings intact. Checks from earlier segments run again. Cross-segment criteria become due in the last segment they touch. The final developer stays available while an independent review checks every requirement and criterion against cited lines of the candidate. Gaps, stubs and partial implementations go back for correction. Delivery reopens the segment receipts. Revisions require approval and rechecking from the first segment without discarding the existing work.
 
-### Deliver in separate parts
+## Deliver in separate parts
 
 Ask the planner for a project map and the first agreement when the work needs multiple deliveries. The primary repository has the alias `main`. Confirm each additional repository with `fw project` before adding up to 15 aliases with `--also name=path`. Each needs its own Git starting point. In Rex, for example, run
 
@@ -559,7 +566,7 @@ fw ctl restore-part T20 KEY B2
 
 The first two lines are alternatives. Only unstarted or stopped parts can be cancelled. Restoring keeps the previous records and starts a fresh preparation. See the [file contract](../files.md#总图与多次交付) and [verification scope](../steps/5.md), both in Chinese.
 
-### Keep a project lesson
+## Keep a project lesson
 
 After a local merge with failed checks, returned reviews or user corrections, press `i` and confirm to ask Gemini Helium Medium for up to three suggestions. It gets a limited list of correction excerpts, a fresh working directory and no tools. Excerpts may contain project information. A smooth run offers nothing. A suggestion must cite a real event and quote it exactly. Review both the quote and the proposed practice before using `y` to adopt it or `n` to decline. Each choice applies to just one suggestion.
 
