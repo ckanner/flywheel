@@ -173,6 +173,14 @@ func listen(args []string) error {
 	if e != nil {
 		return e
 	}
+	// Keep one owner through feed changes, including the fallback to issues.
+	if len(args) == 0 && os.Getenv("REX_BLOCK") != "" {
+		lock, e := listenerLock("listener.lock", time.Now().Add(2*time.Second))
+		if e != nil {
+			return errors.New("已有接收进程或无法独占接收目录")
+		}
+		defer lock.Close()
+	}
 	if rules.Alerts == nil {
 		return listenSources(ctx, args, rules)
 	}
@@ -209,6 +217,54 @@ func listen(args []string) error {
 	}
 	fmt.Fprintln(os.Stderr, "告警已关闭，仅接收其他已启用的渠道。")
 	return listenSources(ctx, args, rules)
+}
+
+func listenerLock(name string, end time.Time) (*os.File, error) {
+	dir := filepath.Join(task.Home, "inbound")
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return nil, e
+	}
+	return proc.Lock(filepath.Join(dir, name), end)
+}
+
+// Serialize launchers until a listener takes its own lifetime lock.
+// A successful Rex request alone does not establish ownership.
+func startListener(ctx context.Context, open func(context.Context) error) error {
+	starting, e := listenerLock("launch.lock", time.Time{})
+	if e != nil {
+		return errors.New("接收器正在启动或无法锁定接收目录")
+	}
+	defer starting.Close()
+	probe := func() (bool, error) {
+		f, e := listenerLock("listener.lock", time.Time{})
+		if errors.Is(e, syscall.EWOULDBLOCK) {
+			return true, nil
+		}
+		if e != nil {
+			return false, e
+		}
+		return false, f.Close()
+	}
+	if busy, e := probe(); e != nil {
+		return e
+	} else if busy {
+		return errors.New("已有接收进程。要改渠道，请先在原窗格按 Ctrl+C 停止接收")
+	}
+	if e := open(ctx); e != nil {
+		return e
+	}
+	ctx, cancel := context.WithTimeout(ctx, task.RexWait())
+	defer cancel()
+	for {
+		if busy, e := probe(); busy || e != nil {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("未确认接收器启动，请检查 Rex 里的飞轮会话")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 var errAlertSwitch = errors.New("告警开关已变更")
@@ -298,16 +354,8 @@ func listenSources(parent context.Context, args []string, rules channel.Rules) e
 		return errors.New("请指定 Rex 服务")
 	}
 	if len(args) == 1 || os.Getenv("REX_BLOCK") == "" {
-		return h.Listener(ctx)
+		return startListener(ctx, h.Listener)
 	}
-	if e = os.MkdirAll(filepath.Join(task.Home, "inbound"), 0700); e != nil {
-		return e
-	}
-	lock, e := proc.Lock(filepath.Join(task.Home, "inbound", "listener.lock"), time.Now().Add(2*time.Second))
-	if e != nil {
-		return errors.New("已有接收进程或无法独占接收目录")
-	}
-	defer lock.Close()
 	var wg sync.WaitGroup
 	ends := make(chan error, len(sources))
 	defer func() { cancel(); wg.Wait() }()
