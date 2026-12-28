@@ -434,3 +434,38 @@ func TestRecountAfterStopLeavesNoPaneUnsaid(t *testing.T) {
 		l.r5Over()
 	})
 }
+
+// A stop must bound its work even when only one large tree is left.
+// Slow down directory batches without delaying individual filesystem calls.
+func TestStopCanResumeWithinOneCopy(t *testing.T) {
+	t.Parallel()
+	l := newLab(t, "codex", "none")
+	l.r4Use(blindFw(t))
+	l.r5One()
+	const name = "rounds/1/check-large/tree"
+	const count = 64 * 24
+	path := l.taskDir() + "/" + name
+	l.ok(os.MkdirAll(path, 0o700))
+	for i := range count {
+		l.write(fmt.Sprintf("%s/f%d", path, i), "")
+	}
+	l.blind(blind{"", `^/删批/.*/check-large/tree$`, "", 0, -40, 600})
+	code, out := l.halt()
+	if code != 0 || !l.stopDone() || !strings.Contains(out, name) {
+		l.fail("停止应报告没删完的一份，退出 %d：%s", code, out)
+	}
+	l.poll("清理进程退出", l.noRun)
+	left := len(l.r5Glob(name + "/*"))
+	if left <= 0 || left >= count || !strings.Contains(l.r5Says(), name) {
+		l.fail("一份里余下 %d/%d，现状：%s", left, count, l.r5Says())
+	}
+	events := read(l.taskDir() + "/events.jsonl")
+	l.blind()
+	if code, out = l.halt(); code != 0 || strings.Contains(out, name) || !l.stopDone() {
+		l.fail("继续清理退出 %d：%s", code, out)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) || strings.Contains(l.r5Says(), name) || events != read(l.taskDir()+"/events.jsonl") {
+		l.fail("没有只清掉余下的副本：%v %s", err, l.r5Says())
+	}
+	l.r5Over()
+}

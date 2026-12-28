@@ -41,6 +41,8 @@ func blindFw(t *testing.T) string {
 		at(dir, "func onceStat(path string) (os.FileInfo, error) {", "return nil, err"),
 		at(dir, "func onceLstat(path string) (os.FileInfo, error) {", "return nil, err"),
 		at(dir, "func onceReadDir(path string) ([]os.DirEntry, error) {", "return nil, err"),
+		{"../task/copy.go", "func RemoveCopy(path string, end time.Time) error {", `func RemoveCopy(path string, end time.Time) error { if err := Reading("/删/"+path); err != nil { return err };`},
+		{"../task/copy.go", "return removeDirectory(parent, \"tree\", func() error {", `return removeDirectory(parent, "tree", func() error { if err := Reading("/删批/"+path); err != nil { return err };`},
 		{dir, "func RemoveAll(path string) error {", `func RemoveAll(path string) error { if err := Reading("/删/"+path); err != nil { return err };`},
 		{"../task/tree.go", "tree := FS(dir)", `tree := FS(dir); if e := Reading("/铺/"+dir); e != nil { return e }`},
 		{"../proc/mailbox.go", "info, err := os.Lstat(m.Path)", "info, err := os.Lstat(m.Path); if e := task.Reading(m.Path); e != nil { err = e }"},

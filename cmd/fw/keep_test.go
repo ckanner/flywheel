@@ -1,13 +1,16 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ckanner/flywheel/internal/task"
+	"golang.org/x/sys/unix"
 )
 
 // The periodic output sweep and the last sweep on stop share the same
@@ -82,5 +85,47 @@ func TestUnknownCopyIsReportedAndDoesNotHideOthers(t *testing.T) {
 	}
 	if _, e := os.Lstat(task.Dir + blocked + "/tree"); !os.IsNotExist(e) {
 		t.Fatalf("first copy: %v", e)
+	}
+}
+
+func TestStopCleansOnlyTheAttachedCopy(t *testing.T) {
+	newJudge(t)
+	base := task.Dir + "rounds/1/check-1"
+	tree := base + "/tree"
+	next := base + "/out"
+	task.Must(os.MkdirAll(tree+"/nested", 0o700))
+	task.Must(os.MkdirAll(next, 0o700))
+	task.Must(os.WriteFile(next+"/marker", []byte("saved"), 0o600))
+	task.Must(os.Symlink("../../out", tree+"/nested/link"))
+	task.Must(os.Symlink(t.TempDir(), tree+"/absolute"))
+	task.Must(os.Symlink("absent", tree+"/broken"))
+	task.Must(os.Link(next+"/marker", tree+"/nested/hard"))
+	task.Must(unix.Mkfifo(tree+"/fifo", 0o600))
+	for i := range 143 {
+		task.Must(os.WriteFile(tree+"/nested/"+strconv.Itoa(i), nil, 0o600))
+	}
+	if e := task.RemoveCopy(tree, time.Unix(1, 0)); !errors.Is(e, os.ErrDeadlineExceeded) {
+		t.Fatalf("expired stop: %v", e)
+	}
+	if files, e := os.ReadDir(tree + "/nested"); e != nil || len(files) != 145 {
+		t.Fatalf("unexpected early removal: %v, %d", e, len(files))
+	}
+	end := time.Now().Add(10 * time.Second)
+	for _, bad := range []string{task.Dir, next, t.TempDir(), base + "/tree/nested"} {
+		if e := task.RemoveCopy(bad, end); e == nil {
+			t.Fatalf("accepted invalid target %s", bad)
+		}
+	}
+	task.Must(task.RemoveCopy(tree, end))
+	task.Must(task.RemoveCopy(tree, end))
+	if _, e := os.Lstat(tree); !os.IsNotExist(e) {
+		t.Fatalf("still present: %v", e)
+	}
+	task.Must(os.Symlink(next, tree))
+	if e := task.RemoveCopy(tree, end); e == nil {
+		t.Fatal("accepted a linked root")
+	}
+	if b, e := os.ReadFile(next + "/marker"); e != nil || string(b) != "saved" {
+		t.Fatalf("other output %q %v", b, e)
 	}
 }

@@ -347,9 +347,15 @@ func (j *runner) sameEvidence(t task.Snapshot) bool {
 }
 
 // 每次检查独占一个目录。保留结果和日志，只删能用 Git 重建的副本。
-func removeTree(path string) {
+func removeTree(path string) { removeTreeBefore(path, time.Time{}) }
+
+func removeTreeBefore(path string, end time.Time) {
 	task.Point("remove")
-	task.Must(task.RemoveAll(path))
+	if end.IsZero() {
+		task.Must(task.RemoveAll(path))
+		return
+	}
+	task.Must(task.RemoveCopy(path, end))
 }
 
 // 各组的错误可能合在一起。交接打断了一把锁，不能抹掉另一组的清理失败。
@@ -446,7 +452,7 @@ func removeCopies(end time.Time, status *proc.Judge) string {
 		if status != nil {
 			status.Enter("删除旧检查副本 " + p)
 		}
-		if err := proc.Protect(func() { removeTree(task.Dir + p) }); err != nil {
+		if err := proc.Protect(func() { removeTreeBefore(task.Dir+p, end) }); err != nil {
 			left = append(left, p+"（"+err.Error()+"）")
 		}
 	}
