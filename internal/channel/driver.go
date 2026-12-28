@@ -169,7 +169,11 @@ func (d *Driver) Pump(ctx context.Context, wait bool, wg *sync.WaitGroup, notify
 				if job.Route != nil {
 					id = job.Route.Task
 				}
-				notify(Problem{id, "接收或交接未完成，将重试"})
+				what := "接收或交接未完成，将重试"
+				if errors.Is(e, errOnCallBusy) {
+					what = "本机值班插件可能正在接告警，暂不认领，稍后重试。可用 fw oncall 查看关联的 issue"
+				}
+				notify(Problem{id, what})
 			}
 		}
 		if wait {
@@ -461,6 +465,25 @@ func (d *Driver) own(ctx context.Context, p Entry, r *Route) error {
 	var lease sre.Lease
 	switch {
 	case !r.Lease.OK:
+		// A reservation can survive a crash or a failed first attempt.
+		// Its original eligibility may have expired before we acquire a lease.
+		if p.Task != "" {
+			f, err := d.Store.frame(p)
+			if err != nil {
+				return err
+			}
+			if p.Task != r.Task || p.Key != r.First || f.Type != Alert || f.ID != r.AlertID || !f.Eligible || f.Resolved {
+				return errors.New("无法核对先前认领的告警")
+			}
+			ok, err := d.Hub.Eligible(ctx, f.Payload, d.now())
+			if err != nil {
+				return err
+			}
+			if !ok {
+				e = sre.ErrLost
+				break
+			}
+		}
 		lease, e = d.Hub.Claim(ctx, r.AlertID, r.Worker, r.Task)
 	case r.Lease.LeaseExpiresAtMS <= now:
 		e = sre.ErrLost

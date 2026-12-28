@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -163,8 +162,11 @@ type Status struct {
 
 func (s *Store) Status() (Status, error) {
 	v, e := s.snapshot()
-	st := Status{Cursor: v.Cursor, Received: v.Received, Pending: len(v.Queue), Tasks: len(v.Routes)}
+	st := Status{Cursor: v.Cursor, Received: v.Received, Pending: len(v.Queue)}
 	for _, r := range v.Routes {
+		if r.Started {
+			st.Tasks++
+		}
 		if r.Lost {
 			st.Lost++
 		} else if r.Problem != "" {
@@ -353,5 +355,10 @@ func identity(prefix, id string) string { return prefix + agreement.Digest(id)[:
 
 type Problem struct{ Task, What string }
 
-func (p Problem) Error() string             { return fmt.Sprintf("%s · %s", p.Task, p.What) }
+func (p Problem) Error() string {
+	if p.Task == "" {
+		return p.What
+	}
+	return p.Task + " · " + p.What
+}
 func retryAfter(failures int) time.Duration { return time.Second << min(6, max(0, failures-1)) }

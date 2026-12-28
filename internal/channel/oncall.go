@@ -2,12 +2,14 @@ package channel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/issue"
@@ -83,6 +85,8 @@ func (o OnCall) Resolve(key string) (string, error) {
 	return link, nil
 }
 
+var errOnCallBusy = errors.New("本机值班插件可能正在接告警，不能重复认领。可用 fw oncall 接着查已关联的 issue")
+
 // Check without starting or stopping the owner. Do not create a lock file,
 // change its contents or keep a lease in someone else's state directory.
 func (o OnCall) CheckOwner() error {
@@ -98,7 +102,7 @@ func (o OnCall) CheckOwner() error {
 	}
 	defer f.Close()
 	if s, e := f.Stat(); e != nil || !s.Mode().IsRegular() || syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil {
-		return errors.New("本机值班插件可能正在接告警，不能重复认领。可用 fw oncall 接着查已关联的 issue")
+		return errOnCallBusy
 	}
 	return nil
 }
@@ -108,6 +112,15 @@ func (o OnCall) CheckOwner() error {
 type ExclusiveAlerts struct {
 	Hub
 	Owner OnCall
+}
+
+// Wait before running the SDK or preparing any work. Check again in Claim
+// since the plugin can take the lock while the SDK is running.
+func (h ExclusiveAlerts) Eligible(ctx context.Context, episode json.RawMessage, at time.Time) (bool, error) {
+	if e := h.Owner.CheckOwner(); e != nil {
+		return false, e
+	}
+	return h.Hub.Eligible(ctx, episode, at)
 }
 
 func (h ExclusiveAlerts) Claim(ctx context.Context, id, worker, session string) (sre.Lease, error) {

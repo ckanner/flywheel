@@ -422,7 +422,7 @@ fw start R19 --repo . --oncall "$key"
 
 The list reads only `~/.local/state/meclaw-oncall/episodes.json` or the snapshot under `MECLAW_ONCALL_STATE_DIR`. It does not need the daemon token, include incident text or run another listener. Starting a task verifies the selection again and fetches the issue with `gh` for a read-only investigation. Keep using the on-call plugin for incidents without a linked issue.
 
-If you use a custom state directory, set `MECLAW_ONCALL_STATE_DIR` to the same absolute path when starting Flywheel and the plugin. Flywheel forwards the path to its own Rex panes and workers so they can protect that directory. With `alerts` enabled, it checks the local daemon lock at startup and again before each new claim. A busy lock blocks new claims. The hub still owns existing leases. This check cannot detect a plugin on another machine.
+If you use a custom state directory, set `MECLAW_ONCALL_STATE_DIR` to the same absolute path when starting Flywheel and the plugin. Flywheel forwards the path to its own Rex panes and workers so they can protect that directory. With `alerts` enabled, it checks the local daemon lock at startup and again before each new claim. A busy lock blocks new claims. After a delay, the listener checks the original alert against the current eligibility window before retrying a claim. `fw listen --status` counts an event as pending until handoff. The task count includes only confirmed launches. The hub still owns existing leases. This check cannot detect a plugin on another machine.
 
 ### Automatic intake in Rex
 

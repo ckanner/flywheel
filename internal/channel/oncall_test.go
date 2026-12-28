@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/sandbox"
 	"github.com/ckanner/flywheel/internal/task"
@@ -47,6 +48,76 @@ func TestOnCallKeepsOwnership(t *testing.T) {
 		t.Fatal("followed lock symlink")
 	}
 }
+
+func TestOwnerAppearsWhileListening(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		d, h, c := lab(t)
+		owner := OnCall{Dir: t.TempDir()}
+		check(t, owner.CheckOwner())
+		d.Hub = ExclusiveAlerts{Hub: h, Owner: owner}
+		f, e := os.Create(filepath.Join(owner.Dir, "daemon.lock"))
+		check(t, e)
+		defer f.Close()
+		check(t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+		in := alarm(1, "firing")
+		check(t, d.Store.Receive(task.JSON(in)))
+		for range 2 {
+			var note string
+			check(t, d.Pump(t.Context(), true, nil, func(e error) { note = e.Error() }))
+			s, e := d.Store.Status()
+			check(t, e)
+			if s.Tasks != 0 || s.Pending != 1 || h.claims != 0 || len(c.opens) != 0 || !strings.Contains(note, "值班") || strings.HasPrefix(note, " · ") || strings.Contains(note, owner.Dir) {
+				t.Errorf("active owner: %+v, claims=%d, opens=%d, note=%q", s, h.claims, len(c.opens), note)
+			}
+			h.now = h.now.Add(time.Minute)
+		}
+		check(t, syscall.Flock(int(f.Fd()), syscall.LOCK_UN))
+		d.Store, e = Open(d.Home, "hub")
+		check(t, e)
+		if late {
+			h.now = h.now.Add(time.Hour)
+			h.skip = true // The SDK now refuses this old event.
+		}
+		step(t, d, false)
+		s, e := d.Store.Status()
+		check(t, e)
+		want := 1
+		if late {
+			want = 0
+		}
+		if s.Pending != 0 || s.Lost != 0 || s.Tasks != want || len(c.opens) != want || h.claims != want {
+			t.Errorf("after release (stale=%v): %+v, claims=%d, opens=%d", late, s, h.claims, len(c.opens))
+		}
+	}
+}
+
+// Persisting the route and trying to claim are separate crash boundaries.
+func TestUnclaimedReservationMustStillBeEligible(t *testing.T) {
+	d, h, c := lab(t)
+	in := alarm(1, "firing")
+	check(t, d.Store.Receive(task.JSON(in)))
+	p, e := d.Store.Task(in)
+	check(t, e)
+	r, e := d.route(t.Context(), p, in)
+	check(t, e)
+	check(t, d.Store.record(p, r, ""))
+	s, e := d.Store.Status()
+	check(t, e)
+	if s.Tasks != 0 || s.Pending != 1 {
+		t.Fatal(s)
+	}
+	d.Store, e = Open(d.Home, "hub")
+	check(t, e)
+	h.now = h.now.Add(time.Hour)
+	h.skip = true
+	step(t, d, false)
+	s, e = d.Store.Status()
+	check(t, e)
+	if h.checks != 2 || h.claims != 0 || len(c.opens) != 0 || s.Pending != 0 || s.Tasks != 0 || s.Lost != 1 {
+		t.Fatal(s, h)
+	}
+}
+
 func TestOnCallReferrals(t *testing.T) {
 	owner := OnCall{Dir: t.TempDir()}
 	if _, err := owner.Issues(); err == nil {
