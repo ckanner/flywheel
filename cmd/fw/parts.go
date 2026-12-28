@@ -32,7 +32,6 @@ type partResult struct {
 	Carry                                         *atlas.Carry
 	Refresh                                       bool
 	Key, Problem, Message, Order, Instance, Proof string
-	Missing                                       []string
 	Review                                        flow.PartResult
 	Calls                                         int
 	Fault                                         *task.Failure
@@ -291,7 +290,7 @@ func partStage(key, out, tree string) error {
 	switch {
 	case op.Kind == "audit":
 		audit, err := j.AuditMap(ctx, b, m, in.Board)
-		r.Proof, r.Missing, r.Calls, r.Fault, e = audit.Proof, audit.Missing, audit.Calls, audit.Fault, err
+		r.Proof, r.Calls, r.Fault, e = audit.Proof, audit.Calls, audit.Fault, err
 	case p == nil:
 		return errOldPanel
 	case op.Kind == "ask":

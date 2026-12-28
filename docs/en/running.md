@@ -454,6 +454,8 @@ Confirm every exclusion individually. The first part may start from the initial 
 * Use `n` under More to revise the map and approve it again. Affected work pauses. Once dependencies land, Flywheel keeps the old task, transfers its changes onto the new base and requests a fresh review. Release your own manual pauses in the child. A repository mismatch, scope change or conflict blocks the transfer. Unrelated work can continue.
 * When splitting work in progress, assign every changed file to a part. Deferred files stay in the original snapshot. Include cross-repository integration checks in the final part's operations. A final review compares the combined deliveries with the entire map. Assign a gap to a new part or explicitly exclude it.
 
+The final review compares each repository's current files with the delivered commits, earlier dependencies, test results and recorded operations. If a branch changes during review, inspect the change and retry. The planner gets the reasons for any gaps. Keep the requirement IDs and move incomplete work to new parts. Omit empty parts from the new map. The earlier record stays available.
+
 `fw map T20` prints a read-only JSON snapshot with dependencies, task numbers, state and a `key`. When several parts are waiting, target one by name. Replace `KEY` with the value you just reviewed. Read it again after each action.
 
 ```sh

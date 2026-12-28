@@ -255,7 +255,15 @@ func (j *runner) sendPlan(b flow.Brief, p *task.PlanState) error {
 	if !r.Alive() || j.PlanThread == "" {
 		return nil
 	}
-	if e := b.Feedback(b.FeedbackFor(p.Version, p.Feedback)); e != nil {
+	note := p.Feedback
+	if v := p.Board; v != nil && v.Audit == "missing" && p.Phase == task.Chatting {
+		rows, e := flow.ViewAudit(task.Dir, task.Instance(), v.Revision, v.Proof)
+		if e != nil {
+			return e
+		}
+		note += auditReasons(rows)
+	}
+	if e := b.Feedback(b.FeedbackFor(p.Version, note)); e != nil {
 		return e
 	}
 	if task.Config.Planner().Door == "codex" {
