@@ -68,7 +68,7 @@ var runtimeMutants = []mutant{
 	// 第三轮返工改的
 	// 换代之前结旧的一轮，只该有 replaceSeat 这一处守着“两眼之间”。clients() 里另有一块也会结（C-F10，等写程序的删），
 	// 它在的时候单去掉这一处看不出来，一起去掉；它删了，twice 就是空的，这一处照样对得上
-	{"死在两眼之间，旧的那一轮不结", "cmd/fw/judge.go", "\t\tj.transcript(j.currentView())\n\t\tj.timeout()\n\t\t// 启动号变了时", "\t\t// 启动号变了时", "TestR1ClientDiesBetweenTwoLooks",
+	{"死在两眼之间，旧的那一轮不结", "cmd/fw/judge.go", "\t\tj.transcript(j.currentView())\n\t\tj.timeout()\n\t\tif j.pauseBeforeDispatch()", "\t\tif j.pauseBeforeDispatch()", "TestR1ClientDiesBetweenTwoLooks",
 		[2]string{"\t\t\tif role == \"dev\" && s.Turn != \"\" {\n\t\t\t\tif j.mailBlind() {", "\t\t\tif false {\n\t\t\t\tif j.mailBlind() {"}, "旧的那一轮还挂着，就起了新的客户端"},
 	{"报了开始就算启动成功", "cmd/fw/session.go", "\t\thad := s.Turn != \"\"\n", "\t\thad := s.Turn != \"\"\n\t\tif d := s.Seats[\"dev\"]; d != nil {\n\t\t\td.Early = 0\n\t\t}\n", "TestR2DiesRightAfterStart/dev", [2]string{}, "还没停"},
 	{"规划报了开始就算启动成功", "cmd/fw/events.go", "\t\t\t\tj.PlanThread = m.Session\n", "\t\t\t\tj.PlanThread = m.Session\n\t\tif s := j.Seats[\"plan\"]; s != nil && m.Turn != \"\" {\n\t\t\ts.Early = 0\n\t\t}\n", "TestR2DiesRightAfterStart/plan", [2]string{}, "还没停"},
