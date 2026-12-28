@@ -30,12 +30,21 @@ type StudyJob struct {
 	Sources          *report.Sources
 	History          json.RawMessage
 	ThreadID, ChatID string
+	alertPermit      sre.Permit
 }
 type StudyResult struct {
 	Key, Snapshot, Session, Paper, Judgment, Problem string
 	Sample                                           *task.Sample
 	Attempted                                        int
 	Queried                                          bool
+	AlertStopped                                     bool `json:",omitempty"`
+}
+
+func (j StudyJob) checkAlerts(fault bool) error {
+	if !fault {
+		return nil
+	}
+	return j.alertPermit.Check()
 }
 
 func (j StudyJob) collect(ctx context.Context, i StudyInput, s *report.Sources, r *report.Record) error {
@@ -127,6 +136,10 @@ func (j StudyJob) perform(ctx context.Context, i StudyInput, client task.Client,
 			return req.Ask(ctx, schema)
 		}
 	}
+	// Preparing a large copy may span a switch change.
+	if e := j.checkAlerts(r.Fault); e != nil {
+		return seat.Reply{}, e
+	}
 	res.Attempted = 1
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
@@ -162,6 +175,19 @@ func (j StudyJob) Research(ctx context.Context, i StudyInput) (res StudyResult, 
 		}
 	}
 	s := report.Sources{History: j.History, ThreadID: j.ThreadID, ChatID: j.ChatID, User: j.User, Home: j.Home, Parent: j.Out, Repo: g}
+	// Pin this stage to a single activation, even without an SDK config.
+	if r.Fault {
+		if j.alertPermit, err = sre.Require(j.Home); err != nil {
+			return res, err
+		}
+		// A client may have used a turn while the user disabled alerts.
+		// Retain that charge, but never retry or advance on its old reply.
+		defer func() {
+			if e := j.alertPermit.Check(); e != nil {
+				res.AlertStopped, err = true, e
+			}
+		}()
+	}
 	if j.Sources != nil {
 		s = *j.Sources
 	} else if r.Fault {
@@ -174,6 +200,9 @@ func (j StudyJob) Research(ctx context.Context, i StudyInput) (res StudyResult, 
 		}
 	}
 	if i.Prior.Stage() == "facts" {
+		if err = j.checkAlerts(r.Fault); err != nil {
+			return res, err
+		}
 		if err = j.collect(ctx, i, &s, &r); err != nil {
 			return res, err
 		}
@@ -244,6 +273,9 @@ func (j StudyJob) Research(ctx context.Context, i StudyInput) (res StudyResult, 
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
+		if err = j.checkAlerts(r.Fault); err != nil {
+			return res, err
+		}
 		f := s.Query(ctx, query)
 		r.Add(f)
 	}
@@ -269,7 +301,8 @@ func (v StudyResult) Adopt(dir string, i StudyInput, q task.Inquiry) (task.Inves
 	if v.Attempted < 0 || v.Attempted > 1 || v.Attempted == 1 && (v.Sample == nil || v.Sample.Door != i.Client(q).Door) {
 		return p, errors.New("回执的调查角色不符")
 	}
-	if stage == "facts" && (v.Attempted != 0 || v.Sample != nil || v.Session != "") ||
+	if v.AlertStopped && (!q.Study.Fault || v.Problem == "") ||
+		stage == "facts" && (v.Attempted != 0 || v.Sample != nil || v.Session != "") ||
 		v.Problem == "" && stage != "facts" && (v.Attempted != 1 || v.Sample.Fault != nil || v.Session == "") ||
 		v.Problem == "" && (stage != "report" && (v.Paper != "" || v.Queried) || stage != "report-review" && v.Judgment != "" || v.Queried && v.Paper != "") {
 		return p, errors.New("回执不符合当前调查阶段")
@@ -290,6 +323,13 @@ func (v StudyResult) Adopt(dir string, i StudyInput, q task.Inquiry) (task.Inves
 	}
 	if v.Problem != "" {
 		p.Feedback = v.Problem
+		if v.AlertStopped {
+			p.Phase = task.Interrupted
+			if stage == "report-review" {
+				p.Phase = task.Unreviewed
+			}
+			return p, nil
+		}
 		if v.Sample != nil && v.Sample.Fault != nil {
 			if stage == "report-review" {
 				p.Phase = task.Unreviewed

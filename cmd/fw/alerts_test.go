@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/ckanner/flywheel/internal/sre"
+	"github.com/ckanner/flywheel/internal/task"
 )
 
 func TestAlertSwitchWithoutPlugins(t *testing.T) {
@@ -49,4 +50,33 @@ func TestAlertSwitchWithoutPlugins(t *testing.T) {
 	if _, e := sre.Require(home); !errors.Is(e, sre.ErrDisabled) {
 		t.Fatal(e)
 	}
+}
+
+func TestAlertSwitchProtectsExistingInvestigation(t *testing.T) {
+	j := newJudge(t)
+	task.Config.Inquiry = &task.Inquiry{Study: &task.Study{Fault: true}}
+	j.Study = &task.Investigation{Phase: task.Interrupted, Investigator: "first", Snapshot: "original"}
+	key := studyKey(j.Study)
+	retry := task.Message{Op: "retry-study", Args: []string{key, "resume"}}
+	for _, m := range []task.Message{retry, {Op: "follow", Args: []string{"context"}}, {Op: "study-input", Args: []string{"ref"}}} {
+		if next, err := j.studyControl(m); next != nil || !errors.Is(err, sre.ErrDisabled) || studyKey(j.Study) != key {
+			t.Fatal(m, next, err)
+		}
+	}
+	checkResume := func() {
+		t.Helper()
+		v, err := j.studyControl(retry)
+		if err != nil || v.Phase != task.Explore || v.Investigator != "first" || v.Snapshot != "original" {
+			t.Fatal(v, err)
+		}
+	}
+	if err := sre.SetEnabled(task.Home, true); err != nil {
+		t.Fatal(err)
+	}
+	checkResume()
+	if err := sre.SetEnabled(task.Home, false); err != nil {
+		t.Fatal(err)
+	}
+	task.Config.Inquiry.Study.Fault = false
+	checkResume()
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ckanner/flywheel/internal/project"
 	"github.com/ckanner/flywheel/internal/report"
 	"github.com/ckanner/flywheel/internal/seat"
 	"github.com/ckanner/flywheel/internal/sre"
@@ -206,5 +207,81 @@ func TestLarkProviderCopiesAreScopedToTheTopic(t *testing.T) {
 	}
 	if strings.Contains(string(task.JSON(rec)), "demo") || strings.Contains(string(task.JSON(msg.forClient())), "demo") {
 		t.Fatal("private routing data in provider material")
+	}
+}
+
+func TestFaultQueriesAfterSwitchChange(t *testing.T) {
+	for _, reopen := range []bool{false, true} {
+		p := trial(t, "")
+		ctx := t.Context()
+		check(t, sre.SetEnabled(p.Home, true))
+		spec, e := p.Investigate(ctx, SearchRequest{Request: "What failed?", Fault: true})
+		check(t, e)
+		q := *spec.Inquiry
+		dir := p.Home + "/tasks/" + p.ID
+		in := StudyInput{Spec: q.Digest(), Instance: task.Token(), Prior: StartStudy(q)}
+		put(t, dir, "spec.json", string(task.JSON(spec)))
+		put(t, dir, "mailbox.json", string(task.JSON(in.Instance)))
+		save := func() { put(t, dir, "state.json", string(task.JSON(task.State{Study: &in.Prior}))) }
+		save()
+		j := StudyJob{InspectJob: InspectJob{Spec: spec, Home: p.Home, ID: p.ID, User: p.User, Out: t.TempDir()}, Dir: dir}
+		facts, e := j.Research(ctx, in)
+		check(t, e)
+		in.Prior, e = facts.Adopt(dir, in, q)
+		check(t, e)
+		save()
+		asks := 0
+		j.Ask = func(context.Context, seat.Request, []byte) (seat.Reply, error) {
+			asks++
+			check(t, sre.SetEnabled(p.Home, false))
+			if reopen {
+				check(t, sre.SetEnabled(p.Home, true))
+			}
+			turn := report.Turn{Reports: []report.Finding{}, Queries: []report.Query{{Tool: "changes", Args: "HEAD"}}}
+			return seat.Reply{Session: "work", Body: task.JSON(turn)}, nil
+		}
+		res, e := j.Research(ctx, in)
+		if e == nil || !reopen && !errors.Is(e, sre.ErrDisabled) || reopen && !strings.Contains(e.Error(), "开关已变更") || asks != 1 || res.Attempted != 1 || res.Queried || res.Snapshot != facts.Snapshot {
+			t.Fatalf("switch reopened=%t asks=%d queried=%t err=%v", reopen, asks, res.Queried, e)
+		}
+		if _, bad := res.Adopt(dir, in, q); bad == nil {
+			t.Fatal("interruption requires a reason")
+		}
+		res.Problem = e.Error()
+		next, e := res.Adopt(dir, in, q)
+		check(t, e)
+		if next.Phase != task.Interrupted || next.Calls != in.Prior.Calls+1 || next.Missed != in.Prior.Missed || next.Snapshot != in.Prior.Snapshot || next.Investigator != "work" {
+			t.Fatal("unexpected auto-retry or lost turn", next)
+		}
+		in.Prior.Phase, in.Prior.Paper = task.Recheck, strings.Repeat("1", 64)
+		res.Key, res.Session, res.Sample.Door = in.Key(), "reader", q.Reviewer.Door
+		next, e = res.Adopt(dir, in, q)
+		check(t, e)
+		if next.Phase != task.Unreviewed || next.Calls != in.Prior.Calls+1 || next.Paper != in.Prior.Paper || next.Reader != "reader" {
+			t.Fatal("stopped review must not publish", next)
+		}
+	}
+}
+
+func TestFaultCopyCannotStartAnOldTurn(t *testing.T) {
+	p := trial(t, "")
+	check(t, sre.SetEnabled(p.Home, true))
+	permit, err := sre.Require(p.Home)
+	check(t, err)
+	j := StudyJob{InspectJob: InspectJob{Home: p.Home, ID: p.ID, User: p.User, Out: t.TempDir(), Ask: func(context.Context, seat.Request, []byte) (seat.Reply, error) {
+		t.Fatal("old activation started a client")
+		return seat.Reply{}, nil
+	}}, alertPermit: permit}
+	in := StudyInput{Instance: task.Token()}
+	check(t, sre.SetEnabled(p.Home, false))
+	for _, reopen := range []bool{false, true} {
+		if reopen {
+			check(t, sre.SetEnabled(p.Home, true))
+		}
+		var res StudyResult
+		_, err = j.perform(t.Context(), in, task.Client{}, nil, report.Record{Fault: true}, project.Material{}, &res)
+		if err == nil || !reopen && !errors.Is(err, sre.ErrDisabled) || reopen && !strings.Contains(err.Error(), "开关已变更") || res.Attempted != 0 || res.Sample != nil {
+			t.Fatal(reopen, err, res)
+		}
 	}
 }

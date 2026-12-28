@@ -439,7 +439,7 @@ fw alerts status
 fw alerts off
 ```
 
-Off blocks new `--fault` work, monitoring queries, alert intake, claims and card updates. It preserves settings, pending events, existing task records and reports. The listener disconnects from the alert feed on its next check (once a second). Requests already sent cannot be recalled. A running client may finish its current turn. Use `fw ctl stop` to stop a task. Regular investigations, GitHub issues, Feishu and read-only links from the on-call plugin remain available. Regular investigations never load the incident tools.
+Off blocks new `--fault` work, monitoring queries, alert intake, claims and card updates. It preserves settings, pending events, existing task records and reports. The listener disconnects from the alert feed on its next check (once a second). Requests already sent cannot be recalled. A running client may finish its current turn. Turning alerts off during incident preparation prevents that turn from starting. Even if you immediately turn alerts back on, the interrupted turn cannot run follow-up queries or retry automatically. Calls already made still count. Existing incident investigations reject retries and additional input while alerts are off. Use `fw ctl stop` to stop a task. Regular investigations, GitHub issues, Feishu and read-only links from the on-call plugin remain available. Regular investigations never load the incident tools.
 
 To opt in, run `fw alerts on`. This enables manual fault investigations. For automatic handling, configure the alert feed separately below. Run `fw listen --check` and start the listener again. Turning the switch on does not start a listener or stop another service.
 

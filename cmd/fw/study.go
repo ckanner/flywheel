@@ -14,6 +14,7 @@ import (
 	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/hook"
 	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/sre"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -122,6 +123,13 @@ func (j *runner) studyControl(m task.Message) (*task.Investigation, error) {
 	q, p := task.Config.Inquiry, j.Study
 	if q == nil || q.Study == nil || p == nil || j.Stopped {
 		return nil, errors.New("没有可以继续的调查")
+	}
+	// Reject before acknowledging a restart or storing an additional input.
+	// Replay consumes the recorded decision, independent of today's switch.
+	if q.Study.Fault {
+		if _, err := sre.Require(task.Home); err != nil {
+			return nil, err
+		}
 	}
 	next := *p
 	switch m.Op {
