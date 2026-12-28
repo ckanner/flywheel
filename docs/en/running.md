@@ -2,6 +2,7 @@
 
 [简体中文](../zh-CN/running.md) · [Home](../../README.md)
 
+Run `fw --help` for the list of common actions before connecting any client.
 Set `FW_HOME` to a private absolute path for local orders, check results and
 client state. Give `FW_REX` the absolute path of the installed Rex CLI. Set
 `REX_SERVER` to the explicit address of the intended server. Never commit this
@@ -151,7 +152,6 @@ focus development, `z` to toggle zoom and `?` for all actions. Use the mouse or
 Page Up and Page Down to navigate. `x` requires confirmation before stopping.
 A changed page invalidates an outstanding confirmation.
 
-Set `FW_REDUCE_MOTION=1` in the panel process environment for a static display.
 The panel reports waiting for permission when a candidate is ready for delivery.
 A completed turn in a client does not establish delivery. Use `fw ctl find T1`
 to recover a missing panel or `fw ctl stop T1` to stop the task.

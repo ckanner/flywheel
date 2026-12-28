@@ -21,7 +21,35 @@ import (
 var startBorn, startBoot = int64(0), ""
 
 func number(s string) int { n, _ := strconv.Atoi(s); return n }
+
+const help = `飞轮 · 在 Rex 中开一件事
+
+用法  fw <命令> [参数]
+先设置 FW_HOME、FW_REX 和 REX_SERVER。请在各家官方客户端登录。
+
+  fw connect codex                   在专用目录核对四条钩子
+  fw doctor [claude|codex|agy]       检查本机配置，不调用模型
+  fw rex install                     预览 Rex 命令面板动作
+  fw project --repo .                预览当前仓库的检查配置
+
+  fw start T1 --repo . --request "要做的事"
+    --kind build                     做出来，默认等你批准
+    --kind investigate               只读调查
+    --kind review                    审一下已提交的代码
+    --kind decide                    让模型判断种类
+
+  fw ctl state T1                    看状态
+  fw ctl find T1                     找回面板
+  fw ctl stop T1                     停止任务
+
+T1 换成新的任务编号。更多选项见 docs/zh-CN/running.md。
+`
+
 func main() {
+	if len(os.Args) == 2 && (os.Args[1] == "help" || os.Args[1] == "--help" || os.Args[1] == "-h") {
+		fmt.Print(help)
+		return
+	}
 	if len(os.Args) >= 4 && os.Args[1] == "query" {
 		gate := os.NewFile(3, "放行")
 		if n, _ := gate.Read(make([]byte, 1)); n != 1 {
@@ -130,7 +158,7 @@ func main() {
 		return
 	}
 	if len(a) < 2 {
-		panic(hook.Exit{Code: 1, Reason: "用法 fw ctl <命令> <任务>"})
+		panic(hook.Exit{Code: 1, Reason: "用法 fw <命令> [参数]，请用 fw --help 查看"})
 	}
 	role, id := a[0], a[1]
 	var op string
