@@ -142,6 +142,9 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
+      # Leave excess shards in the matrix until a slot is available.
+      # A long queue for hosted macOS can otherwise lose unassigned jobs.
+      max-parallel: 5
       matrix:
         job: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
