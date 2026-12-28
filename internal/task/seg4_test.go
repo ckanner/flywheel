@@ -110,3 +110,39 @@ func TestCommandInheritedPipe(t *testing.T) {
 	b, _ := os.ReadFile(pid)
 	exec.Command("kill", strings.TrimSpace(string(b))).Run()
 }
+
+// 结束一次命令后允许马上切换任务目录。第一份信箱没有控制请求，
+// 旁听至少经过一个轮询周期，由调用方结束。第二份必须能打断命令。
+// -race 同时核对目录切换和上一次扫描之间的同步。
+func TestWaitingFinishesTheLastInboxScan(t *testing.T) {
+	before, role, dir, paused := root, Role, Dir, PausedPoll
+	defer func() { root, Role, Dir, PausedPoll = before, role, dir, paused }()
+	Role, PausedPoll = "judge", false
+	first, second := t.TempDir()+"/", t.TempDir()+"/"
+	for _, d := range []string{first, second} {
+		Must(os.Mkdir(d+"in", 0700))
+	}
+	Must(os.WriteFile(second+"in/pause.json", JSON(Message{Op: "pause"}), 0600))
+	next, err := os.OpenRoot(second)
+	Must(err)
+	defer next.Close()
+	Dir, root = first, nil
+	ctx, finish := waiting(context.Background(), 5*time.Second, "first")
+	select {
+	case <-ctx.Done():
+		finish()
+		t.Fatal("空信箱打断了命令", ctx.Err())
+	case <-time.After(250 * time.Millisecond):
+	}
+	finish()
+	root, Dir = next, second
+	if WaitingFor() != "" || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("上一条命令没有结束")
+	}
+	ctx, finish = waiting(context.Background(), 3*time.Second, "second")
+	defer finish()
+	<-ctx.Done()
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("没读到新目录的暂停请求", ctx.Err())
+	}
+}

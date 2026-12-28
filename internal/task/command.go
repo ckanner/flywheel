@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -126,7 +127,7 @@ func scanCheckpoint(resuming bool) func() {
 		if time.Since(last) < 100*time.Millisecond {
 			return
 		}
-		if Orphaned() || controlPending(Dir+"in/", PausedPoll && !resuming, resuming) {
+		if Orphaned() || controlPending(context.Background(), Dir+"in/", PausedPoll && !resuming, resuming) {
 			Check(context.Canceled)
 		}
 		last = time.Now()
@@ -134,14 +135,17 @@ func scanCheckpoint(resuming bool) func() {
 }
 
 func ControlPending(inbox string, paused bool) bool {
-	return controlPending(inbox, paused, false)
+	return controlPending(context.Background(), inbox, paused, false)
 }
-func controlPending(inbox string, paused, resuming bool) bool {
+func controlPending(ctx context.Context, inbox string, paused, resuming bool) bool {
 	files, err := ReadDir(inbox)
 	if err != nil {
 		return false
 	}
 	for _, f := range files {
+		if ctx.Err() != nil {
+			return false
+		}
 		var m Message
 		if !strings.HasSuffix(f.Name(), ".json") || ReadJSON(inbox+f.Name(), &m) != nil || m.Launch != 0 {
 			continue
@@ -175,7 +179,7 @@ func interrupt(ctx context.Context, cancel context.CancelFunc, inbox string, pau
 			cancel()
 			return
 		case <-ticker.C:
-			if ControlPending(inbox, paused) {
+			if controlPending(ctx, inbox, paused, false) {
 				cancel()
 				return
 			}
@@ -187,10 +191,14 @@ func waiting(ctx context.Context, wait time.Duration, name string) (context.Cont
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	if Role == "judge" {
 		command.Store(name)
-		// 旁听协程可能晚于命令退出，始终听启动它的那一代父进程。
-		go interrupt(ctx, cancel, Dir+"in/", PausedPoll, ParentGone())
+		// 在这一代任务中截取信箱和父进程。返回前收完最后一眼，
+		// 不能让上一条命令的旁听协程继续读下一件事的目录。
+		inbox, paused, gone := Dir+"in/", PausedPoll, ParentGone()
+		var watcher sync.WaitGroup
+		watcher.Go(func() { interrupt(ctx, cancel, inbox, paused, gone) })
 		return ctx, func() {
 			cancel()
+			watcher.Wait()
 			command.Store("")
 		}
 	}
