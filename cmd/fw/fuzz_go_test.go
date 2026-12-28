@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,9 +25,17 @@ import (
 // 裁判换成管道这一头的。落盘、时钟、检查和评审这些的替身，和 outer_test.go 的对拍用同一套。
 // 每样串数：FW_FUZZ，默认三百；验收时每样至少几千，1,500 串以上还有哪一查一串都没查到，就算没过。
 
-var fuzzFlags = []string{"", "resume", "expired", "rough", "resume,expired,rough", "flip,expired", "resume,ask,rough", "long,expired,rough", "resume,rough,flip,swap", "chat", "resume,expired,rough,flip,ask,long,swap,chat", "split", "cases"}
+// The five CI shards use the same settings to schedule the individual
+// subtests without reducing the number of sequences per setting.
+//
+//go:embed testdata/session_sets.json
+var sessionSets []byte
 
 func TestSessionFuzzesTheProgram(t *testing.T) {
+	var fuzzFlags []string
+	if err := json.Unmarshal(sessionSets, &fuzzFlags); err != nil || len(fuzzFlags) < 13 {
+		t.Fatalf("incomplete session matrix: %v", err)
+	}
 	runs := 300
 	if v := os.Getenv("FW_FUZZ"); v != "" {
 		n, err := strconv.Atoi(v)

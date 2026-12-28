@@ -43,6 +43,31 @@ def env(kind):
     if os.environ.get('FW_HEARTBEAT'): e['FW_HEARTBEAT'] = os.environ['FW_HEARTBEAT']
     return e
 
+PROGRAM = 'TestSessionFuzzesTheProgram'
+PREFIX = PROGRAM + '/设置_'
+SUBTEST = re.compile(r'^ +--- (PASS|FAIL|SKIP): (' + PREFIX + r'[a-z,]*) \(([\d.]+)s\)', re.M)
+
+def expand_program(names, directory):
+    """Keep the test's own set list authoritative, including the empty set."""
+    path = pathlib.Path(directory) / 'testdata/session_sets.json'
+    if PROGRAM not in names or not path.exists():  # Older commits use the unsplit parent.
+        return names
+    flags = json.loads(path.read_text())
+    if (not isinstance(flags, list) or len(flags) < 13 or '' not in flags or
+            any(not isinstance(f, str) or not re.fullmatch(r'(?:[a-z]+(?:,[a-z]+)*)?', f) for f in flags)
+            or len(set(flags)) != len(flags)):
+        sys.exit('Invalid session settings')
+    pos = names.index(PROGRAM)
+    return names[:pos] + [PREFIX + f for f in flags] + names[pos + 1:]
+
+def batches(names, size):
+    # Independent processes keep the same twenty-minute budget and two
+    # workers. Do not mix a parent selection with ordinary top-level tests.
+    for is_program, width in ((True, 2), (False, size)):
+        group = [t for t in names if t.startswith(PREFIX) == is_program]
+        for b in range(0, len(group), width):
+            yield group[b:b + width]
+
 def build(src, bins):
     """每个测试包编成一个程序，返回 [(类, 包, 目录, 程序, [测试名])]。"""
     subprocess.run(['go', 'build', '-tags', 'fwtest', '-o', os.devnull, './cmd/fw'], cwd=src, check=True)
@@ -55,7 +80,8 @@ def build(src, bins):
         exe = bins / (pkg + '.test')
         subprocess.run(['go', 'test', '-c', '-o', exe, path], cwd=src, check=True)
         said = subprocess.run([exe, '-test.list', '.'], cwd=dir, env=env(kind), check=True, capture_output=True, text=True).stdout
-        out.append((kind, pkg, dir, exe, re.findall(r'^Test\w*$', said, re.M)))
+        names = re.findall(r'^Test\w*$', said, re.M)
+        out.append((kind, pkg, dir, exe, expand_program(names, dir)))
     seen = set()
     for kind, _, _, _, names in out:
         for t in names:
@@ -65,12 +91,23 @@ def build(src, bins):
 
 def go(kind, dir, exe, names, out):
     """一个进程跑这几条。返回 {名字: (结果, 秒)}、不挂在测试名下的毛病。"""
+    program = all(t.startswith(PREFIX) for t in names)
+    pattern = '^(' + '|'.join(names) + ')$'
+    if program:
+        pattern = '^' + PROGRAM + '$/^(' + '|'.join(t.split('/')[1] for t in names) + ')$'
     with open(out, 'w') as f:
-        code = subprocess.run(['nice', exe, '-test.run', '^(' + '|'.join(names) + ')$', '-test.v', '-test.parallel', '2', '-test.timeout', '20m'],
+        code = subprocess.run(['nice', exe, '-test.run', pattern, '-test.v', '-test.parallel', '2', '-test.timeout', '20m'],
                               cwd=dir, env=env(kind), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT).returncode
     text = out.read_text(errors='replace')
     got = {t: (r, float(s)) for r, t, s in DONE.findall(text) if t in names}
     loose = [m[0][:200] for m in LOOSE.finditer(text)] if code else []
+    if program:
+        rows = SUBTEST.findall(text)
+        got = {t: (r, float(s)) for r, t, s in rows if t in names}
+        if sorted(t for _, t, _ in rows) != sorted(names):
+            loose.append('会话程序的设置缺失、重复或超出指定范围')
+        if [r for r,t,_ in DONE.findall(text) if t == PROGRAM] != ['PASS']:
+            loose.append('会话程序整组未通过')
     if code and not loose and len(got) == len(names) and all(r != 'FAIL' for r, _ in got.values()): loose = [f'每一条都没说不过，整批却退出 {code}']
     return got, loose
 
@@ -89,7 +126,7 @@ def run(src, out, i, n):
             if turn % n == i - 1: mine.append(t)
             turn += 1
         size = BATCH if kind == 'e2e' else UNIT_BATCH
-        todo += [(kind, pkg, dir, exe, mine[b:b + size], f'{pkg}-{b // size + 1:02d}') for b in range(0, len(mine), size)]
+        todo += [(kind, pkg, dir, exe, group, f'{pkg}-{b:02d}') for b, group in enumerate(batches(mine, size), 1)]
     def batch(kind, pkg, dir, exe, names, tag):
         say(tag, '开始', ' '.join(names))
         at = time.time(); got, loose = go(kind, dir, exe, names, out / (tag + '.out'))
@@ -102,7 +139,7 @@ def run(src, out, i, n):
     for row in todo:
         batch(*row)
     for kind, dir, exe, t in sorted(again, key=lambda x: x[3]):
-        got, loose = go(kind, dir, exe, [t], out / f'again-{t}.out')
+        got, loose = go(kind, dir, exe, [t], out / f'again-{t.replace("/", "-")}.out')
         tests[t]['again'], tests[t]['again_secs'] = got.get(t, ('NONE', 0)); tests[t]['loose'] = loose
         notes.extend(f'单独再跑 {t}：{x}' for x in loose)
         say('单独再跑', t, tests[t]['first'], '→', tests[t]['again'])
