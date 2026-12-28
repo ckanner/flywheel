@@ -181,6 +181,9 @@ and automatic title updates. Planning keeps native prompts. Codex can
 report completion while the panel is still checking the code. Follow the
 panel for delivery. Use `fw ctl find T1`
 to recover a missing panel or `fw ctl stop T1` to stop the task.
+After recovery confirms the old check processes are gone, `find` lifts
+a pause caused by that cleanup, even if the judge restarted. A manual
+pause or an earlier check failure that paused the task stays in effect.
 
 The usage summary counts observed planning and development turns once and includes replies
 recorded in accepted stage receipts. It cannot measure retries internal to a

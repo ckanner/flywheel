@@ -51,6 +51,9 @@ type published struct {
 }
 
 type runner struct {
+	// Rebuilt from the event stream. A successful startup sweep clears
+	// Cleanup before find runs, but only find may lift this hold.
+	cleanupJobs   bool
 	callsChecked  bool
 	watch         quietWatch
 	planNext      int64
@@ -1081,10 +1084,11 @@ func (j *runner) find() (string, bool) {
 		if j.Cleanup {
 			return "找回未能收完进程：" + j.Problem, true
 		}
-		// 连续两次检查失败也会暂停，找回只撤掉清理引起的那一项。
-		if j.Failures < 2 && slices.Contains(j.Held, "jobs") {
-			j.record("resume", facts{ID: "jobs"})
-		}
+	}
+	// 重启时收妥和原地重试一样。不能解除此前就有的检查暂停，
+	// 也不能把只读到一部分登记当成收妥。
+	if j.cleanupJobs && !j.Stopped && j.Failures < 2 && !slices.Contains(j.Held, "read") && !task.Orphaned() {
+		j.record("resume", facts{ID: "jobs"})
 	}
 	if j.badReceipt != "" || j.issues["认领窗格"].receipt != "" ||
 		j.issues["开窗回执"].receipt != "" || j.issues["轮询"].receipt != "" {

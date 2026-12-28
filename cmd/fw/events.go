@@ -633,6 +633,9 @@ func (j *runner) apply(e *event) string {
 	case "cleanup.retry":
 		s.RetryCleanup()
 	case "cleanup":
+		if d.ID == "jobs" && !slices.Contains(s.Held, "jobs") {
+			j.cleanupJobs = true
+		}
 		if !s.Cleanup {
 			s.BeforeCleanup = s.Problem
 		}
@@ -770,6 +773,9 @@ func (j *runner) apply(e *event) string {
 		if r.Side == "review" && r.Letter == 0 && !r.Withdrawn && !slices.Contains(g.Open, r.Issue) {
 			r.Withdrawn = true
 		}
+	}
+	if !slices.Contains(s.Held, "jobs") {
+		j.cleanupJobs = false
 	}
 	j.account(e)
 	hook.Mail(s, old)
