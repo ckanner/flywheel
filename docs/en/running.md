@@ -8,6 +8,22 @@ client state. Give `FW_REX` the absolute path of the installed Rex CLI. Set
 directory. Use the official interactive sign-in for each client. When connecting
 Codex through `fw connect codex`, inspect the hook commands before trusting them.
 
+## Check your setup
+
+Run `fw doctor` after installation or a client update. It checks the selected
+Rex server, the configured programs and the local Codex hook registration.
+It makes no model requests and does not grant trust. Run `fw connect codex`
+from the same installed binary if the official client still needs approval.
+
+For a live exercise run `fw doctor --live codex`. You can also choose `claude`
+or `agy`. Omit the name to check all three. Each selected client gets up to
+three requests at the routine tier. This consumes subscription quota. The
+official clients may keep exercise sessions and profiles. The diagnostic
+uses an empty temporary directory and sends no project files. It requires
+the same session to return a first answer, a correction and a final result
+in the prescribed format. Run an interactive task to check actual hook
+delivery, trust dialogs and the Rex panel.
+
 ## Start in Rex
 
 Use a trusted project and a reviewed `project.toml`. The configuration can also

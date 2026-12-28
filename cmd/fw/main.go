@@ -66,6 +66,12 @@ func main() {
 		}
 		return
 	}
+	if len(a) > 0 && a[0] == "doctor" {
+		if err := doctor(a[1:], os.Stdout); err != nil {
+			panic(hook.Exit{Code: 1, Reason: err.Error()})
+		}
+		return
+	}
 	if len(a) > 0 && a[0] == "samples" {
 		if e := samplesEntry(a[1:], os.Stdin); e != nil {
 			panic(hook.Exit{Code: 1, Reason: e.Error()})

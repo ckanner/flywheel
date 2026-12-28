@@ -3,12 +3,13 @@ package seat
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/ckanner/flywheel/internal/task"
 	"os"
 	"path/filepath"
 	"regexp"
 
+	"github.com/ckanner/flywheel/internal/task"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -74,9 +75,18 @@ func (r Request) InstallHooks() error { return provision(r.TrustFile(), r.CodexH
 // Never enable a project hook implicitly. The official client owns the approval
 // and rechecks each hash when the hook is actually executed.
 func (r Request) CheckHooks() error {
-	file := r.TrustFile()
 	if err := r.InstallHooks(); err != nil {
 		return err
+	}
+	return r.VerifyHooks()
+}
+
+// VerifyHooks inspects an existing registration without creating it. Only
+// the official client can verify the trusted hashes when it runs a hook.
+func (r Request) VerifyHooks() error {
+	file := r.TrustFile()
+	if data, err := task.ReadFile(file, 1<<20); err != nil || !bytes.Equal(data, r.CodexHooks()) {
+		return errors.New("未找到匹配当前程序的 Codex 钩子，请用 fw connect codex 核对")
 	}
 	cfg, e := task.ReadFile(filepath.Join(filepath.Dir(file), "config.toml"), 4<<20)
 	if e != nil && !os.IsNotExist(e) {
