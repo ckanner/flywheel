@@ -205,3 +205,27 @@ func TestWholeOperationsHaveTheirOwnClient(t *testing.T) {
 		t.Fatal("fell back to the segment operator")
 	}
 }
+
+func TestCommandLineInputsExposeOnlyFrozenPeerAliases(t *testing.T) {
+	var o Order
+	o.Project.App.Start = "tool --module .fw/peers/core/util.py"
+	o.Peers = []Peer{{Alias: "core", Root: "/private/source", Target: "private-target", Tree: "private-tree"}}
+	for _, mode := range []string{"cli", "http"} {
+		v := o.programInput(&exercise.Report{Mode: mode})
+		if mode == "cli" {
+			paths, ok := v["readOnlyPeers"].([]string)
+			if !ok || !slices.Equal(paths, []string{".fw/peers/core/"}) || v["fixedStart"] != o.Project.App.Start {
+				t.Fatal(v)
+			}
+		} else if v["readOnlyPeers"] != nil || v["fixedStart"] != nil {
+			t.Fatal(v)
+		}
+		if strings.Contains(string(task.JSON(v)), "private") {
+			t.Fatal("leaked external tree metadata")
+		}
+	}
+	o.Peers = nil
+	if v := o.programInput(&exercise.Report{Mode: "cli"}); v["readOnlyPeers"] != nil {
+		t.Fatal(v)
+	}
+}
