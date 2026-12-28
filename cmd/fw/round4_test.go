@@ -123,7 +123,7 @@ func mergeWhileListing(t *testing.T, edit bool) (j *runner, a task.Snapshot, why
 	path := task.Config.Tree + "/code"
 	task.Put(path, []byte("A"), 0600)
 	// 模拟的 Rex：列格时顺手把代码改成 B（使用者在编辑器里改的，没有新的对话）
-	t.Setenv("FW_HOST", "sim")
+	t.Setenv("FW_HOST", "rex")
 	t.Setenv("FW_REX", task.Home+"/simulator")
 	t.Setenv("REX_SERVER", "fake-only")
 	t.Setenv("REVIEW_PATH", path)

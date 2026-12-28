@@ -20,7 +20,7 @@ func TestMergeRechecksTableAfterListingPanes(t *testing.T) {
 		task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
 		task.Put(task.Config.Tree+"/code", []byte("A"), 0600)
 		task.Put(task.Config.Tree+"/.fw/cases.json", []byte(`{"原来的":"一条"}`), 0600)
-		t.Setenv("FW_HOST", "sim")
+		t.Setenv("FW_HOST", "rex")
 		t.Setenv("FW_REX", task.Home+"/simulator")
 		t.Setenv("REX_SERVER", "fake-only")
 		t.Setenv("TREE", task.Config.Tree)

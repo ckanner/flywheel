@@ -29,7 +29,7 @@ func r5Silent(t *testing.T, role string) {
 		task.Config.Plan = task.Client{Door: "claude", Command: []string{"true"}}
 		launch = 1
 	}
-	t.Setenv("FW_HOST", "sim")
+	t.Setenv("FW_HOST", "rex")
 	t.Setenv("REX_SERVER", "private-test")
 	t.Setenv("FW_REX", task.Home+"/simulator")
 	task.Put(os.Getenv("FW_REX"), []byte(`#!/bin/sh
@@ -80,7 +80,7 @@ func TestUnconfirmedPaneWaitsForYou(t *testing.T) {
 	for _, op := range []string{"find", "reopen"} {
 		t.Run(op, func(t *testing.T) {
 			j := s4Judge(t)
-			t.Setenv("FW_HOST", "sim")
+			t.Setenv("FW_HOST", "rex")
 			t.Setenv("REX_SERVER", "private-test")
 			t.Setenv("FW_REX", task.Home+"/simulator")
 			task.Put(os.Getenv("FW_REX"), []byte(`#!/bin/sh

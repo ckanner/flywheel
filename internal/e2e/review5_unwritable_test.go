@@ -17,6 +17,8 @@ const r5Broken = "摆好的毛病，一起来就崩"
 func fullFw(t *testing.T) string {
 	t.Helper()
 	const file = "../task/task.go"
+	const launch = `c := exec.Command(task.Self, args...)
+	c.Stdout, c.Stderr = log, log`
 	return overlayFw(t, "full", append(r5Glances(), []edit{
 		{"../task/fault.go", "Err: syscall.ENOSPC}", `Err: map[bool]syscall.Errno{true: syscall.EACCES, false: syscall.ENOSPC}[func() bool { _, e := os.Stat(Home + "/r5-denied"); return e == nil }()]}`},
 		{file, "	f, err := d.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)", `	f, err := d.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode); if e := Writing("建", path); e != nil { if err == nil { f.Close(); d.Remove(tmp) }; err = e }`},
@@ -25,8 +27,8 @@ func fullFw(t *testing.T) string {
 		{"../../cmd/fw/judge.go", `	status.Enter("重放 events.jsonl")` + "\n", `	status.Enter("重放 events.jsonl")
 	if _, e := os.Stat(task.Home + "/r5-broken"); e == nil { panic("` + r5Broken + `") }
 `},
-		{"../host/open.go", "		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n		CheckOpening()\n", `		if _, e := os.Stat(task.Home + "/r5-screen"); e == nil && role != "run" { c.Stdout, c.Stderr = nil, nil }
-` + "		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n		CheckOpening()\n"},
+		{"../host/open.go", launch, launch + `
+	if _, e := os.Stat(task.Home + "/r5-screen"); e == nil && role != "run" { c.Stdout, c.Stderr = nil, nil }`},
 	}...))
 }
 

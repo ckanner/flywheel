@@ -68,7 +68,7 @@ func TestUnavailablePageRefusalStays(t *testing.T) {
 	j := newJudge(t)
 	task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
 	task.Put(task.Config.Tree+"/code", []byte("A"), 0600)
-	t.Setenv("FW_HOST", "sim")
+	t.Setenv("FW_HOST", "rex")
 	t.Setenv("FW_REX", task.Home+"/simulator")
 	t.Setenv("REX_SERVER", "fake-only")
 	task.Put(os.Getenv("FW_REX"), []byte("#!/bin/sh\necho '{\"blocks\":[{\"block_id\":\"w\"},{\"block_id\":\"d\"}]}'\n"), 0700)
