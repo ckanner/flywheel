@@ -260,6 +260,7 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 	}
 	check := task.ScanCheckpoint()
 	advance := func() { p.add(b[p.at-cur.Offset : next.Offset-cur.Offset]); next.Digest = p.sum() }
+	var inert []byte
 	for raw := range bytes.Lines(b) {
 		check()
 		lineStart := next.Offset
@@ -270,6 +271,16 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 				continue
 			}
 		}
+		// Consecutive, byte-identical background lines have no turn or
+		// usage effects. Compare against only the immediately preceding
+		// validated line in this buffer. Still check cancellation, count
+		// every line and hash all bytes, even on a match.
+		if bytes.Equal(raw, inert) {
+			next.Line++
+			next.Offset += int64(len(raw))
+			continue
+		}
+		inert = nil
 		e, err := seat.Decode(nativeDoor(), raw, &next.NativeTurn)
 		if err != nil && raw[len(raw)-1] != '\n' {
 			if closed {
@@ -313,6 +324,8 @@ func (j *runner) scanChat(path string, cur task.Cursor, toOffset int64, closed b
 				cl.Knock = j.matchKnockByPrompt(e.Prompt)
 			}
 			lines = append(lines, cl)
+		} else if !next.NoLF {
+			inert = raw
 		}
 	}
 	advance()
