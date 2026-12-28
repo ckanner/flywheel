@@ -37,6 +37,11 @@ func (b Brief) Install(ctx context.Context, home, dir string, g Grant) (task.Bui
 	if p.Revision != g.ChoiceID {
 		return none, errors.New("开发档位或配置已经变化")
 	}
+	if p.Order.Map != nil && r.Input.Replaces != "" {
+		if e = b.checkMapSources(ctx, p.Order.Map, r.MapSources); e != nil {
+			return none, e
+		}
+	}
 	var spec task.Spec
 	if b.Amendment != "" && p.Order.Map == nil {
 		spec, e = b.installRevision(ctx, home, p, g)

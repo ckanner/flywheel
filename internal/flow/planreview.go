@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,10 +38,11 @@ type PlanReply struct {
 	Advice []string  `json:"advice"`
 }
 type PlanReport struct {
-	MapChanges     []string      `json:",omitempty"`
-	Alternative    *Alternative  `json:",omitempty"`
-	Design         *design.Sheet `json:",omitempty"`
-	Fault          *task.Failure `json:",omitempty"`
+	MapSources     map[string]mapSource `json:",omitempty"`
+	MapChanges     []string             `json:",omitempty"`
+	Alternative    *Alternative         `json:",omitempty"`
+	Design         *design.Sheet        `json:",omitempty"`
+	Fault          *task.Failure        `json:",omitempty"`
 	Input          PlanInput
 	Calls          []Call
 	Answer         PlanReply
@@ -163,6 +165,27 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 		contextData["projects"] = b.projects()
 		contextData["map"] = d.Map
 		if previousMap.Map != nil {
+			if e = os.MkdirAll(j.Out, 0700); e != nil {
+				return r, e
+			}
+			dir, err := os.MkdirTemp(j.Out, ".projects-")
+			if err != nil {
+				return r, err
+			}
+			defer os.RemoveAll(dir)
+			r.MapSources, err = b.mapSources(ctx, d.Map, dir)
+			if err != nil {
+				return r, err
+			}
+			s.Source = dir
+			// Keep previous objections as text. A session or alternative that
+			// examined a different snapshot cannot represent this revision.
+			if previous.Input.Replaces != i.Replaces || digest(previous.MapSources) != digest(r.MapSources) {
+				s.prior.Calls = nil
+				previous.Alternative = nil
+			}
+			contextData["mapSources"] = r.MapSources
+			instructions += "\n" + updatedProjects
 			contextData["previousMap"] = previousMap.Map
 			contextData["previousTask"] = previousMap.Raw
 			contextData["changes"] = diff
@@ -240,6 +263,11 @@ func (j Job) RunPlan(ctx context.Context, b Brief, i PlanInput) (PlanReport, err
 	}
 	if p.Output != "代码" && p.Output != "设计稿" && p.Output != "总图" {
 		return r, errors.New("这份约定不交代码，不能开始开发")
+	}
+	if i.Replaces != "" {
+		if err = b.checkMapSources(ctx, d.Map, r.MapSources); err != nil {
+			return r, err
+		}
 	}
 	o := b.Base
 	o.Map = d.Map
