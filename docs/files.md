@@ -711,7 +711,7 @@ rex.set('resume.trust.fw', { command = { '<fw 的全路径>', 'run', rex.match.a
 
 ## 原生客户端
 
-在第一次用 Codex 前运行 `fw connect codex`。它在独立的 `FW_HOME/clients/codex` 里初始化钩子和空项目，进入官方客户端。登录后只确认画面上指向本次安装的四条 `fw hook codex` 命令，然后退出。信任由客户端自己记录和核对。飞轮不写信任摘要，也不覆盖改过的配置。换了安装路径要先核对旧文件。
+在第一次用 Codex 前运行 `fw connect codex`。它与任务和 `fw doctor` 一样，先读 `$FW_HOME/config.toml` 中的 `clients.codex.program`。指定后只用该绝对路径，没指定才从 PATH 找 `codex`。它在 `$FW_HOME/clients/codex` 初始化钩子，从 `$FW_HOME/connect` 进入官方客户端。登录后只确认画面上指向本次安装的四条 `fw hook codex` 命令，然后退出。信任由客户端自己记录和核对。飞轮不写信任摘要，也不覆盖改过的配置。换了安装路径要先核对旧文件。
 
 在规格里的 `dev` 或 `plan` 写 `"native": true`，`door` 选 `claude` 或 `codex`，`command` 只填一个可执行文件名。可选 `model`、`effort`。只有在隔离的练习环境才打开 `captureHooks`，原始通知可能带对话内容。没有打开时不存原始通知。脚本测试保留原协议。
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,25 +13,50 @@ import (
 )
 
 // A dedicated empty directory prevents the trust dialog from including project hooks.
-func connect(door string) {
-	task.Init("connect", "connect")
+func connect(door string) error {
 	if door != "codex" {
-		panic("用法 fw connect codex")
+		return errors.New("用法 fw connect codex")
 	}
-	home := seat.CodexHome(task.Home)
+	task.Init("connect", "connect")
 	root := filepath.Join(task.Home, "connect")
-	task.Must(os.MkdirAll(root, 0700))
-	r := seat.Request{Client: task.Client{Door: "codex", Native: true, Command: []string{"codex"}}, Tree: root, Dir: root, Binary: task.Self, Home: task.Home, User: os.Getenv("HOME")}
-	task.Must(r.InstallHooks())
-	c, e := r.Start(nil)
-	task.Must(e)
-	// The client remembers consent in the active profile. Trust in config.toml
-	// is inherited by the per-session profiles. A trust granted in -p is not.
-	c.Args = c.Args[:2]
-	task.Must(r.Bootstrap())
-	task.Must(os.Chdir(root))
-	exe, e := exec.LookPath(c.Args[0])
-	task.Must(e)
-	fmt.Fprintf(os.Stderr, "专用目录 %s。只确认命令 %s hook codex 的四个钩子。若未显示，输入 /hooks。完成后退出。\n", home, task.ShellArg(task.Self))
-	task.Must(syscall.Exec(exe, c.Args, c.Env))
+	c, err := connectCodex(root)
+	if err != nil {
+		return err
+	}
+	if err := os.Chdir(root); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "专用目录 %s。只确认命令 %s hook codex 的四个钩子。若未显示，输入 /hooks。完成后退出。\n", seat.CodexHome(task.Home), task.ShellArg(task.Self))
+	return syscall.Exec(c.Args[0], c.Args, c.Env)
+}
+
+func connectCodex(root string) (seat.Command, error) {
+	cfg, err := seat.LoadConfig(task.Home)
+	if err != nil {
+		return seat.Command{}, err
+	}
+	r := seat.Request{Client: cfg.Select("codex", "", ""), Tree: root, Dir: root, Binary: task.Self, Home: task.Home, User: os.Getenv("HOME")}
+	c, err := r.Start(nil)
+	if err != nil {
+		return seat.Command{}, err
+	}
+	// Resolve in the caller's PATH before changing directories or creating
+	// any files. Never fall back to a different program on a config error.
+	exe, err := exec.LookPath(c.Args[0])
+	if err != nil {
+		return seat.Command{}, err
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return seat.Command{}, err
+	}
+	if err := r.InstallHooks(); err != nil {
+		return seat.Command{}, err
+	}
+	if err := r.Bootstrap(); err != nil {
+		return seat.Command{}, err
+	}
+	// Consent in config.toml is inherited by per-session profiles. A trust
+	// granted in -p is not. Use the same path and --no-daemon without -p.
+	c.Args = []string{exe, "--no-daemon"}
+	return c, nil
 }

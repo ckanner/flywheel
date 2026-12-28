@@ -121,7 +121,9 @@ func main() {
 		return
 	}
 	if len(a) == 2 && a[0] == "connect" {
-		connect(a[1])
+		if err := connect(a[1]); err != nil {
+			panic(hook.Exit{Code: 1, Reason: err.Error()})
+		}
 		return
 	}
 	if len(a) == 2 && a[0] == "hook" && os.Getenv("FW_TASK") == "" {

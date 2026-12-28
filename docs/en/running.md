@@ -8,6 +8,13 @@ client state. Give `FW_REX` the absolute path of the installed Rex CLI. Set
 directory. Use the official interactive sign-in for each client. When connecting
 Codex through `fw connect codex`, inspect the hook commands before trusting them.
 
+Use the same installation of `fw` for setup and tasks. To select a specific
+Codex binary, set `program` under `[clients.codex]` in `$FW_HOME/config.toml` to
+its absolute path. The connection, diagnostics and tasks use that binary.
+If omitted, they look up `codex` on PATH. The client records consent under
+`$FW_HOME/clients/codex`. Review the four `fw hook codex` commands there.
+Use `/hooks` if needed. Exit the client after approval.
+
 ## Check your setup
 
 Run `fw doctor` after installation or a client update. It checks the selected

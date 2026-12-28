@@ -4,6 +4,8 @@
 
 把 `FW_HOME` 指向一个私有目录的绝对路径，存放约定、检查结果和客户端状态。不要把它提交到仓库。把 `FW_REX` 设为本机 Rex 命令行的绝对路径，`REX_SERVER` 明确指向要用的服务。各家客户端在自己的官方界面登录。运行 `fw connect codex` 时，逐项核对钩子命令以后再信任。
 
+连接和运行任务使用同一份 `fw`。需要指定 Codex 时，在 `$FW_HOME/config.toml` 的 `[clients.codex]` 下用 `program` 写绝对路径，连接、诊断和任务都用这个程序。没指定才从 PATH 找 `codex`。官方客户端在 `$FW_HOME/clients/codex` 里记下授权。只核对并确认四条 `fw hook codex`，必要时输入 `/hooks`，然后退出。
+
 ## 检查安装
 
 安装或更新客户端后，运行 `fw doctor`。它核对指定 Rex 服务的接口版次和方法清单、配置中的程序及本地 Codex 钩子登记，不调用模型，也不会代你授信。需要确认时，用同一份程序运行 `fw connect codex`，在官方客户端核对。
