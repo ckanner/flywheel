@@ -17,8 +17,15 @@ import (
 // start 起一个睡着的进程，环境里带着 mark；测试收场时按进程号收掉，不靠被测的那一段。
 func start(t *testing.T, mark string) Proc {
 	t.Helper()
-	c := exec.Command("sleep", "60")
-	c.Env = append(os.Environ(), "FW_HOME="+mark+"/h")
+	return markedSleeper(t, "FW_HOME="+mark+"/h")
+}
+
+// Only a non-system binary exposes its environment on every supported Mac.
+// Keep the separate system-program test on /bin/sh and /bin/sleep.
+func markedSleeper(t *testing.T, mark string) Proc {
+	t.Helper()
+	c := exec.Command(os.Args[0], "-test.run=^TestSleeps$")
+	c.Env = []string{"LEFTOVER_SLEEP=1", mark}
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -221,15 +228,7 @@ func TestNestedRunStaysFlat(t *testing.T) {
 	if got := flat(base); got != base {
 		t.Errorf("平常的临时目录变了：%s", got)
 	}
-	c := exec.Command("sleep", "60")
-	c.Env = append(os.Environ(), roots+"="+prefix+"3333/"+prefix+"4444")
-	if err := c.Start(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() { c.Wait(); close(done) }()
-	t.Cleanup(func() { c.Process.Kill(); <-done })
-	p := Proc{Pid: c.Process.Pid, Born: Born(c.Process.Pid)}
+	p := markedSleeper(t, roots+"="+prefix+"3333/"+prefix+"4444")
 	for _, mark := range []string{prefix + "3333", prefix + "4444"} {
 		if !has(Find(mark), p) {
 			t.Errorf("里面那一次留下的 %d，按 %s 没认出来", p.Pid, mark)
@@ -237,10 +236,10 @@ func TestNestedRunStaysFlat(t *testing.T) {
 	}
 }
 
-// TestSleeps 是上面拷出去的那一份：睡着，等着被收。
+// TestSleeps 供同一个测试程序或其副本等着被收。
 func TestSleeps(t *testing.T) {
 	if os.Getenv("LEFTOVER_SLEEP") == "" {
-		t.Skip("只给 TestMentionIsNotOwnership 用")
+		t.Skip("只给进程归属测试的子进程用")
 	}
 	time.Sleep(time.Minute)
 }

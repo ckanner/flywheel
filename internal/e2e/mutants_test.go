@@ -271,10 +271,13 @@ func TestMutantWordsAreLookedUp(t *testing.T) {
 	}
 }
 
+const mixedAddressTest = "TestStopAndReleaseAreNotStoppedByTheAddress"
+
 // A name can contain a slash without an intermediate t.Run. In that case
 // go test reports a verdict only for the leaf (e.g. scenario/client).
 func mutantVerdict(out, test, want string) bool {
 	hit := false
+	leaves := map[string]string{}
 	for line := range strings.Lines(out) {
 		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "--- ")
 		if !ok {
@@ -289,8 +292,72 @@ func mutantVerdict(out, test, want string) bool {
 			return false
 		}
 		hit = hit || status == want
+		if test == mixedAddressTest && name != test {
+			if status != "PASS" && status != "FAIL" || leaves[name] != "" {
+				return false
+			}
+			leaves[name] = status
+		}
+	}
+	if test == mixedAddressTest {
+		// Eleven address failures, each with a live and a dead judge.
+		// A missing or skipped path must never make a mutation look caught.
+		hosts := []string{"none"}
+		if host() == "rex" {
+			hosts = append(hosts, "rex")
+		}
+		if len(leaves) != 22*len(hosts) {
+			return false
+		}
+		sawFailure := false
+		for name, status := range leaves {
+			parts := strings.Split(name, "/")
+			if len(parts) != 4 || parts[1] == "" || (parts[3] != "none" && parts[3] != "rex") {
+				return false
+			}
+			base := parts[0] + "/" + parts[1] + "/"
+			for _, judge := range []string{"裁判在", "裁判不在"} {
+				for _, terminal := range hosts {
+					if leaves[base+judge+"/"+terminal] == "" {
+						return false
+					}
+				}
+			}
+			sawFailure = sawFailure || status == "FAIL"
+		}
+		return hit && sawFailure == (want == "FAIL")
 	}
 	return hit
+}
+
+func TestMixedAddressMutantRequiresAllSelectedCases(t *testing.T) {
+	for _, h := range []string{"none", "rex"} {
+		t.Setenv("FW_E2E_HOST", h)
+		var lines []string
+		for i := range 11 {
+			for _, judge := range []string{"裁判在", "裁判不在"} {
+				for _, terminal := range []string{"none", "rex"} {
+					if h == "none" && terminal == "rex" {
+						continue
+					}
+					lines = append(lines, fmt.Sprintf("    --- PASS: %s/case%d/%s/%s (1s)\n", mixedAddressTest, i, judge, terminal))
+				}
+			}
+		}
+		parent := "--- PASS: " + mixedAddressTest + " (2s)\n"
+		baseline := parent + strings.Join(lines, "")
+		failed := strings.Replace(baseline, "PASS:", "FAIL:", 2)
+		if !mutantVerdict(baseline, mixedAddressTest, "PASS") || !mutantVerdict(failed, mixedAddressTest, "FAIL") {
+			t.Fatal(h, "完整的一轮没认出")
+		}
+		for _, bad := range []string{parent, parent + strings.Join(lines[1:], ""), baseline + lines[0],
+			strings.Replace(baseline, lines[0], strings.Replace(lines[0], "PASS", "SKIP", 1), 1),
+			strings.Replace(baseline, "case0", "unexpected", 1), strings.Replace(baseline, "/none", "/rex", 1)} {
+			if mutantVerdict(bad, mixedAddressTest, "PASS") || mutantVerdict(strings.Replace(bad, "PASS:", "FAIL:", 2), mixedAddressTest, "FAIL") {
+				t.Fatal(h, "误收了缺、重、跳过或错位的分支")
+			}
+		}
+	}
 }
 
 func TestMutantNeedsItsOwnVerdict(t *testing.T) {
@@ -341,6 +408,9 @@ func TestRuntimeMutants(t *testing.T) {
 	}
 	// 只有 Rex 里才有格子的那几个。外面写明了不开 Rex，就不开，列成没跑
 	onRex := func(test string) bool {
+		if test == mixedAddressTest {
+			return host() == "rex"
+		}
 		return strings.HasPrefix(test, "TestKilledWhileWaking") || strings.HasPrefix(test, "TestClosingMeansPause") || strings.HasPrefix(test, "TestTaskUses") || strings.HasPrefix(test, "TestOnlyOpen") || strings.HasPrefix(test, "TestPaneWait") || strings.HasPrefix(test, "TestRexCommand") || strings.HasPrefix(test, "TestCopiedCommandLine") || strings.HasPrefix(test, "TestStopDoesNotQueue") || strings.HasPrefix(test, "TestEveryWayToStop") || strings.HasPrefix(test, "TestStoppedTaskStays") || strings.HasPrefix(test, "TestStoppedWhile")
 	}
 	run := func(m mutant, overlay string) (string, error) {
@@ -356,7 +426,11 @@ func TestRuntimeMutants(t *testing.T) {
 		if overlay != "" && where == "." && strings.HasSuffix(m.file, "_test.go") { // 改坏的是测试自己
 			args = append(args, "-overlay="+overlay)
 		}
-		c := exec.Command("go", append(args, "-run", "^"+strings.ReplaceAll(test, "/", "$/^")+"$", where)...)
+		pattern := "^" + strings.ReplaceAll(test, "/", "$/^") + "$"
+		if test == mixedAddressTest && host == "none" {
+			pattern += "/^.*$/^.*$/^none$"
+		}
+		c := exec.Command("go", append(args, "-run", pattern, where)...)
 		c.Env = append(os.Environ(), "FW_OVERLAY="+overlay, "FW_E2E_HOST="+host, "FW_BUSY=60", "FW_MUTANTS=", "FW_KILL_STEP=100000")
 		out, err := c.CombinedOutput()
 		return string(out), err
