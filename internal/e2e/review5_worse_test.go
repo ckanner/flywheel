@@ -125,45 +125,43 @@ func TestFindIsEnoughForWhatWasNotCollected(t *testing.T) {
 // 搬走的时候裁判停在两眼之间：一眼看到一半时不见，赶上的是清扫座位只看一眼那个老毛病，见 review5_unread_test.go。
 func TestTreeGoneForOneLook(t *testing.T) {
 	l := worseLab(t)
-	l.r4Use(blindFw(t))
+	// Pause at completed operations. Sampling the last file read with
+	// SIGSTOP can miss the interval or catch a read before it runs.
+	const listed = `paths, err = task.List("in")`
+	const inspected = `m := InspectMail(op, state)`
+	l.r4Use(overlayFw(t, "missing-tree-once", []edit{
+		{"../../cmd/fw/judge.go", listed, listed + `
+			if err == nil { _ = task.Reading("/bj04/listed") }`},
+		{"../proc/mailbox.go", inspected, inspected + `
+			if os.IsNotExist(err) && m.Box == "没有信箱" { _ = task.Reading("/bj04/missing") }
+			if err == nil && m.Box == "本号" && m.Place == "本处" { _ = task.Reading("/bj04/present") }`},
+	}))
 	j := l.checking()
-	const lock = `/\.fw/mailbox\.lock$`
-	l.blind(watch("judge", "")) // 裁判读的每一样都记
 	judge := l.r5Steady()
 	was := born(judge)
-	l.Cleanup(func() {
-		if born(judge) == was {
-			unix.Kill(judge, unix.SIGCONT)
-		}
-	})
-	l.poll("裁判停在刚列完收件夹、还没看信箱的时候", func() bool {
-		l.ok(unix.Kill(judge, unix.SIGSTOP))
-		if all := l.glances("judge", ""); len(all) > 0 && strings.HasSuffix(all[len(all)-1].path, "/in") {
-			return true
-		}
-		l.ok(unix.Kill(judge, unix.SIGCONT))
-		return false
-	})
+	pause := func(file string) blind { return blind{Role: "judge", File: "^/bj04/" + file + "$", Times: -1} }
+	seen := func(file string) int { return len(l.glances("judge", "^/bj04/"+file+"$")) }
+	l.blind(pause("listed"))
+	l.poll("裁判列完收件夹", func() bool { return seen("listed") == 1 })
 	l.ok(os.Rename(l.tree, l.tree+"-掉了"))
-	home := func() { os.Rename(l.tree+"-掉了", l.tree) }
-	l.Cleanup(home)
-	n := len(l.glances("judge", lock))
-	l.ok(unix.Kill(judge, unix.SIGCONT))
-	l.poll("工作树不见的时候裁判看过一眼信箱", func() bool { return len(l.glances("judge", lock)) > n })
-	home()
-	n = len(l.glances("judge", lock))
+	l.Cleanup(func() { os.Rename(l.tree+"-掉了", l.tree) })
+	l.blind(pause("missing"))
+	l.poll("裁判查过锁和信箱，确实都不在", func() bool { return seen("missing") == 1 })
+	l.ok(os.Rename(l.tree+"-掉了", l.tree))
+	l.blind(watch("judge", `^/bj04/(present|missing)$`))
 	l.poll("回来以后又看了几眼，或者已经停下", func() bool {
-		return len(l.glances("judge", lock)) >= n+3 || len(l.state().Held) > 0
+		return seen("present") >= 3 || len(l.state().Held) > 0
 	})
+	l.blind()
+	if was == 0 || born(judge) != was || seen("missing") != 1 || seen("present") < 3 {
+		l.fail("未由同一裁判核对信箱一次缺失和三次恢复：%+v", l.glances("judge", "^/bj04/"))
+	}
 	if s := l.state(); len(s.Held) != 0 || s.NeedsYou {
 		l.fail("工作树只不见了一眼，就停下来叫人：held=%v %q", s.Held, s.Line)
 	}
 	if born(j.Leader.Pid) != j.Leader.Born || l.count(func(e entry) bool { return e.Ev == "job" && e.Kind == "check" }) != 1 {
 		l.fail("工作树只不见了一眼，正在跑的检查就被收掉了")
 	}
-	// The observation is complete. Recording every subsequent read also
-	// rescans the growing trace for each file during delivery and shutdown.
-	l.blind()
 	l.release("查着")
 	l.merge(expect{})
 }
