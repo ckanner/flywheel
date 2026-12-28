@@ -68,7 +68,9 @@ current commit. Confirm with `--apply <digest>` to save a new configuration unde
 in-repository `project.toml` takes precedence. Its contents must match the
 starting commit. If the repository has no configuration, the command finds
 the one saved in the private directory above. Use `--project path` to select
-a different file. The Rex action offers the same preview on first use.
+a different file. The Rex action shows the proposed settings line by line.
+Select a row to see the full line, then return to the preview. Only the last
+row saves the configuration. Cancelling the preview leaves it unsaved.
 
 ```bash
 fw start T2 --repo . --request "Show a label for an empty list"

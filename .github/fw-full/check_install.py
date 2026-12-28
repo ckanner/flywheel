@@ -47,6 +47,17 @@ def check(fw, rex):
             got = sorted(a["name"] for a in report["actions"] or [])
             if got != expected or report["bindings"] != 0:
                 raise SystemExit(f"unexpected actions or bindings: {got}")
+            if not index:
+                script = Path(__file__).with_name("preview.lua").read_text()
+                source = (home / "flywheel.lua").read_text()
+                fixture = home / "preview.lua"
+                fixture.write_text(script.replace("-- installed module", source))
+                try:
+                    run(rex, "--autostart=false", "config", "check", str(fixture))
+                except subprocess.CalledProcessError as error:
+                    print(error.output, file=sys.stderr)
+                    raise
+                print("prompts: folder warning, preview, cancellation and confirmed save")
             if any((home / p).exists() for p in (".config", "other.lua", "no.sock")):
                 raise SystemExit("left the selected configuration or contacted a server")
             print(f"config {index+1}: four Flywheel actions, no new bindings")

@@ -26,6 +26,21 @@ end
 local function inform(text)
   return pick(text,{{id="close",title="知道了"}})
 end
+-- Rex displays only a pick item's title, subtitle and detail. Each
+-- proposed setting gets a row that can be opened if the text is clipped.
+local function approveProject(config)
+  local items={{id="edit",title="先不写，自己配置",subtitle=config.path}}
+  for line in config.content:gmatch("[^\r\n]+") do
+    items[#items+1]={id=tostring(#items+1),title=line,detail="预览"}
+  end
+  items[#items+1]={id="yes",title="确认检查并保存",subtitle=config.path}
+  while true do
+    local key=pick("首次设置 · "..config.root,items)
+    local row=items[tonumber(key) or 0]
+    if not row then return key=="yes" end
+    if not pick(row.title,{{id="back",title="返回预览"}}) then return false end
+  end
+end
 local function start(ctx)
   local text, why = ask("想做什么")
   if not text then return {reason=why} end
@@ -40,9 +55,9 @@ local function start(ctx)
   if not repo then return end
   local project,begin="project","begin"
   if not call("source",repo).git then
-    local yes=pick("按普通文件夹打开？",{
+    local yes=pick("快照包含被忽略的文件，允许交给客户端？",{
       {id="cancel",title="返回检查目录"},
-      {id="folder",title="在私有目录建快照",note="包含被忽略的文件。请确认可以交给客户端。交付后会保留原件。"}
+      {id="folder",title="在私有目录建快照",subtitle="交付后会保留原件。"}
     })
     if yes~="folder" then return end
     project,begin="project-folder","begin-folder"
@@ -57,11 +72,7 @@ local function start(ctx)
     if not config.commands or #config.commands==0 then
       return inform("未找到检查命令，请先准备配置 " .. config.path)
     end
-    local yes=pick("首次设置 · " .. config.root,{
-      {id="edit",title="先不写，自己配置",note=config.path},
-      {id="yes",title="确认检查并保存",note=config.content}
-    })
-    if yes~="yes" then return end
+    if not approveProject(config) then return end
     call(project,repo,config.preview)
   end
   local r=call(begin,repo,mode,text)
