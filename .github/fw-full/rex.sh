@@ -8,6 +8,7 @@ export FW_E2E_HOST=rex
 out=${1:?specify an output directory}
 mkdir -p "$out"
 failed=0
+python3 -B .github/fw-full/check_install.py 2>&1 | tee "$out/install.log" || failed=1
 run_rex() {
   local name=$1 count=$2 pattern=$3 file="$out/$1.log"
   if ! go test -v -count=1 -parallel 2 -timeout 35m ./internal/e2e -run "$pattern" 2>&1 | tee "$file"; then

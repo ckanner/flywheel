@@ -22,7 +22,7 @@ import (
 //go:embed init.lua
 var module string
 
-type Config struct{ Dir, Program, Home, Server, CLI string }
+type Config struct{ Dir, Entry, Program, Home, Server, CLI string }
 
 const (
 	importLine = `require("flywheel")`
@@ -81,7 +81,14 @@ func (c Config) Preview() (Plan, error) {
 	if err != nil {
 		return plan, err
 	}
-	main, e := read(c.Dir, "init.lua")
+	entry := c.Entry
+	if entry == "" {
+		entry = "init.lua"
+	}
+	if !filepath.IsLocal(entry) || filepath.Base(entry) != entry || entry == "." || strings.EqualFold(entry, "flywheel.lua") || !utf8.ValidString(entry) || strings.IndexFunc(entry, unicode.IsControl) >= 0 {
+		return plan, errors.New("Rex 配置文件名无效或与飞轮模块同名")
+	}
+	main, e := read(c.Dir, entry)
 	if e != nil {
 		return plan, e
 	}
@@ -96,29 +103,40 @@ func (c Config) Preview() (Plan, error) {
 		}
 	}
 	plugin.After = src
-	imported := false
-	for ln := range strings.Lines(main.Before) {
-		if strings.TrimSpace(ln) == importLine {
-			imported = true
-			break
-		}
-	}
-	if !imported {
-		if main.After != "" && !strings.HasSuffix(main.After, "\n") {
-			main.After += "\n"
-		}
-		main.After += importLine + "\n"
-	}
+	main.After = withImport(main.Before)
 	plan.dir = c.Dir
 	plan.files = []file{plugin, main}
 	var identity strings.Builder
 	identity.WriteString(strconv.Quote(c.Dir))
 	for _, f := range plan.files {
-		fmt.Fprintf(&identity, "/%t/%o/%s/%s", f.Present, f.Mode, agreement.Digest(f.Before), agreement.Digest(f.After))
+		fmt.Fprintf(&identity, "/%q/%t/%o/%s/%s", f.Name, f.Present, f.Mode, agreement.Digest(f.Before), agreement.Digest(f.After))
 	}
 	plan.ID = agreement.Digest(identity.String())
 	return plan, nil
 }
+
+// Put the module before executable Lua, including an early return. Only
+// skip blank lines and ordinary header comments. A matching string later
+// on could be a comment, a multiline string or an inactive conditional.
+func withImport(before string) string {
+	end := 0
+	for ln := range strings.Lines(before) {
+		s := strings.TrimSpace(ln)
+		if s == importLine {
+			return before
+		}
+		if s != "" && (!strings.HasPrefix(s, "--") || strings.HasPrefix(s, "--[")) {
+			break
+		}
+		end += len(ln)
+	}
+	head := before[:end]
+	if head != "" && !strings.HasSuffix(head, "\n") {
+		head += "\n"
+	}
+	return head + importLine + "\n" + before[end:]
+}
+
 func (p Plan) String() string {
 	var s strings.Builder
 	for _, f := range p.files {
@@ -127,15 +145,16 @@ func (p Plan) String() string {
 		}
 		fmt.Fprintf(&s, "--- %s\n", filepath.Join(p.dir, f.Name))
 		add := f.After
-		if f.Name == "init.lua" {
-			add = strings.TrimPrefix(add, f.Before)
+		if f.Name != "flywheel.lua" {
+			// Existing configuration can contain secrets. Show only the insertion.
+			add = "-- 在已有语句之前加载\n" + importLine + "\n"
 		}
 		s.WriteString(add)
 	}
 	if s.Len() == 0 {
 		return "Rex 配置已是这一版\n"
 	}
-	fmt.Fprintf(&s, "未绑定快捷键。核对以上内容后，带原参数和 --apply %s 再运行一次。\n", p.ID)
+	fmt.Fprintf(&s, "需要快捷键时可在 Rex 设置中绑定，默认不绑定。核对以上内容后，带原参数和 --apply %s 再运行一次。\n", p.ID)
 	return s.String()
 }
 

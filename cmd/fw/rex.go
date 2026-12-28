@@ -268,7 +268,7 @@ func paletteAct(home, server string, a []string) error {
 func installRex(args []string) error {
 	parent := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(os.Getenv("HOME"), ".config"))
 	f := flag.NewFlagSet("fw rex install", flag.ContinueOnError)
-	dir := f.String("dir", filepath.Join(parent, "rex"), "Rex 配置目录")
+	dir := f.String("dir", "", "Rex 配置目录")
 	apply := f.String("apply", "", "确认预览的摘要")
 	if e := f.Parse(args); e != nil {
 		return e
@@ -276,8 +276,26 @@ func installRex(args []string) error {
 	if f.NArg() != 0 {
 		return errors.New("用法 fw rex install [--dir 目录] [--apply 预览编号]")
 	}
+	var entry string
+	explicit := false
+	f.Visit(func(v *flag.Flag) {
+		if v.Name == "dir" {
+			explicit = true
+		}
+	})
+	if !explicit {
+		if file := os.Getenv("REX_CONFIG"); file != "" {
+			if !filepath.IsAbs(file) || filepath.Clean(file) != file || file == "/" {
+				return errors.New("REX_CONFIG 需要配置文件的完整绝对路径")
+			}
+			*dir, entry = filepath.Split(file)
+			*dir = filepath.Clean(*dir)
+		} else {
+			*dir = filepath.Join(parent, "rex")
+		}
+	}
 	h := host.FromEnv()
-	plan, e := (rexplugin.Config{Dir: *dir, Home: task.Home, Program: task.Self, Server: h.Server, CLI: h.Rex}).Preview()
+	plan, e := (rexplugin.Config{Dir: *dir, Entry: entry, Home: task.Home, Program: task.Self, Server: h.Server, CLI: h.Rex}).Preview()
 	if e != nil {
 		return e
 	}
@@ -288,7 +306,7 @@ func installRex(args []string) error {
 	if e = plan.Apply(*apply); e != nil {
 		return e
 	}
-	fmt.Println("配置已保存。用 rex config check 检查，通过后用 rex config reload 加载。")
+	fmt.Println("配置已保存。用 rex config check 检查所选文件，核对四个飞轮动作后再用 rex config reload 加载。")
 	return nil
 }
 func projectPath(s string) (string, error) {

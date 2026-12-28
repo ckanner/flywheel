@@ -71,3 +71,63 @@ func TestConfigConfinement(t *testing.T) {
 		t.Fatal("control in program path")
 	}
 }
+
+func TestInstallKeepsTheUserEntryAndShowsOnlyTheInsertion(t *testing.T) {
+	const private = "user-only-lua-value"
+	for _, body := range []string{
+		"return {}",
+		"do return end",
+		"--[=[\n" + importLine + "\n]=]\nreturn {}",
+		"local help = [[\n" + importLine + "\n]]",
+		"if false then\n" + importLine + "\nend",
+	} {
+		d := t.TempDir()
+		c := Config{Dir: d, Entry: "custom.lua", Program: "/opt/fw", Home: d, Server: d + "/sock"}
+		original := "-- " + private + "\n" + body
+		path := filepath.Join(d, c.Entry)
+		if err := os.WriteFile(path, []byte(original), 0640); err != nil {
+			t.Fatal(err)
+		}
+		p, err := c.Preview()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text := p.String(); !strings.Contains(text, importLine) || strings.Contains(text, private) {
+			t.Fatal("insertion hidden or user file disclosed")
+		}
+		if err = p.Apply(p.ID); err != nil {
+			t.Fatal(err)
+		}
+		content, e := os.ReadFile(path)
+		if e != nil || string(content) != "-- "+private+"\n"+importLine+"\n"+body {
+			t.Fatalf("changed existing text: %q %v", content, e)
+		}
+		if _, err := os.Lstat(filepath.Join(d, "init.lua")); !os.IsNotExist(err) {
+			t.Fatal("wrote default entry")
+		}
+		again, err := c.Preview()
+		if err != nil || !strings.Contains(again.String(), "已是这一版") {
+			t.Fatalf("not idempotent: %v", err)
+		}
+	}
+}
+
+func TestInstallConfirmationBindsTheEntryName(t *testing.T) {
+	d := t.TempDir()
+	c := Config{Dir: d, Program: "/opt/fw", Home: d, Server: d + "/sock"}
+	plain, err := c.Preview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Entry = "alternate.lua"
+	other, err := c.Preview()
+	if err != nil || other.Apply(plain.ID) == nil {
+		t.Fatalf("accepted a different entry: %v", err)
+	}
+	for _, name := range []string{"..", ".", "../mine.lua", "/mine.lua", "foo/bar", "flywheel.lua", "FlyWheel.lua", "file\n.lua"} {
+		c.Entry = name
+		if _, e := c.Preview(); e == nil {
+			t.Errorf("accepted %q", name)
+		}
+	}
+}

@@ -798,7 +798,9 @@ Claude 发出第一个通知时，可能还没有可以续接的会话文件。�
 
 ## Rex 命令面板与浮动视图
 
-先用 `fw rex install` 预览，再以同样的目录和参数补上 `--apply 摘要`。摘要绑定目录、原文件、权限和新内容。只接受本机套接字。默认配置目录是 `$XDG_CONFIG_HOME/rex` 或 `~/.config/rex`，可指定 `--dir`。安装加入 `flywheel.lua` 和 `require("flywheel")`，如果模块已被别人修改则停止。先执行 `rex config check`，通过后再 `rex config reload`。配置里的程序、套接字和数据目录都是安装时的绝对路径。路径改变后需要重新预览。
+先用 `fw rex install` 预览，再以同样的目录和参数补上 `--apply 摘要`。摘要绑定目录、文件名、原文件、权限和新内容。只接受本机套接字。显式 `--dir` 选该目录的 `init.lua`，未指定时优先使用 `REX_CONFIG` 的绝对文件路径，再用 `$XDG_CONFIG_HOME/rex/init.lua` 或 `~/.config/rex/init.lua`。入口不能与同目录的 `flywheel.lua` 同名。模块已被别人修改则停止。
+
+安装在原有语句之前加载 `require("flywheel")`，保留已有内容，避免注释、条件和提前返回使动作失效。原来靠后写的导入也会保留，Lua 的 require 缓存只加载一次。预览不回显旧配置正文。先执行 `rex config check` 检查所选文件，确认四个动作都在，再 `rex config reload`。配置里的程序、套接字和数据目录都是安装时的绝对路径。路径改变后需要重新预览。
 
 四个 `rex.action` 使用原生输入和选择框。入口只在用户点开时询问。通过 `fw rex list waiting|pause|quota` 取任务和操作，找不到运行面板的在前。`fw rex act` 再读现状，按操作编号和界面版本提交。裁判在执行前再核对一次。恢复规则分别匹配带任务号和身份的 `fw run` 及 `fw listen`。恢复规则本身不会起监听。
 

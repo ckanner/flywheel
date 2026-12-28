@@ -211,9 +211,14 @@ create a new version with the same scope. Neither path reuses old passes.
 
 With the intended local `REX_SERVER`, `FW_HOME` and `FW_REX` set, run
 `fw rex install` for a preview. Pass `--dir /absolute/config/folder` for
-a different Rex configuration directory. After inspecting the output,
-repeat the command with `--apply <digest>`. Run `rex config check` and then
-`rex config reload` if it passes. No keys are bound by default.
+the `init.lua` in a specific directory. Otherwise `REX_CONFIG` takes precedence
+over the standard Rex config directory. Set it to the absolute path of the
+active configuration file. Flywheel inserts its import before existing
+statements and keeps the original text. After inspecting the preview,
+repeat the command with `--apply <digest>`. Run `rex config check` on the
+selected file and check for `flywheel_start`, `flywheel_decide`,
+`flywheel_pause` and `flywheel_quota`. Only then run `rex config reload`
+for that server. Configure shortcuts in Rex if desired. None are bound by default.
 
 Use the command palette to start a task, handle pending decisions, pause
 or resume, and inspect quota holds. A connected graphical client is needed

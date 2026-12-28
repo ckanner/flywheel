@@ -112,7 +112,7 @@ suite = "replace-with-the-returned-id"
 
 ## 安装 Rex 动作
 
-设好本机的 `REX_SERVER`、`FW_HOME` 和 `FW_REX` 后，执行 `fw rex install` 先看预览。需要指定 Rex 配置目录时用 `--dir 绝对路径`。核对后在原命令上追加 `--apply 摘要`。先用 `rex config check` 检查，通过后再执行 `rex config reload`。默认不绑定快捷键。
+设好本机的 `REX_SERVER`、`FW_HOME` 和 `FW_REX` 后，执行 `fw rex install` 先看预览。指定 `--dir 绝对路径` 时选择该目录的 `init.lua`。不指定时优先使用 `REX_CONFIG` 指向的配置文件绝对路径，其次才用标准配置目录。导入语句加在原有语句之前，已有内容保留。核对后在原命令上追加 `--apply 摘要`。用 `rex config check` 检查所选文件，核对 `flywheel_start`、`flywheel_decide`、`flywheel_pause` 和 `flywheel_quota` 都在，再对相应服务执行 `rex config reload`。需要快捷键时在 Rex 里设置，默认不绑定。
 
 命令面板里有“开一件事”“要我定的”“暂停或继续”“额度”。原生提问需要图形客户端连接。任务面板按 `d` 看改动，`l` 看最近事件，`e` 看证据，`q` 关闭浮动视图。差异显示最多 2000 行。若目标分支配置了自定义合并选项，应先自行处理再合并。
 
