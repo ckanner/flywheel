@@ -99,9 +99,19 @@ func (c *collector) trim(items []expiredEntry, dirs bool) {
 		return cmp.Or(b.at.Compare(a.at), strings.Compare(b.path, a.path))
 	})
 	for _, item := range items[min(len(items), task.Keep()):] {
-		if !strings.Contains(c.queueWarning, item.path+"/") {
-			c.remove(item.path, dirs)
+		if strings.Contains(c.queueWarning, item.path+"/") {
+			continue
 		}
+		// Only the copy cleaner may remove a check tree. Dropping its
+		// parent would bypass the stop deadline and invalidate the receipt.
+		if strings.HasPrefix(item.path, task.Dir+"rounds/") {
+			paths, err := copiesInRound(strings.TrimPrefix(item.path, task.Dir))
+			if err != nil || len(paths) > 0 {
+				c.warn(item.path, err)
+				continue
+			}
+		}
+		c.remove(item.path, dirs)
 	}
 }
 

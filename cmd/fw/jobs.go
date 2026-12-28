@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -382,13 +381,52 @@ func (j *runner) report(kind string, err error) {
 
 const stopWait = 8 * time.Second
 
-func leftoverCopies(left ...string) string {
-	if left == nil {
-		left, _ = fs.Glob(task.FS(task.Dir+"rounds"), "*/*/tree")
-		for i, p := range left {
-			left[i] = "rounds/" + p
+// A glob silently skips unreadable directories. Keep each uncertainty
+// alongside known copies so a partial scan cannot report a clean stop.
+func copiesInRound(round string) (paths []string, problem error) {
+	jobs, err := task.ReadDir(task.Dir + round)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	for _, job := range jobs {
+		if !job.IsDir() {
+			continue
+		}
+		path := round + "/" + job.Name() + "/tree"
+		if _, err := task.Lstat(task.Dir + path); err == nil {
+			paths = append(paths, path)
+		} else if !os.IsNotExist(err) {
+			problem = errors.Join(problem, fmt.Errorf("%s：%w", path, err))
 		}
 	}
+	return paths, problem
+}
+
+func copyInventory() (paths, unknown []string) {
+	rounds, err := task.ReadDir(task.Dir + "rounds")
+	if err != nil && !os.IsNotExist(err) {
+		return nil, []string{"rounds（" + err.Error() + "）"}
+	}
+	for _, round := range rounds {
+		if !round.IsDir() {
+			continue
+		}
+		name := "rounds/" + round.Name()
+		found, e := copiesInRound(name)
+		paths = append(paths, found...)
+		if e != nil {
+			unknown = append(unknown, name+"（"+e.Error()+"）")
+		}
+	}
+	return paths, unknown
+}
+
+func leftoverCopies() string {
+	paths, unknown := copyInventory()
+	return copyWarning(append(paths, unknown...))
+}
+
+func copyWarning(left []string) string {
 	if len(left) == 0 {
 		return ""
 	}
@@ -396,10 +434,8 @@ func leftoverCopies(left ...string) string {
 }
 
 func removeCopies(end time.Time, status *proc.Judge) string {
-	paths, _ := fs.Glob(task.FS(task.Dir+"rounds"), "*/*/tree")
-	var left []string
+	paths, left := copyInventory()
 	for _, p := range paths {
-		p = "rounds/" + p
 		if task.Orphaned() {
 			break
 		}
@@ -423,7 +459,7 @@ func removeCopies(end time.Time, status *proc.Judge) string {
 	if len(left) == 0 {
 		return ""
 	}
-	return leftoverCopies(left...)
+	return copyWarning(left)
 }
 
 func (j *runner) sweepQueries(end time.Time) error {

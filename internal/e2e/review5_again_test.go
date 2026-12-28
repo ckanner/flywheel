@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -181,6 +182,21 @@ func TestLeftoverCopyThatIsNotFinished(t *testing.T) {
 					l.Helper()
 					if !slices.ContainsFunc(left(), func(p string) bool { return strings.Contains(said, p) }) {
 						l.fail("%s没说还剩哪一份，盘上还有 %d 份：%s", what, len(left()), said)
+					}
+				}
+				if !killed {
+					// Force one ordinary retention pass before stop. The oldest
+					// output is eligible, the sixty pending copies are not.
+					old := l.taskDir() + "/rounds/61"
+					l.ok(os.MkdirAll(old+"/check-done/out", 0o700))
+					at := time.Unix(100, 0)
+					l.ok(os.Chtimes(old, at, at))
+					l.poll("已按份数收过旧输出", func() bool {
+						_, err := os.Lstat(old)
+						return os.IsNotExist(err)
+					})
+					if got := len(left()); got != n {
+						l.fail("收旧输出提前删了检查副本，剩 %d 份，要 %d 份", got, n)
 					}
 				}
 				l.blind(slow)
