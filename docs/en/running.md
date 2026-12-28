@@ -225,7 +225,9 @@ selected file and check for `flywheel_start`, `flywheel_decide`,
 for that server. Configure shortcuts in Rex if desired. None are bound by default.
 
 Use the command palette to start a task, handle pending decisions, pause
-or resume, and inspect quota holds. A connected graphical client is needed
+or resume, and inspect quota holds. Closed panels appear first with a recovery
+action, even while Rex keeps their processes for Undo. For a closed development
+or planning block, confirm the corresponding reopen action. A connected graphical client is needed
 for the native prompts. Press `d` for the diff, `l` for recent events and
 `e` for evidence. Press `q` to close a floating view. The diff shows up to
 2,000 lines. Remove custom branch merge options before a local delivery.

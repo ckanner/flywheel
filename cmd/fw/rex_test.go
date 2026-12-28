@@ -82,3 +82,35 @@ func TestScopeChangingAnswerWaitsForNewApproval(t *testing.T) {
 		t.Fatal(g, s.Plan)
 	}
 }
+
+func TestPaletteDistinguishesClosedBlocksFromPause(t *testing.T) {
+	s := &task.State{Gate: gate.New(0), Needs: true, Line: "等待恢复"}
+	spec := task.Spec{Order: "order"}
+	row := func(scope string) *paletteItem { return paletteRow("T", "instance", scope, spec, s, false) }
+	for _, scope := range []string{"waiting", "pause"} {
+		s.Held = []string{"user"}
+		paused := row(scope)
+		if paused.missing || !slices.Equal(paused.Actions[0].args, []string{"resume"}) {
+			t.Fatal(paused)
+		}
+		s.Held = []string{"dev", "user", "run"}
+		lost := row(scope)
+		if !lost.missing || lost.Version == paused.Version || len(lost.Actions) != 1 || !slices.Equal(lost.Actions[0].args, []string{"find"}) {
+			t.Fatal(lost)
+		}
+		s.Held = []string{"dev", "plan"}
+		reopen := row(scope)
+		if reopen.missing || len(reopen.Actions) != 3 {
+			t.Fatal(reopen)
+		}
+		for i, role := range s.Held {
+			a := reopen.Actions[i]
+			if a.Confirm == "" || !slices.Equal(a.args, []string{"reopen", role}) {
+				t.Fatal(a)
+			}
+		}
+		if !slices.Equal(reopen.Actions[2].args, []string{"find"}) {
+			t.Fatal(reopen)
+		}
+	}
+}

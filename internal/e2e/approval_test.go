@@ -269,6 +269,31 @@ func approvedLoop(t *testing.T, mode string) {
 		l.until("已继续且交付页有效", func(v status) bool {
 			return len(v.Held) == 0 && v.wait() == "deliver" && v.Gate.Wait.ID == s.Gate.Wait.ID
 		})
+		if mode == "direct" {
+			// Rex keeps processes alive for Undo. While the panel is
+			// absent the palette has to offer recovery, not a pause toggle.
+			undo := l.closePane("run")
+			l.until("面板已关，进程还在", func(v status) bool { return slices.Contains(v.Held, "run") })
+			var rows []struct {
+				ID, Badge, Version string
+				Actions            []struct{ Key, Title string }
+			}
+			l.ok(json.Unmarshal(invoke(true, "rex", "list", "waiting"), &rows))
+			if len(rows) != 1 || rows[0].ID != l.task || rows[0].Badge != "面板已关闭" || len(rows[0].Actions) != 1 || rows[0].Actions[0].Title != "找回面板" {
+				t.Fatalf("closed panel in palette: %+v", rows)
+			}
+			undo()
+			l.until("撤销后仍在原交付页", func(v status) bool {
+				return len(v.Held) == 0 && v.wait() == "deliver" && v.Gate.Wait.ID == s.Gate.Wait.ID
+			})
+			if pane := l.pane("run"); pane == nil || pane.Pid != b.Pid {
+				t.Fatal("lost original run process")
+			}
+			old := invoke(false, "rex", "act", "waiting", l.task, rows[0].Version, rows[0].Actions[0].Key, "")
+			if !strings.Contains(string(old), "这一版已经变了") {
+				t.Fatalf("expected stale recovery option, got %s", old)
+			}
+		}
 	}
 	cert := v.Reports["1/1/review"]
 	r, err := flow.Restore(dir, cert)

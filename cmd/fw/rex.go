@@ -62,6 +62,9 @@ func paletteRow(id, inst, scope string, c task.Spec, s *task.State, missing bool
 		return nil
 	}
 	g := s.Gate
+	// A closed Rex block may keep its process alive for Undo. Use the
+	// judge's observation even during that grace period.
+	missing = missing || slices.Contains(s.Held, "run")
 	r := &paletteItem{ID: id, Title: id + " · " + c.Name, Status: s.Line, Question: s.Line, Version: pageVersion(inst, c.Version(), s), missing: missing}
 	if missing {
 		r.Badge = "面板已关闭"
@@ -97,7 +100,15 @@ func paletteRow(id, inst, scope string, c task.Spec, s *task.State, missing bool
 		return r
 	}
 	if scope == "pause" || g.Paused || len(s.Held) > 0 {
-		if g.Paused || len(s.Held) > 0 {
+		for _, pane := range []struct{ role, name string }{{"dev", "开发"}, {"plan", "规划"}} {
+			if slices.Contains(s.Held, pane.role) {
+				r.Badge = "会话已关闭"
+				r.add("重开"+pane.name+"会话", "reopen", pane.role).Confirm = "重新打开" + pane.name + "会话？"
+			}
+		}
+		if len(r.Actions) > 0 {
+			r.add("查看完整面板", "find")
+		} else if g.Paused || len(s.Held) > 0 {
 			r.add("继续", "resume").Confirm = "已核实当前暂停原因，继续？"
 		} else {
 			r.add("暂停", "pause")
@@ -188,7 +199,7 @@ func paletteTask(home, id, server, scope string) (*paletteItem, error) {
 		}
 	}
 	r := paletteRow(id, instance, scope, spec, &s, missing)
-	if r != nil && !missing && scope != "pause" && canSwitch(&s) && spec.Inquiry == nil {
+	if r != nil && !r.missing && scope != "pause" && canSwitch(&s) && spec.Inquiry == nil {
 		if o, e := offer(home, id, instance, spec, &s); e == nil {
 			a := r.add("本任务换家", "switch", o.Key)
 			a.Note = o.Summary
