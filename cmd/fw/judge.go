@@ -830,6 +830,9 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 		if closing || opening {
 			t = j.tree()
 			obs.HasDisk, obs.Disk = true, t
+			// Only a matching, synchronous stop still waiting *after*
+			// sampling disk orders these edits before the next turn.
+			ev.StopBarrier = closing && m.Op == "stop" && !m.Provisional && r.Alive()
 		}
 	}
 	d := facts{Code: t.Code, Table: t.Table}

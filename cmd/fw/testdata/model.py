@@ -328,7 +328,7 @@ class Outer:
         """缺字段＝没来，外加一句提醒。坏的是开始，还要疑它正在干活，不管它说的是哪一轮。"""
         o.handled.add(id); o.notes.append(op); o.mind.append((op, id))
         if op == "start" and BREAK != "nogate": o.doubt.append(id)
-    def take(o, op, no=None, lack="", sid=None, knock=None, alive=False, born=0, length=0, quota=False, src="", id=None, seat=None, path=None):
+    def take(o, op, no=None, lack="", sid=None, knock=None, alive=False, born=0, length=0, quota=False, src="", id=None, seat=None, path=None, barrier=False):
         if not o.ours(seat): return                                 # 上一代、上一个启动号的客户端说的：过去的事
         if id in o.handled and BREAK != "twice": return                   # 同一份原件没删成又收到：什么都不动
         dim = False
@@ -353,6 +353,8 @@ class Outer:
             o.unheard.pop(k, None)
             if t and t["key"] == k:
                 o.close(quota and born)
+                # 已采集盘面，且停下钩子仍等着裁判放行。此时旧信不能越过这次确认。
+                if barrier: o.early()
                 if t["more"] and BREAK != "queued": o.wait(k, t["more"])      # 它干活时你又打过一句：那一句可能马上另开一轮
                 return
             if sid != o.sid and sid in o.paths and (born < o.base or BREAK == "drop"): return     # 切换以前的，说的是过去的事

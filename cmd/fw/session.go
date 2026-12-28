@@ -318,6 +318,7 @@ type sessionEvent struct {
 	ChatSize    *int64          `json:",omitempty"`
 	Knock       int             `json:",omitempty"`
 	HookAlive   bool            `json:",omitempty"`
+	StopBarrier bool            `json:",omitempty"`
 	Provisional bool            `json:",omitempty"`
 	Quota       bool            `json:",omitempty"`
 	Dim         bool            `json:",omitempty"` // 往回翻满上限仍看不清
@@ -993,6 +994,11 @@ func sessionStep(in sessionInput) sessionOutput {
 				}
 				more := maps.Clone(s.TurnMore)
 				closeTurn(q, false)
+				// Recheck the previous turn's snapshot now. Once we acknowledge
+				// this stop the next prompt may already have started editing.
+				if ev.StopBarrier && obs.HasDisk {
+					act(sessionAction{Kind: "F"})
+				}
 				if len(more) > 0 {
 					waitTurn(k, more)
 				}

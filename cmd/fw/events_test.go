@@ -259,7 +259,9 @@ func TestTranscriptBeforeHook(t *testing.T) {
 			}
 			post("stop")
 			post("start")
-			if j.Session != "idle" || j.Gate.Letter.Tries != 1 || j.Gate.Letter.State != "new" {
+			// The synchronous stop has now sampled the changed code.
+			// A late start cannot restore the stale letter or count twice.
+			if j.Session != "idle" || j.Gate.Letter.Tries != 1 || j.Gate.Letter.State != "void" || !strings.Contains(j.Mail[1], "作废") {
 				t.Fatalf("记录补报或迟到钩子计数错误 %+v", j.Gate.Letter)
 			}
 		})
@@ -464,5 +466,97 @@ func TestCountCommittedEventsAcrossReplay(t *testing.T) {
 	j.record("ctl.resume", facts{ID: "b", Message: &task.Message{Op: "resume"}})
 	if j.EventsBytes <= int64(len(full)) || j.EventsBytes != int64(len(task.Events(false))) || j.EventsBytes != replay(false).EventsBytes {
 		t.Fatal("new events after tail repair")
+	}
+}
+
+func TestStopCountsOneAttemptWithoutDiscardingCurrentWork(t *testing.T) {
+	for _, mode := range []string{"unchanged", "late"} {
+		t.Run(mode, func(t *testing.T) {
+			j := newJudge(t)
+			task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+			j.record("restart", facts{})
+			v := j.snapshot()
+			j.record("step", facts{Code: v.Code, Table: v.Table})
+			me := s10Seat(j, proc.Self())
+			m := task.Message{PID: me.PID, Launch: 1, SeatGen: s10Gen, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: task.Dir + "chat"}
+			post := func(op string) {
+				m.Op, m.Born, m.Boot, m.ChatSize = op, stampNow(), stampBoot(), new(int64)
+				j.receiveHook(m)
+			}
+			post("session")
+			m.Turn, m.Prompt = "received", hook.Note(j.Gate.Letter)
+			post("start")
+			if mode == "late" {
+				task.Put(task.Config.Tree+"/code", []byte("possibly a later turn"), 0600)
+				m.HookBorn++
+			}
+			post("stop")
+			if l := j.Gate.Letter; j.Session != "idle" || l.State != "new" || l.Tries != 1 {
+				t.Fatalf("lost or double-counted a try: %+v", l)
+			}
+		})
+	}
+}
+
+// A synchronous stop is the last instant at which the previous turn's
+// snapshot is known to precede any writes by the next prompt.
+func TestStopBarrierVoidsQueuedLetterBeforeAck(t *testing.T) {
+	for _, change := range []string{"code", "cases", "unchanged", "no-barrier"} {
+		t.Run(change, func(t *testing.T) {
+			j := newJudge(t)
+			task.Must(exec.Command("git", "init", "-q", task.Config.Tree).Run())
+			j.record("restart", facts{})
+			v := j.snapshot()
+			j.record("step", facts{Code: v.Code, Table: v.Table})
+			me := s10Seat(j, proc.Self())
+			m := task.Message{PID: me.PID, Launch: 1, SeatGen: s10Gen, HookPID: me.PID, HookBorn: me.Born, Session: "s", Path: task.Dir + "chat"}
+			post := func(op string) {
+				m.Op, m.Born, m.Boot, m.ChatSize = op, stampNow(), stampBoot(), new(int64)
+				// Simulate another transcript arriving in the same input batch,
+				// before the judge records its next "look".
+				j.receiveHook(m)
+			}
+			post("session")
+			note := hook.Note(j.Gate.Letter)
+			m.Turn, m.Prompt = "aside", "also adjust the label"
+			post("start")
+			switch change {
+			case "cases":
+				task.Put(task.Config.Tree+"/.fw/cases.json", []byte("{\"A\":\"test\"}"), 0600)
+			case "code", "no-barrier":
+				task.Put(task.Config.Tree+"/code", []byte("edit"), 0600)
+			}
+			if change == "no-barrier" {
+				m.HookBorn++
+			}
+			post("stop")
+			want := "knocked"
+			if change == "cases" || change == "code" {
+				want = "void"
+			}
+			if j.Gate.Letter.State != want || j.Turn != "" {
+				t.Fatalf("at stop: got %+v, want %s, turn %q", j.Gate.Letter, want, j.Turn)
+			}
+			b := replay(false)
+			if b.Gate.Letter.State != want || b.Mail[1] != j.Mail[1] {
+				t.Fatal("replay lost the stop decision")
+			}
+			if want == "void" {
+				path := mailDir() + "inbox/1.md"
+				text, e := os.ReadFile(path)
+				if e != nil || !strings.Contains(string(text), "作废") {
+					t.Fatalf("late notice still actionable in %s: %q %v", path, text, e)
+				}
+			}
+			line := task.JSON(map[string]string{"type": "start", "turn": "queued", "prompt": note})
+			task.Put(m.Path, append(line, '\n'), 0600)
+			j.transcript(j.currentView())
+			if want == "knocked" {
+				want = "received"
+			}
+			if j.Turn != "queued" || j.Gate.Letter.State != want {
+				t.Fatalf("transcript arrived before hook, turn=%q letter=%+v", j.Turn, j.Gate.Letter)
+			}
+		})
 	}
 }

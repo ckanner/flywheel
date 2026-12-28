@@ -382,4 +382,26 @@ for mode in ("same", "twice", "other", "plain"):
     o.line("end", 7, "done"); o.records()
     eq("39 只有一次报到，停下通知丢了 " + mode, bool(o.last_.asks()), mode != "same")
 
+# 40 stop 钩子确认仍在等待，上一轮插话已经改了代码。下一次敲门在记录里先出现。
+for edit in (True, False):
+    o = new()
+    old = kn(o)
+    o.post("start", 1, alive=True)
+    if edit: o.code = 5
+    o.post("stop", 1, barrier=True)
+    eq("40 停下放行前，先核对旧信 " + str(edit), o.j.letter["state"], "void" if edit else "knocked")
+    o.line("start", 2, old)
+    o.records()
+    eq("40 记录先到不复活旧信 " + str(edit), o.j.letter["state"], "void" if edit else "received")
+
+# 41 信在停下前已经收了，计数仍是一次。只在确认停下时立刻淘汰已经改过的版本。
+for edit in (True, False):
+    for barrier in (True, False):
+        o = new()
+        o.post("start", 1, knock=kn(o), alive=True)
+        if edit: o.code = 5
+        o.post("stop", 1, barrier=barrier)
+        eq("41 已接信 %s %s" % (edit, barrier), (o.j.letter["state"], o.j.letter["tries"]),
+           ("void" if barrier and edit else "new", 1))
+
 print("不对的 %d 处" % wrong); sys.exit(wrong > 0)
