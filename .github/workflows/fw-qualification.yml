@@ -60,6 +60,17 @@ jobs:
               selected.append("busy")
           if not selected:
               raise SystemExit("Choose failure, repeat, models, race, features or busy")
+          # Start both long paths, race, mutations and one full repeat early.
+          # Reserve shorter jobs for the tail of the five-runner queue.
+          # Sort the existing selection without changing membership.
+          def priority(job):
+              if job in ("race", "repeat-1", "mutants") or (job.startswith("kill-long-") and job.endswith("-1")):
+                  return 0
+              for rank, prefix in enumerate(("repeat-", "kill-long-", "kill-short-"), 1):
+                  if job.startswith(prefix):
+                      return rank
+              return 4
+          selected.sort(key=priority)
           with open(os.environ["GITHUB_OUTPUT"],"a") as out:
               print("matrix="+json.dumps(selected),file=out)
           PY
