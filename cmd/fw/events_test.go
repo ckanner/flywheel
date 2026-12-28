@@ -430,8 +430,14 @@ func TestLateKnockAfterCodeChanged(t *testing.T) {
 		edit("停下以前")
 		fire("stop", "second", "")
 		edit("停下以后")
-		if first == second || j.Gate.Letter.ID != id || j.Gate.Letter.State != "new" {
-			t.Fatalf("没摆成要验的样子：%+v", j.Gate.Letter)
+		// The live Stop hook has already observed edits made before it
+		// returned. Later edits are first visible at the delayed start.
+		want := "new"
+		if when == "停下以前" {
+			want = "void"
+		}
+		if first == second || j.Gate.Letter.ID != id || j.Gate.Letter.State != want || j.Gate.Letter.Tries != 1 {
+			t.Fatalf("%s，迟到的敲门之前应是 %s，实际 %+v", when, want, j.Gate.Letter)
 		}
 		fire("start", "first", first)
 		b, err := os.ReadFile(mailDir() + "inbox/" + task.Num(id) + ".md")
