@@ -161,6 +161,9 @@ func TestTreeGoneForOneLook(t *testing.T) {
 	if born(j.Leader.Pid) != j.Leader.Born || l.count(func(e entry) bool { return e.Ev == "job" && e.Kind == "check" }) != 1 {
 		l.fail("工作树只不见了一眼，正在跑的检查就被收掉了")
 	}
+	// The observation is complete. Recording every subsequent read also
+	// rescans the growing trace for each file during delivery and shutdown.
+	l.blind()
 	l.release("查着")
 	l.merge(expect{})
 }
