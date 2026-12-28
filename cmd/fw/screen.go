@@ -24,6 +24,16 @@ const panelEnv = "_FW_PANEL_VERSION"
 
 var errOldPanel = errors.New("这一版已经变了，请重新选择")
 
+// These collections are omitted from state.json when empty. The judge
+// may still hold an allocated, empty collection after clearing a hold.
+// Use exactly the value a reader of the published state sees.
+func pageOptional[T []string | map[string]task.Moment | map[string]task.Certificate](v T) T {
+	if len(v) == 0 {
+		return nil
+	}
+	return v
+}
+
 // Time, spinners and diagnostic refreshes do not invalidate an answer.
 // A new task incarnation, contract, wait, hold, or candidate always does.
 func pageVersion(instance, order string, s *task.State) string {
@@ -31,7 +41,7 @@ func pageVersion(instance, order string, s *task.State) string {
 		return ""
 	}
 	g := s.Gate
-	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.MapHold, s.Parked, s.Service, s.HeldAt, s.HookAsked, s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Delivery, s.Public, s.Shelved, s.Reports, s.Unread, s.Plan, s.Report, s.Study, s.CurrentBuild})))
+	return agreement.Digest(string(task.JSON([]any{instance, order, g.Segment, g.Contract, g.Launch, g.Wait, g.Rework, g.Paused, g.Quota, g.Done, s.Held, s.MapHold, s.Parked, s.Service, pageOptional(s.HeldAt), pageOptional(s.HookAsked), s.Question, s.Dispute, s.Stopped, s.StopComplete, s.Delivery, s.Public, s.Shelved, pageOptional(s.Reports), pageOptional(s.Unread), s.Plan, s.Report, s.Study, s.CurrentBuild})))
 }
 func readPublished() (published, error) {
 	var p published
