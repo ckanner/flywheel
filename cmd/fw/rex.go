@@ -53,6 +53,15 @@ func (r *paletteItem) add(label string, argv ...string) *paletteAction {
 	r.Actions = append(r.Actions, paletteAction{Key: agreement.Digest(string(task.JSON(argv)))[:24], Title: label, args: argv})
 	return &r.Actions[len(r.Actions)-1]
 }
+func (r *paletteItem) addResume(b *task.Blocked, limits *task.Limits, confirm string) {
+	if b != nil && b.Kind == task.Budget {
+		r.Question = providerText(b)
+		r.add(renewBudgetLabel, "resume").Confirm = budgetPrompt(limits)
+		return
+	}
+	r.add("继续", "resume").Confirm = confirm
+}
+
 func paletteRow(id, inst, scope string, c task.Spec, s *task.State, missing bool) *paletteItem {
 	if s == nil || s.Gate == nil || s.Stopped || s.Finished() {
 		return nil
@@ -87,7 +96,7 @@ func paletteRow(id, inst, scope string, c task.Spec, s *task.State, missing bool
 			if s.Service.Kind == task.Quota || s.Service.Kind == task.Auth {
 				r.add("重新查询", "resume")
 			} else {
-				r.add("继续", "resume")
+				r.addResume(s.Service, c.Limits, "")
 			}
 			return r
 		}
@@ -109,7 +118,7 @@ func paletteRow(id, inst, scope string, c task.Spec, s *task.State, missing bool
 		if len(r.Actions) > 0 {
 			r.add("查看完整面板", "find")
 		} else if g.Paused || len(s.Held) > 0 {
-			r.add("继续", "resume").Confirm = "已核实当前暂停原因，继续？"
+			r.addResume(s.Service, c.Limits, "已核实当前暂停原因，继续？")
 		} else {
 			r.add("暂停", "pause")
 		}

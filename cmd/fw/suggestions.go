@@ -81,7 +81,7 @@ func (d *dashboard) showNotes(v *livePage, o flow.Order, s *task.State) {
 		var e error
 		n, e = readNotes(v.Version, o, s, task.Instance(), task.Dir)
 		if e != nil {
-			v.fault("无法核对交付收据 · " + e.Error())
+			v.fault("无法核对交付收据 · "+e.Error(), s.Service, d.spec.Limits)
 			return
 		}
 		d.notes.Store(n)

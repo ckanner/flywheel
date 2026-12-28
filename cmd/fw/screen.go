@@ -133,7 +133,7 @@ func (d *dashboard) read(ctx context.Context) (screen terminal.Screen, err error
 		}
 		var f proc.Failure
 		if task.ReadJSON(task.Dir+"failure.json", &f) == nil && f.Held && f.Recovered == 0 {
-			view.fault(f.String())
+			view.fault(f.String(), p.Service, d.spec.Limits)
 		}
 		view.Reduce = os.Getenv("FW_REDUCE_MOTION") == "1"
 		screen = view.Screen
@@ -150,7 +150,7 @@ func (d *dashboard) perform(ctx context.Context, i terminal.Intent) (result term
 		view.switchButton(d.spec, p.State)
 		var f proc.Failure
 		if task.ReadJSON(task.Dir+"failure.json", &f) == nil && f.Held && f.Recovered == 0 {
-			view.fault(f.String())
+			view.fault(f.String(), p.Service, d.spec.Limits)
 		}
 		if i.Version != view.Version || i.Version == "" {
 			task.Check(errOldPanel)

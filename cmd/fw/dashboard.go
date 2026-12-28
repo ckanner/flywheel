@@ -33,11 +33,19 @@ func (v *livePage) choice(key, text, note string, chosen bool, args ...string) {
 	v.Page.Choices = append(v.Page.Choices, r)
 	v.bindings[key] = args
 }
-func (v *livePage) fault(why string) {
+func (v *livePage) resumeButton(label string, b *task.Blocked, limits *task.Limits) {
+	if b != nil && b.Kind == task.Budget {
+		label = renewBudgetLabel
+		v.Confirm["p"] = budgetPrompt(limits)
+	}
+	v.button("p", label, "resume")
+}
+
+func (v *livePage) fault(why string, b *task.Blocked, limits *task.Limits) {
 	v.Page.Status, v.Page.Detail, v.Page.State = "裁判已停，请检查", why, panel.Broken
 	v.Page.Choices, v.Page.Actions, v.More, v.Page.Now = nil, nil, nil, nil
 	v.bindings = map[string][]string{}
-	v.button("p", "重试", "resume")
+	v.resumeButton("重试", b, limits)
 	v.button("x", "停止", "stop")
 	v.Status = host.ProgramStatus("error", "", why, -1)
 }
@@ -76,7 +84,7 @@ func (v *livePage) waitFor(s *task.State, o flow.Order, page agreement.Page) str
 	case "deliver":
 		p.Full, p.Step, p.State = true, 4, panel.Verified
 		if a.Key == nil {
-			v.fault("找不到这次交付的代码")
+			v.fault("找不到这次交付的代码", s.Service, nil)
 			return ""
 		}
 		p.Status = "验过了，等你确认交付"
@@ -279,7 +287,7 @@ func describePage(s published, spec task.Spec, o flow.Order, page agreement.Page
 			}
 		}
 	case s.Service != nil:
-		state, kind = v.showFailure(s.Service)
+		state, kind = v.showFailure(s.Service, spec.Limits)
 	case g.Paused || len(s.Held) > 0 || s.Problem != "" || s.Mailbox != "" || s.Cleanup:
 		p.State, state, kind = panel.Paused, "blocked", "question"
 		p.Detail = cmp.Or(s.Problem, s.JobWarning, s.StartupLine)
@@ -355,21 +363,16 @@ func heldRows(reasonsHeld []string) []panel.Row {
 	return rows
 }
 
-func (v *livePage) showFailure(b *task.Blocked) (string, string) {
+func (v *livePage) showFailure(b *task.Blocked, limits *task.Limits) (string, string) {
 	p := &v.Page
 	p.State = panel.Paused
 	p.Status = "正在等 " + b.Door
 	p.Detail = providerText(b)
-	if b.Kind == task.Budget {
-		v.button("p", "再给同样额度", "resume")
-		v.Confirm["p"] = "重新授予一个工作时长和调用次数区间？"
-		return "blocked", "question"
-	}
 	if b.Kind == task.Quota || b.Kind == task.Auth {
 		p.State = panel.Quota
 		v.button("p", "重新查询", "resume")
 		return "blocked", "auth"
 	}
-	v.button("p", "继续", "resume")
+	v.resumeButton("继续", b, limits)
 	return "blocked", "question"
 }

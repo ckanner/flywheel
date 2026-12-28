@@ -82,7 +82,7 @@ func describePlan(s published, spec task.Spec, b flow.Brief, id, instance string
 	}
 	switch {
 	case s.Service != nil:
-		state, kind = v.showFailure(s.Service)
+		state, kind = v.showFailure(s.Service, spec.Limits)
 	case s.Gate.Paused || len(s.Held) > 0 || s.Problem != "" || s.Mailbox != "":
 		state, kind, p.State = "blocked", "question", panel.Paused
 		if slices.Contains(s.Held, "plan") {

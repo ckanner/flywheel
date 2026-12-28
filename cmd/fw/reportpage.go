@@ -76,7 +76,7 @@ func describeStudy(s published, spec task.Spec) livePage {
 		if u.Paper != "" {
 			p.Full = true
 			if e := showStudyReport(p, task.Dir, u); e != nil {
-				v.fault(e.Error())
+				v.fault(e.Error(), s.Service, spec.Limits)
 				return v
 			}
 		}
@@ -91,7 +91,7 @@ func describeStudy(s published, spec task.Spec) livePage {
 	case s.Stopped:
 		state, p.State = "idle", panel.Paused
 	case s.Service != nil:
-		state, k = v.showFailure(s.Service)
+		state, k = v.showFailure(s.Service, spec.Limits)
 	case s.Gate.Quota:
 		state, k, p.State = "blocked", "auth", panel.Quota
 		v.button("p", "额度已恢复", "quota", "back")

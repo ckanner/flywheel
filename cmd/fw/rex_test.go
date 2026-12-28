@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ckanner/flywheel/internal/gate"
@@ -112,5 +113,43 @@ func TestPaletteDistinguishesClosedBlocksFromPause(t *testing.T) {
 		if !slices.Equal(reopen.Actions[2].args, []string{"find"}) {
 			t.Fatal(reopen)
 		}
+	}
+}
+
+func TestPaletteBudgetRenewal(t *testing.T) {
+	spec := task.Spec{Order: "order", Limits: &task.Limits{Calls: 5, Work: 71}}
+	s := &task.State{Gate: gate.New(0), Needs: true, Held: []string{"provider", "user"}}
+	s.Gate.Paused = true
+	b := &task.Blocked{Failure: task.Failure{Door: "飞轮", Kind: task.Budget, Detail: "调用次数 5"}, Stage: "budget", Count: 1, Start: task.Runtime{Boot: "a", ActiveMS: 42}}
+	s.Service = b
+	row := func(scope string) *paletteItem { return paletteRow("T", "instance", scope, spec, s, false) }
+	for _, scope := range []string{"quota", "pause", "waiting"} {
+		r := row(scope)
+		if r.Question != providerText(b) || len(r.Actions) != 1 {
+			t.Fatal(scope, r)
+		}
+		a := r.Actions[0]
+		if a.Title != "再给同样额度" || !strings.Contains(a.Confirm, "工作时间 71 秒") || !strings.Contains(a.Confirm, "调用次数 5 次") || !slices.Equal(a.args, []string{"resume"}) {
+			t.Fatal(scope, a)
+		}
+		b.Start.ActiveMS++
+		if r.Version == row(scope).Version {
+			t.Fatal("stale renewal", scope)
+		}
+	}
+	s.Held = append(s.Held, "dev")
+	if a := row("waiting").Actions[0]; !slices.Equal(a.args, []string{"reopen", "dev"}) {
+		t.Fatal(a)
+	}
+	s.Held = s.Held[:1]
+	for _, kind := range []string{task.Auth, task.Quota} {
+		b.Kind = kind
+		if a := row("quota").Actions[0]; a.Title != "重新查询" || a.Confirm != "" {
+			t.Fatal(a)
+		}
+	}
+	s.Service = nil
+	if a := row("pause").Actions[0]; a.Title != "继续" || a.Confirm == "" || strings.Contains(a.Confirm, "调用次数") {
+		t.Fatal(a)
 	}
 }

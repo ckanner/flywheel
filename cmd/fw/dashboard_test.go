@@ -152,3 +152,23 @@ func TestDashboardShowsOnlyDueChecksAsPassing(t *testing.T) {
 		}
 	}
 }
+
+func TestBudgetPromptSurvivesFault(t *testing.T) {
+	s := task.New()
+	s.Gate.Paused = true
+	s.Service = &task.Blocked{Failure: task.Failure{Door: "飞轮", Kind: task.Budget}}
+	spec := task.Spec{Order: "order", Limits: &task.Limits{Calls: 7}}
+	v := describePage(published{State: s}, spec, flow.Order{}, agreement.Page{}, "T", "instance")
+	check := func() {
+		t.Helper()
+		if c := v.Confirm["p"]; !strings.Contains(c, "工作时间 28800 秒") || !strings.Contains(c, "调用次数 7 次") || !reflect.DeepEqual(v.bindings["p"], []string{"resume"}) {
+			t.Fatal(c, v.bindings)
+		}
+	}
+	check()
+	v.fault("重启失败", s.Service, spec.Limits)
+	check()
+	if v.Page.Actions[0].Text != "再给同样额度" {
+		t.Fatal(v.Page.Actions)
+	}
+}

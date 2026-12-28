@@ -125,7 +125,7 @@ func describeInquiry(s published, spec task.Spec) livePage {
 			p.Sections = append(p.Sections, panel.Section{Title: fmt.Sprintf("%s · %d–%d", f.Path, f.Start, f.End), Right: right, Rows: []panel.Row{{Text: f.Impact, Note: f.Trigger, Strong: true}, {Text: f.Quote, Note: f.Fix}}})
 		}
 	case s.Service != nil:
-		state, k = v.showFailure(s.Service)
+		state, k = v.showFailure(s.Service, spec.Limits)
 	case s.Gate.Paused || len(s.Held) > 0:
 		state, k, p.State = "blocked", "question", panel.Paused
 		v.button("p", "继续", "resume")

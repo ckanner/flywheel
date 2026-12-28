@@ -158,6 +158,17 @@ func (j *runner) recoverService(manual bool) {
 	}
 }
 
+const renewBudgetLabel = "再给同样额度"
+
+// Use the task's frozen limits, including the same defaults as guardUsage.
+func budgetPrompt(l *task.Limits) string {
+	if l == nil {
+		return "按原上限重新计算工作时间和调用次数，继续？"
+	}
+	n := l.Filled()
+	return fmt.Sprintf("重新授予工作时间 %d 秒、调用次数 %d 次？", n.Work, n.Calls)
+}
+
 func providerText(b *task.Blocked) string {
 	s := b.Failure.Error()
 	switch {
