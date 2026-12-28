@@ -93,6 +93,14 @@ func (r RunRecord) ask(wait time.Duration) Answer {
 			if task.Read(reply, &a) && r.Gen.Matches(a.RunGen) {
 				return a
 			}
+			// A running child no longer leaves the parent free to answer.
+			// End only this wait: the caller must read the registration
+			// again and obtain a fresh answer from the actual judge.
+			var child Judge
+			if task.ReadJSON(task.Dir+"judge.json", &child) == nil && child.Parent == r.Record &&
+				r.Gen.Matches(child.RunGen) && child.Gen.Valid() && child.Alive() {
+				break
+			}
 		}
 		return Answer{Phase: "等待裁判启动或重启"}
 	}
