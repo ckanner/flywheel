@@ -3,6 +3,7 @@
 package report
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -208,6 +209,16 @@ func (r Record) Recovery(x Finding) string {
 	}
 	return "尚未证实恢复"
 }
+
+// A successful final outcome is compatible with a degraded process.
+// Keep the three observations independent on the panel and on the alert.
+func (x Finding) StatusLine() string {
+	final := map[string]string{"success": "最终成功", "failure": "最终失败"}
+	process := map[string]string{"normal": "过程正常", "failed": "过程中出现失败", "slow": "过程中出现延迟", "retry": "过程中发生重试", "fallback": "过程中启用兜底"}
+	telemetry := map[string]string{"normal": "监控数据正常", "abnormal": "监控数据异常", "missing": "缺少监控数据"}
+	return strings.Join([]string{cmp.Or(final[x.Final], "最终结果未知"), cmp.Or(process[x.Process], "过程未知"), cmp.Or(telemetry[x.Telemetry], "监控状况未知")}, "，")
+}
+
 func (x Finding) Label() string {
 	return map[string]string{Answer: "调查结论", Confirmed: "确认原因", Possible: "可能的原因", Unknown: "查不清", Healthy: "没有故障"}[x.Outcome]
 }

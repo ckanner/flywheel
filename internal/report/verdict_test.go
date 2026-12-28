@@ -152,3 +152,19 @@ func TestNormalSampleNeedsQuotedObservationInsideWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestFaultStatusLine(t *testing.T) {
+	for _, c := range []struct{ final, process, telemetry, text string }{
+		{"success", "normal", "normal", "最终成功，过程正常，监控数据正常"},
+		{"failure", "failed", "abnormal", "最终失败，过程中出现失败，监控数据异常"},
+		{"unknown", "slow", "missing", "最终结果未知，过程中出现延迟，缺少监控数据"},
+		{"success", "fallback", "abnormal", "最终成功，过程中启用兜底，监控数据异常"},
+		{"success", "retry", "unknown", "最终成功，过程中发生重试，监控状况未知"},
+		{"unknown", "unknown", "unknown", "最终结果未知，过程未知，监控状况未知"},
+	} {
+		v := Finding{Final: c.final, Process: c.process, Telemetry: c.telemetry}
+		if got := v.StatusLine(); got != c.text {
+			t.Errorf("got %q, want %q", got, c.text)
+		}
+	}
+}

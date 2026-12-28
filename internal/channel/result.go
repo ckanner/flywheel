@@ -56,7 +56,7 @@ func (o Observation) Analysis() (Analysis, bool) {
 		one = append(one[:119], '…')
 	}
 	v.Summary = string(one)
-	v.Impact = fmt.Sprintf("归属 %s，影响 %s。最终 %s，过程 %s，监控 %s。%s", x.Owner, x.Affected, x.Final, x.Process, x.Telemetry, o.Scene.Recovery(x))
+	v.Impact = fmt.Sprintf("%s。%s\n归属　%s\n影响　%s", x.StatusLine(), o.Scene.Recovery(x), x.Owner, x.Affected)
 	proof := map[string]string{}
 	for _, p := range x.Evidence {
 		proof[p.ID] = fmt.Sprintf("%s %s 第 %d–%d 行 %s", p.ID, p.Source, p.Start, p.End, p.Shows)

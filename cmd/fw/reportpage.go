@@ -33,7 +33,7 @@ func showStudyReport(p *panel.Page, dir string, u *task.Investigation) error {
 	p.Sections = append(p.Sections, textSection(title, v.Conclusion))
 	if r.Fault {
 		p.Sections = append(p.Sections, textSection("影响和原因", strings.Join([]string{"归属　" + v.Owner, "影响　" + v.Affected, v.Cause,
-			"最终　" + v.Final + "　过程　" + v.Process + "　监控　" + v.Telemetry, r.Recovery(v)}, "\n")))
+			v.StatusLine(), r.Recovery(v)}, "\n")))
 	}
 	for _, q := range v.Evidence {
 		label := fmt.Sprintf("%s　%s　%d–%d", q.ID, q.Source, q.Start, q.End)

@@ -482,3 +482,16 @@ func TestLostUpdateChecksThePreviousCardBeforeRetry(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertSeparatesOutcomeFromDegradation(t *testing.T) {
+	var c clients
+	c.result("v1", "重试成功")
+	a := &c.observed.Answer
+	a.Owner, a.Affected = "数据服务", "一次请求。"
+	a.Final, a.Process, a.Telemetry = "success", "retry", "missing"
+	got, ok := c.observed.Analysis()
+	if !ok || got.Outcome != report.Unknown || !strings.Contains(got.Impact, "最终成功，过程中发生重试，缺少监控数据。收到恢复通知，尚未证实恢复") ||
+		!strings.Contains(got.Impact, "数据服务") || !strings.Contains(got.Impact, "一次请求。") || strings.Contains(got.Impact, "。。") {
+		t.Fatal(got, ok)
+	}
+}
