@@ -42,6 +42,32 @@ func TestApprovedPublication(t *testing.T)      { approvedLoop(t, "push") }
 func TestApprovedReconfirmation(t *testing.T)   { approvedLoop(t, "again") }
 func TestApprovedLostMergeReceipt(t *testing.T) { approvedLoop(t, "restart") }
 
+// Check each completed round, even if the next one has already started.
+// The usual poll deadline applies separately to each required outcome.
+func (l *lab) awaitReturn(round int, want string) {
+	l.Helper()
+	dir := l.home + "/tasks/" + l.task + "/"
+	l.poll(want, func() bool {
+		var v task.State
+		err := task.ReadJSON(dir+"state.json", &v)
+		if os.IsNotExist(err) {
+			return false
+		}
+		l.ok(err)
+		if v.Usage == nil || len(v.Usage.History) < round {
+			return false
+		}
+		r := v.Usage.History[round-1]
+		if r.Outcome == "" {
+			return false
+		}
+		if r.Number != round || r.Outcome != want {
+			l.fail("第 %d 轮应为%s，实际 %+v", round, want, r)
+		}
+		return true
+	})
+}
+
 func approvedLoop(t *testing.T, mode string) {
 	l := newLab(t, "claude", host())
 	script, err := os.ReadFile("testdata/approval_client.py")
@@ -187,6 +213,7 @@ func approvedLoop(t *testing.T, mode string) {
 		l.settled()
 		return
 	}
+	l.awaitReturn(1, "检查退回")
 	calls := 2
 	if mode == "switch" {
 		calls++
@@ -235,7 +262,8 @@ func approvedLoop(t *testing.T, mode string) {
 			t.Fatal("未核实登录")
 		}
 	}
-	s := l.until("检查、评审、修复、待交付", func(s status) bool { return s.wait() == "deliver" || len(s.Held) > 0 })
+	l.awaitReturn(2, "评审退回")
+	s := l.until("修复后待交付", func(s status) bool { return s.wait() == "deliver" || len(s.Held) > 0 })
 	if s.wait() != "deliver" || len(s.Held) > 0 {
 		l.fail("未到交付页 %+v", s)
 	}
@@ -720,6 +748,8 @@ func discussProject(t *testing.T, auto, amend, art, split, blocks bool) {
 	if auto && !strings.Contains(read(l.tree+"/.fw/task.md"), "Word revised") {
 		t.Fatal("no review feedback")
 	}
+	l.awaitReturn(1, "检查退回")
+	l.awaitReturn(2, "评审退回")
 	l.untilWait("deliver")
 	v = get()
 	if host() == "rex" {
