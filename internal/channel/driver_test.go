@@ -46,24 +46,35 @@ func (h *fakeHub) Renew(_ context.Context, l sre.Lease, w, s string) (sre.Lease,
 	l.LeaseExpiresAtMS = h.now.Add(3 * time.Minute).UnixMilli()
 	return l, nil
 }
-func (h *fakeHub) Validate(_ context.Context, a any) error {
+
+// Input to the local validator and the hub's stored evidence use
+// different field sets. The hub also drops empty lists when reading back.
+func unknownWire(a Analysis, get bool) []byte {
+	h := map[string]any{"statement": "未定位根因", "confidence": "low", "counterEvidence": a.Missing}
+	if !get {
+		h["supportingEvidence"] = []string{}
+	}
+	return task.JSON(map[string]any{"schemaVersion": a.Version, "summary": a.Summary, "outcome": a.Outcome, "impact": a.Impact, "disposition": a.Disposition, "recommendedActions": a.Actions, "hypotheses": []any{h}})
+}
+
+func (h *fakeHub) Validate(_ context.Context, a any) (sre.Card, error) {
 	h.validates++
 	if h.onValidate != nil {
 		h.onValidate()
 	}
 	if a.(Analysis).Summary == "" {
-		return errors.New("empty")
+		return sre.Card{}, errors.New("empty")
 	}
-	return nil
+	return sre.Card{Source: task.JSON(a), Wire: unknownWire(a.(Analysis), false)}, nil
 }
-func (h *fakeHub) Complete(_ context.Context, l sre.Lease, w string, a any) error {
+func (h *fakeHub) Complete(_ context.Context, l sre.Lease, w string, a sre.Card) error {
 	if h.lose || l.Completed || w != h.worker {
 		return sre.ErrLost
 	}
 	h.completes++
 	return h.ackErr
 }
-func (h *fakeHub) Update(_ context.Context, l sre.Lease, w string, a any) error {
+func (h *fakeHub) Update(_ context.Context, l sre.Lease, w string, a sre.Card) error {
 	if h.lose || !l.Completed || w != h.worker {
 		return sre.ErrLost
 	}
@@ -304,7 +315,7 @@ func TestCompletedButReceiptLost(t *testing.T) {
 	step(t, d, true)
 	h.now = h.now.Add(time.Minute)
 	h.readErr = nil
-	h.receipt = sre.Receipt{EpisodeID: "ep1", ChatID: "chat", CardMessageID: "root", ClaimedBy: h.worker, TriageState: "completed", Analysis: task.JSON(a)}
+	h.receipt = sre.Receipt{EpisodeID: "ep1", ChatID: "chat", CardMessageID: "root", ClaimedBy: h.worker, TriageState: "completed", Analysis: unknownWire(a, true)}
 	step(t, d, false)
 	snap, e := d.Store.snapshot()
 	check(t, e)
@@ -401,5 +412,73 @@ func TestEarlyThreadUsesUniqueCardInSameChat(t *testing.T) {
 	check(t, e)
 	if snap.Received != 3 {
 		t.Fatal("ambiguous root")
+	}
+}
+
+func TestStoredAnalysisOmitsOnlyEmptyLists(t *testing.T) {
+	body := `{"schemaVersion":"alert-analysis/v2","summary":"ok","recommendedActions":[],"hypotheses":[{"statement":"q","counterEvidence":[],"supportingEvidence":["one","two"]}]}`
+	get := `{"hypotheses":[{"supportingEvidence":["one","two"],"statement":"q"}],"schemaVersion":"alert-analysis/v2","summary":"ok"}`
+	digest, e := cardDigest([]byte(body))
+	check(t, e)
+	actual, e := cardDigest([]byte(get))
+	check(t, e)
+	if digest != actual {
+		t.Fatal("GET omitted empty lists")
+	}
+	for _, changed := range []string{
+		strings.Replace(get, `"one","two"`, `"two","one"`, 1),
+		strings.Replace(get, `"one"`, `"other"`, 1),
+		strings.Replace(get, `"statement"`, `"extra":[],"statement"`, 1),
+		strings.Replace(get, `"summary"`, `"notifyTargets":["other"],"summary"`, 1),
+		strings.Replace(get, `"summary"`, `"recommendedActions":["new"],"summary"`, 1),
+		strings.Replace(get, `"summary"`, `"recommendedActions":null,"summary"`, 1),
+	} {
+		if got, err := cardDigest([]byte(changed)); err != nil || got == digest {
+			t.Fatalf("did not distinguish %s: %v", changed, err)
+		}
+	}
+	for _, invalid := range []string{"null", "{}", "{", strings.Replace(get, `"summary"`, `"summary":"same","summary"`, 1)} {
+		if _, err := cardDigest([]byte(invalid)); err == nil {
+			t.Fatalf("invalid receipt %s", invalid)
+		}
+	}
+}
+
+func TestLostUpdateChecksThePreviousCardBeforeRetry(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		d, h, c := lab(t)
+		check(t, d.Store.Receive(task.JSON(alarm(1, "firing"))))
+		step(t, d, false)
+		c.result("first", "no traces")
+		first, ok := c.observed.Analysis()
+		if !ok {
+			t.Fatal("missing first analysis")
+		}
+		step(t, d, false)
+		c.result("second", "retry after reconnect")
+		h.ackErr = errors.New("response dropped")
+		step(t, d, true)
+		if conflict {
+			first.Missing = []string{"different evidence, same visible title"}
+		}
+		h.receipt = sre.Receipt{EpisodeID: "ep1", ChatID: "chat", CardMessageID: "root", ClaimedBy: h.worker, TriageState: "completed", Analysis: unknownWire(first, true)}
+		h.ackErr = nil
+		h.now = h.now.Add(time.Minute)
+		c.result("third", "current report")
+		step(t, d, false)
+		step(t, d, false)
+		snap, e := d.Store.snapshot()
+		check(t, e)
+		r := snap.Routes["alert/ep1"]
+		if h.completes != 1 || r.Lost != conflict {
+			t.Fatal(h, r)
+		}
+		if conflict {
+			if h.edits != 1 || r.Last != "first" {
+				t.Fatal("changed card was overwritten", h, r)
+			}
+		} else if h.edits != 2 || r.Last != "third" || r.Pending != nil || r.Prior.Summary != "current report" {
+			t.Fatal("expected one retry with current analysis", h, r)
+		}
 	}
 }

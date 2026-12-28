@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 const request = JSON.parse(readFileSync(0, 'utf8'))
 const { op, config, input } = request
@@ -126,7 +127,8 @@ async function main() {
   if(op==='renew')return send(await hub.heartbeatEpisode(input.id,input.body,signal))
   if(op==='complete'){
     const {validateAnalysisV2}=await plugin('types')
-    const analysis=validateAnalysisV2(input.body.analysis)
+    const analysis=redactValue(validateAnalysisV2(input.body.analysis))
+    if(!isDeepStrictEqual(analysis,input.expected)) throw Error('analysis projection changed')
     return send(await hub.completeEpisode(input.id,{...input.body,analysis},signal))
   }
   throw Error('unsupported operation')

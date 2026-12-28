@@ -35,6 +35,7 @@ elif op in ('claim','renew','complete'):
  body=v['body']
  assert body['workerId']=='fw'
  if op!='claim':assert body['leaseToken']=='lease'
+ if op=='complete':assert v['expected']=={'fixture':True} and body['analysis']!={'fixture':True}
  out=dict(ok=True,episodeId=v['id'],leaseToken='lease',leaseExpiresAtMs=int(time.time()*1000)+60000)
  if v['id']=='stale':out['leaseExpiresAtMs']=1
 elif op in ('facts','context','query','validate'):out={'fixture':True}
@@ -91,11 +92,12 @@ func TestReadOnlyBridgeAndLeases(t *testing.T) {
 	if e != nil || l.EpisodeID != "own" || l.LeaseToken == "" {
 		t.Fatal("lease renewal", e)
 	}
-	if c.Validate(ctx, event) != nil || c.Complete(ctx, l, "fw", event) != nil {
+	card, e := c.Validate(ctx, event)
+	if e != nil || c.Complete(ctx, l, "fw", card) != nil {
 		t.Fatal("completion failed")
 	}
 	l.LeaseExpiresAtMS = 0
-	if !errors.Is(c.Complete(ctx, l, "fw", event), ErrLost) {
+	if !errors.Is(c.Complete(ctx, l, "fw", card), ErrLost) {
 		t.Fatal("expired lease")
 	}
 	stop := errors.New("transaction aborted")

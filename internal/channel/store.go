@@ -61,7 +61,7 @@ type Route struct {
 	ThreadID                                                     string            `json:",omitempty"`
 	Pending                                                      *Submission       `json:",omitempty"`
 	Prior                                                        *Conclusion       `json:",omitempty"`
-	Last, Sent, Problem                                          string
+	Last, Sent, Problem, SentWire                                string
 	Seen                                                         map[string]bool `json:",omitempty"`
 }
 type index struct {

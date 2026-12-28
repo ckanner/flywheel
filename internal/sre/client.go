@@ -163,9 +163,17 @@ func (c Config) Query(ctx context.Context, name string, args json.RawMessage) (j
 	e := c.run(ctx, "query", map[string]any{"name": name, "args": args}, &result)
 	return result, e
 }
-func (c Config) Validate(ctx context.Context, analysis any) error {
-	var result json.RawMessage
-	return c.run(ctx, "validate", analysis, &result)
+
+// Card binds the reviewed evidence to the exact projection the hub stores.
+// The validator translates causal evidence and blockers into hypotheses.
+type Card struct {
+	Source, Wire json.RawMessage
+}
+
+func (c Config) Validate(ctx context.Context, analysis any) (Card, error) {
+	card := Card{Source: task.JSON(analysis)}
+	e := c.run(ctx, "validate", card.Source, &card.Wire)
+	return card, e
 }
 
 // Stream leaves the cursor to the durable consumer. Advancing it inside
@@ -238,29 +246,29 @@ func (c Config) Renew(ctx context.Context, v Lease, worker, session string) (Lea
 	v.LeaseExpiresAtMS = receipt.LeaseExpiresAtMS
 	return v, e
 }
-func (c Config) Complete(ctx context.Context, v Lease, worker string, analysis any) error {
+func (c Config) Complete(ctx context.Context, v Lease, worker string, card Card) error {
 	if v.LeaseExpiresAtMS <= time.Now().UnixMilli() || !v.OK || v.LeaseToken == "" {
 		return ErrLost
 	}
-	return c.submit(ctx, v, worker, analysis)
+	return c.submit(ctx, v, worker, card)
 }
 
 // After the first confirmed completion the hub no longer renews this lease.
 // Only the same owner and original capability can amend that same card.
 // A missing or conflicting record disarms the route. Never send a fallback
 // anchor that could create a record after the hub has forgotten it.
-func (c Config) Update(ctx context.Context, v Lease, worker string, analysis any) error {
+func (c Config) Update(ctx context.Context, v Lease, worker string, card Card) error {
 	if !v.Completed || !v.OK || v.LeaseToken == "" || v.EpisodeID == "" {
 		return ErrLost
 	}
-	return c.submit(ctx, v, worker, analysis)
+	return c.submit(ctx, v, worker, card)
 }
-func (c Config) submit(ctx context.Context, v Lease, worker string, analysis any) error {
+func (c Config) submit(ctx context.Context, v Lease, worker string, card Card) error {
 	var receipt struct {
 		OK        bool
 		EpisodeID string
 	}
-	if e := c.run(ctx, "complete", map[string]any{"id": v.EpisodeID, "body": map[string]any{"workerId": worker, "leaseToken": v.LeaseToken, "analysis": analysis}}, &receipt); e != nil {
+	if e := c.run(ctx, "complete", map[string]any{"id": v.EpisodeID, "expected": card.Wire, "body": map[string]any{"workerId": worker, "leaseToken": v.LeaseToken, "analysis": card.Source}}, &receipt); e != nil {
 		return e
 	}
 	if !receipt.OK || receipt.EpisodeID != "" && receipt.EpisodeID != v.EpisodeID {

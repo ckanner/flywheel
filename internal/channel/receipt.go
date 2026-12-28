@@ -22,14 +22,40 @@ type Conclusion struct {
 	Summary string `json:"lastSummary"`
 }
 type Submission struct {
-	Paper, Digest string
-	Prior         Conclusion
+	Paper, Digest, Wire string
+	Prior               Conclusion
+}
+
+// The hub omits empty slices in its GET response. Only coalesce those
+// specific fields. Extra attributes, changed evidence and array order must
+// all affect the digest, even when the visible summary is unchanged.
+func cardDigest(b json.RawMessage) (string, error) {
+	var card map[string]any
+	if task.DecodeInput(b, &card) != nil || card["schemaVersion"] != "alert-analysis/v2" {
+		return "", errors.New("未能核对中枢的结论")
+	}
+	omit := func(m map[string]any, name string) {
+		if a, ok := m[name].([]any); ok && len(a) == 0 {
+			delete(m, name)
+		}
+	}
+	omit(card, "recommendedActions")
+	omit(card, "hypotheses")
+	if items, ok := card["hypotheses"].([]any); ok {
+		for _, item := range items {
+			h, _ := item.(map[string]any)
+			omit(h, "supportingEvidence")
+			omit(h, "counterEvidence")
+		}
+	}
+	return sum(card), nil
 }
 
 func (r *Route) confirm() {
 	r.Completed, r.Lease.Completed, r.Sent, r.Last = true, true, r.Pending.Digest, r.Pending.Paper
 	prior := r.Pending.Prior
 	r.Prior = &prior
+	r.SentWire = r.Pending.Wire
 	r.Pending = nil
 }
 func (r *Route) lost() {
@@ -46,14 +72,14 @@ func (d *Driver) reconcile(ctx context.Context, p Entry, r *Route) error {
 	case v.EpisodeID != r.AlertID || v.ClaimedBy != r.Worker || v.ChatID != r.Chat || v.CardMessageID != r.Root:
 		r.lost()
 	case v.TriageState == "completed":
-		var actual Analysis
-		if task.DecodeInput(v.Analysis, &actual) != nil {
-			return errors.New("未能核对中枢的结论")
+		actual, err := cardDigest(v.Analysis)
+		if err != nil {
+			return err
 		}
-		switch sum(actual) {
-		case r.Pending.Digest:
+		switch actual {
+		case r.Pending.Wire:
 			r.confirm()
-		case r.Sent:
+		case r.SentWire:
 			// The previous update stands. Re-read the live report on retry.
 			r.Pending = nil
 		default:

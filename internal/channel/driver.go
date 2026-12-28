@@ -29,9 +29,9 @@ type Hub interface {
 	Eligible(context.Context, json.RawMessage, time.Time) (bool, error)
 	Claim(context.Context, string, string, string) (sre.Lease, error)
 	Renew(context.Context, sre.Lease, string, string) (sre.Lease, error)
-	Validate(context.Context, any) error
-	Complete(context.Context, sre.Lease, string, any) error
-	Update(context.Context, sre.Lease, string, any) error
+	Validate(context.Context, any) (sre.Card, error)
+	Complete(context.Context, sre.Lease, string, sre.Card) error
+	Update(context.Context, sre.Lease, string, sre.Card) error
 }
 type Observation struct {
 	Instance, Paper string

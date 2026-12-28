@@ -140,7 +140,12 @@ func (d *Driver) publish(ctx context.Context, r Route) error {
 	if !ok || r.Sent == sum(a) {
 		return nil
 	}
-	if err := d.Hub.Validate(ctx, a); err != nil {
+	card, err := d.Hub.Validate(ctx, a)
+	if err != nil {
+		return err
+	}
+	wire, err := cardDigest(card.Wire)
+	if err != nil {
 		return err
 	}
 	current, e := d.Tasks.Inspect(ctx, r)
@@ -151,7 +156,7 @@ func (d *Driver) publish(ctx context.Context, r Route) error {
 	if !ok || current.Instance != r.Instance || current.Paper != o.Paper || sum(check) != sum(a) || !d.ready(r) {
 		return nil
 	}
-	r.Pending = &Submission{Paper: o.Paper, Digest: sum(a), Prior: Conclusion{At: d.now().UnixMilli(), Outcome: a.Outcome, Summary: a.Summary}}
+	r.Pending = &Submission{Paper: o.Paper, Digest: sum(a), Wire: wire, Prior: Conclusion{At: d.now().UnixMilli(), Outcome: a.Outcome, Summary: a.Summary}}
 	if e = d.Store.record(Entry{}, &r, ""); e != nil {
 		return e
 	}
@@ -160,11 +165,11 @@ func (d *Driver) publish(ctx context.Context, r Route) error {
 		return d.Store.record(Entry{}, &r, "")
 	}
 	if r.Completed {
-		e = d.Hub.Update(ctx, r.Lease, r.Worker, a)
+		e = d.Hub.Update(ctx, r.Lease, r.Worker, card)
 	} else if r.Lease.LeaseExpiresAtMS <= d.now().UnixMilli() {
 		e = sre.ErrLost
 	} else {
-		e = d.Hub.Complete(ctx, r.Lease, r.Worker, a)
+		e = d.Hub.Complete(ctx, r.Lease, r.Worker, card)
 	}
 	if errors.Is(e, sre.ErrLost) {
 		r.lost()
