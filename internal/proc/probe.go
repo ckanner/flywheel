@@ -46,7 +46,11 @@ func OldJudgePhase() string {
 	return ""
 }
 
-const Closing = "收尾"
+const (
+	Closing    = "收尾"
+	probeScan  = 20 * time.Millisecond
+	probeRetry = 40 * time.Millisecond
+)
 
 func probeWait() time.Duration { return max(300*time.Millisecond, task.RunWait()/10) }
 
@@ -120,6 +124,7 @@ type responder struct {
 	done    chan struct{}
 	phase   atomic.Value
 	closing atomic.Bool
+	polled  bool // owned by the judge loop
 }
 
 // 旁听先于读规格启动，跟着主循环发布的阶段取期限，不并发读正在更新的配置。
@@ -150,7 +155,7 @@ func (j *Judge) Listen() func() {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		t := time.NewTicker(20 * time.Millisecond)
+		t := time.NewTicker(probeScan)
 		defer t.Stop()
 		var previous []string
 		clean := time.After(2 * s.phase.Load().(probeStage).wait)
@@ -253,6 +258,18 @@ func (j *Judge) Leaving() {
 	if j.probe != nil {
 		j.probe.closing.Store(true)
 	}
+}
+
+// AnswerBeforePoll lets a pending find cross the gap between two probes
+// before the first potentially slow Git scan. Only the live main loop can
+// answer. No readiness information carries over to subsequent probes.
+func (j *Judge) AnswerBeforePoll(a Answer, wait time.Duration) {
+	if !j.probe.polled {
+		j.probe.polled = true
+		// Allow a retry, the inbox scan and one more cycle for scheduling.
+		wait = max(wait, min(task.ReadyWait(), 2*(probeRetry+probeScan)))
+	}
+	j.Answer(a, wait)
 }
 
 func (j *Judge) Answer(a Answer, wait time.Duration) {
@@ -441,7 +458,7 @@ func WaitReady(restart func()) Answer {
 		if task.Read(task.Dir+"failure.json", &f) && f.Held {
 			task.Check(errors.New(f.String()))
 		}
-		time.Sleep(40 * time.Millisecond)
+		time.Sleep(probeRetry)
 	}
 	task.Check(fmt.Errorf("等待 %s，裁判仍未就绪：%s", time.Since(start).Round(time.Millisecond), why))
 	return Answer{}

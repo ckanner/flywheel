@@ -290,7 +290,7 @@ func judge(parent int, status *proc.Judge) {
 					if slices.Contains(j.Held, "startup") {
 						why = j.StartupLine
 					}
-					status.Answer(j.readiness(proc.Answer{Ready: true, Phase: why}), schedule.readyWait())
+					status.AnswerBeforePoll(j.readiness(proc.Answer{Ready: true, Phase: why}), schedule.readyWait())
 					schedule.afterReady()
 					status.Enter("轮询")
 					j.tick()
