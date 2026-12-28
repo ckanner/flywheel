@@ -65,16 +65,59 @@ func Test01KilledBeforeKnock(t *testing.T) {
 	})
 }
 
+// 裁判已经记下送出，客户端还没开始这一轮。等新裁判接手后才准许它读信。
+func (l *lab) killWithKnockInFlight() (string, int) {
+	l.Helper()
+	l.oneReturn()
+	l.book("knock", rule{"when": "-", "hold": "路上"})
+	l.open()
+	l.untilLog("敲门在路上", 1, holding("路上"))
+	l.poll("裁判记下送出去了", func() bool { return l.s5Events("sent") > 0 })
+	first := l.state().Gate.Letter
+	if first == nil || first.State != "knocked" || len(first.Knocks) != 1 || first.Tries != 0 {
+		l.fail("没有杀在第一次送出后、确认之前：%+v", first)
+	}
+	l.killJudge()
+	return strconv.Itoa(first.ID), first.Knock
+}
+
 func Test02KilledAfterKnock(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
-		l.oneReturn()
-		l.book("knock", rule{"when": "-", "times": 1, "hold": "路上"}) // 敲了，还没到
-		l.open()
-		l.untilLog("敲门在路上", 1, holding("路上"))
-		l.killJudge()
+		// 用实际的送达期限。换裁判不该耗完三次加速的重试。
+		delete(l.spec["ms"].(map[string]int), "lost")
+		id, knock := l.killWithKnockInFlight()
 		l.release("路上")
+		l.untilLog("原来的敲门开始这一轮", 1, began(knock))
 		l.merge(expect{})
 		l.adopted()
+		if l.count(did(id)) != 1 || l.letterWith("fix 意见1") != id || l.s5Events("gate.knock") != 2 {
+			l.fail("开工后该只敲一次，只办一次原来的第 %s 封信", id)
+		}
+	})
+}
+
+// 同一个落点，沿用短期限。这一回等三次都判成没送到，才放开迟到的敲门。
+func Test02KilledAfterKnockThenNoDoor(t *testing.T) {
+	doors(t, func(t *testing.T, l *lab) {
+		id, knock := l.killWithKnockInFlight()
+		q := l.untilWait("stuck")
+		g := l.state().Gate
+		if g.Wait == nil || g.Wait.Arg != "nodoor" || g.Letter == nil || strconv.Itoa(g.Letter.ID) != id ||
+			g.Letter.Lost != 3 || len(g.Letter.Knocks) != 3 || g.Letter.Tries != 0 {
+			l.fail("未送达的三次不能当成办过：%+v %+v", g.Wait, g.Letter)
+		}
+		l.release("路上")
+		l.untilLog("第一次敲门迟到", 1, began(knock))
+		l.untilLog("读到原信已经作废", 1, reads(id, "作废"))
+		if w := l.state().Gate.Wait; w == nil || w.ID != q || l.s5Events("gate.knock") != 4 {
+			l.fail("开工和三次未送达以后，该停在原来的问题上：%+v", w)
+		}
+		l.do("decide", strconv.Itoa(q), "keep", "再敲")
+		l.merge(expect{stuck: []string{"nodoor"}})
+		l.adopted()
+		if next := l.letterWith("fix 意见1"); next == "" || next == id || l.count(did(id)) != 0 || l.count(reads(id, "有效")) != 0 {
+			l.fail("应答后只能照新信办，原信 %s，新信 %s", id, next)
+		}
 	})
 }
 
