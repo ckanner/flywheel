@@ -387,7 +387,22 @@ func TestTimesInTheLogDecideNothing(t *testing.T) {
 			l.book("knock", rule{"when": "-", "times": 1, "do": "lose"})
 		}, func(l *lab) {
 			l.untilLog("敲过了，丢了", 1, ev("knocked"))
-			l.r5Looked("judge", 30) // 等它记下“送出去了”
+			// Waiting for a fixed number of polls can cross the loss
+			// deadline. Crash after the first send is durable, before retry.
+			l.poll("记下丢失的那次敲门", func() bool {
+				var state struct {
+					status
+					Sent    int64
+					Knock   int
+					Opening bool
+				}
+				if json.Unmarshal([]byte(read(l.taskDir()+"/state.json")), &state) != nil {
+					return false
+				}
+				x := state.Gate.Letter
+				return x != nil && x.State == "knocked" && x.Lost == 0 && !state.Opening &&
+					state.Sent != 0 && x.Knock == state.Knock
+			})
 		}, 4 * time.Second},
 		{"停下的钩子没来", func(l *lab) {
 			l.spec["ms"] = map[string]int{"poll": 50, "grace": 4000, "lost": 60000, "hook": 5000}
@@ -420,6 +435,13 @@ func TestTimesInTheLogDecideNothing(t *testing.T) {
 				c.at(l)
 				l.killBoth()
 				l.poll("父子都没了", l.noRun)
+				if i == 0 {
+					var frozen status
+					l.ok(json.Unmarshal([]byte(read(l.taskDir()+"/state.json")), &frozen))
+					if x := frozen.Gate.Letter; x == nil || x.State != "knocked" || x.Lost != 0 || l.count(ev("knocked")) != 1 {
+						l.fail("停机前应该还在等第一次重敲，实际是 %+v", x)
+					}
+				}
 				l.r5Shift(by)
 				l.must("find")
 				back := born(l.r5Steady())
