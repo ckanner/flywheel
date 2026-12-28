@@ -56,3 +56,35 @@ func TestBudgetNeedsHumanExtension(t *testing.T) {
 		}
 	}
 }
+
+// The turn or worker can finish between the poll's first limit check
+// and the next gate decision. Resume must keep the unissued work.
+func TestBudgetBeforeNextLetter(t *testing.T) {
+	for _, byTurn := range []bool{true, false} {
+		j := newJudge(t)
+		task.Config.Limits = &task.Limits{Calls: 1}
+		j.Usage = &task.Usage{Mode: "work"}
+		if byTurn {
+			j.Turn = "last"
+			j.Usage.Turns = 1
+		}
+		if j.guardUsage(task.RuntimeNow()) {
+			t.Fatal("blocked before the last result")
+		}
+		if byTurn {
+			j.Turn = ""
+		} else {
+			j.Usage.Calls++
+		}
+		d, tree := facts{Code: "A"}, task.Snapshot{Code: "A"}
+		j.advance(d, tree)
+		if j.Service == nil || j.Service.Kind != task.Budget || !j.Gate.Paused || j.Gate.Letter != nil {
+			t.Fatalf("expected a budget stop before dispatch, got %+v, %+v", j.Service, j.Gate.Letter)
+		}
+		j.recoverService(true)
+		j.advance(d, tree)
+		if j.Service != nil || j.Gate.Paused || j.Gate.Letter == nil || j.Gate.Letter.State != "knocked" || j.Granted.Calls != 1 {
+			t.Fatal("explicit allowance did not resume the same work")
+		}
+	}
+}

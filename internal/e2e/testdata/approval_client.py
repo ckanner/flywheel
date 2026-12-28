@@ -245,6 +245,20 @@ def develop():
         n = int(name[1])
         letter = Path(name[0]).read_text()
         assert "状态：有效" in letter
+        if (chat.parent / "repeat-question").exists():
+            # Keep submitting a question for the original contract, even
+            # when the next letter contains the answer and a newer version.
+            with (chat.parent / "turns").open("a") as f:
+                print(n, "answer" if "- answer " in letter else "first", file=f)
+            question = dict(id="again", contract=1, question="保留哪一份？",
+                            options=[dict(key="1", text="第一份", kind="choice")])
+            Path(".fw/mail/question.json").write_text(json.dumps(question))
+            send("Stop")
+            add(type="system", subtype="turn_duration", promptId=turn)
+            prompt = sleeper.stderr.read().decode().strip()
+            if sleeper.wait() != 2:
+                return
+            continue
         if blocks:
             content="correct"
             if "第 2 块" in Path(".fw/task.md").read_text():

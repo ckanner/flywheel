@@ -29,6 +29,7 @@ func TestApprovedNeon(t *testing.T)             { approvedLoop(t, "neon") }
 func TestApprovedMovedBeforeApply(t *testing.T) { approvedLoop(t, "moved") }
 func TestApprovedNativeLoop(t *testing.T)       { approvedLoop(t, "direct") }
 func TestApprovedIntegration(t *testing.T)      { approvedLoop(t, "integrate") }
+func TestApprovedTurnBudget(t *testing.T)       { approvedLoop(t, "budget") }
 func TestApprovedHungClient(t *testing.T)       { approvedLoop(t, "hung") }
 func TestApprovedSwitchReviewer(t *testing.T)   { approvedLoop(t, "switch") }
 func TestApprovedLoginRecovery(t *testing.T) {
@@ -81,6 +82,10 @@ func approvedLoop(t *testing.T, mode string) {
 `
 	l.write(l.home+"/config.toml", fmt.Sprintf("[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n", exe, exe))
 	l.write(l.dir+"/project.toml", "[git]\nfrom='main'\ninto='main'\n[check.all]\nrun='"+command+"'\n[paths]\ntests=['test_*.py']\n")
+	if mode == "budget" {
+		l.write(l.home+"/config.toml", "[limits]\ncalls=3\n"+read(l.home+"/config.toml"))
+		l.write(l.home+"/repeat-question", "")
+	}
 	if mode == "hung" {
 		l.write(l.home+"/config.toml", fmt.Sprintf("[limits]\nstall_seconds=3\n[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n", exe, exe))
 		l.write(l.home+"/hang", "")
@@ -143,6 +148,10 @@ func approvedLoop(t *testing.T, mode string) {
 	invoke(true, "approve", l.task, "--revision", v0.Revision)
 	clone := o.Tree
 	l.tree = clone
+	if mode == "budget" {
+		checkTurnBudget(l)
+		return
+	}
 	if mode == "hung" {
 		pending := func(s status) bool {
 			return slices.Contains(s.Held, "provider") && strings.Contains(s.Line, "没有新输出") && s.NeedsYou
@@ -896,4 +905,40 @@ print(json.dumps(dict(status="SUCCESS",conversation_id="lesson",response=json.du
 		l.Fatal(v)
 	}
 	invoke(false, "learn", l.task, "accept", key)
+}
+
+// Count deliveries from the other side of the hook, independently of the
+// usage projection. A stale question is discarded, not a fresh allowance.
+func checkTurnBudget(l *lab) {
+	l.do("answer", task.Num(l.untilWait("question")), "1")
+	check := func(limit int) {
+		l.poll("开发轮次用尽后暂停", func() bool {
+			var s task.State
+			if task.ReadJSON(l.home+"/tasks/"+l.task+"/state.json", &s) != nil {
+				return false
+			}
+			rows := strings.Fields(read(l.home + "/turns"))
+			if len(rows) > 2*limit {
+				l.fail("次数用尽后仍收到下一封信 %v", rows)
+			}
+			if s.Usage == nil || s.Usage.Turns < limit || s.Service == nil {
+				return false
+			}
+			if s.Service.Kind != task.Budget || !s.Gate.Paused || s.Usage.Spent().Calls != limit || s.Granted.Calls != limit-3 ||
+				len(rows) != 2*limit || rows[1] != "first" || rows[0] == rows[2] {
+				l.fail("本轮上限或收信记录不符 %v %+v %+v", rows, s.Usage, s.Service)
+			}
+			for i := 2; i < len(rows); i += 2 {
+				if rows[i] != rows[2] || rows[i+1] != "answer" {
+					l.fail("重复问题改变了已答复的信 %v", rows)
+				}
+			}
+			return true
+		})
+	}
+	check(3)
+	l.killJudge()
+	check(3)
+	l.do("resume")
+	check(6)
 }

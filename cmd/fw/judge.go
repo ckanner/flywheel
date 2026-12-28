@@ -1985,6 +1985,12 @@ func (j *runner) advance(d facts, t task.Snapshot) {
 				return
 			}
 		}
+		// Reading the transcript or accepting a job result can finish the
+		// last allowed call during this poll. Do not issue a fresh knock
+		// before the next poll gets a chance to observe that boundary.
+		if j.pauseBeforeDispatch() {
+			return
+		}
 		switch j.record("step", d) {
 		case "reject", "drop":
 			// 只移走规格已经处理的输入。重新读两种来源，新来的问题仍排在申诉前。
@@ -2287,6 +2293,9 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 		// 旧客户端可能在裁判等座位锁期间才写下开始，换代之前读完最后这段。
 		j.transcript(j.currentView())
 		j.timeout()
+		if j.pauseBeforeDispatch() {
+			return
+		}
 		// 启动号变了时，用 changeSource 确认是否提交分界再起新客户端。
 		if j.Gate.Launch > 1 && j.Boundary < j.Gate.Launch {
 			act := changeSource(changeInput{

@@ -92,6 +92,13 @@ func (j *runner) guardUsage(now task.Runtime) bool {
 	j.stalled(role, door, now)
 	return true
 }
+
+// Only recheck after the current turn and worker have ended. An in-flight
+// turn may use its last call, and its activity is sampled at poll entry.
+func (j *runner) pauseBeforeDispatch() bool {
+	return task.Config.Limits != nil && j.Turn == "" && j.job == nil && j.guardUsage(task.RuntimeNow())
+}
+
 func (j *runner) stalled(role, door string, now task.Runtime) {
 	count := 1
 	if b := j.Retrying; b != nil && b.Kind == task.Stalled && b.Stage == role {
