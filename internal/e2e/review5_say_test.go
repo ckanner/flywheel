@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	_ "embed"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
@@ -94,6 +96,12 @@ func (l *lab) r5Other(home, task string, f func()) {
 	f()
 	l.home, l.task = h, was
 }
+
+// CI runs each place in its own process. Check the whole inventory even
+// when -run will select only one column of the matrix.
+//
+//go:embed testdata/suggestions.json
+var suggestionMatrix []byte
 
 // AC02、AC03、AC06、AC08，AG02–AG05 每一句叫人敲命令的话 × 人站的每一个地方，照抄都要成。
 // 叫人去动的，只能是说话的这一件自己，或者一件确认已经不在干活的。
@@ -486,9 +494,19 @@ func TestEveryCommandWeSuggestWorks(t *testing.T) {
 			l.poll("都退了", l.noRun)
 		}
 	}
+	var matrix struct{ Places, Scenes []string }
+	if err := json.Unmarshal(suggestionMatrix, &matrix); err != nil {
+		t.Fatal(err)
+	}
+	if len(matrix.Scenes) < 29 || !slices.Equal(slices.Sorted(maps.Keys(scenes)), matrix.Scenes) {
+		t.Fatal("提示命令的场景与验收清单不一致")
+	}
+	if !slices.Equal(matrix.Places, []string{"普通终端", "客户端里", "别的任务的格子里", "HOME 不一样的终端", "别的数据目录下"}) {
+		t.Fatal("提示命令的执行环境与验收清单不一致")
+	}
 	n := 0
 	for name, scene := range scenes {
-		for _, place := range []string{"普通终端", "客户端里", "别的任务的格子里", "HOME 不一样的终端", "别的数据目录下"} {
+		for _, place := range matrix.Places {
 			door := []string{"claude", "codex"}[n%2]
 			n++
 			t.Run(name+"/"+place, func(t *testing.T) {
