@@ -344,6 +344,11 @@ func (l *lab) wasKilled() {
 // long 是长的那条路：答题、裁定、改约定、返工、点头都要你来。
 func (l *lab) persist(long bool) {
 	l.Helper()
+	l.persistWithDelay(long, 0)
+}
+
+func (l *lab) persistWithDelay(long bool, delay time.Duration) {
+	l.Helper()
 	spec := l.dir + "/spec.json"
 	l.writeSpec(spec)
 	l.ctl("open", spec)
@@ -383,6 +388,9 @@ func (l *lab) persist(long bool) {
 			continue
 		}
 		if s.Gate.Done {
+			if delay > 0 && !l.killed() {
+				time.Sleep(delay)
+			}
 			break
 		}
 		id := ""
@@ -404,6 +412,10 @@ func (l *lab) persist(long bool) {
 			}
 			once("在 "+id, "decide", id, "keep", "再敲")
 		case "deliver":
+			if delay > 0 && !told["seen "+id] && !l.killed() {
+				told["seen "+id] = true
+				time.Sleep(delay)
+			}
 			// 办过哪几件返工，看假客户端自己的账，不问裁判
 			var reworked []string
 			changed := false
@@ -647,7 +659,7 @@ func killAll(t *testing.T, long bool, step int, final string) {
 					how, hit := killOne(t, door, steps, p.inst, p.n, func(l *lab) { l.way(long) }, long, final, ref.happened, false, span{})
 					what, by := fmt.Sprintf("%s 第 %d 步 %s", p.inst, p.n, steps[p.n-1].place), "" // 不从计划里减：按实例列出来，写进汇总
 					if how == "" || how == "first" {
-						t.Logf("十二遍都没走到 %s 的第 %d 个落点（%s）", p.inst, p.n, name)
+						t.Logf("十二遍都没走到 %s 的第 %d 个落点（%s），目标 %s，其他位置 %s", p.inst, p.n, name, steps[p.n-1].place, hit)
 						by = sparedBy(t, door, p.inst, steps[p.n-1].place)
 					}
 					mu.Lock()
@@ -702,11 +714,21 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 		setup(l)
 		// After three misses, try a slow rescan as well. The original
 		// reference and all positions, identities and checks stay fixed.
+		var delay time.Duration
 		if try >= 3 && try < 8 && host() == "none" {
 			l.write(l.home+"/slow-rescan", "")
+			// When the successful review and delivery share a poll, even
+			// the deferred check-tree removal has a different last event.
+			// Vary the observation time and the user's reaction independently.
+			if try == 5 || try == 7 {
+				l.write(l.home+"/late-review", "")
+			}
+			if try == 4 || try == 7 {
+				delay = 700 * time.Millisecond
+			}
 		}
 		l.armInstance(inst, how)
-		l.persist(long)
+		l.persistWithDelay(long, delay)
 		if !l.killed() { // 没杀到也是完整的一遍：结果和残留照样核对，再换一块场地
 			l.settled()
 			l.noPane()

@@ -17,10 +17,11 @@ import (
 // delay this observer. Never change the clock, insert an event, consume a
 // request, or choose the outcome of a client, a job or a kill.
 type faultSchedule struct {
-	checked, active, ready, slow bool
-	last                         int
-	waited                       string
-	turn                         string
+	checked, active, ready, slow, lateReview bool
+	review                                   string
+	last                                     int
+	waited                                   string
+	turn                                     string
 }
 
 func (s *faultSchedule) enabled() bool {
@@ -31,6 +32,8 @@ func (s *faultSchedule) enabled() bool {
 		if s.active {
 			_, err := os.Stat(task.Home + "/slow-rescan")
 			s.slow = err == nil
+			_, err = os.Stat(task.Home + "/late-review")
+			s.lateReview = err == nil
 		}
 	}
 	if !s.active {
@@ -136,6 +139,13 @@ func (s *faultSchedule) afterReady() {
 // write can then be reached even on a host where the check cost most of the
 // quiet period. No deadline, event, clock reading or kill criterion changes.
 func (s *faultSchedule) afterPoll(j *runner, next int64) int64 {
+	// A review may finish on either side of the quiet interval. A fast
+	// replay must also exercise a result collected after that interval.
+	// New inbox items still interrupt the wait in the ordinary way.
+	if s.lateReview && j.job != nil && j.job.Kind == "review" && s.review != j.job.Out && !j.Stopped && s.enabled() {
+		s.review = j.job.Out
+		return max(next, j.LastGate.Stir+task.QuietWait().Milliseconds())
+	}
 	if !s.slow || j.Rounds <= s.last || !s.enabled() || j.Stopped || j.Gate.Paused || j.Gate.Done || !j.awaitingQuiet(facts{}, j.currentView()) {
 		return next
 	}
