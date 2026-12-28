@@ -39,7 +39,7 @@ func (j *runner) startProbe(b task.Blocked) {
 	task.Mk(tree)
 	task.Mk(out)
 	task.Save(out+"/input.json", b)
-	vars := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
+	vars := append(hook.CleanEnv(true), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
 	j.job = proc.Start("capacity", []string{task.Self, "stage", task.ID, "capacity", key}, tree, out, vars, key)
 }
 

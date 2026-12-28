@@ -11,6 +11,7 @@ import (
 
 	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/issue"
+	"github.com/ckanner/flywheel/internal/sandbox"
 	"github.com/ckanner/flywheel/internal/sre"
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -20,7 +21,7 @@ import (
 type OnCall struct{ Dir string }
 
 func LocalOnCall() OnCall {
-	root := os.Getenv("MECLAW_ONCALL_STATE_DIR")
+	root := os.Getenv(sandbox.OnCallDirEnv)
 	if root == "" {
 		if home, err := os.UserHomeDir(); err == nil {
 			root = filepath.Join(home, ".local/state/meclaw-oncall")

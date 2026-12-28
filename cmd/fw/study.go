@@ -82,7 +82,7 @@ func (j *runner) pollStudy() {
 		task.Mk(tree)
 		task.Mk(out)
 		task.Save(out+"/input.json", in)
-		env := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
+		env := append(hook.CleanEnv(true), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
 		j.job = proc.Start(stage, []string{task.Self, "stage", task.ID, stage, key}, tree, out, j.callEnv(env), key)
 		return
 	}

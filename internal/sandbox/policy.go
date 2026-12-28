@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+// OnCallDirEnv points to the same private state for the claim guard and client sandboxes.
+const OnCallDirEnv = "MECLAW_ONCALL_STATE_DIR"
+
 var Settings = []string{".git", ".mcp.json", ".agents", ".gemini", ".claude", ".codex"}
 
 // Private must also cover the login files of clients other than the current one.
@@ -18,7 +21,7 @@ func Private(home, fwHome string) []string {
 	for _, rel := range []string{".aws", ".ssh", ".gnupg", ".config/gh", ".config/gcloud", ".config/rex", ".local/state/meclaw-oncall", ".lark-cli", ".config/lark-cli", ".config/lark", ".kube", ".docker", ".git-credentials", ".npmrc", ".netrc", ".claude", ".claude.json", ".codex", ".gemini", ".flywheel", "Library/Keychains", "Library/Application Support/com.superlogical.rex"} {
 		paths = append(paths, filepath.Join(home, rel))
 	}
-	if p := os.Getenv("MECLAW_ONCALL_STATE_DIR"); filepath.IsAbs(p) {
+	if p := os.Getenv(OnCallDirEnv); filepath.IsAbs(p) {
 		paths = append(paths, filepath.Clean(p))
 	}
 	if fwHome != "" {

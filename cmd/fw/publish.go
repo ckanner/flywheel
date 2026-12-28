@@ -113,7 +113,7 @@ func (j *runner) startPublic() {
 	task.Mk(out)
 	task.Save(out+"/input.json", p)
 	key := publicKey(p)
-	vars := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
+	vars := append(hook.CleanEnv(true), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
 	if v := os.Getenv("SSH_AUTH_SOCK"); v != "" {
 		vars = append(vars, "SSH_AUTH_SOCK="+v)
 	}

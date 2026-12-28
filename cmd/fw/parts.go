@@ -161,7 +161,7 @@ func invokePart(ctx context.Context, version string, argv ...string) error {
 	defer cancel()
 	c := exec.CommandContext(ctx, task.Self, append([]string{"ctl"}, argv...)...)
 	c.Dir = task.Home
-	c.Env = append(slices.DeleteFunc(hook.CleanEnv(), func(s string) bool { return strings.HasPrefix(s, "FW_OUT=") }),
+	c.Env = append(slices.DeleteFunc(hook.CleanEnv(true), func(s string) bool { return strings.HasPrefix(s, "FW_OUT=") }),
 		"FW_HOME="+task.Home, "REX_SERVER="+h.Server, "FW_HOST="+h.Mode, "FW_REX="+h.Rex, panelEnv+"="+version)
 	c.WaitDelay = time.Second
 	if e := c.Run(); e != nil {

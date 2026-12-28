@@ -67,7 +67,7 @@ func (j *runner) pollInspection() {
 		tree, out := dir+"/tree", dir+"/out"
 		task.Mk(tree)
 		task.Mk(out)
-		env := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
+		env := append(hook.CleanEnv(true), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
 		j.job = proc.Start("inspect", []string{task.Self, "stage", task.ID, "inspect", key}, tree, out, j.callEnv(env), key)
 		return
 	}

@@ -97,7 +97,7 @@ func (j *runner) startDraft(kind, key string, input any) error {
 	}
 	task.Mk(out)
 	task.Save(out+"/input.json", input)
-	vars := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
+	vars := append(hook.CleanEnv(true), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
 	cmd := []string{task.Self, "stage", task.ID, kind, key}
 	handed = true
 	j.job = proc.Start(kind, cmd, tree, out, j.callEnv(vars), key)

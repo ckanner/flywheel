@@ -136,9 +136,8 @@ func (r rexTerminal) launch(role string, args []string, issue func() Pane, check
 		if role == "run" && os.Getenv("FW_REDUCE_MOTION") == "1" {
 			cmd = append(cmd, "--env", "FW_REDUCE_MOTION=1")
 		}
-		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none",
-			"--env", "FW_HOME="+task.Home, "--env", "REX_SERVER="+h.Server,
-			"--env", task.InstanceEnv(), "--json", "--")
+		cmd = append(cmd, "-c", task.Config.Tree, "--keep-open", "--shell=none")
+		cmd = append(h.paneEnv(cmd), "--env", task.InstanceEnv(), "--json", "--")
 		// 起动登记本身也可能只写到一半。exec 保留进程号，先给这一格留下线索。
 		cmd = append(cmd, "/bin/sh", "-c", `printf '%s\n' "$$" > "$0.tmp" && /bin/mv -f "$0.tmp" "$0" || exit 1; exec "$@"`, p.Gen.ExecPID())
 		cmd = append(cmd, task.Self)

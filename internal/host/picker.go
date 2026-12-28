@@ -3,8 +3,11 @@ package host
 import (
 	"context"
 	"errors"
-	"github.com/ckanner/flywheel/internal/task"
+	"os"
 	"path/filepath"
+
+	"github.com/ckanner/flywheel/internal/sandbox"
+	"github.com/ckanner/flywheel/internal/task"
 )
 
 // This is only the pre-task selection. It cannot run a client in the repo
@@ -25,8 +28,19 @@ func (h *Host) Listener(ctx context.Context) error {
 	h.CheckVersion()
 	return h.named(ctx, "飞轮", task.Home, []string{"listen"})
 }
+
+// Rex builds the pane environment from its server. Forward the directory
+// used by this caller's ownership check, never the daemon's credentials.
+func (h *Host) paneEnv(cmd []string) []string {
+	cmd = append(cmd, "--env", "FW_HOME="+task.Home, "--env", "REX_SERVER="+h.Server)
+	if root := os.Getenv(sandbox.OnCallDirEnv); root != "" {
+		cmd = append(cmd, "--env", sandbox.OnCallDirEnv+"="+root)
+	}
+	return cmd
+}
+
 func (h *Host) named(ctx context.Context, title, root string, argv []string) error {
-	cmd := []string{"new", title, "--shell=none", "-c", root, "--env", "FW_HOME=" + task.Home, "--env", "REX_SERVER=" + h.Server}
+	cmd := h.paneEnv([]string{"new", title, "--shell=none", "-c", root})
 	if h.Rex != "" {
 		cmd = append(cmd, "--env", "FW_REX="+h.Rex)
 	}

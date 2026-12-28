@@ -92,6 +92,6 @@ func (j *runner) remind() {
 	tree, out := dir+"/tree", dir+"/out"
 	task.Mk(tree)
 	task.Mk(out)
-	env := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
+	env := append(hook.CleanEnv(true), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_OUT="+out)
 	j.noticeJob = proc.Start("remind", []string{task.Self, "stage", task.ID, "remind", key}, tree, out, env, key)
 }

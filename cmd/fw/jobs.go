@@ -169,7 +169,7 @@ func (j *runner) start(t task.Snapshot) {
 	}
 	j.result("铺检查副本", nil)
 	task.Mk(out)
-	env := append(hook.CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_SEGMENT="+task.Num(g.Segment), "FW_CONTRACT="+task.Num(g.Contract), "FW_TREE="+t.Code, "FW_CASES="+tree+"/.fw/cases.json", "FW_OUT="+out)
+	env := append(hook.CleanEnv(c.Order != ""), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_SEGMENT="+task.Num(g.Segment), "FW_CONTRACT="+task.Num(g.Contract), "FW_TREE="+t.Code, "FW_CASES="+tree+"/.fw/cases.json", "FW_OUT="+out)
 	if c.Order != "" {
 		i := j.flowInput()
 		if !i.Valid() {

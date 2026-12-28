@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ckanner/flywheel/internal/proc"
+	"github.com/ckanner/flywheel/internal/sandbox"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -28,14 +29,17 @@ func settings(door string) any {
 	}
 	return map[string]any{"hooks": hooks}
 }
-func CleanEnv() []string {
+
+// Only fw itself needs the on-call path to protect that directory inside
+// its workers. Keep it out of user commands and client environments.
+func CleanEnv(internal bool) []string {
 	var clean []string
 	for _, kv := range task.ChildEnv(false) {
 		k, _, _ := strings.Cut(kv, "=")
 		if slices.Contains([]string{"FW_TASK", "FW_PID", "FW_HOME", "FW_SEAT", "FW_LAUNCH", "FW_SEAT_GEN"}, k) {
 			continue
 		}
-		if strings.HasPrefix(k, "FW_") || slices.Contains([]string{"HOME", "PATH", "TERM", "LANG", "USER", "SHELL", "TMPDIR"}, k) {
+		if internal && k == sandbox.OnCallDirEnv || strings.HasPrefix(k, "FW_") || slices.Contains([]string{"HOME", "PATH", "TERM", "LANG", "USER", "SHELL", "TMPDIR"}, k) {
 			clean = append(clean, kv)
 		}
 	}
@@ -47,7 +51,7 @@ func CleanEnv() []string {
 	return clean
 }
 func env(role string, n int) []string {
-	return append(CleanEnv(), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_LAUNCH="+task.Num(n), "FW_SEAT="+role, "FW_PID="+task.Num(os.Getpid()), "CODEX_HOME="+clientDir(role, n))
+	return append(CleanEnv(false), "FW_HOME="+task.Home, "FW_TASK="+task.ID, "FW_LAUNCH="+task.Num(n), "FW_SEAT="+role, "FW_PID="+task.Num(os.Getpid()), "CODEX_HOME="+clientDir(role, n))
 }
 func Seat(role string, n int, gen task.Generation, load func() *task.State) {
 	// 还没拿到座位锁就退出，也能让裁判分清早退和仍在启动。

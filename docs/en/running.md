@@ -422,6 +422,8 @@ fw start R19 --repo . --oncall "$key"
 
 The list reads only `~/.local/state/meclaw-oncall/episodes.json` or the snapshot under `MECLAW_ONCALL_STATE_DIR`. It does not need the daemon token, include incident text or run another listener. Starting a task verifies the selection again and fetches the issue with `gh` for a read-only investigation. Keep using the on-call plugin for incidents without a linked issue.
 
+If you use a custom state directory, set `MECLAW_ONCALL_STATE_DIR` to the same absolute path when starting Flywheel and the plugin. Flywheel forwards the path to its own Rex panes and workers so they can protect that directory. With `alerts` enabled, it checks the local daemon lock at startup and again before each new claim. A busy lock blocks new claims. The hub still owns existing leases. This check cannot detect a plugin on another machine.
+
 ### Automatic intake in Rex
 
 Automatic intake is off by default. Pasting an issue URL works independently. To subscribe only to GitHub issues, enable the repository, replay and a dedicated read key on the hub first. Set `$FW_HOME/channels.json` as follows. The alert tools are optional for this feed.
