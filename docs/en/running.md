@@ -251,7 +251,7 @@ A replacement writer starts a fresh session on the existing work after the previ
 
 Pass `--developer agy` to `fw prepare` or `fw start` for a small routine change. Use `开发：日常`. Antigravity runs Gemini Neon at high effort and Codex reviews it. Use the official CLI to sign in. Confirm trust only for the expected task worktree. The Gemini sandbox can block local services, so choose work that can be checked without running a local server in the developer session.
 
-The original project hook file stays in Git. Flywheel installs only its own `.agents/hooks.json` in the task checkout and checks it against the approved version. Never stage that file. While checks are running, the Stop hook can queue your typing. It releases on a human decision or provider hold. If you resume after it has released, send another message in the developer pane or reopen that seat to receive pending letters.
+The original project hook file stays in Git. Flywheel installs only its own `.agents/hooks.json` in the task checkout and checks it against the approved version. Never stage that file. While checks are running, the Stop hook can queue your typing. It releases on a human decision or provider hold. If Antigravity has already exited during review, Flywheel waits for a pending letter before automatically resuming that session with the letter as input. If it is still open and you resume after the hook has released, send another message in the developer pane or reopen that seat to receive pending letters.
 
 For Python unittest, map a case using the file and method name. The output `test_edge (test_api.Cases) ... ok` maps to `test_api.py#test_edge`.
 

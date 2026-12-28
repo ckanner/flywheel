@@ -65,6 +65,9 @@ func (v *livePage) waitFor(s *task.State, o flow.Order, page agreement.Page) str
 		v.choice("1", "听开发", "", false, "decide", id, "dev")
 		v.choice("2", "听评审", "", false, "decide", id, "review")
 	case "stuck":
+		if a.Arg == "nodoor" {
+			p.Detail = noDoorHelp
+		}
 		v.choice("1", "接着做", "", false, "decide", id, "keep")
 		v.choice("2", "换会话", "带着原来的约定开一份新的", false, "decide", id, "fresh")
 		v.choice("3", "先停下", "", false, "pause")

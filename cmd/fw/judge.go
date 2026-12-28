@@ -2241,6 +2241,13 @@ func (j *runner) checkHealth(role string, c proc.Client) {
 	}
 }
 
+// Antigravity can accept a new instruction on its command line or from
+// a synchronous Stop hook. Starting an empty client during a review would
+// create neither. This applies only after the old process has exited.
+func deferGeminiStart(s *task.State, door, role string, reopen bool) bool {
+	return role == "dev" && door == "agy" && !reopen && !hook.Pending(s)
+}
+
 func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 	lock, err := proc.Lock(task.Work(role+".lock"), end)
 	if err == nil {
@@ -2314,6 +2321,9 @@ func (j *runner) replaceSeat(role string, n int, reopen bool, end time.Time) {
 				return
 			}
 		}
+	}
+	if deferGeminiStart(j.State, nativeDoor(), role, reopen) {
+		return
 	}
 	if !reopen && seat.Phase == "healthy" && !seat.UserOpen && seat.Reopens >= task.ReopenLimit() {
 		m := nowMoment()

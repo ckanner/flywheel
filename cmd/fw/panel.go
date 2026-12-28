@@ -23,6 +23,8 @@ var reasons = map[string]string{
 	"nodoor": "信没送到，请帮忙", "noreceipt": "没收到回执，请帮忙", "noprogress": "改了几轮没进展，请定方向",
 }
 
+const noDoorHelp = "未关闭开发会话。选接着做后，在开发那格说一句话，等本轮结束后重新送信。也可以选择换会话。"
+
 func shortCode(code string) string { return code[:min(12, len(code))] }
 
 func finalizing(s *task.State) bool {
@@ -180,6 +182,9 @@ func (j *runner) draw() {
 		line("听开发 ·", task.Ctl("decide", id, home, page, "dev"))
 		line("听评审 ·", task.Ctl("decide", id, home, page, "review"))
 	case "stuck":
+		if a.Arg == "nodoor" {
+			line(noDoorHelp)
+		}
 		line("接着做 ·", task.Ctl("decide", id, home, page, "keep"), "[一句话]")
 		line("换会话 ·", task.Ctl("decide", id, home, page, "fresh"), "[一句话]")
 	case "deliver":

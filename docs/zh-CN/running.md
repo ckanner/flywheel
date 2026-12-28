@@ -150,7 +150,7 @@ suite = "replace-with-the-returned-id"
 
 在 `fw prepare` 或 `fw start` 上加 `--developer agy`，约定写 `开发：日常`。用官方客户端登录，只信任本次工作树。Antigravity 用 Gemini Neon 高档，交给 Codex 审。它的沙箱可能连不上本机服务，适合不需在开发会话里启动本地服务的活。
 
-飞轮只在任务工作树里安装自己的 `.agents/hooks.json`，保留 Git 里的项目原件，按批准版本检查。不要手工暂存这个文件。检查期间输入的话要排队。等人、等额度时会放开 Stop 钩子。恢复后若有待送的信，在开发会话里再说一句或重开这个座位。
+飞轮只在任务工作树里安装自己的 `.agents/hooks.json`，保留 Git 里的项目原件，按批准版本检查。不要手工暂存这个文件。检查期间输入的话要排队。等人、等额度时会放开 Stop 钩子。在评审期间 Antigravity 已退出时，飞轮等有新信才自动续开，用它作为首条输入。若客户端还在，钩子已放开，恢复后有待送的信时，在开发会话里再说一句或重开这个座位。
 
 Python unittest 的测试对应表填文件和方法名。例如 `test_edge (test_api.Cases) ... ok` 对应 `test_api.py#test_edge`。
 
