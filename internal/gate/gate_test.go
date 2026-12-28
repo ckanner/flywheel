@@ -142,3 +142,44 @@ func TestReworkBoundToDelivery(t *testing.T) {
 		t.Fatal("新代码需要重新确认")
 	}
 }
+
+func TestThirdNotificationCannotOfferThirdTurn(t *testing.T) {
+	for _, receipt := range []bool{false, true} {
+		s := New(1)
+		w := Seen{Session: "idle"}
+		s.Step(w)
+		l := s.Letter
+		s.TurnStarted("first", l.ID, l.Knock)
+		s.TurnStopped("first", false, w)
+		if s.Step(w) != "knock" {
+			t.Fatal("second opportunity missing")
+		}
+		second := l.Knock
+		if s.Step(Seen{Session: "idle", Lost: true}) != "knock" || l.Knock == second {
+			t.Fatal("late notification missing")
+		}
+		s.TurnStarted("second", l.ID, second)
+		s.TurnStopped("second", false, w)
+		if l.State != "knocked" || l.Tries != 2 {
+			t.Fatal("unconfirmed newer notification expected", l)
+		}
+		w.Receipt = func(n int) bool { return receipt && n == l.ID }
+		action := s.Step(w)
+		if receipt {
+			if l.State != "done" || len(s.Todo) != 0 || s.Wait != nil {
+				t.Fatal("receipt lost at the boundary", l)
+			}
+			continue
+		}
+		if action != "ask" || s.Wait == nil || s.Wait.Arg != "noreceipt" || l.State != "void" || len(s.Todo) != 1 {
+			t.Fatal("expected intervention", action, l, s.Wait)
+		}
+		s.TurnStarted("third", l.ID, l.Knock)
+		if l.State != "void" || len(l.Used) != 2 {
+			t.Fatal("third notification revived the letter", l)
+		}
+		if !s.Unstick(s.Wait.ID, "keep", "", w) || s.Step(w) != "knock" || s.Letter.ID == l.ID || s.Letter.Tries != 0 {
+			t.Fatal("human decision must reopen the work", s.Letter)
+		}
+	}
+}

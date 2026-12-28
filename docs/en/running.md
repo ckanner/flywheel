@@ -202,6 +202,8 @@ tracked separately.
 
 If a second notification arrives while Flywheel is processing a question or dispute from the same turn, the inbox message tells the developer to stop and wait. Leave the files and receipt untouched. Flywheel keeps the pending work and restores the original instructions if another attempt is needed.
 
+If two turns end without a receipt for the same work, Flywheel voids the letter and asks for your decision. Ignore any queued notification that points to the void letter. The work stays on the list until you decide how to continue.
+
 ### Inspect a delivery
 
 On the delivery page, `e` opens the receipts, including review findings,

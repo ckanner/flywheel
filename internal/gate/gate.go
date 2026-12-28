@@ -129,7 +129,11 @@ func (s *State) Step(w Seen) string {
 	waiting := s.Paused || s.Quota || s.Wait != nil
 	same := l != nil && l.Launch == s.Launch && slices.Equal(l.Items, s.Todo)
 	// 0–2 作废和撤页在等待期间也要做。
-	if l != nil && (l.State == "knocked" || l.State == "new") && (waiting || !same || l.Key != k) {
+	// A timed-out notification can still be queued when the second
+	// unanswered turn ends. Check its receipt first, then retire the
+	// letter before any late notification can offer a third attempt.
+	if l != nil && (l.State == "knocked" || l.State == "new") && (waiting || !same || l.Key != k ||
+		w.Session != "busy" && l.Tries >= 2) {
 		l.State = "void"
 	}
 	if s.Wait != nil && s.Wait.Kind == "deliver" && *s.Wait.Key != k {

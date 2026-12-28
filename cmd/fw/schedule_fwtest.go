@@ -185,3 +185,14 @@ func (s *faultSchedule) afterPoll(j *runner, next int64) int64 {
 	s.last = j.Rounds
 	return max(next, task.Awake()+task.QuietWait().Milliseconds()+300)
 }
+
+// On a loaded host the open client's first status probe can be answered
+// before the judge has recorded restart. Give the real listener that same
+// opportunity on one of the retry schedules. It still has to receive and
+// answer the correct generation's request. Never create a probe or reply.
+func paceReplayStart() {
+	var s faultSchedule
+	if s.enabled() && s.slow && !s.lateJobs {
+		s.awaitInput(350 * time.Millisecond)
+	}
+}

@@ -18,6 +18,7 @@ import (
 var mutants = map[string][][2]string{
 	"wait_means_wait": {{`if waiting || w.Session == "busy"`, `if w.Session == "busy"`}},
 	"grace":           {{` || w.Session == "grace"`, ``}},
+	"void_exhausted":  {{`w.Session != "busy" && l.Tries >= 2`, `false`}},
 	"confirm_first":   {{`if !w.Lost {`, `if false {`}},
 	"stale_letter":    {{`if l != nil && (l.State == "knocked" || l.State == "new") && (waiting`, `if false && (waiting`}},
 	"todo_kept": {{"l.State = \"void\"\n\t}\n\tif s.Wait != nil",

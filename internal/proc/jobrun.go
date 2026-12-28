@@ -83,13 +83,7 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 			end = time.Now().Add(ExitWait)
 		}
 		ok, reason, phase, _ := cleanJob(r.path(), &r, end, j.noteCleanup)
-		if c.Done != nil {
-			select {
-			case <-c.Done:
-			case <-time.After(time.Until(end)):
-				j.noteCleanup(fmt.Errorf("等待 %s 组长 %d 退出超时", j.Kind, c.PID))
-			}
-		}
+		j.finishLeader(c, end)
 		save()
 		j.success = ok && j.failure == nil && j.cleanup.Load() == nil
 		// 到这里组已核空，输出也已交清。队列只保留没成功的那几份。
@@ -152,7 +146,7 @@ func (j *JobRun) run(r JobRecord, cmd []string, dir string, env []string, wait t
 		j.failure = err
 		return
 	}
-	end, j.failure = j.wait(&r, c, stop, registerBy, wait)
+	end, j.failure = j.wait(&r, &c, stop, registerBy, wait)
 }
 
 // 命令可能在两眼之间已经跑完。组长退出也可能是正常收组，只按最后的登记判断。
@@ -177,7 +171,7 @@ func (r JobRecord) startupFailure() error {
 }
 
 // 登记期限只管到启动完成。确认进入 running 后，仅排队命令保留执行期限。
-func (j *JobRun) wait(r *JobRecord, c task.Command, stop *os.File, end time.Time, wait time.Duration) (time.Time, error) {
+func (j *JobRun) wait(r *JobRecord, c *task.Command, stop *os.File, end time.Time, wait time.Duration) (time.Time, error) {
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	released := false
@@ -186,6 +180,7 @@ func (j *JobRun) wait(r *JobRecord, c task.Command, stop *os.File, end time.Time
 		case cancel := <-j.cancel:
 			return cancel, nil
 		case <-c.Done:
+			c.Done = nil // already reaped, even if registration failed
 			return time.Time{}, r.startupFailure()
 		case <-ticker.C:
 		}
@@ -207,6 +202,7 @@ func (j *JobRun) wait(r *JobRecord, c task.Command, stop *os.File, end time.Time
 			case cancel := <-j.cancel:
 				return cancel, nil
 			case <-c.Done:
+				c.Done = nil
 				return time.Time{}, nil
 			case <-timeout:
 				return time.Time{}, fmt.Errorf("queue 排队超时（%s），输出在 %s/command.out", wait, r.Out)
@@ -280,4 +276,18 @@ func (j *JobRun) Stop(end time.Time) error {
 		return errors.Join(*err, timeout)
 	}
 	return timeout
+}
+
+// Only a timeout, cancellation or startup error can leave the command
+// outstanding. Once wait has observed Wait's result, a second select after
+// group cleanup could choose an expired timer over an already closed channel.
+func (j *JobRun) finishLeader(c task.Command, end time.Time) {
+	if c.Done == nil {
+		return
+	}
+	select {
+	case <-c.Done:
+	case <-time.After(time.Until(end)):
+		j.noteCleanup(fmt.Errorf("等待 %s 组长 %d 退出超时", j.Kind, c.PID))
+	}
 }

@@ -19,7 +19,7 @@ RULES = """wait_means_wait grace confirm_first stale_letter todo_kept receipt re
  page_bound page_number ack_needed ack_bound question_number decision_number contract_clears letter_version dropped_gone
  user_resets quota_apart dispute_checked turn_id knock_code attempt_id appeal_new_id latest_only old_check_stops told_once
  pass_counts ruling_told ruled_once ruling_expires ruling_closes receipt_by_id
- late_ok void_new turn_once wait_sticks quota_stops_check""".split()
+ late_ok void_new turn_once wait_sticks quota_stops_check void_exhausted""".split()
 ON = dict.fromkeys(RULES, True)
 RARE = ("receipt_resets", "recur", "pass_counts")           # 要很巧才撞上的，多跑十倍
 SCRIPTS = [                                  # 评审时找出来的几串动作，每次先照着走一遍，再走到交付
@@ -29,6 +29,7 @@ SCRIPTS = [                                  # 评审时找出来的几串动作
     (52, "收到 只解释 查完 收到 申诉 评审回复 你来解围 改约定 收到 只解释 收到 申诉 评审回复 你来解围 收到"),
     # 迟到的敲门：裁判以为没送到、又敲了一次，前一次后来才到
     (1, "卡在路上 迟到的到了 暂停 办完 继续"),                  # 正办着的时候暂停，回执要认，不能再派一遍
+    (0, "收到 没交回执 卡在路上 迟到的到了 没交回执 收到 办完"),  # 原来第三次会拿到有效的信
     (1, "卡在路上 收到 提问 迟到的到了 办完 答题")]              # 等你答题的时候，迟到的那次不能把信办了
 
 
@@ -91,7 +92,8 @@ class Judge:
         L = s.letter; waiting = s.paused or s.quota or s.wait
         # 0 没在办的信（敲过没收到的，收到过没办完的），只要在等、或者过期了，马上作废。作废不算送，什么时候都能做
         if L and ON["stale_letter"] and (L["state"] == "knocked" or L["state"] == "new" and ON["void_new"]) and (
-                waiting or L["items"] != s.todo or L["key"] != s.key() or L["launch"] != s.launch):
+                waiting or L["items"] != s.todo or L["key"] != s.key() or L["launch"] != s.launch or
+                ON["void_exhausted"] and w.session != "busy" and L["tries"] >= 2):
             L["state"] = "void"
             if not ON["todo_kept"]: s.todo = [i for i in s.todo if i not in L["items"]]
         # 1 在等。交付页只对摆出来的那一份有效，变了就撤下来
@@ -332,6 +334,7 @@ class Truth:
     def kill(t, p): t.dead.add(p); t.open.discard(p); t.due -= {("fix", p), ("ruled", p)}; t.ruled.discard(p)
 
     def letter_read(t, x):
+        if t.w.unanswered >= 2 and x["batch"] == t.w.batch: raise Broken("两次都没回执，迟到的敲门又给了第三次机会")
         if t.waiting() or x["real"] != t.real(): raise Broken("开发读到了过期的信")
         got = set(x["items"])
         if got - t.due: raise Broken("信里有不该再办的事：" + str(sorted(got - t.due, key=str)[0][0]))

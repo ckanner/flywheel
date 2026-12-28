@@ -13,3 +13,5 @@ func (*faultSchedule) afterPoll(_ *runner, next int64) int64 { return next }
 
 func (*faultSchedule) beforeRead(*runner, int64) {}
 func (*faultSchedule) afterRead(*runner, int64)  {}
+
+func paceReplayStart() {}

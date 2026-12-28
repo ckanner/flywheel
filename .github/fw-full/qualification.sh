@@ -62,7 +62,10 @@ case "$job" in
     go test -tags fwtest -count=1 -v ./cmd/fw -run '^TestLateResultsLeaveTimeForProgress$' | tee "$out/pacing.log"
     grep -q '^--- PASS: TestLateResultsLeaveTimeForProgress ' "$out/pacing.log"
     run_group ./cmd/fw '^TestUnresolvedRequestDefersOnlyItsNotification$' notification
+    run_group ./internal/gate '^TestThirdNotificationCannotOfferThirdTurn$' attempts
+    run_group ./internal/proc '^TestLeaderCompletionIsFinal$' exited
     run_group ./internal/e2e '^TestLateKnockDuringDispute$' dispute
+    run_group ./internal/e2e '^TestThirdNotificationAfterTwoSilentTurns$' silent
     export FW_KILL_REV="$revision" FW_KILL_EXPORT="$out"
     run_group ./internal/e2e '^TestReferenceIsNotSmaller$' reference
     for door in claude codex; do

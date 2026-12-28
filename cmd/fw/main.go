@@ -472,6 +472,7 @@ func main() {
 		if task.FixedTree != "" && len(status.Stops) == 0 {
 			host.Load()
 		}
+		paceReplayStart()
 		judge(parent, &status)
 	default:
 		task.LoadSpec()
