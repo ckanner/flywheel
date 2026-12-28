@@ -86,6 +86,54 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  # Keep kernel identity and client recovery independent of the long fault matrix.
+  boot-source:
+    needs: plan
+    if: contains(needs.plan.outputs.matrix, '"recovery"')
+    runs-on: ${{ needs.plan.outputs.machine }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Capture a task during review
+        run: |
+          go build -o "$RUNNER_TEMP/" ./cmd/fw ./internal/e2e/fake
+          python3 -B .github/fw-full/boot.py snapshot "/private/tmp/fw-boot-$GITHUB_RUN_ID" \
+            "$RUNNER_TEMP/task.tgz" "$RUNNER_TEMP/fw" "$RUNNER_TEMP/fake"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: review-snapshot
+          path: ${{ runner.temp }}/task.tgz
+          if-no-files-found: error
+          retention-days: 2
+
+  boot-resume:
+    needs: [plan, boot-source]
+    runs-on: ${{ needs.plan.outputs.machine }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: review-snapshot
+          path: ${{ runner.temp }}
+      - name: Resume on a different boot and verify the delivery
+        run: |
+          go build -o "$RUNNER_TEMP/" ./cmd/fw ./internal/e2e/fake
+          python3 -B .github/fw-full/boot.py resume "/private/tmp/fw-boot-$GITHUB_RUN_ID" \
+            "$RUNNER_TEMP/task.tgz" "$RUNNER_TEMP/fw" "$RUNNER_TEMP/fake"
+
   verify:
     needs: [plan, reference]
     if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.reference.result == 'success' || needs.reference.result == 'skipped') }}
