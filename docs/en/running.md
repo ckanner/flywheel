@@ -200,6 +200,8 @@ recorded in accepted stage receipts. It cannot measure retries internal to a
 provider. Time is elapsed wall time split by task state, with quota waits
 tracked separately.
 
+If a second notification arrives while Flywheel is processing a question or dispute from the same turn, the inbox message tells the developer to stop and wait. Leave the files and receipt untouched. Flywheel keeps the pending work and restores the original instructions if another attempt is needed.
+
 ### Inspect a delivery
 
 On the delivery page, `e` opens the receipts, including review findings,

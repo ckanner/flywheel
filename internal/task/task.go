@@ -709,14 +709,14 @@ type State struct {
 	Needs      bool              `json:"needs_you"`
 
 	// 即使状态没变也要记住决定。空串表示收下，非空是当时的拒绝原因。
-	Decisions    map[string]string
-	UsedFiles    map[string]bool   `json:",omitempty"`
-	QuestionFile *FileID           `json:",omitempty"`
-	DisputeFile  *FileID           `json:",omitempty"`
-	BadFiles     map[string]FileID `json:",omitempty"`
-	Boundary     int               `json:",omitempty"`
-	HeldAt       map[string]Moment `json:",omitempty"`
-
+	Decisions                            map[string]string
+	UsedFiles                            map[string]bool   `json:",omitempty"`
+	QuestionFile                         *FileID           `json:",omitempty"`
+	DisputeFile                          *FileID           `json:",omitempty"`
+	BadFiles                             map[string]FileID `json:",omitempty"`
+	Boundary                             int               `json:",omitempty"`
+	HeldAt                               map[string]Moment `json:",omitempty"`
+	DeferredMail                         *PendingKnock     `json:",omitempty"`
 	Mail                                 map[int]string
 	Turns                                map[string]bool
 	TurnGen                              Generation

@@ -690,6 +690,8 @@ func (s *session) turn(m say) {
 		switch {
 		case status == "读不懂":
 			do = Rule{Do: "nothing"}
+		case len(items) == 0 && strings.HasSuffix(text, "\n上一轮的问题或申诉正在处理。这次请结束本轮，不要修改文件，不要写回执。等下一次敲门。\n"):
+			do = Rule{Do: "nothing"}
 		case status != "有效", err == nil && strings.Contains(text, "已经在了"): // 信里就是这么写的，照它说的做
 			do = Rule{Do: "nothing"}
 		default:

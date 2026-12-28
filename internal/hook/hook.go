@@ -24,6 +24,9 @@ func Note(l *gate.Letter) string {
 	return fmt.Sprintf("[飞轮 %s-%d-k%x] 有信，看 %sinbox/%d.md，照现在写的做", task.ID, l.ID, l.Knock, task.MailPath, l.ID)
 }
 func Mail(s *task.State, l *gate.Letter) {
+	if s.DeferredMail != nil && !deferred(s) {
+		s.DeferredMail = nil
+	}
 	if l == nil {
 		return
 	}
@@ -117,6 +120,7 @@ func Mail(s *task.State, l *gate.Letter) {
 }
 func Flush(s *task.State) error {
 	for id, text := range s.Mail {
+		text = deliveryText(s, id, text)
 		path := task.Mail("inbox/" + task.Num(id) + ".md")
 		b, err := task.ReadFile(path, 32<<20)
 		if err != nil && !os.IsNotExist(err) {

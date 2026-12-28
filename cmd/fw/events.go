@@ -294,6 +294,12 @@ func (j *runner) execActions(actions []sessionAction, d facts, w gate.Seen) {
 			wk := w
 			v := j.currentView()
 			wk.Code, wk.Table = cmp.Or(v.Code, w.Code), cmp.Or(v.Table, w.Table)
+			if l := g.Letter; a.Excused && a.Quota.Zero() && l != nil && l.State == "received" && l.Turn == a.Turn {
+				// A question or dispute was filed. Another notification may
+				// already be queued for this same letter. Keep the original
+				// items and any late receipt until the gate decides what to do.
+				s.DeferredMail = &task.PendingKnock{Letter: l.ID, Knock: l.Knock}
+			}
 			g.TurnStopped(a.Turn, a.Excused, wk)
 			s.PendingKnocks = nil
 			if hook.Pending(s) {
