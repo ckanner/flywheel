@@ -727,7 +727,12 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 				l.write(l.home+"/late-review", "")
 			}
 			if try == 4 || try == 7 {
+				l.write(l.home+"/late-jobs", "")
 				delay = 700 * time.Millisecond
+			}
+			if try == 7 {
+				// Let a real progress report fall between delivery and reply.
+				delay = 1100 * time.Millisecond
 			}
 		}
 		l.armInstance(inst, how)

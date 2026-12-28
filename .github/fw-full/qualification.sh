@@ -59,6 +59,8 @@ run_group() {
 
 case "$job" in
   reference)
+    go test -tags fwtest -count=1 -v ./cmd/fw -run '^TestLateResultsLeaveTimeForProgress$' | tee "$out/pacing.log"
+    grep -q '^--- PASS: TestLateResultsLeaveTimeForProgress ' "$out/pacing.log"
     export FW_KILL_REV="$revision" FW_KILL_EXPORT="$out"
     run_group ./internal/e2e '^TestReferenceIsNotSmaller$' reference
     for door in claude codex; do

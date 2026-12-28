@@ -18,7 +18,8 @@ import (
 // request, or choose the outcome of a client, a job or a kill.
 type faultSchedule struct {
 	checked, active, ready, slow, lateReview bool
-	review                                   string
+	lateJobs                                 bool
+	review, deferred                         string
 	last                                     int
 	waited                                   string
 	turn                                     string
@@ -34,6 +35,8 @@ func (s *faultSchedule) enabled() bool {
 			s.slow = err == nil
 			_, err = os.Stat(task.Home + "/late-review")
 			s.lateReview = err == nil
+			_, err = os.Stat(task.Home + "/late-jobs")
+			s.lateJobs = err == nil
 		}
 	}
 	if !s.active {
@@ -104,7 +107,26 @@ func (s *faultSchedule) awaitTick(next int64) {
 // client finish typing and send Stop. The ordinary transcript scan then
 // observes the final line, and the next inbox pass still handles the hook.
 func (s *faultSchedule) afterRead(j *runner, next int64) {
-	if !s.active || j.Turn == "" || s.turn == j.Turn || !s.enabled() || j.Stopped {
+	if !s.active || !s.enabled() || j.Stopped {
+		return
+	}
+	// A second start notification may still be waiting for its one-second
+	// match. Let that real interval finish before starting another job.
+	// Otherwise an identical notification expires during verify on one host
+	// and during appeal on another. Inbox input always interrupts this wait.
+	// Keep the immediate observation on an alternate retry.
+	if j.Turn == "" && j.job == nil && (!s.slow || s.lateJobs) {
+		var until int64
+		for k := range j.Unheard {
+			until = max(until, j.unheardSince[k]+1000)
+		}
+		if until > 0 {
+			if ms := until - task.Awake(); ms > 0 && ms <= 1000 {
+				s.awaitInput(time.Duration(ms) * time.Millisecond)
+			}
+		}
+	}
+	if j.Turn == "" || s.turn == j.Turn {
 		return
 	}
 	s.turn = j.Turn
@@ -139,6 +161,17 @@ func (s *faultSchedule) afterReady() {
 // write can then be reached even on a host where the check cost most of the
 // quiet period. No deadline, event, clock reading or kill criterion changes.
 func (s *faultSchedule) afterPoll(j *runner, next int64) int64 {
+	// A fast worker can finish before the next periodic progress write.
+	// On selected retries leave each result pending across one real report
+	// interval. The inbox, probes and worker keep running. Never slide the
+	// deadline forward on subsequent polls of the same invocation.
+	if job := j.job; s.lateJobs && job != nil && job.Out != s.deferred && !j.Stopped && s.enabled() {
+		switch job.Kind {
+		case "check", "review", "verify", "appeal":
+			s.deferred = job.Out
+			next = max(next, task.Awake()+1050)
+		}
+	}
 	// A review may finish on either side of the quiet interval. A fast
 	// replay must also exercise a result collected after that interval.
 	// New inbox items still interrupt the wait in the ordinary way.
