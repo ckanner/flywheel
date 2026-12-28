@@ -3,8 +3,10 @@ package seat
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ckanner/flywheel/internal/task"
 )
@@ -77,5 +79,52 @@ func TestNativeUsageKeepsUnknowns(t *testing.T) {
 	g := GeminiCapacity([]byte(`{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2030-01-01T00:00:00Z"},{"id":"3p-weekly","window":"weekly","remaining_fraction":1},{"id":"gemini-5h","window":"5h"}]}]}}}`))
 	if full, at := g.Exhausted(); !full || at != 1893456000 || g.Short != nil {
 		t.Fatal(g)
+	}
+}
+
+func TestCodexExitsBeforeWritingJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name, result, out, want string
+	}{
+		{"needs-login", `{"account":null,"requiresOpenaiAuth":true}`, "", task.Auth},
+		{"optional", `{"account":null,"requiresOpenaiAuth":false}`, "", task.Unknown},
+		{"missing-account", `{"requiresOpenaiAuth":true}`, "", task.Unknown},
+		{"missing-requirement", `{"account":null}`, "", task.Unknown},
+		{"logged-in", `{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}`, "", task.Unknown},
+		{"malformed", `{"account":null,"requiresOpenaiAuth":"yes"}`, "", task.Unknown},
+		{"structured", `{"account":null,"requiresOpenaiAuth":true}`, `{"type":"turn.failed","error":{"code":"network_error"}}`, task.Network},
+		{"prose", `{"account":null,"requiresOpenaiAuth":true}`, "not logged in", task.Unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := testRequest(t, "codex")
+			if err := os.MkdirAll(r.Tree, 0700); err != nil {
+				t.Fatal(err)
+			}
+			script := `
+if [ "$1" = --no-daemon ] && [ "$2" = app-server ]; then
+  test "$PWD" -ef "$0" || exit 3
+  read -r _; echo '{"id":1,"result":{}}'
+  read -r _; read -r query
+  case "$query" in *account/read*) ;; *) exit 4;; esac
+  echo checked > "$0/probed"
+  echo '{"id":2,"result":` + tc.result + `}'
+  exit 0
+fi
+echo 'not logged in' >&2
+printf '%s' '` + tc.out + `'
+exit 1`
+			r.Client.Command = []string{"/bin/sh", "-c", script, r.Dir}
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			_, err := r.invoke(ctx, r.base())
+			f := Failure("codex", err)
+			if f == nil || f.Kind != tc.want {
+				t.Fatalf("got %v, expected %v", err, tc.want)
+			}
+			_, stat := os.Stat(r.Dir + "/probed")
+			if (stat == nil) != (tc.out == "") {
+				t.Errorf("unexpected probe state: %v", stat)
+			}
+		})
 	}
 }

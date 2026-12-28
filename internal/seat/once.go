@@ -80,7 +80,21 @@ func (r Request) invoke(ctx context.Context, c Command) (Reply, error) {
 		if !errors.As(e, &exit) {
 			return z, e
 		}
-		return z, exitFailure(r.Client.Door, out.buf.Bytes())
+		f := exitFailure(r.Client.Door, out.buf.Bytes())
+		// Codex can exit before the first JSON event. Ignore stderr, including
+		// login instructions, and ask the same client outside the checkout.
+		if r.Client.Door == "codex" && exit.ExitCode() > 0 && out.buf.Len() == 0 {
+			probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			r.Tree = r.Dir
+			if r.Availability(probe, task.Auth).signedOut && probe.Err() == nil {
+				f.Kind, f.Code = task.Auth, "login_required"
+			}
+			if ctx.Err() != nil {
+				return z, ctx.Err()
+			}
+		}
+		return z, f
 	}
 	res, e := r.decodeReply(out.buf.Bytes())
 	res.MS = time.Since(begin).Milliseconds()

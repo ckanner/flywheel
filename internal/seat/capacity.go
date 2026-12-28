@@ -13,8 +13,11 @@ import (
 // Availability is the only part of a client query that crosses the job
 // boundary. An absent field is not evidence of login or available quota.
 type Availability struct {
-	LoggedIn bool
-	Capacity task.Capacity
+	// Only a positive account/read response can establish a missing login.
+	// Probe failures, missing fields and providers without auth stay unknown.
+	signedOut bool
+	LoggedIn  bool
+	Capacity  task.Capacity
 }
 
 // A provider supplies an absolute reset time. Reaching that date only
@@ -51,7 +54,7 @@ func (r Request) Availability(ctx context.Context, what string) Availability {
 	}
 	if r.Client.Door == "agy" {
 		cap := GeminiCapacity(out.buf.Bytes())
-		return Availability{cap.Known(), cap}
+		return Availability{LoggedIn: cap.Known(), Capacity: cap}
 	}
 	var v struct{ LoggedIn bool }
 	if json.Unmarshal(out.buf.Bytes(), &v) != nil {
@@ -87,8 +90,9 @@ func account(cmd *exec.Cmd, what string) Availability {
 			ID     int
 			Error  json.RawMessage
 			Result struct {
-				Account json.RawMessage
-				Rates   windows `json:"rateLimits"`
+				Account      json.RawMessage
+				RequiresAuth bool    `json:"requiresOpenaiAuth"`
+				Rates        windows `json:"rateLimits"`
 			}
 		}
 		if json.Unmarshal(scan.Bytes(), &res) != nil || res.ID == 0 {
@@ -108,6 +112,7 @@ func account(cmd *exec.Cmd, what string) Availability {
 				return v
 			}
 		case res.ID == 2 && ready:
+			v.signedOut = what == task.Auth && res.Result.RequiresAuth && string(res.Result.Account) == "null"
 			var a struct{ Type string }
 			if json.Unmarshal(res.Result.Account, &a) == nil {
 				v.LoggedIn = a.Type != ""

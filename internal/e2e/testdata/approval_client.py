@@ -20,6 +20,9 @@ def review():
     if (home/"drop-review").exists():
         waiting = home/"drop-review"
         waiting.rename(home/"signed-out")
+        if (home/"early-exit").exists():
+            print("not logged in", file=sys.stderr)
+            sys.exit(1)
         print(json.dumps(dict(type="turn.failed",error=dict(code="authentication_failed",message="official login required"))))
         sys.exit(1)
     if gemini:
@@ -341,7 +344,7 @@ if "app-server" in sys.argv:
     assert json.loads(input())["method"] == "account/read"
     account = None if (home/"signed-out").exists() else dict(type="chatgpt")
     (home/"queried").write_text("ok" if account else "out")
-    print(json.dumps(dict(id=2, result=dict(account=account))), flush=True)
+    print(json.dumps(dict(id=2, result=dict(account=account, requiresOpenaiAuth=True))), flush=True)
 elif "exec" in sys.argv or "--json-schema" in sys.argv:
     review()
 elif "-i" in sys.argv:

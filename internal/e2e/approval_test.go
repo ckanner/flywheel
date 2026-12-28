@@ -31,7 +31,11 @@ func TestApprovedNativeLoop(t *testing.T)       { approvedLoop(t, "direct") }
 func TestApprovedIntegration(t *testing.T)      { approvedLoop(t, "integrate") }
 func TestApprovedHungClient(t *testing.T)       { approvedLoop(t, "hung") }
 func TestApprovedSwitchReviewer(t *testing.T)   { approvedLoop(t, "switch") }
-func TestApprovedLoginRecovery(t *testing.T)    { approvedLoop(t, "login") }
+func TestApprovedLoginRecovery(t *testing.T) {
+	for _, mode := range []string{"login", "empty-output"} {
+		t.Run(mode, func(t *testing.T) { approvedLoop(t, mode) })
+	}
+}
 func TestApprovedEscalation(t *testing.T)       { approvedLoop(t, "escalate") }
 func TestApprovedPublication(t *testing.T)      { approvedLoop(t, "push") }
 func TestApprovedReconfirmation(t *testing.T)   { approvedLoop(t, "again") }
@@ -126,6 +130,10 @@ func approvedLoop(t *testing.T, mode string) {
 		l.write(l.home+"/switch-reader", "")
 		l.write(l.home+"/config.toml", fmt.Sprintf("[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n[clients.agy]\nprogram = %q\n", exe, exe, exe))
 	}
+	if mode == "empty-output" {
+		mode = "login"
+		l.write(l.home+"/early-exit", "")
+	}
 	if mode == "login" {
 		l.write(l.home+"/drop-review", "")
 	}
@@ -199,6 +207,12 @@ func approvedLoop(t *testing.T, mode string) {
 		}
 		l.killJudge()
 		l.until("重启仍在等登录", pending)
+		if _, err := os.Stat(l.home + "/early-exit"); err == nil {
+			if read(l.home+"/queried") != "out" {
+				t.Fatal("没有先核对登录")
+			}
+			l.ok(os.Remove(l.home + "/queried"))
+		}
 		if code, out := l.ctl("resume"); code != 0 {
 			l.fail("查询失败 %s", out)
 		}
