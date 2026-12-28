@@ -29,10 +29,15 @@ var bridge string
 
 type Config struct {
 	Plugin, Node, Workspace, Settings, State string
+	permit                                   Permit
 }
 
 func Load(home string) (Config, error) {
 	var c Config
+	p, e := Require(home)
+	if e != nil {
+		return c, e
+	}
 	b, err := evidence.Read(home, "sre.json", 64<<10)
 	if err != nil {
 		return c, err
@@ -60,8 +65,11 @@ func Load(home string) (Config, error) {
 	if c.Node != "node" && !filepath.IsAbs(c.Node) || c.Settings != "" && !filepath.IsAbs(c.Settings) {
 		return c, errors.New("请使用绝对路径指定程序和设置")
 	}
+	c.permit = p
 	return c, nil
 }
+func (c Config) Check() error { return c.permit.Check() }
+
 func (c Config) Digest() string { return agreement.Digest(string(task.JSON(c))) }
 
 type reply struct {
@@ -101,6 +109,9 @@ func (c Config) command(ctx context.Context, op string, in any) *exec.Cmd {
 	return cmd
 }
 func (c Config) run(ctx context.Context, op string, in, out any) error {
+	if e := c.Check(); e != nil {
+		return e
+	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	cmd := c.command(ctx, op, in)
@@ -183,6 +194,9 @@ func (c Config) Stream(ctx context.Context, boot string, seq int64, receive func
 }
 
 func (c Config) StreamWithIssues(ctx context.Context, boot string, seq int64, key string, receive func([]byte) error) error {
+	if e := c.Check(); e != nil {
+		return e
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := c.command(ctx, "stream", map[string]any{"boot": boot, "seq": seq, "issueToken": key})
@@ -196,7 +210,10 @@ func (c Config) StreamWithIssues(ctx context.Context, boot string, seq int64, ke
 	scanner := bufio.NewScanner(pipe)
 	scanner.Buffer(nil, 2<<20)
 	for scanner.Scan() {
-		if e = receive(slices.Clone(scanner.Bytes())); e != nil {
+		if e = c.Check(); e == nil {
+			e = receive(slices.Clone(scanner.Bytes()))
+		}
+		if e != nil {
 			cancel()
 			break
 		}

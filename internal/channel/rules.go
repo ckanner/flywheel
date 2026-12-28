@@ -13,10 +13,11 @@ import (
 )
 
 type Rules struct {
-	IssueStream string      `json:"issue_stream,omitempty"`
-	Lark        *LarkRule   `json:"lark,omitempty"`
-	Alerts      *AlertRule  `json:"alerts,omitempty"`
-	Issues      []IssueRule `json:"issues,omitempty"`
+	IssueStream        string      `json:"issue_stream,omitempty"`
+	IssueStreamWhenOff string      `json:"issue_stream_when_off,omitempty"`
+	Lark               *LarkRule   `json:"lark,omitempty"`
+	Alerts             *AlertRule  `json:"alerts,omitempty"`
+	Issues             []IssueRule `json:"issues,omitempty"`
 }
 type AlertRule struct {
 	Repo      string `json:"repo"`
@@ -28,6 +29,16 @@ type IssueRule struct {
 	Repo   string   `json:"repo"`
 	Login  string   `json:"login"`
 	Labels []string `json:"labels,omitempty"`
+}
+
+// WithoutAlerts must never dial the combined endpoint, even to receive
+// only issues. The dedicated reader uses its own URL and credential.
+func (v Rules) WithoutAlerts() Rules {
+	if v.Alerts != nil {
+		v.Alerts = nil
+		v.IssueStream = v.IssueStreamWhenOff
+	}
+	return v
 }
 
 func (v Rules) issue(slug string) *IssueRule {
@@ -55,6 +66,12 @@ func Load(home string) (Rules, error) {
 	if v.Lark != nil {
 		if e = v.Lark.validate(); e != nil {
 			return v, e
+		}
+	}
+	if v.IssueStreamWhenOff != "" {
+		_, err := (IssueStream{URL: v.IssueStreamWhenOff}).endpoint()
+		if v.Alerts == nil || len(v.Issues) == 0 || err != nil {
+			return v, errors.New("issue_stream_when_off 仅用于同时配置告警和 issue 时的独立 issue 接收地址")
 		}
 	}
 	if v.IssueStream != "" && (len(v.Issues) == 0 || v.Alerts != nil) {

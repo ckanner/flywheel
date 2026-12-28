@@ -38,6 +38,7 @@ const help = `飞轮 · 在 Rex 中开一件事
     --kind review                    审一下已提交的代码
     --kind decide                    让模型判断种类
 
+  fw alerts status                   查看排障和告警开关（默认关，用 on 开启，off 关闭）
   fw ctl state T1                    看状态
   fw ctl find T1                     找回面板
   fw ctl stop T1                     停止任务
@@ -108,6 +109,12 @@ func main() {
 	}
 	if len(a) > 0 && a[0] == "design" {
 		if e := designEntry(a[1:]); e != nil {
+			panic(hook.Exit{Code: 1, Reason: e.Error()})
+		}
+		return
+	}
+	if len(a) > 0 && a[0] == "alerts" {
+		if e := alertsEntry(a[1:]); e != nil {
 			panic(hook.Exit{Code: 1, Reason: e.Error()})
 		}
 		return

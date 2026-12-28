@@ -914,6 +914,8 @@ calls = 400
 
 ### 接收和认领
 
+`fw alerts status|on|off` 管理 `$FW_HOME/alerts.enabled`。缺省关闭，启用时独占创建 0600 普通文件，内容为 `fw-alerts-v1`、一个空格、本次启用编号和换行。权限或内容异常时阻止接入。关闭移除本次标记，不改渠道设置。旧客户端不可复用新编号。启动故障调查和执行运维命令前都要核对，普通调查不会加载运维配置。告警和 Issue 同接时，可用 `issue_stream_when_off` 为关闭告警后的 Issue 指定独立 HTTPS 地址，要求与 `issue_stream` 相同。未启用告警期间，独立接收不会消耗已入队的告警或更新原卡。
+
 `fw oncall` 只列值班快照中 `triageState=completed` 且关联 github.com Issue 的条目，按规范链接去重。编号绑定 `episodeId` 和目标链接。`fw start --oncall` 再读一次快照，选项失效则拒绝，从 GitHub 取的材料走 Issue 调查流程。监听告警时，启动前和每次新认领前都检查同机的 `daemon.lock`。发现值班插件仍在运行就拒绝接手，读 Issue 不受影响。锁检查不能识别其他机器上的接收进程，认领最终由中枢裁决。
 
 `fw listen` 在选定的 Rex 服务里接收中枢推送。命令和私有配置见[操作指南](zh-CN/running.md#在-rex-里自动接收)。同一个 `FW_HOME` 只允许一个接收器。`--check` 不连接中枢，也无法证明登录、回写权限或其他接收器已停用。

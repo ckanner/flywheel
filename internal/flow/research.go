@@ -164,10 +164,14 @@ func (j StudyJob) Research(ctx context.Context, i StudyInput) (res StudyResult, 
 	s := report.Sources{History: j.History, ThreadID: j.ThreadID, ChatID: j.ChatID, User: j.User, Home: j.Home, Parent: j.Out, Repo: g}
 	if j.Sources != nil {
 		s = *j.Sources
-	} else if cfg, e := sre.Load(j.Home); e == nil {
-		s.Service = cfg
-	} else if !os.IsNotExist(e) {
-		return res, e
+	} else if r.Fault {
+		// Ordinary investigations never consult operations settings or tools.
+		cfg, e := sre.Load(j.Home)
+		if e == nil {
+			s.Service = cfg
+		} else if !os.IsNotExist(e) {
+			return res, e
+		}
 	}
 	if i.Prior.Stage() == "facts" {
 		if err = j.collect(ctx, i, &s, &r); err != nil {

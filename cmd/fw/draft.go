@@ -19,6 +19,7 @@ import (
 	"github.com/ckanner/flywheel/internal/flow"
 	"github.com/ckanner/flywheel/internal/host"
 	"github.com/ckanner/flywheel/internal/seat"
+	"github.com/ckanner/flywheel/internal/sre"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -75,6 +76,11 @@ func startConversation(id, dir string, args []string) error {
 	}
 	if f.NArg() != 0 {
 		return errors.New("用法 fw start 任务号 --repo 仓库 --project 项目配置 --request 原话 [--unattended]")
+	}
+	if *fault {
+		if _, err := sre.Require(task.Home); err != nil {
+			return err
+		}
 	}
 	if *oncall != "" {
 		if *link != "" {

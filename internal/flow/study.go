@@ -16,6 +16,7 @@ import (
 	"github.com/ckanner/flywheel/internal/project"
 	"github.com/ckanner/flywheel/internal/report"
 	"github.com/ckanner/flywheel/internal/seat"
+	"github.com/ckanner/flywheel/internal/sre"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
@@ -109,6 +110,11 @@ type SearchRequest struct {
 
 func (p Prepare) Investigate(ctx context.Context, in SearchRequest) (task.Spec, error) {
 	var s task.Spec
+	if in.Fault || in.Initial != nil && in.Initial.Source == "alert" {
+		if _, e := sre.Require(p.Home); e != nil {
+			return s, e
+		}
+	}
 	g, e := project.Repository(ctx, p.Root)
 	if e != nil {
 		return s, e

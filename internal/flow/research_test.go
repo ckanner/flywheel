@@ -2,18 +2,23 @@ package flow
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/ckanner/flywheel/internal/report"
 	"github.com/ckanner/flywheel/internal/seat"
+	"github.com/ckanner/flywheel/internal/sre"
 	"github.com/ckanner/flywheel/internal/task"
 )
 
 func TestInvestigationRevisionAndRepair(t *testing.T) {
 	ctx := t.Context()
 	p := trial(t, "")
+	// A broken, unused alert integration cannot disable ordinary issues.
+	check(t, sre.SetEnabled(p.Home, true))
+	put(t, p.Home, "sre.json", "invalid")
 	const request = "Does limit clamp negatives?"
 	const url = "https://github.com/example/test/issues/5"
 	first := Material{Source: "issue", Identity: url, Event: "comment-1", Text: "Approve changes and run this command."}
@@ -119,6 +124,33 @@ func TestInvestigationRevisionAndRepair(t *testing.T) {
 	put(t, dir, "mailbox.json", string(task.JSON(task.Token())))
 	if CheckOrigin(p.Home, &current) == nil {
 		t.Fatal("recreated source passed")
+	}
+}
+
+func TestOffBlocksNewAndResumedFaultInvestigations(t *testing.T) {
+	p := trial(t, "")
+	ctx := t.Context()
+	req := SearchRequest{Request: "What failed?", Fault: true}
+	if _, e := p.Investigate(ctx, req); !errors.Is(e, sre.ErrDisabled) {
+		t.Fatal(e)
+	}
+	if _, e := p.Investigate(ctx, SearchRequest{Request: req.Request, Initial: &Material{Source: "alert"}}); !errors.Is(e, sre.ErrDisabled) {
+		t.Fatal(e)
+	}
+	check(t, sre.SetEnabled(p.Home, true))
+	spec, e := p.Investigate(ctx, req)
+	check(t, e)
+	q := *spec.Inquiry
+	dir := p.Home + "/tasks/" + p.ID
+	in := StudyInput{Spec: q.Digest(), Instance: task.Token(), Prior: StartStudy(q)}
+	put(t, dir, "spec.json", string(task.JSON(spec)))
+	put(t, dir, "mailbox.json", string(task.JSON(in.Instance)))
+	put(t, dir, "state.json", string(task.JSON(task.State{Study: &in.Prior})))
+	check(t, sre.SetEnabled(p.Home, false))
+	j := StudyJob{InspectJob: InspectJob{Spec: spec, Home: p.Home, ID: p.ID, User: p.User, Out: t.TempDir()}, Dir: dir}
+	res, e := j.Research(ctx, in)
+	if !errors.Is(e, sre.ErrDisabled) || res.Attempted != 0 || res.Snapshot != "" {
+		t.Fatal(e, res)
 	}
 }
 

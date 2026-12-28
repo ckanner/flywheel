@@ -173,6 +173,50 @@ func listen(args []string) error {
 	if e != nil {
 		return e
 	}
+	if rules.Alerts == nil {
+		return listenSources(ctx, args, rules)
+	}
+	p, err := sre.Status(task.Home)
+	if err != nil {
+		return err
+	}
+	if p.Enabled() {
+		err = listenSources(ctx, args, rules)
+		if !errors.Is(err, errAlertSwitch) || ctx.Err() != nil {
+			return err
+		}
+	}
+	// Do not re-enable alerts in this process, even after a quick off/on.
+	// Release the previous listener lock before reconnecting the other feeds.
+	rules = rules.WithoutAlerts()
+	if len(rules.Issues) > 0 && rules.IssueStream == "" {
+		fmt.Fprintln(os.Stderr, "告警已关。要继续单独接收 issue，请配置 issue_stream_when_off。")
+		rules.Issues = nil
+		if rules.Lark == nil {
+			return errors.New("缺少独立的 issue 接收地址")
+		}
+	}
+	if len(rules.Issues) == 0 && rules.Lark == nil {
+		if len(args) == 1 && args[0] == "--status" {
+			fmt.Println(`{"alerts":"off"}`)
+			return nil
+		}
+		if len(args) == 1 && args[0] == "--start" {
+			return sre.ErrDisabled
+		}
+		fmt.Println("飞轮排障和告警处理已关闭。没有其他启用的渠道。")
+		return nil
+	}
+	fmt.Fprintln(os.Stderr, "告警已关闭，仅接收其他已启用的渠道。")
+	return listenSources(ctx, args, rules)
+}
+
+var errAlertSwitch = errors.New("告警开关已变更")
+
+func listenSources(parent context.Context, args []string, rules channel.Rules) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	var e error
 	hub := rules.Alerts != nil || len(rules.Issues) > 0
 	var sources []string
 	if hub {
@@ -296,5 +340,19 @@ func listen(args []string) error {
 		})
 	}
 	fmt.Println("飞轮 · 正在接收。按 Ctrl+C 停止接收，已开的任务保留。")
-	return <-ends
+	if rules.Alerts == nil {
+		return <-ends
+	}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case e := <-ends:
+			return e
+		case <-tick.C:
+			if err := sdk.Check(); err != nil {
+				return errAlertSwitch
+			}
+		}
+	}
 }

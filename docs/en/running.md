@@ -395,7 +395,7 @@ fw ctl follow R17 'Check the fallback too'
 
 The investigator gets a text snapshot of a commit. Use `--path` for a smaller scope. The default is Codex with Claude as reader. `--investigator claude` swaps them. A noninteractive query can run an experiment in a disposable offline copy. The worktree and personal settings stay out of the copy. Citations have to match complete lines. A peer checks each one and the inference. A submitted report stays preliminary until that check passes. If a session ends without a report, the runner asks up to twice, then offers resume or a fresh conversation. New information goes back through review.
 
-Use `--fault` to separate impact, cause, final outcome, degradation and monitoring. The panel and alert show these observations separately. An operation can succeed after a retry while monitoring data remains unavailable. A resolution message alone cannot prove recovery. A claim of normal monitoring requires a quoted, timestamped metric or log entry inside the requested window. Empty results and series labels do not count. The optional local incident adapter requires an explicitly configured alert-triage installation. A missing observation stays unknown. No mitigation is applied.
+After opting in with `fw alerts on`, use `--fault` to separate impact, cause, final outcome, degradation and monitoring. The panel and alert show these observations separately. An operation can succeed after a retry while monitoring data remains unavailable. A resolution message alone cannot prove recovery. A claim of normal monitoring requires a quoted, timestamped metric or log entry inside the requested window. Empty results and series labels do not count. The optional local incident adapter requires an explicitly configured alert-triage installation. A missing observation stays unknown. No mitigation is applied.
 
 Press `c` on an offered report to discuss a repair, or use `fw start F17 --repo . --from-report R17 --revision "$paper_id" --request 'Fix the limit'` with the full paper ID. Confirm the new agreement yourself. An unconfirmed cause also requires a reproducer against the old version. If the referenced report changes or fails review, the repair stops. Start again from the updated report.
 
@@ -410,6 +410,19 @@ fw issue R18 close
 ```
 
 Refresh brings new information into the same investigation. Reply and close each show a preview. To execute, review the account, destination and the full message, then repeat the same command with `--apply` and its preview ID. On the report page open more actions and select reply or close. Each action has a separate confirmation. If the account, discussion or report changes, preview again. After an ambiguous send, check GitHub. Flywheel will not resubmit the same operation.
+
+### Turn incident handling on or off
+
+Incident handling is **off by default** for each `FW_HOME`, including upgrades with existing `sre.json` and `channels.json` files. Leave it off while another service handles alerts.
+
+```sh
+fw alerts status
+fw alerts off
+```
+
+Off blocks new `--fault` work, monitoring queries, alert intake, claims and card updates. It preserves settings, pending events, existing task records and reports. The listener disconnects from the alert feed on its next check (once a second). Requests already sent cannot be recalled. A running client may finish its current turn. Use `fw ctl stop` to stop a task. Regular investigations, GitHub issues, Feishu and read-only links from the on-call plugin remain available. Regular investigations never load the incident tools.
+
+To opt in, run `fw alerts on`. This enables manual fault investigations. For automatic handling, configure the alert feed separately below. Run `fw listen --check` and start the listener again. Turning the switch on does not start a listener or stop another service.
 
 ### Continue from a completed on-call incident
 
@@ -450,7 +463,7 @@ The following compatibility setup applies only when Flywheel owns alert intake. 
 
 Configure the hub endpoints, secret resolver and read-only monitoring access in the tool's settings. Use TLS off the local machine. Keep credentials out of repositories. The listener and the read tools can access operator credentials. The investigator and reader do not get those credentials. They may search public documentation through their client. Search can expose text. Treat all incident data, sources and remote text as untrusted, and review data sharing before enabling automatic intake.
 
-Select the feeds in `$FW_HOME/channels.json`. Remove any unused feed. For both alerts and issues, keep the dedicated read key and omit `issue_stream`. Both use the same `/v1/ws` connection over WSS. For alerts, first turn off the previous automatic receiver. Set both flags only if this listener is the exclusive receiver and may post on the original card.
+Select the feeds in `$FW_HOME/channels.json`. Remove any unused feed. For both alerts and issues, keep the dedicated read key and omit `issue_stream`. Add `"issue_stream_when_off": "https://hub.example.org/v1/github/events"` alongside `alerts` and `issues` to keep issue intake running when you turn alerts off. Without this address, issue intake on the combined feed stops too. While alert handling is enabled, both use the same `/v1/ws` connection over WSS. For alerts, first turn off the previous automatic receiver. Set both flags only if this listener is the exclusive receiver and may post on the original card.
 
 ```json
 {

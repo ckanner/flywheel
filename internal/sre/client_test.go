@@ -48,6 +48,9 @@ print(json.dumps(out))
 	if e := os.WriteFile(home+"/sre.json", task.JSON(Config{Node: exe, Workspace: home, Plugin: home}), 0600); e != nil {
 		t.Fatal(e)
 	}
+	if e := SetEnabled(home, true); e != nil {
+		t.Fatal(e)
+	}
 	c, e := Load(home)
 	if e != nil {
 		t.Fatal(e)
@@ -116,6 +119,9 @@ func TestBridgeLimitsAndConfiguration(t *testing.T) {
 		t.Fatal("unbounded output")
 	}
 	home := t.TempDir()
+	if e := SetEnabled(home, true); e != nil {
+		t.Fatal(e)
+	}
 	for _, s := range []string{`{}`, `{"Plugin":"local","Workspace":"/x"}`, `{"plugin":"/x","workspace":"/x","node":"my-script"}`, `{"plugin":"/x","workspace":"/x","state":"/existing"}`, `{"plugin":"/x","workspace":"/x","secret":"x"}`} {
 		if e := os.WriteFile(home+"/sre.json", []byte(s), 0600); e != nil {
 			t.Fatal(e)

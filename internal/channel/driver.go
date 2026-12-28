@@ -112,6 +112,11 @@ func (d *Driver) work() ([]pending, error) {
 	var out []pending
 	active := map[string]bool{}
 	for _, p := range v.Queue {
+		// A shared index may contain alert work from a prior activation.
+		// Keep it durable without consuming it or blocking the issue feed.
+		if d.Rules.Alerts == nil && strings.HasPrefix(p.Topic, "alert/") {
+			continue
+		}
 		if active[p.Topic] {
 			continue
 		}
@@ -123,6 +128,9 @@ func (d *Driver) work() ([]pending, error) {
 		out = append(out, x)
 	}
 	for key, r := range v.Routes {
+		if r.Source == "alert" && d.Rules.Alerts == nil {
+			continue
+		}
 		if active[key] || r.Lost || !r.Started || r.Source != "alert" && !(r.Source == "lark" && !r.Build && d.enabled(r)) {
 			continue
 		}
