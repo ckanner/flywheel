@@ -382,7 +382,7 @@ def run(seed):
             if not followed: history()
             k["Src"] = "resume" if back or k.get("Extra") else "clear"
             w.unseen = w.ghost = False; w.known = 0
-            
+
         def history():
             """这个会话在别的终端里用过：记录里多了一轮，多半没写结束。"""
             if r.random() < .3 and "extra" not in SKIP: w.turns += 1; k["Extra"], k["Ended"] = w.turns, r.random() < .3

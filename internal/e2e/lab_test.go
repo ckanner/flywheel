@@ -204,13 +204,6 @@ type lab struct {
 	blinds                                     int     // 用过几条“这一眼读不了”的规则，见 review5_unread_test.go
 }
 
-func host() string {
-	if h := os.Getenv("FW_E2E_HOST"); h != "" {
-		return h
-	}
-	return "rex"
-}
-
 // heartbeat：长的那几样有个脚本在旁边看着内存。它说停，或者它自己没了，就不再搭新场地，已经搭好的照常走完、收干净。
 // 合盖睡一觉醒来，它还没来得及碰，等它半分钟。
 func heartbeat(t *testing.T) {
@@ -757,8 +750,6 @@ func (l *lab) dump() {
 		}
 	}
 }
-
-func read(path string) string { b, _ := os.ReadFile(path); return string(b) }
 
 // ---- 进程 ----
 

@@ -31,6 +31,12 @@ jobs:
           go mod verify
           test -z "$(gofmt -l cmd internal plugins)"
           python3 -m unittest discover -s .github/fw-full -p 'test_*.py'
+      - name: Check runtime mutation targets before long macOS tests
+        working-directory: internal/e2e
+        run: |
+          set -euo pipefail
+          go test -count=1 -v mutants_test.go testenv_test.go -run '^TestRuntimeMutationTargets$' | tee "$RUNNER_TEMP/mutation-targets.log"
+          grep -q '^--- PASS: TestRuntimeMutationTargets ' "$RUNNER_TEMP/mutation-targets.log"
       - name: Compare project decisions with the Python model
         working-directory: internal/gate
         run: |
