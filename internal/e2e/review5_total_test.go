@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // 原则四续：重来有总数（客户端那一侧、往前走的凭据）、裁判不在的时候钟跳了、写不进去的原因和重试。
@@ -860,22 +862,50 @@ func TestWokenJudgeStillCrashingStopsAndSaysWhy(t *testing.T) {
 	})
 }
 
-// 守护记“已经起稳”一直写不进去，它还在接着写，客户端就没了：好好活过了启动期，不算一起来就退。没有那一笔，活了多久也算得出来。
+// 守护记“已经起稳”一直写不进去，它还在接着写，客户端就没了：好好活过了启动期，不算一起来就退。第二回裁判从它启动到守护收干净都不在场，回来后仍要找到凭据。
 // 连着三回都这样，也不能停成“客户端启动后连续退出”。活没活过启动期，看守护自己数满了、去写那一笔，不看墙上过了几秒。
 func TestSteadyClientIsNotEarlyWhenItsRecordFailed(t *testing.T) {
 	t.Parallel()
 	for _, door := range []string{"claude", "codex"} {
 		t.Run(door, func(t *testing.T) {
 			t.Parallel()
-			l := fullLab(t, door, blind{"guard", `/写/建.*/seats/`, ``, 0, 0, 0})
+			const backup = `/写/建.*-startup\.json$`
+			l := fullLab(t, door, blind{"guard", `/写/建.*/seats/`, ``, 0, 0, 0}, blind{"guard", backup, "", 0, 1, 0})
 			l.oneReturn()
 			l.open()
 			l.untilWait("deliver")
 			c := l.client("dev")
 			for n := 1; n <= 3; n++ {
-				l.poll("这一个的守护去写起稳那一笔", func() bool { return len(byProcess(l.blinked())) >= n })
-				time.Sleep(time.Second) // 多活一秒：裁判自己从看见它起计时的，比守护晚一点点，也算对
-				l.kill(c.Pid, c.Born)
+				func() {
+					if n == 2 {
+						var j r5Who
+						l.ok(json.Unmarshal([]byte(read(l.taskDir()+"/judge.json")), &j))
+						l.s5Freeze(j.Pid, j.Born)
+						defer func() {
+							if !j.gone() {
+								l.ok(unix.Kill(j.Pid, unix.SIGCONT))
+							}
+						}()
+						if l.s5Events("healthy") != 1 {
+							l.unset("没有在第二次起稳以前停住裁判")
+						}
+					}
+					l.poll("这一个的守护去写起稳那一笔", func() bool { return len(byProcess(l.blinked())) >= n })
+					if n == 1 {
+						l.poll("备用凭据第一次也写不进，守护会再写", func() bool {
+							w := l.glances("guard", backup)
+							return len(w) >= 2 && w[0].bad && !w[1].bad && w[0].pid == w[1].pid
+						})
+					}
+					time.Sleep(time.Second) // 留时间给守护重试
+					l.kill(c.Pid, c.Born)
+					if n == 2 {
+						l.poll("守护已收完，登记已删", func() bool {
+							_, err := os.Lstat(l.taskDir() + "/dev-guard.json")
+							return os.IsNotExist(err)
+						})
+					}
+				}()
 				was := c
 				l.poll("又开了一格", func() bool {
 					if k := l.s5Events("early.exit"); k != 0 {
@@ -887,6 +917,9 @@ func TestSteadyClientIsNotEarlyWhenItsRecordFailed(t *testing.T) {
 					c = l.client("dev")
 					return c.Pid != 0 && c.Pid != was.Pid
 				})
+				if l.s5Events("healthy") < n {
+					l.fail("上一代的起稳没有记下来")
+				}
 			}
 			l.blind()
 			l.r5Client(entry{})

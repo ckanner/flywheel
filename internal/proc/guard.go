@@ -23,9 +23,23 @@ type guardState struct {
 	Healthy bool `json:",omitempty"`
 }
 
+// A failed seat update needs evidence that outlives group cleanup. Keep
+// at most one per role, separate from every record used to signal a process.
+type startupProof struct{ Leader Record }
+
+func proofPath(role string) string { return task.Dir + role + "-startup.json" }
+
 func GuardHealthy(role string, leader Record) bool {
+	if leader.PID <= 1 || leader.Born <= 0 || !leader.SeatGen.Valid() {
+		return false
+	}
+	// Guards already running on the previous version recorded a bit here.
 	var g guardState
-	return task.Read(task.Dir+role+"-guard.json", &g) && g.Leader == leader && g.Healthy
+	if task.Read(task.Dir+role+"-guard.json", &g) && g.Leader == leader && g.Healthy {
+		return true
+	}
+	var proof startupProof
+	return task.Read(proofPath(role), &proof) && proof.Leader == leader
 }
 
 const startupWindow = 3 * time.Second
@@ -118,8 +132,11 @@ func Guard(role string) {
 					break
 				}
 				if !marked {
-					marked = true
-					_ = Protect(func() { task.Save(path, guardState{guardRecord{Self(), leader}, true}) })
+					err := Protect(func() { task.Save(proofPath(role), startupProof{Leader: leader}) })
+					marked = err == nil
+					if err != nil && nextWrite.IsZero() {
+						fmt.Fprintln(os.Stderr, err)
+					}
 				}
 				if nextWrite.IsZero() {
 					fmt.Fprintln(os.Stderr, werr)
