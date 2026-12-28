@@ -11,11 +11,11 @@
 要测的那个提交自己带着名单就用它的，没带就用这个脚本旁边的。
 
 名单里该红的，红了就算数。不该红却红了的、没有结果的，等别的都跑完，单独起一个进程再跑一次，保留两次结果。重跑才过、整批崩溃、清场失败都要查，不能作为通过。"""
-import concurrent.futures, json, os, pathlib, re, subprocess, sys, time
+import json, os, pathlib, re, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 KINDS = {'e2e': '端到端', 'unit': '单元'}
-BATCH, UNIT_BATCH, LANES = 6, 32, 2  # 每批有独立的进程清理与超时检查，两个批次可同时跑
+BATCH, UNIT_BATCH = 6, 32  # 同批并行两个场地，下一批等进程清理完
 DONE = re.compile(r'^--- (PASS|FAIL|SKIP): (Test\w*) \(([\d.]+)s\)', re.M)
 # 不挂在哪一条测试名下的毛病：留下了进程、整批到点、程序崩了。整批退出不是 0 的时候才看
 LOOSE = re.compile(r'^(?:FAIL 收场核对|FAIL：|panic: |fatal error: |signal: ).*', re.M)
@@ -91,6 +91,7 @@ def run(src, out, i, n):
         size = BATCH if kind == 'e2e' else UNIT_BATCH
         todo += [(kind, pkg, dir, exe, mine[b:b + size], f'{pkg}-{b // size + 1:02d}') for b in range(0, len(mine), size)]
     def batch(kind, pkg, dir, exe, names, tag):
+        say(tag, '开始', ' '.join(names))
         at = time.time(); got, loose = go(kind, dir, exe, names, out / (tag + '.out'))
         for t in names:
             tests[t] = dict(kind=kind, pkg=pkg, batch=tag, first=got.get(t, ('NONE', 0))[0], secs=got.get(t, ('', 0))[1])
@@ -98,8 +99,8 @@ def run(src, out, i, n):
         notes.extend(f'{tag}：{x}' for x in loose)
         say(tag, f'{len(names)} 条，{int(time.time() - at)} 秒，没过或者没结果 {sum(tests[t]["first"] in ("FAIL", "NONE") for t in names)}')
     again = []
-    with concurrent.futures.ThreadPoolExecutor(LANES) as pool:
-        for f in [pool.submit(batch, *x) for x in todo]: f.result()
+    for row in todo:
+        batch(*row)
     for kind, dir, exe, t in sorted(again, key=lambda x: x[3]):
         got, loose = go(kind, dir, exe, [t], out / f'again-{t}.out')
         tests[t]['again'], tests[t]['again_secs'] = got.get(t, ('NONE', 0)); tests[t]['loose'] = loose

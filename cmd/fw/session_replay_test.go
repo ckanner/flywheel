@@ -45,12 +45,17 @@ func TestReplayWalksTheSameSteps(t *testing.T) {
 				j.record("session.step", facts{Session: &sessionStepData{Event: e, Obs: o}})
 				again := &runner{State: task.New()}
 				task.Must(json.Unmarshal(from, again.State))
-				for _, l := range splitEvents(task.Events(false)) {
+				// The initial state is synthetic. Only apply the recorded
+				// session steps, but account for every byte in the durable log,
+				// including the restart before the fixture was installed.
+				raw := task.Events(false)
+				for _, l := range splitEvents(raw) {
 					if l.Kind == "session.step" {
 						again.apply(&l)
 						again.Seq = l.Seq
 					}
 				}
+				again.EventsBytes = int64(len(raw))
 				live, replayed := stateFields(j.State), stateFields(again.State)
 				for f := range live {
 					if live[f] != replayed[f] {

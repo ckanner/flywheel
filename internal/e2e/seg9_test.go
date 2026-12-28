@@ -91,7 +91,14 @@ func TestConcurrentWakeOnce(t *testing.T) {
 		for i := range codes {
 			wg.Go(func() { codes[i], _ = l.ctl("pause") })
 		}
+		// The observation window covers contention for the lock, starting
+		// with the first worker. Keep the peak even on that first sample.
 		most := 0
+		defer release()
+		l.poll("八个叫醒请求中已有人等开格锁", func() bool {
+			most = max(most, len(l.s9Waking()))
+			return most > 0
+		})
 		for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 			most = max(most, len(l.s9Waking()))
 		}

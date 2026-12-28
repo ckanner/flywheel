@@ -41,12 +41,11 @@ trap 'rm -f "$FW_HEARTBEAT"; wait "$watcher" || true' EXIT
 
 run_group() {
   local pkg=$1 pattern=$2 file="$out/$3.log"
-  # Each busy yard deliberately runs two process churners during stop.
-  # Do not schedule four such yards at once on a four-core runner.
+  # Match kill labs to their reference. Each lab launches several real
+  # subprocesses. Busy labs additionally run two churners during stop.
   local workers=4
   case "$job" in
-    busy|kill-short-*) workers=2 ;;
-    kill-long-*) workers=3 ;;
+    reference|busy|kill-short-*|kill-long-*) workers=2 ;;
   esac
   go test -count=1 -timeout 320m -parallel "$workers" -v "$pkg" -run "$pattern" | tee "$file"
   grep -q '^--- PASS: Test' "$file"

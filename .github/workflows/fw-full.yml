@@ -37,7 +37,9 @@ jobs:
     # Use a standard Intel host during arm64 capacity constraints. The
     # portable source job still builds all macOS arm64 tests and commands.
     runs-on: ${{ inputs.arch == 'arm64' && 'macos-latest' || 'macos-26-intel' }}
-    timeout-minutes: 90
+    # Shards run one batch at a time. The 20 minute per-batch limit and
+    # the deadlines inside each test stay in force.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
