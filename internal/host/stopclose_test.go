@@ -96,6 +96,42 @@ func closable(t *testing.T) *Host {
 
 // 停妥以后什么不许关、剩了什么要说。closed 是关过的格，says 是话里要有的，never 是话里不许有的。
 func TestWhatIsLeftAfterStop(t *testing.T) {
+	t.Run("发过开格命令，没有回执，从找回到停止", func(t *testing.T) {
+		h := closable(t)
+		p := Pane{Gen: "d1", Phase: "opening"}
+		h.Panes["dev"] = p
+		delete(h.Blocks, "dev")
+		h.Save()
+		task.Put(p.Receipt(), nil, 0600)
+		task.Save(p.Gen.RexChange(), task.PaneChange{Action: "block"})
+		find := task.Ctl("find", task.ID, task.Home)
+		stop := task.Ctl("stop", task.ID, task.Home)
+		err := h.Reconcile(r5Soon(), "")
+		if err == nil || !strings.Contains(err.Error(), find) {
+			t.Fatalf("任务还能找回，应提醒核对格子：%v", err)
+		}
+		said := r5StopNow(r5Soon())
+		for _, out := range []string{said, PaneWarning()} {
+			if !strings.Contains(out, stop) || !strings.Contains(out, "未返回开窗回执") || strings.Contains(out, find) {
+				t.Errorf("停妥后应只提示核对格子再停：%q", out)
+			}
+		}
+		h = Load()
+		p = h.Panes["dev"]
+		if strings.Contains(p.Reason.Owned, "ctl ") || closedBlock("editor") {
+			t.Errorf("没确认的格子不能关，登记只留原因：%+v", p)
+		}
+		// 旧登记把找回提示也存进了原因，读取时同样要按停妥状态显示。
+		p.Reason.Owned = "：" + err.Error()
+		h.Panes["dev"] = p
+		h.Save()
+		if got := PaneWarning(); strings.Contains(got, find) || !strings.Contains(got, stop) || !strings.Contains(got, "未返回开窗回执") {
+			t.Errorf("停妥后的旧登记：%q", got)
+		}
+		if out := r5StopNow(r5Soon()); strings.Contains(out, "格号未确认") || PaneWarning() != "" {
+			t.Errorf("核对之后仍在提醒：%q", out)
+		}
+	})
 	for name, c := range map[string]struct {
 		set                 func(h *Host)
 		closed, says, never []string

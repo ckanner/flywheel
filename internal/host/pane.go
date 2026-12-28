@@ -122,10 +122,14 @@ func (p Pane) lock(role string, end time.Time) *os.File {
 type BadReceipt struct {
 	Role, Path string
 	Err        error
+	running    string
 }
 
-func (e *BadReceipt) Error() string {
-	return fmt.Sprintf("%s：%v", e.Path, e.Err)
+func (e *BadReceipt) detail() string { return fmt.Sprintf("%s：%v", e.Path, e.Err) }
+func (e *BadReceipt) Error() string  { return e.detail() + e.running }
+
+func checkOpening() string {
+	return "。请先核对格子，再执行 " + task.Ctl("find", task.ID, task.Home)
 }
 
 func parseReceipt(b []byte, session string) (string, string, error) {
@@ -170,11 +174,15 @@ func (p Pane) resolve(h *Host, role string, retry, succeeded bool) bool {
 		if succeeded {
 			why = "Rex 成功退出却未返回开窗回执"
 		}
-		err = fmt.Errorf("%s %s。请先核对格子，再执行 %s", role, why, task.Ctl("find", task.ID, task.Home))
+		err = fmt.Errorf("%s %s", role, why)
 	}
 	if err != nil {
 		if !retry {
-			task.Check(&BadReceipt{role, p.Receipt(), err})
+			bad := &BadReceipt{Role: role, Path: p.Receipt(), Err: err}
+			if len(b) == 0 {
+				bad.running = checkOpening()
+			}
+			task.Check(bad)
 		}
 		// 先留副本再改登记。中途退出，原件仍在，自动接管不会误读成空回执。
 		task.Put(p.Receipt()+".bad", b, 0600)
@@ -358,6 +366,7 @@ func stoppedPanes(start, end time.Time, blocked error, markNow bool) (string, fu
 		p, using := h.Panes[role], h.Blocks[role]
 		r := p.Reason
 		var closeErr error
+		var bad *BadReceipt
 		if closePanes {
 			keep := r
 			r = closeReason{}
@@ -366,7 +375,11 @@ func stoppedPanes(start, end time.Time, blocked error, markNow bool) (string, fu
 			}
 			if p.Block != "" || p.awaitingReceipt() {
 				if closeErr = r.try(ctx, func() { p.closeChecked(ctx, &h, role, nil) }); closeErr != nil {
-					r.Owned = "：" + closeErr.Error()
+					if errors.As(closeErr, &bad) {
+						r.Owned = "：" + bad.detail()
+					} else {
+						r.Owned = "：" + closeErr.Error()
+					}
 				}
 				p, using = h.Panes[role], h.Blocks[role]
 			}
@@ -378,8 +391,11 @@ func stoppedPanes(start, end time.Time, blocked error, markNow bool) (string, fu
 				offline = offline || r.Offline
 			}
 		} else if p.awaitingReceipt() || p.Phase == "unknown" || p.Phase == "attached" && using == "" {
-			var bad *BadReceipt
-			if closePanes && ctx.Err() == nil && !late && !r.Late && !r.Offline && (closeErr == nil || errors.As(closeErr, &bad)) && !r.Acked {
+			if !closePanes && p.Phase == "empty" {
+				// Older stopped records included the running task's recovery command.
+				r.Owned = strings.TrimSuffix(r.Owned, checkOpening())
+			}
+			if closePanes && ctx.Err() == nil && !late && !r.Late && !r.Offline && (closeErr == nil || bad != nil) && !r.Acked {
 				if r.ToldAt != 0 && start.UnixNano() > r.ToldAt {
 					r.Acked = true
 				} else if markNow {

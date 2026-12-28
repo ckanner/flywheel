@@ -304,6 +304,11 @@ the entire round until Flywheel can account for its copies. A stop can
 leave a large copy partially removed. Another stop continues at the same
 path. A blocked filesystem call can still delay the response.
 
+If Flywheel requested a new pane but received no receipt from Rex,
+check the session for an extra pane. Once the task has stopped, run
+`fw ctl stop T1` again to acknowledge the warning. Flywheel leaves
+unidentified panes alone. A stopped task cannot be resumed.
+
 The private `config.toml` can set `stall_seconds` (780), `work_seconds` (28800) and `calls` (400) in `[limits]`. Zero uses the default. New tasks retain those settings. Time spent asleep, waiting for you or waiting for quota is excluded from active work. Continue at the resource limit to authorize another allowance of the same size. There is no round limit. Counts include observed turns and background calls. Each background attempt reserves one call just before launching the client. Cancellation does not refund it. A crash in that interval can count an attempt even if the client never started. Retries inside a client may be invisible.
 
 Flywheel watches a live turn for changes in its Rex screen and transcript. Headless tests observe the registered seat’s output file and transcript. If both stop, it reopens the same conversation once. A second stall requires your decision. Open the quota action to see the last available readings. For an expired login, sign in with the official client. If a Codex job exits with no output, Flywheel asks the same client for account status. A missing response or a line of diagnostic text cannot establish a login failure. A reset date prompts a fresh check. Unknown or incomplete quota data cannot clear a previously exhausted window. Claude quota recovery needs a fresh status line from its session. A separate manual pause stays in effect.

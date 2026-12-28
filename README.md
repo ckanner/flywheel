@@ -48,6 +48,7 @@ env -u REX_SERVER -u REX_BLOCK -u FW_HOME FW_HOST=none FW_E2E_HOST=none go test 
 
 This suite uses test clients and may take hours. For the separate terminal
 suite set `FW_REX` and run `bash .github/fw-full/rex.sh "$(mktemp -d)"`. Tests use private
-servers. Never target an existing personal session. See the
+servers. The terminal suite also checks subtests that need Rex, including
+stop, missing receipts and restart. Never target an existing personal session. See the
 [file and command reference](docs/files.md) and [validation records](docs/steps/)
 in Chinese for the scope of each check.
