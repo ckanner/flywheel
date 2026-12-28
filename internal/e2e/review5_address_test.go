@@ -168,6 +168,14 @@ func (l *lab) r5Command1(said, want string) {
 	}
 }
 
+// 客户端的守护不跟着裁判走。等它原子换好登记，再逐个文件比较旧命令前后。
+func (l *lab) r5GuardPublished() {
+	l.Helper()
+	l.poll("守护记完了已经起稳", func() bool {
+		return strings.Contains(read(l.taskDir()+"/seats/dev-1.json"), `"Healthy":true`)
+	})
+}
+
 // AF02 飞轮没了，从进程表抄来的命令行带着身份。这件事开在 Rex 里，自己却不在 Rex 的格子里：就是人敲的，不起。照它说的 find 走得通。
 func TestCopiedCommandLineDoesNotStart(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
@@ -180,7 +188,7 @@ func TestCopiedCommandLineDoesNotStart(t *testing.T) {
 		mine := l.ownPane(l.pane("dev").ID)
 		seat := l.r5Pane("dev")
 		l.killBoth()
-		l.poll("守护记完了已经起稳", func() bool { return strings.Contains(read(l.taskDir()+"/seats/dev-1.json"), `"Healthy":true`) }) // 它不跟着裁判走，别把它写的算成那一条写的
+		l.r5GuardPublished()
 		// 别的服务的格子、同一个服务的另一格也一样：格号和开格的回执对不上
 		for where, extra := range map[string][]string{"普通终端里": nil, "带着飞轮那几样环境，不在格子里": env,
 			"别的服务的格子里":   append(slices.Clone(env), l.elsewhere(), "REX_BLOCK=block:00000000-0000-0000-0000-000000000000"),
@@ -234,6 +242,7 @@ func TestStaleIdentitySaysSo(t *testing.T) {
 		l.open()
 		l.untilLog("新的在干", 1, holding("新的干着"))
 		l.killBoth()
+		l.r5GuardPublished()
 		extra := []string{"REX_BLOCK=block:00000000-0000-0000-0000-000000000000"}
 		if l.host == "none" {
 			extra = []string{"FW_HOST=none"}

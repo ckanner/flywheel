@@ -251,6 +251,7 @@ func TestPaneIsKnownWithoutItsReceipt(t *testing.T) {
 				seat := l.r5Pane("dev")
 				mine := l.ownPane(l.pane("dev").ID)
 				l.killBoth()
+				l.r5GuardPublished()
 				for _, role := range []string{"run", "dev"} {
 					spoil(l, l.taskDir()+"/panes/"+l.r5Pane(role)+"/receipt.json")
 				}
