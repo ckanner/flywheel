@@ -1,6 +1,7 @@
 package leftover
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -42,7 +43,7 @@ func TestFindsWhatCarriesTheMark(t *testing.T) {
 	if has(Find(filepath.Base(mark)), other) {
 		t.Errorf("不带这个名字的 %d 也算了进来", other.Pid)
 	}
-	Kill([]Proc{p})
+	Kill([]Proc{p, {Pid: other.Pid}, {Pid: other.Pid, Born: other.Born + 1}})
 	if Born(p.Pid) == p.Born || has(Find(filepath.Base(mark)), p) {
 		t.Errorf("收过了还在")
 	}
@@ -86,10 +87,13 @@ func TestFindsSystemPrograms(t *testing.T) {
 	if n := count(booked(root)); n != 4 { // 崩了以后下一次靠它认
 		t.Errorf("记在盘上、还在的该有四个，有 %d 个", n)
 	}
+	// 内核也可能先列出子进程。先收掉 sleep 而留下 sh，会立刻再起一个。
+	slices.SortStableFunc(left, func(a, b Proc) int { return cmp.Compare(b.Born, a.Born) })
 	Kill(left)
 	w.stop()
-	if n := count(w.left()); n != 0 {
-		t.Errorf("收过了还剩 %d 个", n)
+	if survivors := w.left(); count(survivors) != 0 {
+		t.Errorf("收过了还剩 %d 个：%v", count(survivors), survivors)
+		Kill(survivors)
 	}
 }
 

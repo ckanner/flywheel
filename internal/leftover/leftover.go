@@ -17,6 +17,7 @@ package leftover
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"os"
@@ -341,16 +342,21 @@ func Find(mark string) (out []Proc) {
 
 // Kill 按进程号加出生时间收掉：号已经换了人的、只是命令行里提到的，不碰。
 func Kill(ps []Proc) {
-	ps = slices.DeleteFunc(slices.Clone(ps), func(p Proc) bool { return p.Mention })
+	ps = slices.DeleteFunc(slices.Clone(ps), func(p Proc) bool {
+		return p.Mention || p.Pid <= 0 || p.Born <= 0
+	})
+	// Do not wake a supervising shell by killing its sleep first.
+	// The kernel's list can put a newer child before its parent.
+	slices.SortStableFunc(ps, func(a, b Proc) int { return cmp.Compare(a.Born, b.Born) })
 	for _, p := range ps {
-		if p.Pid > 0 && Born(p.Pid) == p.Born {
+		if Born(p.Pid) == p.Born {
 			unix.Kill(p.Pid, unix.SIGKILL)
 		}
 	}
 	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		alive := false
 		for _, p := range ps {
-			alive = alive || p.Pid > 0 && Born(p.Pid) == p.Born
+			alive = alive || Born(p.Pid) == p.Born
 		}
 		if !alive {
 			return
