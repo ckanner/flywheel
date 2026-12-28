@@ -69,10 +69,10 @@ func (h *Host) Navigate(ctx context.Context, action, origin string) error {
 	return e
 }
 
-// Follow moves only the panel that this task actually opened. Never move a
+// follow moves only the panel that this task actually opened. Never move a
 // block adopted by position, even if it happens to be running our program.
-func (h *Host) Follow(visible map[string]bool) error {
-	if h.Mode != "rex" || !h.Chat || h.WorkLayout || h.Session == "" {
+func (h rexTerminal) follow(visible map[string]bool) error {
+	if !h.Chat || h.WorkLayout || h.Session == "" {
 		return nil
 	}
 	run, dev := h.Blocks["run"], h.Blocks["dev"]

@@ -38,6 +38,7 @@ func FromEnv() *Host {
 	h := &Host{Instance: task.MailID(), Blocks: map[string]string{}, Panes: map[string]Pane{}}
 	h.Server, h.Rex = serverPath(os.Getenv("REX_SERVER")), absolute(os.Getenv("FW_REX"))
 	h.Mode = cmp.Or(os.Getenv("FW_HOST"), "rex")
+	h.terminal()
 	if h.oldServer() {
 		task.Check(errors.New("unix:// 后面要写全路径"))
 	}
@@ -173,10 +174,7 @@ func (h *Host) Visible() map[string]bool {
 	return h.visible(context.Background(), "")
 }
 
-func (h *Host) visible(parent context.Context, target string) map[string]bool {
-	if h.Mode == "none" {
-		return map[string]bool{}
-	}
+func (h rexTerminal) visible(parent context.Context, target string) map[string]bool {
 	ctx, cancel := context.WithTimeout(parent, task.RexWait())
 	defer cancel()
 	visible := map[string]bool{}
@@ -265,10 +263,7 @@ func badReply(cmd []string, reply []byte, why string) error {
 }
 
 // 旧服务会忽略不认识的参数，必须在建立任务之前问正在运行的服务。
-func (h *Host) CheckVersion() {
-	if h.Mode == "none" {
-		return
-	}
+func (h rexTerminal) checkVersion() {
 	cmd := []string{"server", "status", "--json"}
 	reply, err := h.rex(context.Background(), "", nil, cmd...)
 	if err != nil {
@@ -284,6 +279,28 @@ func (h *Host) CheckVersion() {
 	}
 	if *status.Revision < 64 {
 		task.Check(fmt.Errorf("Rex 服务太旧：%s（接口版次 %d），%s", cmp.Or(status.Version, "未报 rex_version"), *status.Revision, need))
+	}
+	methods, err := h.rex(context.Background(), "", nil, "api", "list", "--quiet")
+	if err != nil {
+		task.Check(fmt.Errorf("Rex 无法列出接口：%w", err))
+	}
+	available := map[string]bool{}
+	for line := range strings.Lines(string(methods)) {
+		available[strings.TrimSpace(line)] = true
+	}
+	var missing []string
+	for _, method := range []string{
+		"session.create", "session.list", "session.list_blocks", "session.new_split",
+		"session.new_window", "session.move_block", "session.new_layer",
+		"session.focus_block", "session.zoom_block", "block.close", "block.method",
+		"com.superlogical.terminal.format", "com.superlogical.terminal.program_status",
+	} {
+		if !available[method] {
+			missing = append(missing, method)
+		}
+	}
+	if len(missing) != 0 {
+		task.Check(fmt.Errorf("Rex 缺少所需接口：%s", strings.Join(missing, "、")))
 	}
 }
 

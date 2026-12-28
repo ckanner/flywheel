@@ -215,3 +215,17 @@ esac
 		})
 	}
 }
+
+func TestUnknownTerminalCannotFallBackToRex(t *testing.T) {
+	t.Setenv("FW_HOST", "future")
+	t.Setenv("REX_SERVER", t.TempDir()+"/private")
+	if task.Try(func() { FromEnv() }) == nil {
+		t.Fatal("unknown host accepted")
+	}
+	if task.Try(func() {
+		h := Host{Mode: "future", Home: "home", Task: task.ID, Blocks: map[string]string{}, Panes: map[string]Pane{}, Server: "private"}
+		h.validate()
+	}) == nil {
+		t.Fatal("unknown registration accepted")
+	}
+}

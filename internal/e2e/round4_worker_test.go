@@ -160,8 +160,8 @@ func TestSeatMustLeadItsSession(t *testing.T) {
 	t.Parallel()
 	l := newLab(t, "codex", "none")
 	l.w4Use(w4Fw(t, "no-setsid", "internal/host/open.go",
-		"c.Stdout, c.Stderr = log, log\n\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n",
-		"c.Stdout, c.Stderr = log, log\n\t\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n\t\tif _, e := os.Stat(task.Home + \"/w4-no-setsid\"); e == nil && role != \"run\" {\n\t\t\tc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}\n\t\t}\n"))
+		"c.Stdout, c.Stderr = log, log\n\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n",
+		"c.Stdout, c.Stderr = log, log\n\tc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}\n\tif _, e := os.Stat(task.Home + \"/w4-no-setsid\"); e == nil && role != \"run\" {\n\t\tc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}\n\t}\n"))
 	l.write(l.home+"/w4-no-setsid", "")
 	l.open()
 	var c entry

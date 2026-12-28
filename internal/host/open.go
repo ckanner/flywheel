@@ -83,31 +83,37 @@ func (h *Host) OpenWith(role string, n int, before func(task.Generation)) error 
 	if role != "run" {
 		args = []string{"seat", task.ID, role, task.Num(n)}
 	}
-	if h.Mode == "none" {
-		name := "run.out"
-		if role != "run" {
-			name = "seat-" + role + ".out"
-		}
-		task.Point("output")
-		log, err := task.OpenFile(task.Dir+name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-		task.Must(err)
-		defer log.Close()
-		c := exec.Command(task.Self, args...)
-		c.Stdout, c.Stderr = log, log
-		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		CheckOpening()
-		p := issue()
-		if p.Gen == "" {
-			return nil
-		}
-		c.Args = append(c.Args, string(p.Gen))
-		c.Env = append(task.ChildEnv(false), "FW_HOME="+task.Home)
-		task.Point(role)
-		check(p)
-		task.Must(c.Start())
-		go c.Wait()
+	return h.terminal().launch(role, args, issue, check)
+}
+
+func (headless) launch(role string, args []string, issue func() Pane, check func(Pane)) error {
+	name := "run.out"
+	if role != "run" {
+		name = "seat-" + role + ".out"
+	}
+	task.Point("output")
+	log, err := task.OpenFile(task.Dir+name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	task.Must(err)
+	defer log.Close()
+	c := exec.Command(task.Self, args...)
+	c.Stdout, c.Stderr = log, log
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	CheckOpening()
+	p := issue()
+	if p.Gen == "" {
 		return nil
 	}
+	c.Args = append(c.Args, string(p.Gen))
+	c.Env = append(task.ChildEnv(false), "FW_HOME="+task.Home)
+	task.Point(role)
+	check(p)
+	task.Must(c.Start())
+	go c.Wait()
+	return nil
+}
+
+func (r rexTerminal) launch(role string, args []string, issue func() Pane, check func(Pane)) error {
+	h := r.Host
 	h.Panes[role].reconcile(h, role, time.Now().Add(time.Second), false)
 	if p := h.Panes[role]; p.Phase == "ready" || p.Phase == "attached" {
 		p.check(role)

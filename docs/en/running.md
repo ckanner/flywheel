@@ -11,7 +11,8 @@ Codex through `fw connect codex`, inspect the hook commands before trusting them
 ## Check your setup
 
 Run `fw doctor` after installation or a client update. It checks the selected
-Rex server, the configured programs and the local Codex hook registration.
+Rex server's API revision and required methods, the configured programs
+and the local Codex hook registration.
 It makes no model requests and does not grant trust. Run `fw connect codex`
 from the same installed binary if the official client still needs approval.
 

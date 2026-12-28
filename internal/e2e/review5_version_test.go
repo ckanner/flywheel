@@ -13,7 +13,22 @@ import (
 
 // 最低版本：Rex 1.1.0-preview.2，接口第 64 版。旧服务碰到不认识的参数不报错、照自己的意思办，所以开一件事以前先问清楚。
 
-// versionHome 摆一个还没有任务的数据目录和一份假 rex：问状态时照 status 回，别的只记下来，都不办。
+const versionAPIs = `session.create
+session.list
+session.list_blocks
+session.new_window
+session.new_split
+session.new_layer
+session.move_block
+session.focus_block
+session.zoom_block
+block.close
+block.method
+com.superlogical.terminal.format
+com.superlogical.terminal.program_status
+`
+
+// versionHome supplies explicit server status and method discovery only.
 func versionHome(t *testing.T, status string) (run func(args ...string) (int, string), calls func() []string, home string) {
 	t.Helper()
 	home = t.TempDir()
@@ -25,12 +40,14 @@ func versionHome(t *testing.T, status string) (run func(args ...string) (int, st
 	must(os.Mkdir(home+"/tree", 0o700))
 	must(os.Mkdir(home+"/data", 0o700))
 	must(os.WriteFile(home+"/spec.json", fmt.Appendf(nil, `{"tree": %q, "segments": 1, "dev": {"command": ["/usr/bin/true"]}}`, home+"/tree"), 0o600))
+	must(os.WriteFile(home+"/rex.methods", []byte(versionAPIs), 0600))
 	must(os.WriteFile(home+"/rex", []byte(`#!/bin/sh
 test "$REX_SERVER" = private-test && test "$1" = --autostart=false || exit 1
 shift
 echo "$*" >> "$0.calls"
 case "$*" in
   "server status --json") `+status+` ;;
+  "api list --quiet") /bin/cat "$0.methods" ;;
   "ls --json") echo '{"sessions":[]}' ;;
   *) echo "假的，只记不办" >&2; exit 1 ;;
 esac
@@ -57,7 +74,9 @@ esac
 
 // changes 是会动到 Rex 的那几条。
 func changes(calls []string) []string {
-	return slices.DeleteFunc(slices.Clone(calls), func(s string) bool { return s == "server status --json" || strings.Contains(s, "ls ") })
+	return slices.DeleteFunc(slices.Clone(calls), func(s string) bool {
+		return s == "server status --json" || s == "api list --quiet" || strings.Contains(s, "ls ")
+	})
 }
 
 // 太旧、说不出版本、连不上：都不开，什么也不留下，下回还用这个编号。
@@ -118,6 +137,9 @@ func TestVersionIsAskedOnlyWhenOpening(t *testing.T) {
 			if n := len(slices.DeleteFunc(slices.Clone(all), func(s string) bool { return s != "server status --json" })); n != 1 || all[0] != "server status --json" {
 				t.Errorf("该头一件就问、只问一次版本，问了 %d 次：%q", n, all)
 			}
+			if len(all) < 2 || all[1] != "api list --quiet" || slices.Contains(all[2:], "api list --quiet") {
+				t.Fatalf("expected exactly one capability check after status, got %v", all)
+			}
 			if did := changes(all); len(did) == 0 || !strings.HasPrefix(did[0], "new ") {
 				t.Errorf("版本够了却没往下开：%q，%s", did, out)
 			}
@@ -126,8 +148,34 @@ func TestVersionIsAskedOnlyWhenOpening(t *testing.T) {
 			if len(more) == 0 {
 				t.Fatal("没摆成：find 没问过 Rex")
 			}
-			if slices.Contains(more, "server status --json") {
+			if slices.Contains(more, "server status --json") || slices.Contains(more, "api list --quiet") {
 				t.Errorf("find 又核了一遍版本：%q", more)
+			}
+		})
+	}
+}
+
+func TestMissingRexAPIStopsBeforeOpening(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []string{"session.new_layer", "com.superlogical.terminal.format", ""} {
+		t.Run("missing-"+missing, func(t *testing.T) {
+			run, calls, home := versionHome(t, `echo '{"rex_version":"1.1.0","api_revision":64}'`)
+			path := home + "/rex.methods"
+			want := missing
+			if missing == "" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				want = "无法列出接口"
+			} else if err := os.WriteFile(path, []byte(strings.Replace(versionAPIs, missing+"\n", missing+"_extra\n", 1)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			code, msg := run("ctl", "open", "T1", home+"/spec.json")
+			if code == 0 || !strings.Contains(msg, want) || !slices.Equal(calls(), []string{"server status --json", "api list --quiet"}) {
+				t.Fatalf("unexpected preflight %d, %q, %q", code, msg, calls())
+			}
+			if _, err := os.Stat(home + "/data/tasks/T1"); !os.IsNotExist(err) {
+				t.Fatal("created task despite missing interface", err)
 			}
 		})
 	}

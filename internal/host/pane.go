@@ -58,6 +58,7 @@ func (h *Host) validate() {
 	if h.Home == "" || h.Task != task.ID || h.Blocks == nil || h.Mode == "" || h.Mode != "none" && h.Server == "" {
 		task.Check(fmt.Errorf("%shost.json：任务登记不全", task.Dir))
 	}
+	h.terminal()
 	if h.oldServer() {
 		task.Check(fmt.Errorf("%shost.json：这件事是旧程序开的", task.Dir))
 	}
