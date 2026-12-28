@@ -404,4 +404,18 @@ for edit in (True, False):
         eq("41 已接信 %s %s" % (edit, barrier), (o.j.letter["state"], o.j.letter["tries"]),
            ("void" if barrier and edit else "new", 1))
 
+# 42 高档启动后改约定，比较进度从头算，实际档位没降。即使有可疑的开始，
+# 下一步只是等人解围，不会收走客户端。明说另开一代才回原档。
+o = fail_ready(); res(o, stage="checks", fails={"k1"}); calm(o)
+eq("42 确实升过一档", (o.j.launch, o.j.upgraded), (2, True))
+o.j.contract_changed([])
+o.j.todo.clear(); o.j.letter = None
+o.j.last = dict(key=o.j.key(), stage="checks", judged=True, fails={"k1"}, open=set())
+eq("42 改约定后没有再次换代的风险", (o.j.upgraded, o.risky()), (False, False))
+a = o.j.step()
+eq("42 高档再卡住时等人", (a, o.j.launch, o.j.wait and o.j.wait[2]), ("ask", 2, "noprogress"))
+if o.j.wait:
+    o.j.unstick(o.j.wait[1], "fresh", "重开")
+    eq("42 主动重开才回原档", (o.j.launch, o.w.no_upgrade), (3, False))
+
 print("不对的 %d 处" % wrong); sys.exit(wrong > 0)

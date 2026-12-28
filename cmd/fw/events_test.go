@@ -566,3 +566,47 @@ func TestStopBarrierVoidsQueuedLetterBeforeAck(t *testing.T) {
 		})
 	}
 }
+
+// A human decision restarts progress comparison, not the current client.
+// Keep this independent of the Python printers used by the outer comparison.
+func TestRevisedContractKeepsTheHigherClientUntilExplicitRestart(t *testing.T) {
+	for _, choice := range []string{"keep", "fresh"} {
+		t.Run(choice, func(t *testing.T) {
+			j := newJudge(t)
+			j.record("restart", facts{})
+			stall := func() string {
+				g := j.Gate
+				g.Todo = nil // the previous instruction was acknowledged
+				g.Last = &gate.Result{
+					Key:   gate.Key{Segment: g.Segment, Contract: g.Contract, Code: "one"},
+					Stage: "checks", Fails: []string{"k1"}, Judged: true,
+				}
+				want, risky := gatePreview(g, gate.Seen{Session: j.Session, Code: "one", NoUpgrade: j.atTop()})
+				if risky == j.atTop() {
+					t.Fatalf("wrong client replacement forecast: atTop=%t, action=%q", j.atTop(), want)
+				}
+				got := j.record("step", facts{Code: "one"})
+				if got != want {
+					t.Fatalf("forecast %s, got %s", want, got)
+				}
+				return got
+			}
+			if got := stall(); got != "upgrade" || j.Gate.Launch != 2 || !j.atTop() {
+				t.Fatalf("first stall: %s, launch %d, tier %d", got, j.Gate.Launch, j.HigherLaunch)
+			}
+			j.Gate.ContractChanged(nil, gate.Seen{})
+			j.record("restart", facts{})
+			if j.Gate.Upgraded || !j.atTop() {
+				t.Fatal("reset progress and actual client tier must be independent")
+			}
+			if got := stall(); got != "ask" || j.Gate.Wait == nil || j.Gate.Wait.Arg != "noprogress" || j.Gate.Launch != 2 {
+				t.Fatalf("at top: %s %+v", got, j.Gate)
+			}
+			args := []string{task.Num(j.Gate.Wait.ID), choice, "reviewed"}
+			j.record("ctl.decide", facts{ID: "decide", Message: &task.Message{Op: "decide", Args: args}})
+			if j.Gate.Wait != nil || (choice == "keep" && (j.Gate.Launch != 2 || !j.atTop())) || (choice == "fresh" && (j.Gate.Launch != 3 || j.atTop())) {
+				t.Fatalf("choice %s: %+v, tier %d", choice, j.Gate, j.HigherLaunch)
+			}
+		})
+	}
+}

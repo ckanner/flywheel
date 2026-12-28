@@ -49,6 +49,7 @@ class Quiet:
 class World:
     def __init__(w):
         w.code = w.table = 0
+        w.no_upgrade = False    # 实际档位随启动号走，不随进度比较一起清零
         w.session = "idle"
         w.question = w.dispute = None
         w.qtext = w.shown = ""      # 写着的题；摆给你、送去评审的是哪一句
@@ -90,7 +91,7 @@ class World:
     def check_started(w, n): pass
     def appeal_started(w, *a): pass
     def appeal_stopped(w): pass
-    def new_session(w): w.question = w.dispute = w.filed = w.broken = None; w.doubt = w.unseen = w.ghost = False; w.fresh(); w.kept, w.past = {}, []
+    def new_session(w): w.no_upgrade = False; w.question = w.dispute = w.filed = w.broken = None; w.doubt = w.unseen = w.ghost = False; w.fresh(); w.kept, w.past = {}, []
 
     def knock(w, L):
         w.sync()
@@ -134,6 +135,7 @@ class World:
         try: t = copy.deepcopy(was)
         finally: was.w = w
         t.w = stub = Quiet()
+        stub.no_upgrade = w.no_upgrade
         stub.code, stub.table, stub.session, stub.receipts, stub.question, stub.dispute, stub.truth = w.code, w.table, w.session, set(w.receipts), w.question, w.dispute, Quiet()
         return t.step() == "deliver" or t.launch != was.launch
 
@@ -164,6 +166,7 @@ class World:
         q, sid = w.question, w.sid
         if w.doubt and w.risky(): w.ask_first()
         a = j.step()
+        if a == "upgrade": w.no_upgrade = True
         w.sync()
         if a in ("ask", "appeal") and j.wait[0] == "question" and q and not w.question: w.shown = w.qtext
         if sid == w.sid:

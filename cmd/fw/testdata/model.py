@@ -28,9 +28,10 @@ BOOT = 10 ** 9      # 一个时刻是（第几次开机，那次开机以后走�
 class Spec(outer.Quiet):
     """规格从外层看到的东西。"""
     def __init__(s, x):
+        s.no_upgrade = False
         s.x = x; s.code = s.table = 0; s.session = "idle"; s.question = s.dispute = None; s.receipts = set(); s.truth = outer.Quiet()
     def lost(s, L): v, s.x.missed = s.x.missed, False; return v
-    def new_session(s): s.question = s.dispute = None
+    def new_session(s): s.no_upgrade = False; s.question = s.dispute = None
     def knock(s, L): s.x.write(L)
 
 
@@ -405,7 +406,7 @@ class Outer:
         try: t = pickle.loads(pickle.dumps(j))
         finally: j.w = o.w
         w = t.w = Spec(None); w.lost = lambda L: False
-        for x in ("code", "table", "session", "question", "dispute"): setattr(w, x, getattr(o.w, x))
+        for x in ("code", "table", "session", "question", "dispute", "no_upgrade"): setattr(w, x, getattr(o.w, x))
         w.receipts = set(o.w.receipts); w.knock = lambda L: None
         return t.step() == "deliver" or t.launch != j.launch
 
@@ -457,6 +458,7 @@ class Outer:
         if o.shaky() and o.risky() and o.held_back(): return "wait" if o.doubt else None
         if o.queue is not None and not any("page" in x[1] for x in o.inbox): o.waited, o.queue = o.queue, None
         a = j.step()
+        if a == "upgrade": w.no_upgrade = True
         if q and a in ("ask", "drop") and w.question is None:
             o.used.add(q[0])
             if a == "ask": o.shown = q[1]["Question"]
