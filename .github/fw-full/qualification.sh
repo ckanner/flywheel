@@ -6,14 +6,16 @@ export FW_HOST=none FW_E2E_HOST=none
 job=$1
 out=$2
 mkdir -p "$out"
-git rev-parse HEAD
+revision=$(git rev-parse --verify HEAD)
+printf '%s\n' "$revision"
 go version
 git --version
 sw_vers
 uname -m
 
 # 负载过高时让各场地按已有的退出路径自行收场。监视器异常退出也不能变成通过。
-export FW_HEARTBEAT="$(cd "$out" && pwd)/heartbeat"
+FW_HEARTBEAT="$(cd "$out" && pwd)/heartbeat"
+export FW_HEARTBEAT
 watch_resources() {
   local free disk low=0
   while test -f "$FW_HEARTBEAT"; do
@@ -57,7 +59,7 @@ run_group() {
 
 case "$job" in
   reference)
-    export FW_KILL_REV="$(git rev-parse HEAD)" FW_KILL_EXPORT="$out"
+    export FW_KILL_REV="$revision" FW_KILL_EXPORT="$out"
     run_group ./internal/e2e '^TestReferenceIsNotSmaller$' reference
     for door in claude codex; do
       for long in true false; do test -s "$out/$door-$long.json"; done
@@ -75,7 +77,7 @@ case "$job" in
       count=${FW_LONG_PARTS:-5}
     fi
     if [[ -n "$part" ]]; then
-      export FW_KILL_REV="$(git rev-parse HEAD)" FW_KILL_IMPORT="$RUNNER_TEMP/reference"
+      export FW_KILL_REV="$revision" FW_KILL_IMPORT="$RUNNER_TEMP/reference"
       export FW_KILL_PART="$part/$count" FW_KILL_REPORT="$out/part.json"
     fi
     export FW_KILL_ALL=1
@@ -129,7 +131,7 @@ case "$job" in
     for shard in 1 2 3 4 5; do
       python3 .github/fw-full/suite.py run . "$out/parts/$shard" "$shard" 5
     done
-    python3 .github/fw-full/suite.py sum . "$out/parts" "$out/summary" "$(git rev-parse HEAD)" 5
+    python3 .github/fw-full/suite.py sum . "$out/parts" "$out/summary" "$revision" 5
     ;;
   *) echo "Unknown job $job" >&2; exit 2 ;;
 esac
