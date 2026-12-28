@@ -23,8 +23,8 @@ fw --help
 Keep this executable in a stable location. Set `FW_HOME` to a private directory
 outside your project, `FW_REX` to the absolute Rex CLI path and `REX_SERVER` to
 the address of the intended server. Follow the [setup guide](docs/en/running.md)
-to sign in and check the four hooks in `fw connect codex`. Run `fw doctor` to
-check local configuration. Preview the optional command palette actions
+to sign in and check the four hooks in `fw connect codex`. Check local setup with
+`fw doctor claude` and `fw doctor codex`. Preview the optional command palette actions
 with `fw rex install`.
 
 In a **trusted project** with a local commit, run `fw project --repo .`.

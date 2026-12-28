@@ -4,11 +4,21 @@
 
 连接前可用 `fw --help` 查看常用操作。把 `FW_HOME` 指向一个私有目录的绝对路径，存放约定、检查结果和客户端状态。不要把它提交到仓库。把 `FW_REX` 设为本机 Rex 命令行的绝对路径，`REX_SERVER` 明确指向要用的服务。各家客户端在自己的官方界面登录。运行 `fw connect codex` 时，逐项核对钩子命令以后再信任。
 
+在目标 Rex 的终端里，先核对 `REX_SERVER`。本地服务可用套接字绝对路径或 `unix:///` 开头的地址。下面的例子沿用已选服务和已有设置。没有指定 `FW_HOME` 时使用飞轮的默认目录。
+
+```bash
+export FW_HOME="${FW_HOME:-$HOME/.flywheel/rex}"
+export FW_REX="${FW_REX:-$(command -v rex)}"
+printf '%s\n' "$FW_HOME" "$FW_REX" "$REX_SERVER"
+```
+
+三项都要核对。地址为空或指向其他服务时，先设置正确的 `REX_SERVER`。找不到 `rex` 时，手工设置 `FW_REX` 的绝对路径。
+
 连接和运行任务使用同一份 `fw`。需要指定 Codex 时，在 `$FW_HOME/config.toml` 的 `[clients.codex]` 下用 `program` 写绝对路径，连接、诊断和任务都用这个程序。没指定才从 PATH 找 `codex`。官方客户端在 `$FW_HOME/clients/codex` 里记下授权。只核对并确认四条 `fw hook codex`，必要时输入 `/hooks`，然后退出。
 
 ## 检查安装
 
-安装或更新客户端后，运行 `fw doctor`。它核对指定 Rex 服务的接口版次和方法清单、配置中的程序及本地 Codex 钩子登记，不调用模型，也不会代你授信。需要确认时，用同一份程序运行 `fw connect codex`，在官方客户端核对。
+安装或更新客户端后，运行 `fw doctor` 检查三家。只装了 Claude Code 和 Codex 时，分别用 `fw doctor claude` 和 `fw doctor codex`。它核对指定 Rex 服务的接口版次和方法清单、配置中的程序及本地 Codex 钩子登记，不调用模型，也不会代你授信。需要确认时，用同一份程序运行 `fw connect codex`，在官方客户端核对。
 
 运行 `fw doctor --live codex` 做真实练习。名字也可以换成 `claude` 或 `agy`，省略名字会检查三家。每家日常档最多调用三次，消耗订阅额度。官方客户端可能保留练习会话和配置记录。练习在空的临时目录进行，不带项目文件。程序要求同一会话按格式交初稿、处理退回、再交结果。实际钩子投递、信任弹窗和 Rex 面板还要在交互任务中检查。
 
@@ -16,10 +26,10 @@
 
 使用可信任的项目，先核对 `project.toml`。这份配置也可以放在仓库外。省略 `--request` 从标准输入读原话。
 
-运行 `fw project --repo .` 预览从当前提交推断的检查命令和测试路径。核对后加 `--apply <确认码>`，才会在 `$FW_HOME/projects/` 下创建配置。已有文件不覆盖。省略 `--project` 时优先用仓库根目录的 `project.toml`，它必须与起点提交一致。首次从 Rex 开始也有预览。
+运行 `fw project --repo .` 预览从当前提交推断的检查命令和测试路径。核对后加 `--apply <确认码>`，才会在 `$FW_HOME/projects/` 下创建配置。已有文件不覆盖。省略 `--project` 时优先用仓库根目录的 `project.toml`，它必须与起点提交一致。没有仓库内配置时，会自动找到上一步保存在私有目录里的配置。选用别处的文件才需要加 `--project 文件路径`。首次从 Rex 开始也有预览。
 
 ```bash
-fw start T2 --repo . --project project.toml --request "列表为空时显示提示"
+fw start T2 --repo . --request "列表为空时显示提示"
 ```
 
 「聊」标签里是规划客户端和面板。商量好后按 `s`，交给另一家评审。改过草稿，旧批准页就失效。按 `r` 提修改意见。选基线问题时，按数字、左右换选项、回车确认。只有与本次需求无关、能核对原有失败的检查才可以选“不管”。按 `t` 选择开发难度，按 `a` 批准。开工时面板移到「做」，原来的规划会话还在。
@@ -43,12 +53,15 @@ fw start T4 --folder ./notes --request "列表为空时显示提示"
 ## 从手写约定开工
 
 ```bash
-fw prepare T1 --repo . --project project.toml --page task.md --developer claude
-fw approve T1 --revision "$revision"
-fw ctl state T1
+fw prepare T1 --repo . --page task.md --developer claude
 ```
 
 先看返回的约定和基线结果，再把 `Revision` 赋给 `revision`。对 `Order.Before.Questions` 里的每一项分别加上 `--fix A1` 或符合条件的 `--leave A0`。分支或约定变过需重新准备。约定写法见[文件和命令](../files.md)。
+
+```bash
+fw approve T1 --revision "$revision"
+fw ctl state T1
+```
 
 ## 量数值或按样例打分
 

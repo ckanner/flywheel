@@ -14,7 +14,7 @@ export PATH="$PWD/bin:$PATH"
 fw --help
 ```
 
-保持可执行文件路径不变。把 `FW_HOME` 指向项目外的私有目录，`FW_REX` 设为 Rex 命令行的绝对路径，`REX_SERVER` 指向你要用的服务。按[操作指南](docs/zh-CN/running.md)登录，在 `fw connect codex` 中核对四条钩子，再用 `fw doctor` 检查本机配置。需要命令面板动作时用 `fw rex install` 预览。
+保持可执行文件路径不变。把 `FW_HOME` 指向项目外的私有目录，`FW_REX` 设为 Rex 命令行的绝对路径，`REX_SERVER` 指向你要用的服务。按[操作指南](docs/zh-CN/running.md)登录，在 `fw connect codex` 中核对四条钩子，再用 `fw doctor claude` 和 `fw doctor codex` 检查本机配置。需要命令面板动作时用 `fw rex install` 预览。
 
 在**可信且已有提交的项目**里执行 `fw project --repo .`。核对检查命令，需要保存时按提示确认。开始任务会消耗客户端订阅额度。
 

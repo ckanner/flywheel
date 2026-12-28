@@ -583,9 +583,12 @@ rex.set('resume.trust.fw', { command = { '<fw 的全路径>', 'run', rex.match.a
 **窗格归谁。** 每开一格先发一个编号，记进 `host.json`，再叫 `rex`：
 
 ```json
-"Blocks": {"run": "格号", "dev": "格号"},
-"Panes": {"dev": {"Gen": "编号", "Phase": "ready", "Block": "格号", "Launch": 1}},
-"Retired": {"旧编号": "格号"}, "Notice": "旧的那格没有回执，飞轮不关，请自己看一眼"
+{
+  "Blocks": {"run": "格号", "dev": "格号"},
+  "Panes": {"dev": {"Gen": "编号", "Phase": "ready", "Block": "格号", "Launch": 1}},
+  "Retired": {"旧编号": "格号"},
+  "Notice": "旧的那格没有回执，飞轮不关，请自己看一眼"
+}
 ```
 
 - `Blocks` 只说现在在哪。**能不能关，只看 `Panes` 里的 `Block`**，它只从这一次的开格回执来。你自己开的格子没有回执，飞轮不关。

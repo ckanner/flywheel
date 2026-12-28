@@ -9,6 +9,21 @@ client state. Give `FW_REX` the absolute path of the installed Rex CLI. Set
 directory. Use the official interactive sign-in for each client. When connecting
 Codex through `fw connect codex`, inspect the hook commands before trusting them.
 
+Check `REX_SERVER` in the target Rex terminal. For a local service use an
+absolute socket path or a `unix:///` address. This example keeps the current
+server, respects existing settings and uses the default data directory if
+`FW_HOME` is unset.
+
+```bash
+export FW_HOME="${FW_HOME:-$HOME/.flywheel/rex}"
+export FW_REX="${FW_REX:-$(command -v rex)}"
+printf '%s\n' "$FW_HOME" "$FW_REX" "$REX_SERVER"
+```
+
+Check all three values. If the server address is empty or points elsewhere,
+set `REX_SERVER` before continuing. Set `FW_REX` to the absolute CLI path
+if `rex` is missing from PATH.
+
 Use the same installation of `fw` for setup and tasks. To select a specific
 Codex binary, set `program` under `[clients.codex]` in `$FW_HOME/config.toml` to
 its absolute path. The connection, diagnostics and tasks use that binary.
@@ -18,7 +33,9 @@ Use `/hooks` if needed. Exit the client after approval.
 
 ## Check your setup
 
-Run `fw doctor` after installation or a client update. It checks the selected
+Run `fw doctor` after installation or an update to check all three clients.
+With just Claude Code and Codex installed, run `fw doctor claude` and
+`fw doctor codex` separately. The command checks the selected
 Rex server's API revision and required methods, the configured programs
 and the local Codex hook registration.
 It makes no model requests and does not grant trust. Run `fw connect codex`
@@ -42,10 +59,12 @@ Run `fw project --repo .` to preview checks and test globs inferred from the
 current commit. Confirm with `--apply <digest>` to save a new configuration under
 `$FW_HOME/projects/`. Existing files are preserved. Without `--project` an
 in-repository `project.toml` takes precedence. Its contents must match the
-starting commit. The Rex action offers the same preview on first use.
+starting commit. If the repository has no configuration, the command finds
+the one saved in the private directory above. Use `--project path` to select
+a different file. The Rex action offers the same preview on first use.
 
 ```bash
-fw start T2 --repo . --project project.toml --request "Show a label for an empty list"
+fw start T2 --repo . --request "Show a label for an empty list"
 ```
 
 The first tab holds the planning client and the panel. Discuss the draft there.
@@ -95,15 +114,18 @@ check the panel and both directories before making further changes.
 ## Start with a hand-written agreement
 
 ```bash
-fw prepare T1 --repo . --project project.toml --page task.md --developer claude
-fw approve T1 --revision "$revision"
-fw ctl state T1
+fw prepare T1 --repo . --page task.md --developer claude
 ```
 
 Review the returned order and baseline before setting `revision` to the returned
 `Revision`. Address each entry in `Order.Before.Questions` with a separate
 `--fix A1` or an eligible `--leave A0`. A changed branch or page requires a
 fresh preparation. See [the protocol](../files.md) (Chinese) for the page format.
+
+```bash
+fw approve T1 --revision "$revision"
+fw ctl state T1
+```
 
 ## Measure a result or score examples
 
