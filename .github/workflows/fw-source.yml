@@ -39,7 +39,13 @@ jobs:
           go test -count=1 -race gate.go measure.go project.go project_test.go measure_test.go
       - name: Exercise portable project scheduling and invalidation
         working-directory: internal/atlas
-        run: go test -count=1 -race map.go board.go board_test.go
+        # main_test.go checks for orphaned macOS processes. On Linux use
+        # the portable scheduling code and its tests without that harness.
+        run: |
+          files=$(go list -f '{{join .GoFiles " "}}' .)
+          read -r -a sources <<< "$files"
+          test "${#sources[@]}" -gt 0
+          go test -count=1 -race "${sources[@]}" board_test.go
       - name: Verify advice decisions and project boundaries
         working-directory: internal/lesson
         run: go test -count=1 -race lesson.go store.go lesson_test.go
