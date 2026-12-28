@@ -153,7 +153,11 @@ Page Up and Page Down to navigate. `x` requires confirmation before stopping.
 A changed page invalidates an outstanding confirmation.
 
 The panel reports waiting for permission when a candidate is ready for delivery.
-A completed turn in a client does not establish delivery. Use `fw ctl find T1`
+Only the Claude development session starts with
+`CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1` to suppress its own terminal status
+and automatic title updates. Planning keeps native prompts. Codex can
+report completion while the panel is still checking the code. Follow the
+panel for delivery. Use `fw ctl find T1`
 to recover a missing panel or `fw ctl stop T1` to stop the task.
 
 The usage summary counts observed planning and development turns once and includes replies

@@ -79,6 +79,41 @@ func TestNativeCommandsAndProfiles(t *testing.T) {
 	}
 }
 
+func TestOnlyClaudeDevelopmentDefersTerminalStatusToThePanel(t *testing.T) {
+	const option = "CLAUDE_CODE_DISABLE_TERMINAL_TITLE"
+	t.Setenv(option, "0")
+	for _, door := range []string{"claude", "codex", "agy"} {
+		r := testRequest(t, door)
+		for _, role := range []string{"dev", "plan", "review"} {
+			r.Role = role
+			for _, resume := range []string{"", "session-id"} {
+				r.Session = resume
+				var schema []byte
+				if role == "review" {
+					schema = []byte(`{"type":"object"}`)
+				}
+				cmd, err := r.Start(schema)
+				if err != nil {
+					t.Fatal(door, role, err)
+				}
+				var values []string
+				for _, v := range cmd.Env {
+					if value, ok := strings.CutPrefix(v, option+"="); ok {
+						values = append(values, value)
+					}
+				}
+				var want []string
+				if door == "claude" && role == "dev" {
+					want = []string{"1"}
+				}
+				if !slices.Equal(values, want) {
+					t.Errorf("%s/%s session %q: got %q, want %q", door, role, r.Session, values, want)
+				}
+			}
+		}
+	}
+}
+
 func TestDedicatedCodexTrust(t *testing.T) {
 	r := testRequest(t, "codex")
 	if err := r.Bootstrap(); err != nil {

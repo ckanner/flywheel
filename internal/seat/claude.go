@@ -26,6 +26,11 @@ func (r Request) claude(interactive bool) Command {
 	sources, mode := "", "dontAsk"
 	settings := map[string]any{}
 	if interactive {
+		if r.Role == "dev" {
+			// The client finishing a turn does not finish the task. Keep
+			// native status reports enabled for the planning conversation.
+			c.Env = append(c.Env, "CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1")
+		}
 		sources = "project"
 		settings["hooks"] = r.hooks("claude")
 		settings["statusLine"] = map[string]any{"type": "command", "command": r.hook("claude") + " meter"}
