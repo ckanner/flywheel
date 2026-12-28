@@ -6,8 +6,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import stat
 import sys
 import tarfile
+import tempfile
 import time
 
 
@@ -27,6 +29,52 @@ def wait(check):
             return
         time.sleep(.2)
     raise TimeoutError("did not reach the requested stage")
+
+
+def inventory(root, paths):
+    entries = {}
+    for path in paths:
+        for p in [path, *sorted(path.rglob("*"))]:
+            s = p.lstat()
+            require(stat.S_ISDIR(s.st_mode) or stat.S_ISREG(s.st_mode),
+                    f"unexpected file type at {p.relative_to(root)}")
+            identity = (s.st_dev, s.st_ino, s.st_mode)
+            if stat.S_ISREG(s.st_mode):
+                identity += (s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+            entries[p] = identity
+    return entries
+
+
+def checked_member(member):
+    require(member.isfile() or member.isdir(), f"unexpected archive member {member.name}")
+    return member
+
+
+def capture(root, archive, paths, events, header):
+    # A running judge can atomically replace state between listing and
+    # reading it. Never skip a vanished path or carry a partial archive over
+    # to the next boot. Each attempt must still observe the original ledger.
+    with tempfile.TemporaryDirectory(dir=archive.parent) as temp:
+        candidate = Path(temp) / "task.tgz"
+        for attempt in range(8):
+            if attempt:
+                time.sleep(.2)
+            require(events.read_bytes() == header, "ledger changed while taking snapshot")
+            try:
+                before = inventory(root, paths)
+                with tarfile.open(candidate, "w:gz") as tar:
+                    for p in before:
+                        tar.add(p, p.relative_to(root), recursive=False, filter=checked_member)
+                after = inventory(root, paths)
+            except FileNotFoundError as e:
+                print(f"Snapshot path vanished on attempt {attempt + 1}: {e.filename}", flush=True)
+                continue
+            require(events.read_bytes() == header, "ledger changed while taking snapshot")
+            if before == after:
+                candidate.replace(archive)
+                return
+            print(f"Snapshot inventory changed on attempt {attempt + 1}", flush=True)
+        raise RuntimeError("could not capture a stable review snapshot")
 
 
 def snapshot(root, archive, fw, fake):
@@ -58,19 +106,14 @@ def snapshot(root, archive, fw, fake):
     require(boot.encode() in header, "no current boot identity in the ledger")
     require(any(row["kind"] == "check.result" for row in journal(events)), "check did not complete")
     require(all(row["kind"] != "review.result" for row in journal(events)), "review already finished")
-    with tarfile.open(archive, "w:gz") as tar:
-        for path in [data, tree, dev]:
-            for p in [path, *sorted(path.rglob("*"))]:
-                require(not p.is_symlink() and (p.is_file() or p.is_dir()), "unexpected file type")
-                tar.add(p, p.relative_to(root), recursive=False)
-    require(events.read_bytes() == header, "ledger changed while taking snapshot")
+    capture(root, archive, (data, tree, dev), events, header)
     print("Captured a completed check with its first review in flight", flush=True)
 
 
 def resume(root, archive, fw):
     with tarfile.open(archive, "r:gz") as tar:
         for member in tar:
-            require(member.isfile() or member.isdir(), "unexpected archive member")
+            checked_member(member)
             require(member.name.split("/")[0] in ("home", "client", "project"), "invalid root")
         tar.extractall(root, filter="data")
     task = root / "home" / "tasks" / "T1"
