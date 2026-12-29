@@ -25,6 +25,7 @@ type Tasks interface {
 	Inspect(context.Context, Route) (Observation, error)
 }
 type Hub interface {
+	Check() error
 	Receipt(context.Context, string) (sre.Receipt, error)
 	Eligible(context.Context, json.RawMessage, time.Time) (bool, error)
 	Claim(context.Context, string, string, string) (sre.Lease, error)
@@ -193,6 +194,13 @@ func (d *Driver) Pump(ctx context.Context, wait bool, wg *sync.WaitGroup, notify
 	return nil
 }
 
+func (d *Driver) canHandOff(r *Route) error {
+	if r.Source == "alert" {
+		return d.Hub.Check() // own verified the hub and the route
+	}
+	return nil
+}
+
 func (d *Driver) handle(ctx context.Context, j pending) error {
 	p, r := j.Entry, j.Route
 	if r != nil && r.Lost {
@@ -251,6 +259,11 @@ func (d *Driver) handle(ctx context.Context, j pending) error {
 				return e
 			}
 		}
+		// A claim can finish under an activation that was turned off
+		// while the hub was replying. Keep the lease for the next listener.
+		if err := d.canHandOff(r); err != nil {
+			return err
+		}
 		inst, e := d.Tasks.Open(ctx, r.Launch)
 		if e != nil {
 			return e
@@ -279,6 +292,9 @@ func (d *Driver) handle(ctx context.Context, j pending) error {
 		return e
 	}
 	if !r.Seen[id] {
+		if err := d.canHandOff(r); err != nil {
+			return err
+		}
 		if e = d.Tasks.Follow(ctx, *r, id); e != nil {
 			return e
 		}
@@ -456,6 +472,10 @@ func (d *Driver) own(ctx context.Context, p Entry, r *Route) error {
 	}
 	if d.Hub == nil || d.Rules.Alerts == nil || !d.Rules.Alerts.Exclusive || !d.Rules.Alerts.Return || r.Repo != d.Rules.Alerts.Repo {
 		return errors.New("原告警渠道未启用")
+	}
+	// A cached lease or completed card may need no other SDK calls.
+	if err := d.Hub.Check(); err != nil {
+		return err
 	}
 	if r.Pending != nil {
 		if e := d.reconcile(ctx, p, r); e != nil || r.Lost {

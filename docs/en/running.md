@@ -237,8 +237,13 @@ Press `m` on the delivery page and confirm, or run `fw ctl merge T1 <page-number
 The judge reopens the check and review receipts, reads the candidate again and
 previews the merge. If the resulting files differ, all checks run again and
 the same reviewer inspects the interaction with upstream changes. A task with
-rework confirmations or human checks then needs a new confirmation. A long
-review can outlive the command's wait. Follow the panel before retrying.
+rework confirmations or human checks then needs a new confirmation.
+
+If the merge command exits with code 5 after ten seconds, the original request
+can still take effect. Check the panel or use the suggested `fw ctl state T1`
+command before submitting again. When a client reconnects, the judge starts
+a new quiet period (five seconds by default). The step duration in the
+diagnostic measures only the judge's current step.
 
 A successful update adds one squash commit to the approved local branch.
 A branch with the same content needs no new commit. A conflicting checkout
@@ -267,6 +272,11 @@ repeat the command with `--apply <digest>`. Run `rex config check` on the
 selected file and check for `flywheel_start`, `flywheel_decide`,
 `flywheel_pause` and `flywheel_quota`. Only then run `rex config reload`
 for that server. Configure shortcuts in Rex if desired. None are bound by default.
+
+The installed actions include a rule that lets Rex recognize the Flywheel
+command. If a restart brings back just a shell, use `fw ctl find T1` with
+the same `FW_HOME` and `REX_SERVER`. Check the task and delivery page before
+continuing. If the panel asks to reopen the development pane, confirm there.
 
 Use the command palette to start a task, handle pending decisions, pause
 or resume, and inspect quota holds. Closed panels appear first with a recovery
@@ -458,6 +468,8 @@ fw alerts off
 ```
 
 Off blocks new `--fault` work, monitoring queries, alert intake, claims and card updates. It preserves settings, pending events, existing task records and reports. The listener disconnects from the alert feed on its next check (once a second). Requests already sent cannot be recalled. A running client may finish its current turn. Turning alerts off during incident preparation prevents that turn from starting. Even if you immediately turn alerts back on, the interrupted turn cannot run follow-up queries or retry automatically. Calls already made still count. Existing incident investigations reject retries and additional input while alerts are off. Use `fw ctl stop` to stop a task. Regular investigations, GitHub issues, Feishu and read-only links from the on-call plugin remain available. Regular investigations never load the incident tools.
+
+If the switch changes during a claim or renewal, the old listener saves any confirmed lease and leaves the alert pending. The new listener can continue under that lease while it remains valid. Follow-ups also require the listener's original activation.
 
 To opt in, run `fw alerts on`. This enables manual fault investigations. For automatic handling, configure the alert feed separately below. Run `fw listen --check` and start the listener again. Turning the switch on does not start a listener or stop another service.
 

@@ -624,8 +624,11 @@ func TestJudgeTakesOverFromDeadGuard(t *testing.T) {
 			l.until("记成已交付", func(s status) bool { return s.Gate.Done })
 		}, nil},
 	} {
-		t.Run(what, func(t *testing.T) {
+		run := func(t *testing.T, early bool) {
 			r4Doors(t, "none", func(t *testing.T, l *lab) {
+				if early {
+					l.delayResumeHook()
+				}
 				l.book("turn", rule{"when": "start 1", "code": "甲", "spawn": true}, rule{"when": "fix 意见1", "code": "乙"})
 				l.book("review", rule{"when": "甲|", "open": []string{"意见1"}})
 				if what == "检查两次没跑成" {
@@ -655,10 +658,24 @@ func TestJudgeTakesOverFromDeadGuard(t *testing.T) {
 					l.verify(expect{})
 					return
 				}
+				if early {
+					l.write(l.dir+"/hold-resume", "")
+				}
 				c.back(l)
+				if early {
+					l.mergeBeforeResumeHook(client)
+					return
+				}
+				// 旧交付页还在，不代表重开的客户端已经报到。等它接手后，
+				// 用原来十秒的命令期限、五秒的安静期核对当次答复。
+				l.resumedFrom(client)
 				l.merge(expect{})
 			})
-		})
+		}
+		t.Run(what, func(t *testing.T) { run(t, false) })
+		if what == "读不明停着" {
+			t.Run(what+"，合并先到", func(t *testing.T) { run(t, true) })
+		}
 	}
 }
 

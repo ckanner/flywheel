@@ -26,6 +26,7 @@ type fakeHub struct {
 	onValidate                                          func()
 }
 
+func (h *fakeHub) Check() error { return nil }
 func (h *fakeHub) Eligible(context.Context, json.RawMessage, time.Time) (bool, error) {
 	h.checks++
 	return !h.skip, nil

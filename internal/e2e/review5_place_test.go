@@ -275,9 +275,28 @@ func TestPaneIsKnownWithoutItsReceipt(t *testing.T) {
 
 // AJ05 不许误挡的另两样：找回、重开新开的一代，格号和上一代不一样；开格的命令做成了、一个字没回，回执从来是空的。
 func TestNewPaneIsNotMistakenForAStranger(t *testing.T) {
+	restartWithoutReceipt(t, "存好再关")
+}
+
+func TestNewPaneImmediateShutdown(t *testing.T) {
+	restartWithoutReceipt(t, "马上关服")
+}
+
+func TestNewPaneNeedsExplicitFind(t *testing.T) {
+	restartWithoutReceipt(t, "没有恢复规则")
+}
+
+// 三条都先换过开格代号，再让开格成功却没有回执。只有 Rex 存下来的那条
+// 恢复命令能让原格自己起来。关服后的快照决定预期，不看等了多久。
+func restartWithoutReceipt(t *testing.T, when string) {
 	r4Doors(t, host(), func(t *testing.T, l *lab) {
 		if l.host != "rex" {
 			t.Skip("没有 Rex，没跑")
+		}
+		if when == "没有恢复规则" {
+			l.stopRex(false)
+			l.write(l.dir+"/init.lua", "")
+			l.startRex()
 		}
 		l.rexBin = l.dir + "/rex"
 		dumb := l.dir + "/哑了"
@@ -286,12 +305,16 @@ func TestNewPaneIsNotMistakenForAStranger(t *testing.T) {
 		l.oneReturn()
 		l.open()
 		page := l.untilWait("deliver")
+		first := l.state().Gate.Wait
+		if first == nil || first.ID != page || first.Key == nil || l.count(did("")) != 2 {
+			l.fail("没摆成：应当办完两封信，停在有指纹的交付页")
+		}
 		old := l.r5Pane("run")
-		block := l.pane("run").ID
+		initial := l.pane("run").ID
 		l.killBoth()
-		l.rex("block", "close", "-s", l.blocks()[0].Session, block)
+		l.rex("block", "close", "-s", l.blocks()[0].Session, initial)
 		l.must("find")
-		if l.r5Pane("run") == old || l.pane("run").ID == block {
+		if l.r5Pane("run") == old || l.pane("run").ID == initial {
 			l.fail("没摆成：找回没有另开一代")
 		}
 		l.sameFirst("找回新开的一代", "run")
@@ -313,16 +336,85 @@ func TestNewPaneIsNotMistakenForAStranger(t *testing.T) {
 		}
 		l.sameFirst("开格的死在写回执以前", "run")
 		l.ok(os.Remove(dumb))
+		if when == "存好再关" {
+			l.saved()
+		}
 		l.stopRex(false)
 		l.poll("都没了", l.noRun)
+		gen := l.r5Pane("run")
+		savedBlock, saved := l.resumeRecord(gen)
+		l.Logf("%s：这一格的恢复命令保存了=%v", when, saved)
+		if when == "存好再关" && !saved || when == "没有恢复规则" && saved {
+			l.fail("关服后恢复命令和预期不符")
+		}
 		l.startRex()
-		l.poll("重启带回来，照样起", func() bool { p, j := l.runs(); return p != 0 && j != 0 })
-		l.sameFirst("重启带回来", "run")
+		alive := func() bool { p, j := l.runs(); return p != 0 && j != 0 }
+		if saved {
+			l.poll("重启带回来，照样起", alive)
+			if l.r5Pane("run") != gen {
+				l.fail("在原格恢复却换了一代")
+			}
+			l.sameFirst("重启带回来", "run")
+		} else {
+			l.poll("没保存命令，原格只带回 shell", func() bool {
+				return l.noRun() && slices.ContainsFunc(l.blocks(), func(b block) bool {
+					return b.ID == savedBlock && b.Args == "/bin/zsh"
+				})
+			})
+		}
 		l.must("find")
-		l.until("还在那一页", func(s status) bool { return s.wait() == "deliver" && s.Gate.Wait.ID >= page })
-		l.must("stop")
+		l.poll("找回父子", alive)
+		l.sameFirst("找回后", "run")
+		l.until("还在那一页", func(s status) bool {
+			return s.wait() == "deliver" && s.Gate.Wait.ID == page && s.Gate.Wait.Key != nil && *s.Gate.Wait.Key == *first.Key
+		})
+		if !saved {
+			if slices.Contains(l.state().Held, "dev") {
+				l.must("reopen", "dev")
+			}
+			l.until("接手原来的交付", func(s status) bool { return len(s.Held) == 0 && s.wait() == "deliver" })
+			l.merge(expect{})
+		} else {
+			l.must("stop")
+		}
+		if n := l.count(did("")); n != 2 {
+			l.fail("原来两封信办了 %d 次", n)
+		}
 		l.poll("都退了", l.noRun)
 	})
+}
+
+// 只读这个私有服务已关停的快照。看不清记录、命令过时和没有命令要分开。
+func (l *lab) resumeRecord(gen string) (string, bool) {
+	l.Helper()
+	var first struct{ Block string }
+	l.ok(json.Unmarshal([]byte(read(l.taskDir()+"/panes/"+gen+"/starting.json")), &first))
+	id, ok := strings.CutPrefix(first.Block, "block:")
+	if !ok || id == "" || strings.ContainsAny(id, "/[]*?") {
+		l.fail("开格登记不完整")
+	}
+	all, err := filepath.Glob(l.dir + "/state/servers/*/snapshot/blocks/" + id + "/*/state.json")
+	l.ok(err)
+	if len(all) != 1 {
+		l.fail("关服后原格的快照应只有一份，得到 %v", all)
+	}
+	var s struct {
+		Version int
+		Resume  json.RawMessage
+	}
+	l.ok(json.Unmarshal([]byte(read(all[0])), &s))
+	if s.Version != 1 {
+		l.fail("关服后原格的快照版本不明：%d", s.Version)
+	}
+	if s.Resume == nil {
+		return first.Block, false
+	}
+	var resume struct{ Command []string }
+	l.ok(json.Unmarshal(s.Resume, &resume))
+	if !slices.Equal(resume.Command, []string{l.fw, "run", l.task, gen}) {
+		l.fail("原格保存的命令与本代不符")
+	}
+	return first.Block, true
 }
 
 // sameFirst 这一代头一回起来时记下的格号，就是它现在真的在的那一格。

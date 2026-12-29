@@ -765,12 +765,16 @@ func await(m task.Message, restart func()) bool {
 			}
 		}
 	}
+	var detail strings.Builder
+	if m.Op == "merge" {
+		fmt.Fprintln(&detail, "等待合并答复已满 10 秒。原请求仍可能生效，请先查看面板或执行", task.Ctl("state", task.ID, task.Home))
+	}
 	if m.Op != "stop" {
 		var s published
 		if task.ReadJSON(task.Dir+"state.json", &s) == nil {
 			for _, line := range strings.Split(s.Warning, "\n") {
 				if strings.HasPrefix(line, "正在核对") {
-					panic(hook.Exit{Code: 5, Reason: line})
+					panic(hook.Exit{Code: 5, Reason: detail.String() + line})
 				}
 			}
 		}
@@ -783,7 +787,6 @@ func await(m task.Message, restart func()) bool {
 			issue = note
 		}
 	}
-	var detail strings.Builder
 	if issue != "" {
 		fmt.Fprintln(&detail, issue)
 	}
@@ -798,7 +801,7 @@ func await(m task.Message, restart func()) bool {
 	}
 	if read("run.json", &run) && run.Alive() {
 		if read("judge.json", &j) && run.Matches(j) && j.Alive() {
-			fmt.Fprintf(&detail, "尚未收到答复，裁判在%s，已等待 %s", j.Phase, time.Since(time.UnixMilli(j.Since)).Round(time.Millisecond))
+			fmt.Fprintf(&detail, "尚未收到答复，裁判在%s，这一步已用 %s", j.Phase, time.Since(time.UnixMilli(j.Since)).Round(time.Millisecond))
 			panic(hook.Exit{Code: 5, Reason: detail.String()})
 		}
 		if run.Since > 0 {

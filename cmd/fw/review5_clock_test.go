@@ -21,7 +21,7 @@ var wallClockAllowed = map[string]string{
 	"internal/task/proc.go drainChecked":     "进程的出生时间和开机的时刻比，用来认人",
 	"internal/host/pane.go stoppedPanes":     "上一回告诉过你格号没确认，这一回停止是不是在那以后按的。两回是两个进程。钟往回拨过，那句话多说一回，再按一次停止就好；不影响收谁、关哪一格",
 	"internal/proc/supervisor.go StopStatus": "停止没成是父进程记的，按停止的人问的是“这一笔在我按之后吗”。钟在中间跳了：多等到自己的期限，或者拿上一回的原因答，不会当成停妥",
-	"cmd/fw/main.go await":                   "只印给人看“已等待多久”：起点是裁判写下的。钟跳了，印的数不准，不影响等多久",
+	"cmd/fw/main.go await":                   "只印给人看“这一步已用多久”：起点是裁判写下的。钟跳了，印的数不准，不影响等多久",
 	"cmd/fw/state.go printState":             "几处都有话说的，说新的那一个。钟往回拨过，可能挑了旧的那一句，还是叫你来",
 }
 

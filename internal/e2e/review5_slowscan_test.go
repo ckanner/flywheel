@@ -64,6 +64,7 @@ func TestSlowContentCheckIsSaid(t *testing.T) {
 			if code != 5 {
 				l.fail("内容还没核对完，合并该等不到答复、退出 5，退出的是 %d：%s", code, out)
 			}
+			l.checkMergeTimeout(out)
 			if !strings.Contains(out, "正在核对") {
 				t.Errorf("还在核对内容，合并的答复没说：%s", out)
 			}

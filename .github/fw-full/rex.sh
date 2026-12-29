@@ -32,7 +32,7 @@ run_rex journeys 21 2 '^Test(Discuss|Investigate|Approved)'
 run_rex exclusive 3 2 '^Test(BenchUndo|TwoStopsAtOnceBothAskYouToLook|RecountAfterStopLeavesNoPaneUnsaid)$'
 # The headless suite skips these Rex branches inside otherwise passing tests.
 run_rex identity 3 13 '^Test(StaleIdentitySaysSo|CopiedCommandLineDoesNotStart|PaneIsKnownWithoutItsReceipt)$'
-run_rex restarts 19 78 '^Test(08HalfTypedLine|27KilledTooEarly|27RestartRex|NewPaneIsNotMistakenForAStranger|OldAddressInTheRegistration|OnlyOpenReadsTheEnvironment|OwnTerminalIsLeftAlone|P10HooksDoNotWaitForAbsentJudge|P15ManyWakeAtOnce|PaneNeedsNoAnswerFromRex|PaneSaysWhichReceiptItWaitedFor|PaneWaitingWhenTheTaskStops|PaneWaitsForItsReceipt|PauseWakesByItsOwnRecord|RexCommandOutlivesItsCaller|StopDoesNotQueueBehindAStuckWake|StoppedTaskStaysStoppedWhenRexReturns|TaskUsesTheServerItWasOpenedOn|WhichRexProgramIsUsed)$'
+run_rex restarts 21 82 '^Test(08HalfTypedLine|27KilledTooEarly|27RestartRex|NewPaneIsNotMistakenForAStranger|NewPaneImmediateShutdown|NewPaneNeedsExplicitFind|OldAddressInTheRegistration|OnlyOpenReadsTheEnvironment|OwnTerminalIsLeftAlone|P10HooksDoNotWaitForAbsentJudge|P15ManyWakeAtOnce|PaneNeedsNoAnswerFromRex|PaneSaysWhichReceiptItWaitedFor|PaneWaitingWhenTheTaskStops|PaneWaitsForItsReceipt|PauseWakesByItsOwnRecord|RexCommandOutlivesItsCaller|StopDoesNotQueueBehindAStuckWake|StoppedTaskStaysStoppedWhenRexReturns|TaskUsesTheServerItWasOpenedOn|WhichRexProgramIsUsed)$'
 run_rex waiters 2 2 '^Test(OnlyLatestWaiterSurvives|P05WaitersDoNotPileUp)$/^claude$'
 run_rex addresses 1 22 '^TestStopAndReleaseAreNotStoppedByTheAddress$/.+/.+/^rex$'
 run_rex stop 1 69 '^TestEveryWayToStop$/.+/_rex$'
