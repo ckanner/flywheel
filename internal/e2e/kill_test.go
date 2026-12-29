@@ -169,6 +169,8 @@ func reference(t *testing.T, door, host string, long bool) *ref {
 		l.settled()
 		l.verify(expect{})
 		r.happened = l.happened()
+		// 只单跑中断时也能留下本轮的完整参照。同一条路只由录制者写一次。
+		r.export(t, door, long)
 	})
 	if len(r.all) == 0 {
 		t.Fatal("没断过的那一遍没走完，数不出落点")
@@ -548,7 +550,6 @@ func TestReferenceIsNotSmaller(t *testing.T) {
 				t.Parallel()
 				r := reference(t, door, host(), long)
 				notShrunk(t, door, long, r.all)
-				r.export(t, door, long)
 			})
 		}
 	}
@@ -690,6 +691,20 @@ func killAll(t *testing.T, long bool, step int, final string) {
 	}
 }
 
+// 独立进程的首次投递可能落在启动记录的两侧。给其中一遍按原路标、
+// 一遍按出现次数的重试留出相反的时序。参照、目标位置和先前事件不变。
+func (l *lab) paceOpening(inst string, p point, try int) {
+	if inst != "judge#1" {
+		return
+	}
+	if (try == 4 || try == 7) && p.probing() && strings.HasSuffix(p.place, "<restart") {
+		l.write(l.home+"/late-probe", "")
+	}
+	if (try == 3 || try == 6) && strings.HasSuffix(p.place, "<exited") {
+		l.write(l.home+"/late-session", "")
+	}
+}
+
 // killOne 在一块块新场地上，杀这个进程实例走到的第 n 个落点：时机差一点，走的就是另一段，没走到就换一块场地再来，最多十二遍。
 // 杀到了核对结果，返回是按哪种瞄法杀到的、真杀在哪一处；十二遍都没走到返回空。"first" 只是同一处代码，局面不对：结果照样核对，不算杀到。setup 摆好这块场地的剧本。
 // strict 是裁判最近记下的是哪种事也不许差：摆出来的用例要证明的就是那一种局面，杀在同一行代码、别的局面上不算。
@@ -720,6 +735,7 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 		var delay time.Duration
 		if try >= 3 && try < 8 && host() == "none" {
 			l.write(l.home+"/slow-rescan", "")
+			l.paceOpening(inst, steps[n-1], try)
 			// When the successful review and delivery share a poll, even
 			// the deferred check-tree removal has a different last event.
 			// Vary the observation time and the user's reaction independently.

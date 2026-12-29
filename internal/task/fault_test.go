@@ -113,6 +113,7 @@ func TestAimCountsOnlyInItsRound(t *testing.T) {
 		{"要头一轮，走到了", between, "", "review.result", 2},
 		{"要头一轮，没走到", plain, "", "review.result", 0},
 		{"没说要哪一轮，头一个就算", between, "", "", 2},
+		{"同一行在前一件事上走过", []string{"rename<judge.go:1<exited", "write<a.go:1<hook.stop", spot}, "", "", 3},
 	} {
 		for _, loose := range []bool{true, false} {
 			passed, steps, inside, over, begun, ended = 0, 0, false, false, false, false
@@ -130,6 +131,14 @@ func TestAimCountsOnlyInItsRound(t *testing.T) {
 			if got != c.want {
 				t.Errorf("%s（不看路标 %v）：该杀在第 %d 个，杀在了第 %d 个", c.name, loose, c.want, got)
 			}
+		}
+	}
+	// 同一处探听回信在重启记录前后都出现过。两种瞄法都只能取后者。
+	for _, loose := range []bool{true, false} {
+		passed, steps, inside, over, begun, ended = 0, 0, false, false, false, false
+		a := aim{Place: "mkdir<probe.go:1<restart", N: 1, Loose: loose}
+		if a.hit("mkdir", "mkdir<probe.go:1<") || !a.hit("mkdir", a.Place) {
+			t.Errorf("探听回答没有区分重启前后（不看路标 %v）", loose)
 		}
 	}
 	passed, steps, inside, over, begun, ended = 0, 0, false, false, false, false

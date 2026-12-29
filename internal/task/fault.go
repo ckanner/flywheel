@@ -240,6 +240,36 @@ func (a aim) hit(name, at string) bool {
 
 var logged int // 开着记录时，这个进程记到第几步
 
+// Only on selected replays, let the judge run before another process
+// posts its first probe or session notification. No wait in the judge:
+// it needs to be free to append events while the sender is descheduled.
+func paceFirstPost(me, name, at string) {
+	if name != "write" {
+		return
+	}
+	var marker string
+	switch {
+	case me == "ctl:open#1" && strings.Contains(at, "<probe.go:"):
+		marker = "late-probe"
+	case me == "hook:session#1":
+		marker = "late-session"
+	default:
+		return
+	}
+	if _, err := os.Stat(Home + "/" + marker); err != nil {
+		return
+	}
+	for end := time.Now().Add(950 * time.Millisecond); time.Now().Before(end) && !Orphaned(); {
+		if _, err := os.Stat(Home + "/killed"); !os.IsNotExist(err) {
+			return
+		}
+		if marker == "late-probe" && lastEvent() != "" {
+			return
+		}
+		time.Sleep(3 * time.Millisecond)
+	}
+}
+
 func Point(name string) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -257,6 +287,7 @@ func Point(name string) {
 		return
 	}
 	me, at := instance(), place(name)
+	paceFirstPost(me, name, at)
 	if logging == nil { // 开着记录，就一行都不许丢：一次写完整的一行，写不成就记下来。每行带着是第几步，少了一行对得出来
 		logged++
 		if f, e := os.OpenFile(Home+"/writes.log", os.O_WRONLY|os.O_APPEND, 0); e != nil {
