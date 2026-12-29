@@ -73,19 +73,19 @@ func RexWait() time.Duration            { return commandWait(Config.MS.Rex, defa
 func QuietWait() time.Duration          { return commandWait(Config.MS.Quiet, defaultQuietMS) }
 
 type boundedOutput struct {
-	buf    bytes.Buffer
+	blocks [][]byte
 	left   int
 	cancel context.CancelFunc
 }
 
+// os/exec 从管道复制时走 ReadFrom。直接 Write 的调用也共用这份限额，
+// 但能在写入前判定整次写入超限，拒收这一整段。
 func (w *boundedOutput) Write(p []byte) (int, error) {
 	if len(p) > w.left {
-		w.left = -1
-		w.cancel()
-		return 0, errors.New("输出超限")
+		return 0, w.overflow()
 	}
-	w.left -= len(p)
-	return w.buf.Write(p)
+	n, err := w.ReadFrom(bytes.NewReader(p))
+	return int(n), err
 }
 
 var parentGone atomic.Value
@@ -293,12 +293,12 @@ func Sync(ctx context.Context, wait time.Duration, name string, args []string, s
 			setup(c)
 		}
 		if err := c.Run(); err != nil {
-			return nil, fmt.Errorf("%s %w %s", name, err, diag.buf.String())
+			return nil, fmt.Errorf("%s %w %s", name, err, string(diag.bytes()))
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return out.buf.Bytes(), nil
+		return out.bytes(), nil
 	}
 	b, err := Run(ctx, name, args, setup)
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -505,7 +505,55 @@ func runGroup(ctx context.Context, name string, args []string, setup func(*exec.
 		parts = append(parts, drainErr)
 	}
 	if err = errors.Join(parts...); err != nil {
-		return nil, fmt.Errorf("%s：%w %s", name, err, strings.TrimSpace(diag.buf.String()))
+		return nil, fmt.Errorf("%s：%w %s", name, err, strings.TrimSpace(string(diag.bytes())))
 	}
-	return out.buf.Bytes(), nil
+	return out.bytes(), nil
+}
+
+func (w *boundedOutput) overflow() error {
+	w.left = -1
+	w.cancel()
+	return errors.New("输出超限")
+}
+
+// 直接读进新块，不反复搬动已有的输出。最后多探一个字节，区分刚好写满和超限。
+// 块从 4 KiB 增到 256 KiB，小命令不预留整份上限。
+func (w *boundedOutput) ReadFrom(r io.Reader) (int64, error) {
+	if w.left < 0 {
+		return 0, w.overflow()
+	}
+	var total int64
+	for {
+		i := len(w.blocks) - 1
+		if i < 0 || len(w.blocks[i]) == cap(w.blocks[i]) {
+			i++
+			size := min(4096<<min(i, 6), w.left+1)
+			w.blocks = append(w.blocks, make([]byte, 0, size))
+		}
+		b := w.blocks[i]
+		n, err := r.Read(b[len(b):cap(b)])
+		total += int64(n)
+		if n > w.left {
+			return total, w.overflow()
+		}
+		w.blocks[i] = b[:len(b)+n]
+		w.left -= n
+		if err != nil {
+			if err == io.EOF {
+				err = nil
+			}
+			return total, err
+		}
+	}
+}
+
+// 只在取结果时合并。超限和超时都不取标准输出。
+func (w *boundedOutput) bytes() []byte {
+	if len(w.blocks) == 0 || len(w.blocks[0]) == 0 {
+		return nil
+	}
+	if len(w.blocks) == 1 {
+		return w.blocks[0]
+	}
+	return bytes.Join(w.blocks, nil)
 }

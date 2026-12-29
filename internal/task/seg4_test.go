@@ -1,12 +1,15 @@
 package task
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -87,6 +90,22 @@ func TestCommandWaitConfiguration(t *testing.T) {
 
 // 输出超限就算失败，已经有的那些不能当成完整结果。
 func TestCommandOutputLimits(t *testing.T) {
+	// 两条管道分别刚好写满，仍然要等到最后一个字节。
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	script := "head -c 33554431 /dev/zero && printf Z && head -c 65536 /dev/zero >&2"
+	out, err := Run(ctx, "sh", []string{"-c", script}, nil)
+	if err != nil || len(out) != 32<<20 || out[len(out)-1] != 'Z' || bytes.Count(out, []byte{0}) != len(out)-1 {
+		t.Fatalf("刚好写满：给了 %d 字节，%.160v", len(out), err)
+	}
+	for _, excess := range []string{"head -c 33554433 /dev/zero", "printf ok && head -c 65537 /dev/zero >&2"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		b, err := Run(ctx, "sh", []string{"-c", excess}, nil)
+		cancel()
+		if len(b) != 0 || err == nil || !strings.Contains(err.Error(), "输出超限") || errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("只超一字节（%s）：给了 %d 字节，%.160v", excess, len(b), err)
+		}
+	}
 	for _, where := range []string{"", " >&2"} {
 		var b []byte
 		err := timed(t, 10*time.Second, func() (err error) {
@@ -96,6 +115,46 @@ func TestCommandOutputLimits(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "超限") || len(b) != 0 {
 			t.Errorf("一直往外写（%q）：给了 %d 字节，%v", where, len(b), err)
 		}
+	}
+}
+
+// 先直接写，再让 io.Copy 从没有 WriteTo 的管道读。只准多读一个字节，之后不再碰管道。
+func TestOutputStopsAtFirstExtraByte(t *testing.T) {
+	const limit = 700031
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &boundedOutput{left: limit, cancel: cancel}
+	prefix := []byte("prefix")
+	if n, err := w.Write(prefix); n != len(prefix) || err != nil {
+		t.Fatal(n, err)
+	}
+	pattern := []byte("a中bc")
+	want := bytes.Repeat(pattern, limit/len(pattern)+1)[:limit-len(prefix)]
+	pipe := func(r io.Reader) io.Reader { return struct{ io.Reader }{r} }
+	n, err := io.Copy(w, iotest.DataErrReader(pipe(bytes.NewReader(want))))
+	if err != nil || n != int64(len(want)) || ctx.Err() != nil || !bytes.Equal(w.bytes(), append(prefix, want...)) {
+		t.Fatalf("正好到限额：读了 %d，%v，取消状态 %v", n, err, ctx.Err())
+	}
+	more := strings.NewReader("123456789")
+	n, err = io.Copy(w, pipe(more))
+	if n != 1 || err == nil || ctx.Err() != context.Canceled || more.Len() != 8 {
+		t.Fatalf("超限：多读了 %d，%v，取消状态 %v，剩 %d", n, err, ctx.Err(), more.Len())
+	}
+	if _, err := io.Copy(w, pipe(more)); err == nil || more.Len() != 8 {
+		t.Fatal("超限后仍在读")
+	}
+}
+
+func TestOutputPreservesReadError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &boundedOutput{left: 4, cancel: cancel}
+	r := iotest.DataErrReader(io.MultiReader(strings.NewReader("test"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	if n, err := io.Copy(w, r); n != 4 || !errors.Is(err, io.ErrUnexpectedEOF) || ctx.Err() != nil {
+		t.Fatalf("读错不能当成正常结束：%d，%v，取消状态 %v", n, err, ctx.Err())
+	}
+	if n, err := w.Write([]byte("x")); n != 0 || err == nil || ctx.Err() != context.Canceled {
+		t.Fatalf("读到的部分也要扣限额：%d，%v，取消状态 %v", n, err, ctx.Err())
 	}
 }
 

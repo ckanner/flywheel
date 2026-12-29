@@ -131,6 +131,8 @@ func TestRexHangAndFloodAreBounded(t *testing.T) {
 			t.Errorf("没说是 Rex：%v", err)
 		} else if hang := how == "exec sleep 30"; hang != errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("%s：挂住了才是超时，说的是 %v", how[:10], err)
+		} else if !hang && !strings.Contains(err.Error(), "输出超限") {
+			t.Errorf("持续输出应该明确报超限：%.160v", err)
 		}
 	}
 }
