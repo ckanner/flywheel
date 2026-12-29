@@ -705,6 +705,23 @@ func (l *lab) paceOpening(inst string, p point, try int) {
 	}
 }
 
+// 首条对话可能在查树前读到，也可能查完才读到。只在参照里确实先查了树时，
+// 让模拟客户端在两次重试里等到查树再写。独立的情景剧本不用这段安排。
+func (l *lab) paceTranscript(steps []point, try int) {
+	p := steps[len(steps)-1]
+	if l.door != "codex" || p.inst != "judge#1" || (try != 4 && try != 7) ||
+		!strings.Contains(p.place, "<turn.go:") ||
+		!(strings.HasSuffix(p.place, "<hook.session") || strings.HasSuffix(p.place, "<transcript.start")) {
+		return
+	}
+	for _, before := range steps[:len(steps)-1] {
+		if strings.HasPrefix(before.place, "git<tree.go:") && strings.HasSuffix(before.place, "<hook.session") {
+			l.book("turn-hooks", rule{"times": 1, "scan": l.home + "/writes.log"})
+			return
+		}
+	}
+}
+
 // killOne 在一块块新场地上，杀这个进程实例走到的第 n 个落点：时机差一点，走的就是另一段，没走到就换一块场地再来，最多十二遍。
 // 杀到了核对结果，返回是按哪种瞄法杀到的、真杀在哪一处；十二遍都没走到返回空。"first" 只是同一处代码，局面不对：结果照样核对，不算杀到。setup 摆好这块场地的剧本。
 // strict 是裁判最近记下的是哪种事也不许差：摆出来的用例要证明的就是那一种局面，杀在同一行代码、别的局面上不算。
@@ -736,6 +753,9 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 		if try >= 3 && try < 8 && host() == "none" {
 			l.write(l.home+"/slow-rescan", "")
 			l.paceOpening(inst, steps[n-1], try)
+			if !strict {
+				l.paceTranscript(steps[:n], try)
+			}
 			// When the successful review and delivery share a poll, even
 			// the deferred check-tree removal has a different last event.
 			// Vary the observation time and the user's reaction independently.

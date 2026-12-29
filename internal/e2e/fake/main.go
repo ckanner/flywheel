@@ -42,6 +42,7 @@ type Rule struct {
 	Issue  string   `json:"issue"`  // 申诉哪一条
 	Linger string   `json:"linger"` // 改完代码、还没交回执，停在这里等 <目录>/go/<名字>
 	Hooks  []string `json:"hooks"`  // drop-start drop-stop dup-start dup-stop late-stop stop-first slow-start
+	Scan   string   `json:"scan"`   // 逐点重试：先让裁判开始查工作树
 	Before string   `json:"before"` // 只在 turn-hooks 里用：敲门收到了，记录里还没写开始，停在这里等 <目录>/go/<名字>
 	Began  string   `json:"began"`  // 只在 turn-hooks 里用：记录里写了开始，开始的钩子还没叫，停在这里等 <目录>/go/<名字>
 	Filed  string   `json:"filed"`  // 回执写好了、记录里也写了结束，停下的钩子还没叫，停在这里等 <目录>/go/<名字>
@@ -617,6 +618,21 @@ func (s *session) record(line map[string]any) {
 var noteLine = regexp.MustCompile(`^\[飞轮 (\S+)-(\d+)-(\w+)\] `)
 var itemLine = regexp.MustCompile(`(?m)^- (start|fix|ruled|answer|contract|word|rework) (\S+?)：(.*(?:\n  .*)*)$`)
 
+// Only a replay of a late first line supplies this trace. A missing scan
+// must not block the client or count as an interruption.
+func waitForScan(path string) {
+	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); {
+		for line := range strings.SplitSeq(read(path), "\n") {
+			if strings.HasPrefix(line, "judge judge#1 ") && strings.Contains(line, " git git<tree.go:") && strings.HasSuffix(line, "<hook.session") {
+				note("saw-scan", nil)
+				return
+			}
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	note("scan-timeout", nil)
+}
+
 func (s *session) turn(m say) {
 	id := newID()
 	knock := noteLine.FindStringSubmatch(m.Text)
@@ -635,6 +651,9 @@ func (s *session) turn(m say) {
 	}
 	mess := strings.Join(do.Hooks, " ")
 	hold(do.Before)
+	if do.Scan != "" {
+		waitForScan(do.Scan)
+	}
 	line := func() {
 		s.record(map[string]any{"type": "start", "turn": id, "prompt": m.Text})
 		hold(do.Began)

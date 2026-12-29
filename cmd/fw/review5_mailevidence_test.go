@@ -416,6 +416,10 @@ func TestMailboxTroublesAreCountedApart(t *testing.T) {
 // AJ04 收证据的只记事实：看到了哪个角色、哪个进程、向哪儿报信、哪个文件读不出。叫人做什么，只在出话的那一处定。
 // 占着信箱的是正在干活的别人：不管哪个出口，都不提它的客户端。
 func TestEvidenceOnlyStatesFacts(t *testing.T) {
+	// 路径里故意带上这个进程号，不能把目录当成暴露客户端。
+	scratch := filepath.Join(t.TempDir(), "dir-"+task.Num(os.Getpid())+"-work")
+	task.Must(os.Mkdir(scratch, 0o700))
+	t.Setenv("TMPDIR", scratch)
 	for what, break_ := range map[string]func(t *testing.T){
 		"编号文件好好的": func(*testing.T) {},
 		"编号文件读不出": func(t *testing.T) { mailShut(t, mailHere()+"/mailbox.json") },
@@ -440,9 +444,20 @@ func TestEvidenceOnlyStatesFacts(t *testing.T) {
 			c.SeatGen = "dev1"
 			task.Save(mailDir()+"dev.json", c)
 			break_(t)
+			pid := task.Num(c.PID)
+			base := filepath.Dir(first)
+			if !strings.Contains(base, "/dir-"+pid+"-work/") {
+				t.Fatal("没摆成：测试目录里应有客户端的进程号")
+			}
+			// 只遮掉已知的路径前缀和信箱编号。别处哪怕只提了进程号也不行。
+			known := strings.NewReplacer(base, "[场地]", mailOther, "[编号]")
 			check := func(where, said string) {
-				if strings.Contains(said, task.Num(c.PID)) || strings.Contains(said, "报信") || strings.Contains(said, "关闭") || strings.Contains(said, "关掉") {
-					t.Errorf("%s，T9 正在干活，却提起它的客户端：%s", where, said)
+				text := known.Replace(said)
+				for _, word := range []string{pid, "客户端", "报信", "关闭", "关掉"} {
+					if strings.Contains(text, word) {
+						t.Errorf("%s，T9 正在干活，却提起它的客户端：%s", where, said)
+						return
+					}
 				}
 			}
 			for _, op := range mailOps {
