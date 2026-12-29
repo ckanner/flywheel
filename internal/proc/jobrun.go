@@ -253,6 +253,26 @@ func (j *JobRun) Result() (bool, error) {
 	return j.success, j.failure
 }
 
+// PendingCleanup means Stop reached its deadline before the worker
+// published a cleanup error. It grants no access to the command result.
+type PendingCleanup struct {
+	timeout error
+	job     *JobRun
+}
+
+func (p *PendingCleanup) Error() string { return p.timeout.Error() }
+func (p *PendingCleanup) Unwrap() error { return p.timeout }
+
+// Poll returns the first available cleanup report without waiting. Read
+// done first so observing completion also observes the final error store.
+func (p *PendingCleanup) Poll() (bool, error) {
+	done := p.job.Done()
+	if cause := p.job.cleanup.Load(); cause != nil {
+		return true, *cause
+	}
+	return done, nil
+}
+
 func (j *JobRun) Stop(end time.Time) error {
 	var timeout error
 	if !j.Done() {
@@ -275,7 +295,10 @@ func (j *JobRun) Stop(end time.Time) error {
 		}
 		return errors.Join(*err, timeout)
 	}
-	return timeout
+	if timeout != nil {
+		return &PendingCleanup{timeout: timeout, job: j}
+	}
+	return nil
 }
 
 // Only a timeout, cancellation or startup error can leave the command

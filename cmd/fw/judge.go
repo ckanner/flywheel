@@ -68,10 +68,11 @@ type runner struct {
 	*task.State
 	h *host.Host
 	// 只有裁判主循环决定是否收结果，后台只负责执行和收尾。
-	noticeJob *proc.JobRun
-	noticeOff int
-	job       *proc.JobRun
-	cache     task.Cache
+	noticeJob   *proc.JobRun
+	noticeOff   int
+	job         *proc.JobRun
+	lateCleanup *proc.PendingCleanup
+	cache       task.Cache
 	// 一轮内只用开头的版本。开始事件也记这份，重启时从事件还原。
 	view task.Snapshot
 	// blocking 是还挡着客户端的钩子。Sent 记本次敲门后的空闲起点，
@@ -272,6 +273,8 @@ func judge(parent int, status *proc.Judge) {
 			status.Recover()
 			return
 		}
+		// 清理未完成时跳过业务轮询，但后台可能已经查明了具体原因。
+		j.checkLateCleanup()
 		// 即使不再轮询业务（包括已交付），守护和客户端都退出后也得有人核空。
 		if (!j.Cleanup || !slices.Contains(j.Held, "seat")) && task.Awake() >= nextGuards {
 			j.look("检查守护", j.collectGuards)

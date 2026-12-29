@@ -226,6 +226,21 @@ func TestBusyBothKilled(t *testing.T) {
 // 停掉整件事：检查和客户端都正忙着起子进程。每次是新的一件事。
 // 不开 Rex 跑：停掉的格子都留着给你看，几百件事会把系统的终端用光，还会挤到你正在用的。
 func TestBusyStop(t *testing.T) {
+	// 除了真实的并发创建，再让一个确实活着的检查组错过前三次信号。
+	// 只发一次就返回的改坏版必须在这里撞到仍在运行的组长。
+	t.Run("前三次信号没到", func(t *testing.T) {
+		r4Doors(t, "none", func(t *testing.T, l *lab) {
+			miss := l.useStubborn()
+			l.book("check", rule{"when": "", "busy": "self", "hold": "一直不放"})
+			l.open()
+			g := l.busyGroup("job", 1)
+			miss("late", g)
+			l.must("stop")
+			if n := len(read(l.home + "/missed")); n < 4 || len(remains(g)) != 0 {
+				l.fail("漏掉三次信号后，该重试并核空，实际发了 %d 次，组里还剩 %v", n, remains(g))
+			}
+		})
+	})
 	spread(t, "none", func(l *lab, n int, c *tally) {
 		l.book("check", rule{"when": "", "busy": "self", "hold": "一直不放"})
 		dev := l.spec["dev"].(map[string]any)
@@ -310,7 +325,8 @@ func TestHealthyClientReopened(t *testing.T) {
 				}
 				for i := range 4 {
 					c := opened(fmt.Sprintf("%s 那一格第 %d 次开着", role, i+1))
-					l.poll("它好好活过了三秒", func() bool { return time.Since(time.Unix(0, c.Born)) > 3500*time.Millisecond })
+					// 从客户端接手算，进程出生后还要等锁、重放、起守护。
+					l.poll("它好好活过了三秒", func() bool { return time.Since(time.Unix(0, c.T)) > 3500*time.Millisecond })
 					l.kill(c.Pid, c.Born)
 				}
 				opened(role + " 那一格第 4 次重开")
@@ -327,7 +343,10 @@ func TestHealthyWhileJudgeAway(t *testing.T) {
 		l.oneReturn()
 		l.open()
 		l.untilWait("deliver")
-		l.poll("头一个活过了三秒", func() bool { return time.Since(time.Unix(0, l.client("dev").Born)) > 3500*time.Millisecond })
+		l.poll("头一个活过了三秒", func() bool {
+			c := l.client("dev")
+			return c.T != 0 && time.Since(time.Unix(0, c.T)) > 3500*time.Millisecond
+		})
 		last := 0
 		next := func() (c entry) {
 			l.poll("又开着了", func() bool {

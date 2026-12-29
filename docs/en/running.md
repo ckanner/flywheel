@@ -307,6 +307,15 @@ Check the proposed developer and its next tier before approval. If failures repe
 
 ## Limits and interruptions
 
+If recovery times out waiting for the previous judge to exit, the message
+includes its last recorded step when the process is still alive and its
+registration matches.
+
+If cleanup times out while canceling a check, the task pauses. Use
+`fw ctl state T1` to inspect it. The same pause can show more details
+as the worker reports the process group, surviving processes and cause.
+Resuming rechecks the group before allowing new work.
+
 Use `fw ctl stop T1` to stop a task permanently. Check `fw ctl state T1`
 after an interruption. If it reports pending check copies, clear the
 reported filesystem problem and run the same stop command again. This

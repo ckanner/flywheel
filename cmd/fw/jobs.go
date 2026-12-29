@@ -201,6 +201,7 @@ func (j *runner) releaseJob() string {
 				j.record("unreadable", facts{ID: err.Error(), Moment: &m})
 			} else {
 				j.report("jobs", err)
+				j.lateCleanup, _ = err.(*proc.PendingCleanup)
 			}
 		} else if job.Kind != "queue" {
 			usesCopy := job.Kind == "draft" || job.Kind == "part" ||
@@ -213,6 +214,21 @@ func (j *runner) releaseJob() string {
 		}
 	}
 	return ""
+}
+
+// Stop 的答复有期限。清组稍后才查明原因时，只给原暂停补一次说明。
+func (j *runner) checkLateCleanup() {
+	if j.lateCleanup == nil {
+		return
+	}
+	if j.Cleanup && !j.Stopped && slices.Contains(j.Held, "jobs") {
+		ready, err := j.lateCleanup.Poll()
+		if !ready {
+			return
+		}
+		j.report("jobs", err)
+	}
+	j.lateCleanup = nil
 }
 
 // 先读结果，复核版本后再收。复核中断时，完成的任务留在原处，下一眼不用重跑。
@@ -478,6 +494,8 @@ func (j *runner) sweepQueries(end time.Time) error {
 }
 
 func (j *runner) recoverGroups() string {
+	// 重新按登记核对，旧收尾迟到的说明不能覆盖这一次。
+	j.lateCleanup = nil
 	var end time.Time
 	if j.Stopped {
 		end = time.Now().Add(stopWait)

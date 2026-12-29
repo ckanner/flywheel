@@ -42,6 +42,8 @@ func TestUnreadChangesOnAnIdleDeliveryPage(t *testing.T) {
 }
 
 func TestDeliveryRejectsAViewBeforeTheNextPoll(t *testing.T) {
+	// BindInstance exports the identity for child processes. Restore it when this lab ends.
+	t.Setenv("FW_TASK_ROOT", "")
 	j := t3Page(t)
 	v5Looks(j, 3)
 	task.Config.Order = "approved"

@@ -392,11 +392,17 @@ func (r RunRecord) WaitExit() {
 	// 留下退出结论时父进程还持有锁，不能把这次更新当成交接完成。
 	for current := Registration(); current.Gen == r.Gen && current.JudgeGen == r.JudgeGen; current = Registration() {
 		waiting := w.waiting(r)
-		if _, ok := r.child(); !ok && !r.Alive() {
+		child, alive := r.child()
+		if !alive && !r.Alive() {
 			return
 		}
 		if !waiting && Registration() == current {
-			task.Check(fmt.Errorf("旧父进程 %d 或裁判 %s 尚未退出，未确认仍在收尾", r.PID, r.JudgeGen))
+			// This handover can expire before the outer wake deadline.
+			why := fmt.Sprintf("旧父进程 %d 或裁判 %s 尚未退出，未确认仍在收尾", r.PID, r.JudgeGen)
+			if alive && current.Matches(child) && child.Phase != "" {
+				why += "（旧裁判最后停在：" + child.Phase + "）"
+			}
+			task.Check(errors.New(why))
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

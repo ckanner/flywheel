@@ -26,7 +26,7 @@ FW_TEST_FORCE_REX=1 run_rex writes 2 14 '^(TestUnwritableIsSaid|TestEarlyExitDoe
 run_rex seats 10 28 '^Test(HealthyClientReopened|HealthyWhileJudgeAway|P02ClientDiesAtStart|P02SeatCannotRegister|P02UnreadableSeatOwnerStopsAtOnce|GuardOutputIsKeptPerRole|03ClientCrashes|20HoldThenResume|FindLetterIsStampedWhenPressed|15PaneClosedThenFound)$'
 FW_TEST_FORCE_REX=1 run_rex find 7 14 '^Test(ResumeAfterTheClientDiedOpensYours|FindWhileStoppedSaysItIsThereAndWhyItStopped|FindSaysWhatTheOldJudgeIsDoing|ClientReopensHaveATotal|FindSaysWhyTheClientIsNotReopened|ClientReopensWithProgressKeepGoing|FindAfterFailedStopSaysWhatIsLeft)$'
 run_rex panes 12 56 '^Test(ClosingMeansPauseWhateverTheUndo|15EverythingClosed|15PausedStaysPaused|26ClosePanes|26ReopenDev|P14MergeRightAfterClosingDev|P08ReopenDevWhileBusy|ClosedPaneSaysWhatToType|PanesRexWouldNotRunAgain|CrashedRunIsNotYourClosing|StopNeedsNoPane|P17TabMovedToAnotherSession)$'
-run_rex recovery 3 11 '^Test(KilledWhileWaking|KilledJudgeLeavesNoRexQuery|RestoredPaneWaitsPastRunDeadline)$'
+run_rex recovery 4 17 '^Test(LateJobCleanupDetails|KilledWhileWaking|KilledJudgeLeavesNoRexQuery|RestoredPaneWaitsPastRunDeadline)$'
 run_rex notifications 6 12 '^Test(02KilledAfterKnock|02KilledAfterKnockThenNoDoor|LateKnockDuringDispute|ThirdNotificationAfterTwoSilentTurns|33NoReceipt|DeliveryTracksUnreadFiles)$'
 run_rex journeys 21 2 '^Test(Discuss|Investigate|Approved)'
 run_rex exclusive 3 2 '^Test(BenchUndo|TwoStopsAtOnceBothAskYouToLook|RecountAfterStopLeavesNoPaneUnsaid)$'

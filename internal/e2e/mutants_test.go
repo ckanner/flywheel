@@ -432,10 +432,9 @@ func TestRuntimeMutants(t *testing.T) {
 			host = "rex"
 		}
 		args := []string{"test", "-count=1", "-v"}
-		// Nested go test does not inherit the parent's -parallel. Match the
-		// standalone busy run for both the original and the mutant. All six
-		// labs still churn independently and the startup deadline is unchanged.
-		if strings.HasPrefix(test, "TestBusy") {
+		// Nested go test does not inherit the parent's -parallel. Keep both
+		// binaries at the same two concurrent labs as the regular suite.
+		if where == "." {
 			args = append(args, "-parallel=2")
 		}
 		if where != "." && overlay != "" { // 不经过整个场地的，改坏的直接编进测试
