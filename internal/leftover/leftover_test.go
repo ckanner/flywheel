@@ -243,3 +243,102 @@ func TestSleeps(t *testing.T) {
 	}
 	time.Sleep(time.Minute)
 }
+
+// 另一个测试进程刚建好场地，尚未写完登记。下一个 Sweep 可能已经开始。
+// 即使用临时目录的旧时间也不能靠猜测把活的子进程当成遗留。
+func TestSweepWaitsForCompleteOwnership(t *testing.T) {
+	base := t.TempDir()
+	root, err := os.MkdirTemp(base, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy := start(t, root)
+	if busy.Born <= 0 || !has(Find(filepath.Base(root)), busy) {
+		t.Fatal("没有找到标记过的练习子进程")
+	}
+	out, err := os.CreateTemp(t.TempDir(), "sweep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	pid, born := os.Getpid(), Born(os.Getpid())
+	if born <= 0 {
+		t.Fatal("读不到本次进程的出生时间")
+	}
+	path := filepath.Join(root, "owner")
+	active := fmt.Sprintf("%d %d", pid, born)
+	for _, tc := range []struct{ name, record string }{
+		{"空登记", ""},
+		{"只有进程号", fmt.Sprint(pid)},
+		{"出生时间未写完", active[:len(active)-3]},
+		{"查不到出生时间", fmt.Sprintf("%d 0", pid)},
+		{"编号溢出", "4294967296 1"},
+		{"没有进程号", "0 1"},
+		{"多余内容", "1 1 extra"},
+		{"完整登记", active},
+	} {
+		if err := os.WriteFile(path, []byte(tc.record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if n := Sweep(base, out); n != 0 || Born(busy.Pid) != busy.Born {
+			t.Fatalf("%s：另一场的子进程被当成了遗留，收了 %d 个", tc.name, n)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != tc.record {
+			t.Fatalf("%s：另一场的登记被改了：%q %v", tc.name, data, err)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(root, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if Sweep(base, out) != 0 || Born(busy.Pid) != busy.Born {
+		t.Error("没有登记时不能只看目录年龄就认领进程")
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Errorf("缺少登记的目录被清理：%v", err)
+	}
+}
+
+func TestOwnerPublication(t *testing.T) {
+	base := t.TempDir()
+	root, err := newRoot(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "owner" {
+		t.Fatalf("登记没有完整公布：%v %v", entries, err)
+	}
+	pid := os.Getpid()
+	born := Born(pid)
+	path := filepath.Join(root, "owner")
+	if data, err := os.ReadFile(path); err != nil || string(data) != fmt.Sprintf("%d %d", pid, born) {
+		t.Fatalf("登记与本次进程不符：%q %v", data, err)
+	}
+	if _, gone := deadOwner(root); gone {
+		t.Fatal("当前场地被当成已经退出")
+	}
+	// 同一编号的进程生在上一份完整登记之后，原所有者已退出。
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("%d %d", pid, born-int64(2*time.Minute))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Unix(0, born).Add(-time.Minute)
+	if err := os.Chtimes(path, before, before); err != nil {
+		t.Fatal(err)
+	}
+	if old, gone := deadOwner(root); !gone || old != pid {
+		t.Fatal("把复用的进程号认作了原来的进程")
+	}
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, gone := deadOwner(root); gone {
+		t.Fatal("通过链接认领了另一份登记")
+	}
+}

@@ -99,10 +99,7 @@ func Run(body func() int) int {
 	if n := Sweep(base, os.Stderr); n > 0 {
 		code = 1
 	}
-	root, err := os.MkdirTemp(base, prefix)
-	if err == nil {
-		err = os.WriteFile(filepath.Join(root, "owner"), fmt.Appendf(nil, "%d %d", os.Getpid(), Born(os.Getpid())), 0o600)
-	}
+	root, err := newRoot(base)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "FAIL 收场核对：开不了这一次的根目录：", err)
 		return 1
@@ -143,6 +140,53 @@ func Run(body func() int) int {
 	return code
 }
 
+// 同时启动的另一场测试会扫到新目录。先写完登记，再一次公布，最后才能启动子进程。
+func newRoot(base string) (string, error) {
+	pid := os.Getpid()
+	born := Born(pid)
+	if born <= 0 {
+		return "", fmt.Errorf("读不到进程 %d 的出生时间", pid)
+	}
+	root, err := os.MkdirTemp(base, prefix)
+	if err != nil {
+		return "", err
+	}
+	tmp := filepath.Join(root, "owner.tmp")
+	if err = os.WriteFile(tmp, fmt.Appendf(nil, "%d %d", pid, born), 0o600); err == nil {
+		err = os.Rename(tmp, filepath.Join(root, "owner"))
+	}
+	if err != nil {
+		os.RemoveAll(root)
+		return "", err
+	}
+	return root, nil
+}
+
+// 旧版直接写 owner。空文件、半行、查不到进程，都不能单独证明开场的人已经退出。
+func deadOwner(root string) (int, bool) {
+	path := filepath.Join(root, "owner")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64 {
+		return 0, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	var pid int32
+	var born int64
+	if _, err := fmt.Sscan(string(b), &pid, &born); err != nil || pid <= 1 || born <= 0 || string(b) != fmt.Sprintf("%d %d", pid, born) {
+		return 0, false
+	}
+	now := Born(int(pid))
+	if now == 0 {
+		// 查询失败和进程已退出都返回零。零号信号只查是否存在。
+		return int(pid), unix.Kill(int(pid), 0) == unix.ESRCH
+	}
+	// 如果现在的进程在写登记时就活着，较短的时间戳也可能只是没写完。
+	return int(pid), now > born && now > info.ModTime().UnixNano()
+}
+
 // Sweep 看 base 下以前开的根目录：开的人已经不在了，它留下的进程报出来、收掉，目录删掉。返回收掉了几个进程。
 func Sweep(base string, out *os.File) int {
 	entries, _ := os.ReadDir(base)
@@ -152,15 +196,9 @@ func Sweep(base string, out *os.File) int {
 		if _, err := strconv.ParseUint(strings.TrimPrefix(name, prefix), 10, 32); !e.IsDir() || !strings.HasPrefix(name, prefix) || err != nil {
 			continue // 不是 Run 开的
 		}
-		var pid int
-		var born int64
-		b, err := os.ReadFile(filepath.Join(base, name, "owner"))
-		if err != nil {
-			if info, e := e.Info(); e != nil || time.Since(info.ModTime()) < time.Minute {
-				continue // 刚开、还没记下是谁：可能另一边正在起
-			}
-		} else if _, err := fmt.Sscan(string(b), &pid, &born); err == nil && Born(pid) == born {
-			continue // 开的人还在：另一边正在跑
+		pid, gone := deadOwner(filepath.Join(base, name))
+		if !gone {
+			continue
 		}
 		left := merge(Find(name), booked(filepath.Join(base, name)))
 		if len(left) > 0 {

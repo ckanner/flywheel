@@ -127,7 +127,7 @@ func outerDuel(t *testing.T, runs int, edit [][3]string) (bool, string) {
 	const parts = 4
 	var wg sync.WaitGroup
 	var said [parts]string
-	var good [parts]bool
+	var good, finished [parts]bool
 	each := (runs + parts - 1) / parts
 	for p := range parts {
 		wg.Go(func() {
@@ -135,14 +135,55 @@ func outerDuel(t *testing.T, runs int, edit [][3]string) (bool, string) {
 			c.Env = append(os.Environ(), fmt.Sprintf("FW_OUTER_PART=%d %d", p*each, each))
 			out, err := c.CombinedOutput()
 			said[p] = strings.TrimSpace(string(out))
-			good[p] = strings.Contains(said[p], "--- PASS: TestOuterPart") // 收场核对由外面这一层做；沙箱里列不出进程，不算比出来的
-			if !strings.Contains(said[p], "不一样的在哪种操作上") {                  // 没走完，不能当成比过了
-				t.Errorf("没比完：%v\n%s", err, out)
+			match, complete := outerPartResult(said[p], c.ProcessState.ExitCode())
+			good[p], finished[p] = match, complete
+			if !complete {
+				t.Errorf("对照或收场没完成：%v\n%s", err, out)
 			}
 		})
 	}
 	wg.Wait()
+	if slices.Contains(finished[:], false) {
+		t.FailNow()
+	}
 	return !slices.Contains(good[:], false), strings.Join(said[:], "\n")
+}
+
+// 测试本身可以通过，随后 TestMain 的收场仍会失败。没有正常结束的对照不能算抓到了变异。
+func outerPartResult(out string, exit int) (match, complete bool) {
+	if !strings.Contains(out, "不一样的在哪种操作上") || strings.Contains(out, "FAIL 收场核对") {
+		return false, false
+	}
+	pass := strings.Contains(out, "--- PASS: TestOuterPart (")
+	fail := strings.Contains(out, "--- FAIL: TestOuterPart (")
+	if pass && !fail && exit == 0 {
+		return true, true
+	}
+	return false, fail && !pass && exit == 1
+}
+
+func TestOuterRequiresCleanExit(t *testing.T) {
+	const summary = "不一样的在哪种操作上："
+	const pass = summary + "map[]\n--- PASS: TestOuterPart (0.10s)"
+	const fail = summary + "map[talk:1]\n--- FAIL: TestOuterPart (0.10s)"
+	for _, tc := range []struct {
+		out             string
+		exit            int
+		match, complete bool
+	}{
+		{pass, 0, true, true},
+		{fail, 1, false, true},
+		{pass, 1, false, false},
+		{fail, 0, false, false},
+		{pass + "\nFAIL 收场核对：遗留进程", 1, false, false},
+		{fail + "\nFAIL 收场核对：遗留进程", 1, false, false},
+		{fail, -1, false, false},
+		{"--- PASS: TestOuterPart (0.10s)", 0, false, false},
+	} {
+		if matched, complete := outerPartResult(tc.out, tc.exit); matched != tc.match || complete != tc.complete {
+			t.Fatalf("退出 %d 得到 %t %t：%s", tc.exit, matched, complete, tc.out)
+		}
+	}
 }
 
 // outerBuild 编出换好替身的那一份测试程序。
@@ -303,7 +344,7 @@ func TestOuterPart(t *testing.T) {
 		}
 	}
 	if read != runs || steps == 0 {
-		t.Errorf("说好 %d 串，只读到 %d 串、%d 步", runs, read, steps)
+		t.Fatalf("说好 %d 串，只读到 %d 串、%d 步", runs, read, steps)
 	}
 	t.Logf("种子 %d 起 %d 串 %d 步，不一样的在哪种操作上：%v；最后一道关单独问了 %d 回，替人按了继续", first, read, steps, bad, gated)
 	if gated > 2+runs/200 { // 规格里没有这道关，问的都替人按掉了：问多了就是程序在没来由地问，不能悄悄按过去。好程序 1,000 串问 1 回
