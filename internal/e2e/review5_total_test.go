@@ -195,15 +195,27 @@ func TestClientReopensWithProgressKeepGoing(t *testing.T) {
 		l.book("turn", turns...)
 		l.book("review", reviews...)
 		l.open()
+		// 新格报到后才会记起稳。即使在等下一次评审时才停，也要查清是哪一次重开。
+		check := func(reopened int) {
+			l.Helper()
+			if s, ok := l.tryState(); ok && len(s.Held) > 0 {
+				if reopened > 0 && slices.Contains(s.Held, "startup") {
+					l.fail("每次之间都办完了一封信，第 %d 次还是停了：%v %s", reopened, s.Held, s.Line)
+				}
+				l.fail("评审和重开期间不该停：%v %s", s.Held, s.Line)
+			}
+		}
 		var c entry
 		for n := 1; n < len(codes); n++ {
-			l.untilLog("这封信办完了，正评审", 1, holding("审"+strconv.Itoa(n)))
+			l.poll("这封信办完了，正评审", func() bool {
+				check(n - 1)
+				return l.count(holding("审"+strconv.Itoa(n))) >= 1
+			})
 			c = l.r5Client(c)
+			check(n - 1)
 			l.kill(c.Pid, c.Born)
 			l.poll("又开了一格", func() bool {
-				if s, ok := l.tryState(); ok && len(s.Held) > 0 {
-					l.fail("每次之间都办完了一封信，第 %d 次还是停了：%v %s", n, s.Held, s.Line)
-				}
+				check(n)
 				now := l.client("dev")
 				return now.Pid != 0 && now.Pid != c.Pid
 			})
@@ -241,32 +253,81 @@ func TestRestartsAreNotProgress(t *testing.T) {
 // 只有 codex：claude 那扇门是挂着等的，丢一次就没门可敲了，没有“重敲”。
 func TestKnockingAgainIsNotProgress(t *testing.T) {
 	t.Run("codex", func(t *testing.T) {
-		t.Parallel()
-		l := newLab(t, "codex", "none")
-		l.spec["ms"] = map[string]int{"poll": 50, "grace": 500, "lost": 3000, "hook": 5000}
-		l.oneReturn()
-		l.book("knock", rule{"when": "-", "times": 2, "do": "lose"}, rule{"when": "-", "times": 1, "hold": "敲第三次"})
-		l.open()
-		for n := 1; n <= 3; n++ {
-			l.untilLog(fmt.Sprintf("敲了第 %d 次", n), n, ev("knocked"))
-			l.poll("裁判记下送出去了", func() bool { return l.s5Events("sent") >= n }) // 没记下就崩，回来是把那一次原样再送，不算重敲
-			judge := l.r5Crash()
-			if k := l.count(ev("knocked")); k != n {
-				l.unset("崩第 %d 次的时候已经敲过 %d 次了", n, k)
-			}
-			if n < 3 {
-				l.r5Back(judge, fmt.Sprintf("才连着崩了 %d 次", n))
-			} else {
-				l.r5Parked(judge, "信没人办，只是重敲过两次，连着崩了三次")
-			}
-		}
-		if n := l.s5Events("gate.knock"); n != 4 {
-			l.unset("开工一次、退回一次，加上重敲两次，该敲 4 次，流水里是 %d 次", n)
-		}
-		l.r5Go("fw ctl find T1")
-		l.release("敲第三次")
+		l, id, knock := parkedOnThirdKnock(t)
+		l.findAndReleaseThirdKnock()
+		l.untilLog("第三次敲门开始这一轮", 1, began(knock))
 		l.merge(expect{})
+		l.adopted()
+		if l.letterWith("fix 意见1") != id || l.count(did(id)) != 1 || l.s5Events("gate.knock") != 4 {
+			l.fail("找回后该办原信 %s 一次，不该再敲", id)
+		}
 	})
+	t.Run("codex-迟到", func(t *testing.T) {
+		l, id, knock := parkedOnThirdKnock(t)
+		l.r5Go("fw ctl find T1")
+		l.expireKnock(id, knock, "敲第三次")
+	})
+}
+
+func parkedOnThirdKnock(t *testing.T) (*lab, string, int) {
+	t.Helper()
+	l := newLab(t, "codex", "none")
+	l.spec["ms"] = map[string]int{"poll": 50, "grace": 500, "lost": 3000, "hook": 5000}
+	l.oneReturn()
+	l.book("knock", rule{"when": "-", "times": 2, "do": "lose"}, rule{"when": "-", "times": 1, "hold": "敲第三次"})
+	l.open()
+	for n := 1; n <= 3; n++ {
+		l.untilLog(fmt.Sprintf("敲了第 %d 次", n), n, ev("knocked"))
+		l.poll("裁判记下送出去了", func() bool { return l.s5Events("sent") >= n }) // 没记下就崩，回来是把那一次原样再送，不算重敲
+		judge := l.r5Crash()
+		if k := l.count(ev("knocked")); k != n {
+			l.unset("崩第 %d 次的时候已经敲过 %d 次了", n, k)
+		}
+		if n < 3 {
+			l.r5Back(judge, fmt.Sprintf("才连着崩了 %d 次", n))
+		} else {
+			l.r5Parked(judge, "信没人办，只是重敲过两次，连着崩了三次")
+		}
+	}
+	if n := l.s5Events("gate.knock"); n != 4 {
+		l.unset("开工一次、退回一次，加上重敲两次，该敲 4 次，流水里是 %d 次", n)
+	}
+
+	g := l.state().Gate
+	if g.Letter == nil || g.Letter.Lost != 2 || g.Letter.Tries != 0 || len(g.Letter.Knocks) != 3 || l.s5Events("user.retry") != 0 {
+		l.fail("第三次敲门还在路上，不能算办过或已经找回：%+v", g.Letter)
+	}
+	return l, strconv.Itoa(g.Letter.ID), g.Letter.Knock
+}
+
+// 看到裁判登记了这次找回就放行。等命令把答复送回终端，机器慢时第三次也会过期。
+func (l *lab) findAndReleaseThirdKnock() {
+	l.Helper()
+	stop := make(chan struct{})
+	finished := make(chan struct{})
+	var err error
+	go func() {
+		defer close(finished)
+		for l.s5Events("user.retry") == 0 {
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		err = os.WriteFile(l.dev+"/go/敲第三次", nil, 0o600)
+	}()
+	defer func() {
+		close(stop)
+		<-finished
+	}()
+	l.r5Go("fw ctl find T1")
+	select {
+	case <-finished:
+		l.ok(err)
+	case <-time.After(3 * time.Second):
+		l.fail("找回命令已返回，没看到裁判接到请求")
+	}
 }
 
 // dieFw 是刚把 r5-die 里写着的那种事记进流水、还没来得及做别的，就没了的那一版裁判。只死一次。

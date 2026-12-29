@@ -121,25 +121,29 @@ func (l *lab) settledBeforeRelaunch() (settled, relaunched bool) {
 func TestR2DiesRightAfterStart(t *testing.T) {
 	for _, role := range []string{"dev", "plan"} {
 		t.Run(role, func(t *testing.T) {
-			doors(t, func(t *testing.T, l *lab) {
-				l.oneReturn()
-				dir := map[string]string{"dev": l.dev, "plan": l.dir + "/plan"}[role]
-				l.spec[role] = map[string]any{"door": l.door, "command": []string{built.fake, "client", "--lab", dir, "--door", l.door, "--die-started"}}
-				l.open()
-				died := func() int { return l.count(func(e entry) bool { return e.Ev == "died" && e.Role == role }) }
-				l.poll("停下来找你", func() bool {
-					if n := died(); n > 4 {
-						l.fail("报过“开始”就崩的客户端，一共重开了 %d 次，还没停", n)
+			// 两个启动钩子都要跑真实命令。四个组合依次跑，避免彼此抢占三秒的启动窗口。
+			for _, door := range []string{"claude", "codex"} {
+				t.Run(door, func(t *testing.T) {
+					l := newLab(t, door, host())
+					l.oneReturn()
+					dir := map[string]string{"dev": l.dev, "plan": l.dir + "/plan"}[role]
+					l.spec[role] = map[string]any{"door": l.door, "command": []string{built.fake, "client", "--lab", dir, "--door", l.door, "--die-started"}}
+					l.open()
+					died := func() int { return l.count(func(e entry) bool { return e.Ev == "died" && e.Role == role }) }
+					l.poll("停下来找你", func() bool {
+						if n := died(); n > 4 {
+							l.fail("报过“开始”就崩的客户端，一共重开了 %d 次，还没停", n)
+						}
+						s, ok := l.tryState()
+						return ok && slices.Contains(s.Held, "startup")
+					})
+					time.Sleep(2500 * time.Millisecond)
+					if n := died(); n != 3 {
+						l.fail("该是第三次就停，起了 %d 次", n)
 					}
-					s, ok := l.tryState()
-					return ok && slices.Contains(s.Held, "startup")
+					l.settled()
 				})
-				time.Sleep(2500 * time.Millisecond)
-				if n := died(); n != 3 {
-					l.fail("该是第三次就停，起了 %d 次", n)
-				}
-				l.settled()
-			})
+			}
 		})
 	}
 }

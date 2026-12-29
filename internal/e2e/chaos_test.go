@@ -100,25 +100,30 @@ func Test02KilledAfterKnock(t *testing.T) {
 func Test02KilledAfterKnockThenNoDoor(t *testing.T) {
 	doors(t, func(t *testing.T, l *lab) {
 		id, knock := l.killWithKnockInFlight()
-		q := l.untilWait("stuck")
-		g := l.state().Gate
-		if g.Wait == nil || g.Wait.Arg != "nodoor" || g.Letter == nil || strconv.Itoa(g.Letter.ID) != id ||
-			g.Letter.Lost != 3 || len(g.Letter.Knocks) != 3 || g.Letter.Tries != 0 {
-			l.fail("未送达的三次不能当成办过：%+v %+v", g.Wait, g.Letter)
-		}
-		l.release("路上")
-		l.untilLog("第一次敲门迟到", 1, began(knock))
-		l.untilLog("读到原信已经作废", 1, reads(id, "作废"))
-		if w := l.state().Gate.Wait; w == nil || w.ID != q || l.s5Events("gate.knock") != 4 {
-			l.fail("开工和三次未送达以后，该停在原来的问题上：%+v", w)
-		}
-		l.do("decide", strconv.Itoa(q), "keep", "再敲")
-		l.merge(expect{stuck: []string{"nodoor"}})
-		l.adopted()
-		if next := l.letterWith("fix 意见1"); next == "" || next == id || l.count(did(id)) != 0 || l.count(reads(id, "有效")) != 0 {
-			l.fail("应答后只能照新信办，原信 %s，新信 %s", id, next)
-		}
+		l.expireKnock(id, knock, "路上")
 	})
+}
+
+func (l *lab) expireKnock(id string, knock int, held string) {
+	l.Helper()
+	q := l.untilWait("stuck")
+	g := l.state().Gate
+	if g.Wait == nil || g.Wait.Arg != "nodoor" || g.Letter == nil || strconv.Itoa(g.Letter.ID) != id ||
+		g.Letter.Lost != 3 || len(g.Letter.Knocks) != 3 || g.Letter.Tries != 0 {
+		l.fail("未送达的三次不能当成办过：%+v %+v", g.Wait, g.Letter)
+	}
+	l.release(held)
+	l.untilLog("被挡住的敲门迟到", 1, began(knock))
+	l.untilLog("读到原信已经作废", 1, reads(id, "作废"))
+	if w := l.state().Gate.Wait; w == nil || w.ID != q || l.s5Events("gate.knock") != 4 {
+		l.fail("开工和三次未送达以后，该停在原来的问题上：%+v", w)
+	}
+	l.do("decide", strconv.Itoa(q), "keep", "再敲")
+	l.merge(expect{stuck: []string{"nodoor"}})
+	l.adopted()
+	if next := l.letterWith("fix 意见1"); next == "" || next == id || l.count(did(id)) != 0 || l.count(reads(id, "有效")) != 0 || l.count(did(next)) != 1 {
+		l.fail("应答后只能照新信办一次，原信 %s，新信 %s", id, next)
+	}
 }
 
 // 判成没送到、又敲了一次。后一次先到，它办掉；前一次这时才到，读到的是“已办”。
