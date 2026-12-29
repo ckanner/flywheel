@@ -30,12 +30,44 @@ func r4Doors(t *testing.T, where string, f func(t *testing.T, l *lab)) {
 
 // r4Built 是按名字编好的测试版程序：在 internal 下某个文件里把一段原文换掉。
 // 换不上（原文对不上）就不编，直接报出来，免得悄悄测了没换的程序。
-var r4Built sync.Map // 名字 → *r4Build
+var (
+	r4BuildMu sync.Mutex
+	r4Built   = make(map[string]*r4Build)
+)
 
 type r4Build struct {
 	sync.Once
-	fw  string
-	err error
+	users int
+	fw    string
+	err   error
+}
+
+// 同一版只给同时要用的测试共用。最后一个测试（含子测试）结束就收掉，
+// 不把整场用过的几十份竞态检查版一直留到 TestMain 退出。
+func useOverlay(t *testing.T, name string) *r4Build {
+	t.Helper()
+	r4BuildMu.Lock()
+	b := r4Built[name]
+	if b == nil {
+		b = &r4Build{}
+		r4Built[name] = b
+	}
+	b.users++
+	r4BuildMu.Unlock()
+	t.Cleanup(func() {
+		r4BuildMu.Lock()
+		defer r4BuildMu.Unlock()
+		b.users--
+		if b.users == 0 {
+			delete(r4Built, name)
+			if b.err == nil && b.fw != "" {
+				if err := os.Remove(b.fw); err != nil {
+					t.Errorf("收回测试版程序：%v", err)
+				}
+			}
+		}
+	})
+	return b
 }
 
 func r4OverlayFw(t *testing.T, name, file, old, new string, imports ...string) string {
@@ -48,8 +80,7 @@ type edit struct{ file, old, new string }
 
 func overlayFw(t *testing.T, name string, edits []edit, imports ...string) string {
 	t.Helper()
-	v, _ := r4Built.LoadOrStore(name, &r4Build{})
-	b := v.(*r4Build)
+	b := useOverlay(t, name)
 	b.Do(func() {
 		replace := map[string]string{}
 		if path := os.Getenv("FW_OVERLAY"); path != "" { // 正在验改坏的那一版：在它的基础上换
@@ -104,9 +135,9 @@ func overlayFw(t *testing.T, name string, edits []edit, imports ...string) strin
 // r4Use 换上这一版程序。
 func (l *lab) r4Use(fw string) {
 	l.Helper()
-	b, err := os.ReadFile(fw)
-	l.ok(err)
-	l.ok(os.WriteFile(l.fw, b, 0o700))
+	next := l.fw + ".next"
+	l.ok(copyLabExecutable(fw, next))
+	l.ok(os.Rename(next, l.fw))
 }
 
 func (l *lab) r4Jobs() int {

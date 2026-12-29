@@ -33,7 +33,7 @@ func TestFindQueuedBeforeStopFailure(t *testing.T) {
 				l.poll("找回排在锁上", func() bool {
 					if when == "host" {
 						workers := l.s9Waking()
-						return len(workers) == 1 && waitsAt(workers[0], lock)
+						return len(workers) == 1 && workers[0].Parent == c.Process.Pid && waitsAt(workers[0].Pid, lock)
 					}
 					return waitsAt(c.Process.Pid, lock)
 				})

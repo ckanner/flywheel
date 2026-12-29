@@ -176,6 +176,32 @@ func TestSpareReportNamesEachOne(t *testing.T) {
 
 // 按合并的账：被挡住要是因为没点头才算挡住；记一笔你合并过，要有一下真的按出去、收下了。
 func TestMergeBookkeeping(t *testing.T) {
+	// 最后一下刚好跨过期限，也要读一次。读不到或还没合并都不能算过，更不能再叫醒或再按一次。
+	for _, c := range []struct {
+		what                             string
+		expired, readable, done, timeout bool
+	}{
+		{"刚好办完", true, true, true, false},
+		{"还没合并", true, true, false, true},
+		{"没读全", true, false, true, true},
+		{"开头还没有现状", false, false, false, false},
+		{"还在办", false, true, false, false},
+	} {
+		calls := ""
+		s, ok, err := observeMerge(c.expired, func() { calls += "叫" }, func() (status, bool) {
+			calls += "读"
+			var s status
+			s.Gate.Done = c.done
+			return s, c.readable
+		})
+		want := "叫读"
+		if c.expired {
+			want = "读"
+		}
+		if calls != want || (err != nil) != c.timeout || ok != c.readable || (ok && s.Gate.Done != c.done) {
+			t.Errorf("%s：%s，读到 %t，完成 %t，错误 %v", c.what, calls, ok, s.Gate.Done, err)
+		}
+	}
 	if mergeRefused(4, "交付页暂不可用，请等会话空闲并确认窗格已打开") {
 		t.Error("交付页暂不可用的那一下，被当成了“没点头被挡住”")
 	}
@@ -461,6 +487,48 @@ func TestQuitLeavesNoCrashReport(t *testing.T) {
 		st := cmd.ProcessState.Sys().(syscall.WaitStatus)
 		if c.want == 0 && st.ExitStatus() != 3 || c.want != 0 && st.Signal() != c.want {
 			t.Errorf("%s：%v", what, cmd.ProcessState)
+		}
+	}
+}
+
+// 两个使用者都结束之前不能收回同一版。副本换成另一版不影响原件。
+func TestLabExecutableIsolation(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "shared")
+	acquire := func(t *testing.T) {
+		t.Helper()
+		b := useOverlay(t, "isolation-test")
+		b.Do(func() {
+			b.fw = src
+			b.err = os.WriteFile(src, []byte("original"), 0o755)
+		})
+		if b.err != nil {
+			t.Fatal(b.err)
+		}
+	}
+	for _, round := range []string{"first", "again"} {
+		t.Run(round, func(t *testing.T) {
+			acquire(t)
+			t.Run("peer", acquire)
+			if read(src) != "original" {
+				t.Fatal("还有使用者，原件已被收走")
+			}
+			dst := filepath.Join(dir, round)
+			if err := copyLabExecutable(src, dst); err != nil {
+				t.Fatal(err)
+			}
+			if st, err := os.Stat(dst); err != nil || st.Mode().Perm() != 0o700 || read(dst) != "original" {
+				t.Fatalf("测试程序的内容或权限不对：%v %v", st, err)
+			}
+			if err := os.WriteFile(dst, []byte("changed"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if read(src) != "original" || copyLabExecutable(src, dst) == nil || read(dst) != "changed" {
+				t.Fatal("改写影响了原件，或后来又覆盖了已有的副本")
+			}
+		})
+		if _, err := os.Stat(src); !os.IsNotExist(err) {
+			t.Fatalf("两个使用者都已结束，原件没有收回：%v", err)
 		}
 	}
 }

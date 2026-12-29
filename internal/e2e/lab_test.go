@@ -16,7 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/ckanner/flywheel/internal/leftover"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/ckanner/flywheel/internal/gate"
+	"github.com/ckanner/flywheel/internal/leftover"
 	"golang.org/x/sys/unix"
 )
 
@@ -221,6 +222,25 @@ func heartbeat(t *testing.T) {
 	}
 }
 
+// 每块场地要有自己的可执行文件，既能从进程表认出来，也能单独改写。
+// 卷支持时共享未改动的数据块。不能用硬链接，其他测试可能正用着原件。
+func copyLabExecutable(src, dst string) error {
+	if err := unix.Clonefile(src, dst, 0); err == nil {
+		return os.Chmod(dst, 0o700)
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	return errors.Join(err, out.Close())
+}
+
 // newLab 搭一块自己的场地：自己的数据目录、工作树、Rex 服务。
 func newLab(t *testing.T, door, host string) *lab {
 	t.Helper()
@@ -251,9 +271,7 @@ func newLab(t *testing.T, door, host string) *lab {
 	for _, d := range []string{l.home, l.tree, l.dev + "/go", dir + "/plan/go", dir + "/user"} {
 		l.ok(os.MkdirAll(d, 0o700))
 	}
-	b, err := os.ReadFile(built.fw)
-	l.ok(err)
-	l.ok(os.WriteFile(l.fw, b, 0o700)) // 每块场地一份，进程表里认得出是谁的
+	l.ok(copyLabExecutable(built.fw, l.fw))
 	l.write(l.tree+"/code.txt", "开工")
 	l.write(l.tree+"/.gitignore", "skip.txt\n")
 	for _, a := range [][]string{{"init", "-q", "-b", "main"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start"}} {

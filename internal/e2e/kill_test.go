@@ -349,6 +349,19 @@ func (l *lab) persist(long bool) {
 	l.persistWithDelay(long, 0)
 }
 
+// 上一轮按合并、等答复可能跨过期限。到期只再看一眼现状，不能再找回、再投信。
+// Done 只是停止轮询的条件，随后仍要核对合并答复、流水和实际结果。
+func observeMerge(expired bool, nudge func(), read func() (status, bool)) (status, bool, error) {
+	if !expired {
+		nudge()
+	}
+	s, ok := read()
+	if expired && (!ok || !s.Gate.Done) {
+		return s, ok, fmt.Errorf("没能自己接上、走到合并")
+	}
+	return s, ok, nil
+}
+
 func (l *lab) persistWithDelay(long bool, delay time.Duration) {
 	l.Helper()
 	spec := l.dir + "/spec.json"
@@ -381,12 +394,11 @@ func (l *lab) persistWithDelay(long bool, delay time.Duration) {
 		}
 	}
 	for end := time.Now().Add(90 * time.Second); ; time.Sleep(25 * time.Millisecond) {
-		if time.Now().After(end) {
-			l.fail("没能自己接上、走到合并")
+		s, ok, err := observeMerge(time.Now().After(end), nudge, l.tryState)
+		if err != nil {
+			l.fail("%v", err)
 		}
-		nudge()
-		s, ok := l.tryState() // 开一件事那一步被杀了，可能还没有现状：接着推，不算失败
-		if !ok {
+		if !ok { // 开一件事那一步被杀了，可能还没有现状：接着推，不算失败
 			continue
 		}
 		if s.Gate.Done {
