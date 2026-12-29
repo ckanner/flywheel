@@ -287,19 +287,29 @@ func TestRemindersAreLiftedForTheirOwnReason(t *testing.T) {
 	v6Post(j, task.Message{Op: "stop", Session: "s", InputError: "缺少 turn_id 或 prompt_id"}, j.Transcript, 3, false)
 	t3Chat(j, `{"type":"start","turn":"t5","prompt":"聊一句"}`)
 	t3Chat(j, `{"type":"end","turn":"t5","how":"done"}`)
-	v5Looks(j, 1)
+	// 先读到结束，等两种提醒都看过再让 tick 结轮。一次完整的 tick
+	// 可能就走完了宽限，那时停下提醒本来就该撤了。
+	j.transcript(j.currentView())
+	if j.Session != "grace" || j.Turn != "t5" {
+		t.Fatalf("第 5 轮应已读到结束、还没结轮：%s", v5Show(j))
+	}
+	seen("第 5 轮读到结束", "stop")
 	bad := g5Bad
 	bad.Session, bad.Turn = "s", "t6"
 	v6Post(j, bad, j.Transcript, 9, false)
 	seen("两条都坏了", "start", "stop")
-	v6Until(j, func() bool { return j.Session == "idle" })
+	if !v6Until(j, func() bool { return j.Session == "idle" }) || j.Turn != "" {
+		t.Fatalf("第 5 轮没有按时结掉：%s", v5Show(j))
+	}
 	seen("第 5 轮等够了结掉", "start")
 	v6Post(j, task.Message{Op: "stop", Session: "s", Turn: "t6"}, j.Transcript, 12, false)
 	seen("第 6 轮停了", "start")
 	if t3Merge(j) {
 		t.Fatal("没问你就合并了")
 	}
+	g5Held(t, j, "按合并")
 	g5Resume(t, j)
+	g5Free(t, j, "按继续")
 	seen("你看过、按了继续")
 }
 
