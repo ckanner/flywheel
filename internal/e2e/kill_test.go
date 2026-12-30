@@ -720,19 +720,81 @@ func (l *lab) paceOpening(inst string, p point, try int) {
 	}
 }
 
-// 首条对话可能在查树前读到，也可能查完才读到。只在参照里确实先查了树时，
-// 让模拟客户端在两次重试里等到查树再写。独立的情景剧本不用这段安排。
+// 第一行记录可能在裁判查树之前或之后到达。若参照先查树，
+// 重放这次查树本身和紧随其后的记录时，都要给它同样的机会。
 func (l *lab) paceTranscript(steps []point, try int) {
 	p := steps[len(steps)-1]
-	if l.door != "codex" || p.inst != "judge#1" || (try != 4 && try != 7) ||
-		!strings.Contains(p.place, "<turn.go:") ||
-		!(strings.HasSuffix(p.place, "<hook.session") || strings.HasSuffix(p.place, "<transcript.start")) {
+	if l.door != "codex" || p.inst != "judge#1" || (try != 4 && try != 7) {
 		return
 	}
-	for _, before := range steps[:len(steps)-1] {
-		if strings.HasPrefix(before.place, "git<tree.go:") && strings.HasSuffix(before.place, "<hook.session") {
+	session := strings.HasSuffix(p.place, "<hook.session")
+	inScan := session && strings.Contains(p.place, "<tree.go:") && (p.name == "git" || p.name == "query" || p.name == "query-go")
+	firstLine := (session || strings.HasSuffix(p.place, "<transcript.start")) && strings.Contains(p.place, "<turn.go:")
+	if !inScan && !firstLine {
+		return
+	}
+	// 第一次 git 也可能就是要中断的那一步。参照以当前目标为止。
+	for _, step := range steps {
+		if step.inst == p.inst && strings.HasPrefix(step.place, "git<tree.go:") && strings.HasSuffix(step.place, "<hook.session") {
 			l.book("turn-hooks", rule{"times": 1, "scan": l.home + "/writes.log"})
 			return
+		}
+	}
+}
+
+func TestFirstScanBeforeTranscript(t *testing.T) {
+	at := func(name, site string) point {
+		return point{inst: "judge#1", name: name, place: name + "<" + site}
+	}
+	tree := at("git", "tree.go:45<judge.go:1865<hook.session")
+	query := at("query", "query.go:44<tree.go:47<judge.go:1865<hook.session")
+	release := at("query-go", "query.go:54<tree.go:47<judge.go:1865<hook.session")
+	line := at("event", "task.go:888<turn.go:225<hook.session")
+	written := at("rename", "task.go:432<turn.go:225<transcript.start")
+	other := tree
+	other.inst = "judge#2"
+	dir := t.TempDir()
+	const existing = "unchanged"
+	path := dir + "/turn-hooks.json"
+	for _, c := range []struct {
+		path []point
+		wait bool
+	}{
+		{[]point{tree}, true},
+		{[]point{tree, query}, true},
+		{[]point{tree, query, release}, true},
+		{[]point{tree, line}, true},
+		{[]point{tree, line, written}, true},
+		{[]point{line}, false},
+		{[]point{line, written}, false},
+		{[]point{other}, false},
+		{[]point{query}, false},
+		{[]point{other, query}, false},
+		{[]point{at("git", "tree.go:45<restart"), line}, false},
+		{[]point{tree, at("query", "query.go:44<tree.go:47<restart")}, false},
+		{[]point{tree, at("query", "query.go:44<checkout.go:10<hook.session")}, false},
+		{[]point{tree, at("remove", "task.go:381<tree.go:47<hook.session")}, false},
+	} {
+		for _, door := range []string{"claude", "codex"} {
+			for try := range 12 {
+				l := &lab{T: t, home: "home", dev: dir, door: door}
+				l.write(path, existing)
+				l.paceTranscript(c.path, try)
+				text := read(path)
+				if !c.wait || door != "codex" || (try != 4 && try != 7) {
+					if text != existing {
+						t.Fatalf("%s 第 %d 遍，%v：不该改写客户端剧本", door, try+1, c.path)
+					}
+					continue
+				}
+				var rules []struct {
+					Scan  string
+					Times int
+				}
+				if json.Unmarshal([]byte(text), &rules) != nil || len(rules) != 1 || rules[0].Scan != "home/writes.log" || rules[0].Times != 1 {
+					t.Fatalf("第 %d 遍，%v：应该只让第一条记录等查树，收到 %q", try+1, c.path, text)
+				}
+			}
 		}
 	}
 }
