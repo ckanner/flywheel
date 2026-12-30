@@ -42,6 +42,7 @@ type Rule struct {
 	Issue  string   `json:"issue"`  // 申诉哪一条
 	Linger string   `json:"linger"` // 改完代码、还没交回执，停在这里等 <目录>/go/<名字>
 	Hooks  []string `json:"hooks"`  // drop-start drop-stop dup-start dup-stop late-stop stop-first slow-start
+	Poll   string   `json:"poll"`   // 逐点重试：等裁判真正轮询一次
 	Scan   string   `json:"scan"`   // 逐点重试：先让裁判开始查工作树
 	Before string   `json:"before"` // 只在 turn-hooks 里用：敲门收到了，记录里还没写开始，停在这里等 <目录>/go/<名字>
 	Began  string   `json:"began"`  // 只在 turn-hooks 里用：记录里写了开始，开始的钩子还没叫，停在这里等 <目录>/go/<名字>
@@ -256,6 +257,30 @@ func main() {
 
 // ---- 检查、评审、核对证据、问申诉 ----
 
+// Give a particular turn or worker one opportunity to run past a real
+// judge poll. Only the external script waits. Its content stays unchanged.
+func waitForPoll(kind string) {
+	if _, err := os.Stat(filepath.Join(lab, "observe.json")); err != nil {
+		return
+	}
+	path := rule("observe", kind).Poll
+	if path == "" {
+		return
+	}
+	check(os.WriteFile(path, nil, 0600))
+	defer os.Remove(path)
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(path), "killed")); !os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	note("poll-timeout", nil)
+}
+
 func job(kind string) {
 	code, cases := read("code.txt"), read(os.Getenv("FW_CASES"))
 	seen := map[string]any{"kind": kind, "code": code, "cases": cases, "tree": os.Getenv("FW_TREE"), "segment": os.Getenv("FW_SEGMENT"),
@@ -264,6 +289,7 @@ func job(kind string) {
 	note("job", seen)
 	defer alone("job.lock", "second-job").Close()
 	text := code + "|" + cases + "|段" + os.Getenv("FW_SEGMENT") + "|" + os.Getenv("FW_ISSUE")
+	waitForPoll(kind)
 	r := rule(kind, text)
 	if r.Child { // 检查自己又起了一个，收的时候也要收掉
 		c := exec.Command("sleep", "600")
@@ -657,6 +683,9 @@ func (s *session) turn(m say) {
 	line := func() {
 		s.record(map[string]any{"type": "start", "turn": id, "prompt": m.Text})
 		hold(do.Began)
+		if knock != nil && s.door == "codex" {
+			waitForPoll("submit")
+		}
 	}
 	// 真的 Claude 等开始的钩子退了才写这一行，真的 Codex 先写这一行再叫钩子（都量过，docs/files.md“开始来了，对话记录里还没有”）。
 	after := s.door == "claude" && !strings.Contains(mess, "slow-start")
@@ -689,6 +718,7 @@ func (s *session) turn(m say) {
 	var pairs [][2]string // 每一项和它的说明，照信里的先后，同种同号的两项也各记一条：texts 按项去重，会把它们并成一条
 	contract := s.contract
 	if knock != nil {
+		waitForPoll("turn")
 		text = read(path)
 		for _, i := range itemLine.FindAllStringSubmatch(text, -1) {
 			items = append(items, i[1]+" "+i[2])

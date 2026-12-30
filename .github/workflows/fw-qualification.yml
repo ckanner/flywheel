@@ -181,15 +181,33 @@ jobs:
           set -eo pipefail
           mkdir -p "$RUNNER_TEMP/qualification"
           bash .github/fw-full/qualification.sh "${{ matrix.job }}" "$RUNNER_TEMP/qualification" 2>&1 | tee "$RUNNER_TEMP/qualification/run.log"
-      - uses: actions/upload-artifact@v4
+      # A multi-hour check can finish successfully and still time out when
+      # creating its report. Retry the upload only, using the same files.
+      - id: store
+        uses: actions/upload-artifact@v4
         if: always()
-        with:
+        continue-on-error: true
+        with: &report
           name: ${{ matrix.job }}
           path: |
             ${{ runner.temp }}/qualification
             !${{ runner.temp }}/qualification/parts/bins/**
           retention-days: 14
           if-no-files-found: error
+      - id: resend
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.store.outcome == 'failure' }}
+        with: *report
+      - name: Require an upload receipt
+        if: ${{ !cancelled() }}
+        env:
+          REPORT_ID: ${{ (steps.store.outcome == 'success' && steps.store.outputs.artifact-id) || (steps.resend.outcome == 'success' && steps.resend.outputs.artifact-id) }}
+        run: |
+          if ! [[ "$REPORT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Missing qualification artifact ID" >&2
+            exit 1
+          fi
+          echo "Stored qualification report $REPORT_ID"
 
   race-report:
     needs: [plan, verify]

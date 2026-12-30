@@ -13,12 +13,14 @@ import (
 
 // An unloaded reference machine and a fully loaded kill machine can see
 // different interleavings of exactly the same commands. Give independent
-// processes the same opportunities to finish *before* the observation. Only
-// delay this observer. Never change the clock, insert an event, consume a
-// request, or choose the outcome of a client, a job or a kill.
+// processes a chance to finish on either side of the observation. Only
+// the test scheduler and cooperating fakes wait. Never change the clock,
+// insert an event, consume a request or choose a worker or kill outcome.
 type faultSchedule struct {
 	checked, active, ready, slow, lateReview bool
-	lateJobs                                 bool
+	lateJobs, observe, expire, quietProgress bool
+	progressAt                               int64
+	pendingJob                               string
 	review, deferred                         string
 	last                                     int
 	waited                                   string
@@ -37,6 +39,12 @@ func (s *faultSchedule) enabled() bool {
 			s.lateReview = err == nil
 			_, err = os.Stat(task.Home + "/late-jobs")
 			s.lateJobs = err == nil
+			_, err = os.Stat(task.Home + "/observe")
+			s.observe = err == nil
+			_, err = os.Stat(task.Home + "/late-opening")
+			s.expire = err == nil
+			_, err = os.Stat(task.Home + "/quiet-progress")
+			s.quietProgress = err == nil
 		}
 	}
 	if !s.active {
@@ -64,6 +72,12 @@ func pendingInput() bool {
 func (s *faultSchedule) beforeRead(j *runner, next int64) {
 	if !s.enabled() || j.Stopped || j.Gate.Done || task.Orphaned() {
 		return
+	}
+	// A delayed submit lets progress fall between the transcript and the hook.
+	if s.observe && s.slow && j.Turn != "" && s.turn != j.Turn {
+		if _, err := os.Stat(task.Home + "/observe-submit"); err == nil {
+			s.awaitInput(1050 * time.Millisecond)
+		}
 	}
 	if job := j.job; job != nil && !job.Done() {
 		for end := time.Now().Add(2 * time.Second); !job.Done() && time.Now().Before(end) && s.enabled() && !task.Orphaned(); {
@@ -110,12 +124,22 @@ func (s *faultSchedule) afterRead(j *runner, next int64) {
 	if !s.active || !s.enabled() || j.Stopped {
 		return
 	}
+	// Check only the quiet poll we scheduled, on its last trip through
+	// the inbox (the judge answers probes for up to 15ms each trip).
+	if s.progressAt > 0 && next == s.progressAt && task.Awake()+15 >= s.progressAt && j.job == nil {
+		s.progressAt = 0
+		s.awaitInput(1050 * time.Millisecond)
+	}
+	if s.slow && s.observe {
+		s.pendingPoll(j)
+	}
 	// A second start notification may still be waiting for its one-second
 	// match. Let that real interval finish before starting another job.
 	// Otherwise an identical notification expires during verify on one host
 	// and during appeal on another. Inbox input always interrupts this wait.
-	// Keep the immediate observation on an alternate retry.
-	if j.Turn == "" && j.job == nil && (!s.slow || s.lateJobs) {
+	// The same race can move a quiet poll from review.result to a
+	// session update. Keep the immediate observation on other retries.
+	if j.Turn == "" && j.job == nil && (!s.slow || s.lateJobs || s.observe || s.quietProgress) {
 		var until int64
 		for k := range j.Unheard {
 			until = max(until, j.unheardSince[k]+1000)
@@ -156,11 +180,46 @@ func (s *faultSchedule) afterReady() {
 	}
 }
 
+// An independent worker may still be finishing when the progress
+// report falls due. Let a real report interval pass after entering the
+// inbox. A control request always interrupts the delay.
+func (s *faultSchedule) pendingPoll(j *runner) {
+	if j.job != nil && !j.job.Done() {
+		if _, err := os.Stat(task.Home + "/observe-job"); err == nil {
+			s.awaitInput(1050 * time.Millisecond)
+			s.pendingJob = j.job.Out
+		}
+	}
+}
+
+// The marker belongs to a pending submit, an active turn or an
+// unfinished job. Release the fake after the ordinary poll and leave
+// time for a newly unblocked hook to arrive before the next scan.
+func (s *faultSchedule) finishPoll(j *runner) {
+	if s.turn != "" && s.turn == j.Turn {
+		if os.Remove(task.Home+"/observe-turn") == nil || os.Remove(task.Home+"/observe-submit") == nil {
+			s.awaitInput(350 * time.Millisecond)
+		}
+	}
+	if s.pendingJob != "" && j.job != nil && j.job.Out == s.pendingJob {
+		os.Remove(task.Home + "/observe-job")
+		s.pendingJob = ""
+	}
+}
+
 // In a retry run, allow a genuinely idle interval following a passing
 // review. Keep accepting probes and control input. A late periodic progress
 // write can then be reached even on a host where the check cost most of the
 // quiet period. No deadline, event, clock reading or kill criterion changes.
 func (s *faultSchedule) afterPoll(j *runner, next int64) int64 {
+	if s.slow && !j.Stopped && s.enabled() {
+		if s.observe {
+			s.finishPoll(j)
+		}
+		if s.expire && j.Opening && j.job != nil && j.job.Kind == "check" {
+			next = max(next, j.sentAt+task.HookWait().Milliseconds())
+		}
+	}
 	// A fast worker can finish before the next periodic progress write.
 	// On selected retries leave each result pending across one real report
 	// interval. The inbox, probes and worker keep running. Never slide the
@@ -183,7 +242,11 @@ func (s *faultSchedule) afterPoll(j *runner, next int64) int64 {
 		return next
 	}
 	s.last = j.Rounds
-	return max(next, task.Awake()+task.QuietWait().Milliseconds()+300)
+	next = max(next, task.Awake()+task.QuietWait().Milliseconds()+300)
+	if s.quietProgress {
+		s.progressAt = next
+	}
+	return next
 }
 
 // On a loaded host the open client's first status probe can be answered

@@ -346,7 +346,7 @@ func (l *lab) wasKilled() {
 // long 是长的那条路：答题、裁定、改约定、返工、点头都要你来。
 func (l *lab) persist(long bool) {
 	l.Helper()
-	l.persistWithDelay(long, 0, "")
+	l.persistWithDelay(long, replyTiming{})
 }
 
 // 上一轮按合并、等答复可能跨过期限。到期只再看一眼现状，不能再找回、再投信。
@@ -362,7 +362,12 @@ func observeMerge(expired bool, nudge func(), read func() (status, bool)) (statu
 	return s, ok, nil
 }
 
-func (l *lab) persistWithDelay(long bool, delay time.Duration, answerScan string) {
+type replyTiming struct {
+	delivery, question, dispute time.Duration
+	scan                        string
+}
+
+func (l *lab) persistWithDelay(long bool, timing replyTiming) {
 	l.Helper()
 	spec := l.dir + "/spec.json"
 	l.writeSpec(spec)
@@ -402,8 +407,8 @@ func (l *lab) persistWithDelay(long bool, delay time.Duration, answerScan string
 			continue
 		}
 		if s.Gate.Done {
-			if delay > 0 && !l.killed() {
-				time.Sleep(delay)
+			if timing.delivery > 0 && !l.killed() {
+				time.Sleep(timing.delivery)
 			}
 			break
 		}
@@ -413,11 +418,17 @@ func (l *lab) persistWithDelay(long bool, delay time.Duration, answerScan string
 		}
 		switch s.wait() {
 		case "question":
-			if answerScan != "" && !told["answer "+id] {
-				l.waitForQuestionScan(answerScan)
+			if timing.question > 0 && !told["answer "+id] && !l.killed() {
+				time.Sleep(timing.question)
+			}
+			if timing.scan != "" && !told["answer "+id] {
+				l.waitForQuestionScan(timing.scan)
 			}
 			once("answer "+id, "answer", id, "1")
 		case "dispute":
+			if timing.dispute > 0 && !told["decide "+id] && !l.killed() {
+				time.Sleep(timing.dispute)
+			}
 			once("decide "+id, "decide", id, "review")
 		case "stuck":
 			if s.Gate.Wait.Arg != "nodoor" {
@@ -429,9 +440,9 @@ func (l *lab) persistWithDelay(long bool, delay time.Duration, answerScan string
 			}
 			once("在 "+id, "decide", id, "keep", "再敲")
 		case "deliver":
-			if delay > 0 && !told["seen "+id] && !l.killed() {
+			if timing.delivery > 0 && !told["seen "+id] && !l.killed() {
 				told["seen "+id] = true
-				time.Sleep(delay)
+				time.Sleep(timing.delivery)
 			}
 			// 办过哪几件返工，看假客户端自己的账，不问裁判
 			var reworked []string
@@ -720,6 +731,228 @@ func (l *lab) paceOpening(inst string, p point, try int) {
 	}
 }
 
+// 忙的时候，停下的钩子可能先于结束记录被看到，轮询也可能赶在检查完成之前。
+// 只给按前一步和按出现次数的重试各一次机会。哪一次提交、哪一次检查该等，
+// 由先前发生过的事推得。不给裁判指定落点、时钟或事件。
+func (l *lab) pacePoll(steps []point, try int, long bool, timing *replyTiming) {
+	if (try != 3 && try != 6) || len(steps) == 0 || steps[len(steps)-1].inst != "judge#1" {
+		return
+	}
+	p := steps[len(steps)-1]
+	if p.probing() || strings.HasSuffix(p.place, "<healthy") {
+		return
+	}
+	// supervisor also starts jobs. Only a judge status write is progress.
+	progress := (p.name == "write" || p.name == "rename") && strings.Contains(p.place, "<supervisor.go:") && !strings.Contains(p.place, "<jobrun.go:")
+	kind := ""
+	var turns int
+	started, launched := false, false
+	previous, origin := "", ""
+	jobs := map[string]int{}
+	for _, q := range steps {
+		event := q.place[strings.LastIndexByte(q.place, '<')+1:]
+		switch event {
+		case "healthy":
+			continue
+		case "hook.start":
+			if !started {
+				turns++
+			}
+		case "gate.knock":
+			kind = ""
+		case "gate.check":
+			kind = "check"
+		case "check.result":
+			kind = "review"
+		case "gate.verify":
+			kind = "verify"
+		case "gate.appeal":
+			kind = "appeal"
+		}
+		started = event == "hook.start"
+		if event != previous {
+			launched = false
+			origin, previous = previous, event
+		}
+		if q.name == "output" && strings.Contains(q.place, "<jobrun.go:") && kind != "" {
+			jobs[kind]++
+			launched = true
+		}
+	}
+	if l.door == "codex" && turns == 0 && strings.HasSuffix(p.place, "<transcript.start") && progress {
+		l.waitOnPoll("submit", 1)
+	}
+	if strings.HasSuffix(p.place, "<review.result") && progress {
+		l.write(l.home+"/quiet-progress", "")
+	}
+	if started && !strings.Contains(p.place, "<turn.go:") {
+		l.waitOnPoll("turn", turns)
+	}
+	if launched && (strings.HasSuffix(p.place, "<gate."+kind) || kind == "review" && strings.HasSuffix(p.place, "<check.result")) &&
+		(progress || strings.Contains(p.place, "<content.go:")) {
+		l.waitOnPoll(kind, jobs[kind])
+	}
+	// A progress update while waiting for a reply must be reached on
+	// the correct page. Time spent answering the question cannot stand
+	// in for time deciding a later dispute, even at the same call site.
+	if long && previous == "step" && progress {
+		switch origin {
+		case "gate.ask":
+			timing.question = 6300 * time.Millisecond // 5s startup and one report
+		case "appeal.result":
+			timing.dispute = 2200 * time.Millisecond // two successive reports
+		}
+	}
+	if !long && (previous == "step" && origin == "check.result" || p.name == "event" && strings.HasSuffix(p.place, "<check.result")) {
+		l.write(l.home+"/late-opening", "")
+		if progress {
+			l.write(l.home+"/late-jobs", "")
+		}
+	}
+}
+
+func (l *lab) waitOnPoll(kind string, n int) {
+	actor := "job"
+	if kind == "turn" || kind == "submit" {
+		actor = kind
+	}
+	var rules []rule
+	if n > 1 {
+		rules = append(rules, rule{"when": kind, "times": n - 1})
+	}
+	l.write(l.home+"/observe", "")
+	l.book("observe", append(rules, rule{"when": kind, "times": 1, "poll": l.home + "/observe-" + actor})...)
+}
+
+func TestPollDuringTurnAndJob(t *testing.T) {
+	at := func(site string) point {
+		name, _, _ := strings.Cut(site, "<")
+		return point{inst: "judge#1", name: name, place: site}
+	}
+	first := at("write<task.go:1<supervisor.go:7<judge.go:2<transcript.start")
+	submit := at("write<task.go:1<judge.go:2<hook.start")
+	stopped := at("event<events.go:3<judge.go:2<hook.stop")
+	began := at("write<task.go:1<turn.go:4<transcript.start")
+	end := at("event<task.go:5<turn.go:6<hook.start")
+	check := at("output<output.go:57<jobrun.go:7<gate.check")
+	review := at("output<output.go:57<jobrun.go:7<check.result")
+	other := at("output<output.go:57<jobrun.go:7<gate.knock")
+	query := at("query<query.go:44<tree.go:47<content.go:64<judge.go:2<check.result")
+	enter := at("rename<task.go:1<supervisor.go:7<judge.go:2<gate.check")
+	expiry := at("event<task.go:5<judge.go:2<check.result")
+	step := at("write<task.go:1<judge.go:2<step")
+	progress := at("write<task.go:1<supervisor.go:7<judge.go:2<step")
+	question := at("event<task.go:5<judge.go:2<gate.ask")
+	appeal := at("event<task.go:5<judge.go:2<appeal.result")
+	quiet := at("write<task.go:1<supervisor.go:7<judge.go:2<review.result")
+	healthy := at("event<events.go:2<healthy")
+	duringJob := at("write<task.go:1<jobrun.go:8<supervisor.go:7<jobrun.go:5<step")
+	duringStart := at("query<probe.go:2<hook.start")
+	wrong := query
+	wrong.inst = "judge#2"
+	for _, c := range []struct {
+		points  []point
+		actor   string
+		ordinal int
+		wait    string
+	}{
+		{nil, "", 0, ""},
+		{[]point{began}, "", 0, ""},
+		{[]point{began, first}, "submit", 1, ""},
+		{[]point{submit, stopped, began, first}, "", 0, ""},
+		{[]point{submit}, "turn", 1, ""},
+		{[]point{submit, healthy}, "", 0, ""},
+		{[]point{submit, duringStart}, "", 0, ""},
+		{[]point{submit, end}, "", 0, ""},
+		{[]point{submit, stopped}, "", 0, ""},
+		{[]point{submit, submit, stopped, submit}, "turn", 2, ""},
+		{[]point{submit, healthy, submit}, "turn", 1, ""},
+		{[]point{enter}, "", 0, ""},
+		{[]point{check, enter}, "check", 1, ""},
+		{[]point{check, review, other, check, enter}, "check", 2, ""},
+		{[]point{check, review, other, check, review, check, review, query}, "review", 3, ""},
+		{[]point{check, review, wrong}, "", 0, ""},
+		{[]point{check, review, other, query}, "", 0, ""},
+		{[]point{check, at("output<output.go:57<other.go:2<check.result"), query}, "", 0, ""},
+		{[]point{review, at("query<query.go:44<tree.go:47<content.go:64<judge.go:2<restart")}, "", 0, ""},
+		{[]point{check, expiry}, "", 0, "expire"},
+		{[]point{check, expiry, step}, "", 0, "expire"},
+		{[]point{check, expiry, duringJob}, "", 0, "expire"},
+		{[]point{check, expiry, step, progress}, "", 0, "job"},
+		{[]point{question, step, healthy, progress}, "", 0, "question"},
+		{[]point{question, step, appeal, step, progress}, "", 0, "dispute"},
+		{[]point{appeal, question, progress}, "", 0, "question"},
+		{[]point{check, step, progress}, "", 0, ""},
+		{[]point{check, review, quiet}, "", 0, "quiet"},
+	} {
+		for _, long := range []bool{false, true} {
+			for try := range 12 {
+				dir := t.TempDir()
+				l := &lab{T: t, home: dir, dev: dir, door: "codex"}
+				var timing, want replyTiming
+				l.pacePoll(c.points, try, long, &timing)
+				once := try == 3 || try == 6
+				has := func(file string) bool { _, err := os.Stat(dir + "/" + file); return err == nil }
+				if has("late-opening") != (once && !long && (c.wait == "expire" || c.wait == "job")) {
+					t.Fatalf("错误的启动等待，%v 长路=%t 重试=%d", c.points, long, try)
+				}
+				if has("late-jobs") != (once && !long && c.wait == "job") || has("quiet-progress") != (once && c.wait == "quiet") {
+					t.Fatalf("进度没落在该等的阶段，%v 长路=%t 重试=%d", c.points, long, try)
+				}
+				if once && long {
+					switch c.wait {
+					case "dispute":
+						want.dispute = 2200 * time.Millisecond
+					case "question":
+						want.question = 6300 * time.Millisecond
+					}
+				}
+				if timing != want {
+					t.Fatalf("答复时机不对，%v 长路=%t 重试=%d 得到 %v 要 %v", c.points, long, try, timing, want)
+				}
+				if !once || c.actor == "" {
+					if has("observe") || has("observe.json") {
+						t.Fatalf("不该改变时序，%v 重试=%d", c.points, try)
+					}
+					continue
+				}
+				var rules []struct {
+					When, Poll string
+					Times      int
+				}
+				if !has("observe") || json.Unmarshal([]byte(read(dir+"/observe.json")), &rules) != nil || len(rules) == 0 {
+					t.Fatalf("缺少等待，%+v", c)
+				}
+				if c.ordinal > 1 {
+					if len(rules) != 2 || rules[0].When != c.actor || rules[0].Times != c.ordinal-1 || rules[0].Poll != "" {
+						t.Fatalf("等错第几次，%+v，%v", c, rules)
+					}
+					rules = rules[1:]
+				}
+				actor := "job"
+				if c.actor == "turn" || c.actor == "submit" {
+					actor = c.actor
+				}
+				if len(rules) != 1 || rules[0].When != c.actor || rules[0].Times != 1 || rules[0].Poll != dir+"/observe-"+actor {
+					t.Fatalf("等错了工作，%+v，%v", c, rules)
+				}
+			}
+		}
+	}
+	// Claude posts the start hook before its first line.
+	// It cannot wait for a poll after that line to send the hook.
+	for _, try := range []int{3, 6} {
+		dir := t.TempDir()
+		l := &lab{T: t, home: dir, dev: dir, door: "claude"}
+		l.pacePoll([]point{began, first}, try, false, &replyTiming{})
+		for _, name := range []string{"observe", "observe.json"} {
+			if _, err := os.Stat(dir + "/" + name); !os.IsNotExist(err) {
+				t.Fatalf("Claude 首次提交不能等写完对话才发钩子，重试=%d", try)
+			}
+		}
+	}
+}
+
 // 第一行记录可能在裁判查树之前或之后到达。若参照先查树，
 // 重放这次查树本身和紧随其后的记录时，都要给它同样的机会。
 func (l *lab) paceTranscript(steps []point, try int) {
@@ -891,13 +1124,13 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 		setup(l)
 		// After three misses, try a slow rescan as well. The original
 		// reference and all positions, identities and checks stay fixed.
-		var delay time.Duration
-		var answerScan string
+		var timing replyTiming
 		if try >= 3 && try < 8 && host() == "none" {
 			l.write(l.home+"/slow-rescan", "")
 			l.paceOpening(inst, steps[n-1], try)
 			if !strict {
 				l.paceTranscript(steps[:n], try)
+				l.pacePoll(steps[:n], try, long, &timing)
 			}
 			// When the successful review and delivery share a poll, even
 			// the deferred check-tree removal has a different last event.
@@ -907,18 +1140,18 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 			}
 			if try == 4 || try == 7 {
 				l.write(l.home+"/late-jobs", "")
-				delay = 700 * time.Millisecond
+				timing.delivery = 700 * time.Millisecond
 				if long && !strict {
-					answerScan = questionScan(steps[:n])
+					timing.scan = questionScan(steps[:n])
 				}
 			}
 			if try == 7 {
 				// Let a real progress report fall between delivery and reply.
-				delay = 1100 * time.Millisecond
+				timing.delivery = 1100 * time.Millisecond
 			}
 		}
 		l.armInstance(inst, how)
-		l.persistWithDelay(long, delay, answerScan)
+		l.persistWithDelay(long, timing)
 		if !l.killed() { // 没杀到也是完整的一遍：结果和残留照样核对，再换一块场地
 			l.settled()
 			l.noPane()
