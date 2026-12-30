@@ -139,6 +139,23 @@ func TestMentionIsNotOwnership(t *testing.T) {
 	if !has(left, looker) || !has(left, ours) || !has(left, fake) {
 		t.Fatalf("该三个都报出来（提到的 %d、自己的 %d、脚本 %d）：%v", looker.Pid, ours.Pid, fake.Pid, left)
 	}
+	for _, p := range left {
+		if p.Pid != looker.Pid || p.Born != looker.Born {
+			continue
+		}
+		want := fmt.Sprintf("%d（出生 %d；只是命令行里提到，没动它）", looker.Pid, looker.Born)
+		if !p.Mention || p.Args != "" || p.String() != want {
+			t.Error("只是提到测试目录时，只能报告身份和原因")
+		}
+		p.Args = "模拟无关参数"
+		if strings.Contains(p.String(), p.Args) {
+			t.Error("未确认归属也打印了参数")
+		}
+		confirmed := Proc{Pid: p.Pid, Born: p.Born, Args: "已登记"}
+		if got := merge([]Proc{p}, []Proc{confirmed}); len(got) != 1 || got[0] != confirmed {
+			t.Error("登记确认后没有按同一个进程报告")
+		}
+	}
 	Kill(left)
 	if Born(looker.Pid) != looker.Born {
 		t.Error("命令行里只是提到这个目录的，被收了")

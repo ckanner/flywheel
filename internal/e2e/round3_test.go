@@ -151,7 +151,9 @@ func TestR2DiesRightAfterStart(t *testing.T) {
 // 收完组里剩下的：守着的、干活的、裁判父子先没了，然后组长也没了，组里只剩后台程序。登记还在，
 // 找回来的时候要认得出这是自己起的，收干净。核对“是不是自己的组”不能反过来把自己的漏掉，所以在真 Rex 上验。
 func TestR4LeftoversAfterEverythingKilled(t *testing.T) {
-	doors(t, func(t *testing.T, l *lab) {
+	// 两个组都在持续创建子进程。保留组内的并发，别让这项压力测试
+	// 和另一块场地的限时命令争抢同一台机器，也别让两家互相挤占。
+	run := func(l *lab) {
 		dev := l.spec["dev"].(map[string]any)
 		dev["command"] = append(dev["command"].([]string), "--busy")
 		l.book("check", rule{"when": "", "busy": "child", "hold": "一直不放"})
@@ -186,7 +188,10 @@ func TestR4LeftoversAfterEverythingKilled(t *testing.T) {
 			l.poll(g.Ev+" 剩下的那一组收干净", func() bool { return len(remains(g)) == 0 })
 		}
 		l.settled()
-	})
+	}
+	for _, door := range []string{"claude", "codex"} {
+		t.Run(door, func(t *testing.T) { run(newLab(t, door, host())) })
+	}
 }
 
 // 收不动的进程：别的用户起的（信号被拒），或者卡在挂死的盘上（信号收了，人不走）。自己起不出这样的进程，

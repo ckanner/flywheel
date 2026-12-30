@@ -3,7 +3,7 @@
 // 认人，不认名字。Run 给这一次开一个独一的根目录，把 TMPDIR 指过去：测试的临时目录、FW_HOME、场地、编出来的程序
 // 都在它下面，起的子进程环境里就带着它的名字。收场时，同一个用户的进程里环境带着这个名字的、程序（或者 sh 跑的脚本）就在它下面的，
 // 是这一次留下的：报出来、按进程号加出生时间收掉，这一次算失败。只是命令行里提到它的，可能是你开着看流水的窗口：
-// 也报、也算失败，但是不动它。
+// 也报、也算失败，但是不动它。没有确认归属的进程不打印参数。
 //
 // 崩了、超时了走不到收场。根目录里的 owner 记着是谁开的（进程号、出生时间）；下一次起来先看一遍，
 // 开的人已经不在了，它留下的进程照样报出来、收掉，目录删掉，这一次也算失败。开的人还在（另一半正在跑）的不碰。
@@ -60,7 +60,7 @@ type Proc struct {
 
 func (p Proc) String() string {
 	if p.Mention {
-		return fmt.Sprintf("%d（出生 %d；只是命令行里提到，没动它）%s", p.Pid, p.Born, p.Args)
+		return fmt.Sprintf("%d（出生 %d；只是命令行里提到，没动它）", p.Pid, p.Born)
 	}
 	return fmt.Sprintf("%d（出生 %d）%s", p.Pid, p.Born, p.Args)
 }
@@ -120,7 +120,7 @@ func Run(body func() int) int {
 		time.Sleep(50 * time.Millisecond)
 	}
 	for _, p := range w.stop() {
-		fmt.Fprintln(os.Stderr, "收场核对：认不准是不是这一次起的，没动它：", p)
+		fmt.Fprintf(os.Stderr, "收场核对：认不准是不是这一次起的，没动它：%d（出生 %d）\n", p.pid, p.born)
 	}
 	if len(left) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL 收场核对：这一次跑完还留着 %d 个进程：\n", len(left))
@@ -288,7 +288,7 @@ func (w *watcher) left() (out []Proc) {
 }
 
 // stop 不再记，返回认不准的那几个。
-func (w *watcher) stop() (doubt []Proc) {
+func (w *watcher) stop() (doubt []id) {
 	close(w.done)
 	w.look()
 	w.mu.Lock()
@@ -302,7 +302,7 @@ func (w *watcher) stop() (doubt []Proc) {
 		}
 		raw, err := unix.SysctlRaw("kern.procargs2", p.pid)
 		if exe, _, env := split(raw); err != nil && Born(p.pid) == p.born || err == nil && strings.Trim(env, "\x00") == "" && (strings.HasPrefix(exe, "/bin/") || strings.HasPrefix(exe, "/usr/bin/")) {
-			doubt = append(doubt, named(p.pid, p.born))
+			doubt = append(doubt, p)
 		}
 	}
 	return doubt
@@ -342,8 +342,8 @@ func merge(a, b []Proc) []Proc {
 	for _, p := range b {
 		if i := slices.IndexFunc(a, func(q Proc) bool { return q.Pid == p.Pid && q.Born == p.Born }); i < 0 {
 			a = append(a, p)
-		} else {
-			a[i].Mention = false
+		} else if a[i].Mention {
+			a[i] = p
 		}
 	}
 	return a
@@ -372,7 +372,11 @@ func Find(mark string) (out []Proc) {
 		if line := strings.Join(argv, "\x00"); has(exe) || has(env) || has(line) {
 			// 系统自带的 sh 不让看环境。它跑的脚本就在这个目录下面的，也是这一次起的
 			script := strings.HasPrefix(exe, "/bin/") && strings.HasSuffix(exe, "sh") && len(argv) > 1 && strings.HasPrefix(argv[1], "/") && has(argv[1])
-			out = append(out, Proc{pid, k.Proc.P_starttime.Nano(), short(argv), !has(exe) && !has(env) && !script})
+			p := Proc{Pid: pid, Born: k.Proc.P_starttime.Nano(), Mention: !has(exe) && !has(env) && !script}
+			if !p.Mention {
+				p.Args = short(argv)
+			}
+			out = append(out, p)
 		}
 	}
 	return out

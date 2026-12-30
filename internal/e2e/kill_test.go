@@ -346,7 +346,7 @@ func (l *lab) wasKilled() {
 // long 是长的那条路：答题、裁定、改约定、返工、点头都要你来。
 func (l *lab) persist(long bool) {
 	l.Helper()
-	l.persistWithDelay(long, 0)
+	l.persistWithDelay(long, 0, "")
 }
 
 // 上一轮按合并、等答复可能跨过期限。到期只再看一眼现状，不能再找回、再投信。
@@ -362,7 +362,7 @@ func observeMerge(expired bool, nudge func(), read func() (status, bool)) (statu
 	return s, ok, nil
 }
 
-func (l *lab) persistWithDelay(long bool, delay time.Duration) {
+func (l *lab) persistWithDelay(long bool, delay time.Duration, answerScan string) {
 	l.Helper()
 	spec := l.dir + "/spec.json"
 	l.writeSpec(spec)
@@ -413,6 +413,9 @@ func (l *lab) persistWithDelay(long bool, delay time.Duration) {
 		}
 		switch s.wait() {
 		case "question":
+			if answerScan != "" && !told["answer "+id] {
+				l.waitForQuestionScan(answerScan)
+			}
 			once("answer "+id, "answer", id, "1")
 		case "dispute":
 			once("decide "+id, "decide", id, "review")
@@ -734,6 +737,71 @@ func (l *lab) paceTranscript(steps []point, try int) {
 	}
 }
 
+// 参照里第一题出来后，答复可能比下一眼查树早，也可能比它晚。
+// 后一种会多出一次 step，连后面同一位置是第几次都跟着变。
+func questionScan(steps []point) string {
+	for _, p := range steps {
+		if p.inst != "judge#1" || strings.HasSuffix(p.place, "<ctl.answer") {
+			break
+		}
+		if p.name == "git" && strings.HasPrefix(p.place, "git<tree.go:") && strings.HasSuffix(p.place, "<gate.ask") {
+			return p.place
+		}
+	}
+	return ""
+}
+
+func sawQuestionScan(log, scan string) bool {
+	for line := range strings.Lines(log) {
+		if strings.HasPrefix(line, "judge judge#1 ") && strings.HasSuffix(line, " git "+scan+"\n") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestQuestionScanBeforeAnswer(t *testing.T) {
+	const site = "git<tree.go:45<ls-files<gate.ask"
+	scan := point{inst: "judge#1", name: "git", place: site}
+	ask := point{inst: "judge#1", name: "write", place: "write<task.go:1<gate.ask"}
+	answer := point{inst: "judge#1", name: "write", place: "write<task.go:1<ctl.answer"}
+	for _, c := range []struct {
+		path []point
+		want string
+	}{
+		{[]point{ask}, ""},
+		{[]point{ask, scan}, site},
+		{[]point{ask, scan, answer}, site},
+		{[]point{ask, answer, scan}, ""},
+		{[]point{{inst: "judge#2", name: "git", place: site}}, ""},
+		{[]point{{inst: "judge#1", name: "git", place: "git<tree.go:45<ls-files<gate.knock"}}, ""},
+		{[]point{{inst: "judge#1", name: "git", place: "git<other.go:45<gate.ask"}}, ""},
+	} {
+		if got := questionScan(c.path); got != c.want {
+			t.Errorf("查树的时机 %v：要 %q，得 %q", c.path, c.want, got)
+		}
+	}
+	line := "judge judge#1 42/175 git " + site + "\n"
+	old := strings.Replace(line, "judge#1 ", "judge#10 ", 1)
+	for _, other := range []string{old, strings.TrimSpace(line), strings.Replace(line, "gate.ask", "restart", 1), strings.Replace(line, "45", "46", 1)} {
+		if sawQuestionScan(other, site) {
+			t.Errorf("错认了别的一眼：%q", other)
+		}
+	}
+	if !sawQuestionScan(old+line+"judge judge#1 42/176", site) {
+		t.Fatal("已经走过参照里的查树，没认出来")
+	}
+}
+
+// 只等实际查树，不等中断。等不到也要照常答题，命中与否仍由原来的规则核对。
+func (l *lab) waitForQuestionScan(scan string) {
+	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end) && !l.killed(); time.Sleep(5 * time.Millisecond) {
+		if sawQuestionScan(read(l.home+"/writes.log"), scan) {
+			return
+		}
+	}
+}
+
 // killOne 在一块块新场地上，杀这个进程实例走到的第 n 个落点：时机差一点，走的就是另一段，没走到就换一块场地再来，最多十二遍。
 // 杀到了核对结果，返回是按哪种瞄法杀到的、真杀在哪一处；十二遍都没走到返回空。"first" 只是同一处代码，局面不对：结果照样核对，不算杀到。setup 摆好这块场地的剧本。
 // strict 是裁判最近记下的是哪种事也不许差：摆出来的用例要证明的就是那一种局面，杀在同一行代码、别的局面上不算。
@@ -762,6 +830,7 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 		// After three misses, try a slow rescan as well. The original
 		// reference and all positions, identities and checks stay fixed.
 		var delay time.Duration
+		var answerScan string
 		if try >= 3 && try < 8 && host() == "none" {
 			l.write(l.home+"/slow-rescan", "")
 			l.paceOpening(inst, steps[n-1], try)
@@ -777,6 +846,9 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 			if try == 4 || try == 7 {
 				l.write(l.home+"/late-jobs", "")
 				delay = 700 * time.Millisecond
+				if long && !strict {
+					answerScan = questionScan(steps[:n])
+				}
 			}
 			if try == 7 {
 				// Let a real progress report fall between delivery and reply.
@@ -784,7 +856,7 @@ func killOne(t *testing.T, door string, steps []point, inst string, n int, setup
 			}
 		}
 		l.armInstance(inst, how)
-		l.persistWithDelay(long, delay)
+		l.persistWithDelay(long, delay, answerScan)
 		if !l.killed() { // 没杀到也是完整的一遍：结果和残留照样核对，再换一块场地
 			l.settled()
 			l.noPane()
