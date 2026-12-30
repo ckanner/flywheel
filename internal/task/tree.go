@@ -17,11 +17,11 @@ import (
 )
 
 type Cache struct {
-	index string
-	paths map[string]bool
+	index   string // 只用用户的索引列出跟踪的路径。更新、写树、铺副本都用自己的索引。
+	paths   map[string]fileTimes
+	scanned int64 // 上次成功扫描的起始秒，也是私有索引的修改时间。
 }
 
-// 只用用户的索引列出跟踪的路径。更新、写树、铺副本都用自己的索引。
 func git(index, input string, args ...string) string {
 	out, why := gitOutput(index, input, args...)
 	Check(why)
@@ -106,7 +106,7 @@ func (cache *Cache) tree(content bool) Snapshot {
 	}
 	// 已跟踪的文件即使被忽略也要看。
 	list := git("", "", "ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard", "--", ".", ":(exclude,icase).fw")
-	paths := map[string]bool{}
+	paths := map[string]fileTimes{}
 	var names, gone strings.Builder
 	check := ScanCheckpoint()
 	for entry := range strings.SplitSeq(list, "\x00") {
@@ -119,24 +119,24 @@ func (cache *Cache) tree(content bool) Snapshot {
 		if agent != nil && p == AgentPath {
 			continue
 		}
-		if content || entry[0] != '?' {
-			st, err := os.Lstat(filepath.Join(Config.Tree, p))
-			if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) || err == nil && st.IsDir() {
-				continue
-			}
-			Must(err)
-			// 索引时间为零时 Git 不做同秒检查。选第一秒，最早的文件从副索引移除后重加。
-			if content && st.ModTime().Unix() <= 1 {
-				gone.WriteString(p + "\x00")
-			}
+		st, err := os.Lstat(filepath.Join(Config.Tree, p))
+		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) || err == nil && st.IsDir() {
+			continue
 		}
-		paths[p] = true
+		Must(err)
+		stat := st.Sys().(*syscall.Stat_t)
+		times := fileTimes{stat.Mtimespec, stat.Ctimespec}
+		// 完整核对把索引调到第一秒。更早的文件和轮询时仅凭整秒分不清的文件都要重加。
+		if content && times.modified.Sec <= 1 || !content && cache.needsRead(p, times) {
+			gone.WriteString(p + "\x00")
+		}
+		paths[p] = times
 		names.WriteString(p + "\x00")
 	}
 	// 上次新添的文件可能已被删除或改为忽略。
 	for p := range cache.paths {
 		check()
-		if !paths[p] {
+		if _, present := paths[p]; !present {
 			gone.WriteString(p + "\x00")
 		}
 	}
@@ -169,7 +169,7 @@ func (cache *Cache) tree(content bool) Snapshot {
 	t := Snapshot{Code: strings.TrimSpace(git(cache.index, "", "write-tree"))}
 	// 有的 Git 只比整秒。让下次扫描对本次扫描开始那一秒及以后改过的文件再比内容。
 	Check(chtimes(cache.index, started))
-	cache.paths = paths
+	cache.paths, cache.scanned = paths, started.Unix()
 	var cases map[string]string
 	if ReadInput(Work("cases.json"), &cases) {
 		for key, test := range cases {
@@ -297,4 +297,13 @@ func compareCopy(dir, p string, a, b []byte, check func()) error {
 			return errors.Join(x, y)
 		}
 	}
+}
+
+type fileTimes struct{ modified, changed syscall.Timespec }
+
+// 有的 Git 只比较整秒。上次扫描开始后修改的文件，Git 自己会比内容。
+// 更早的修改时间可能被保留或还原，整秒相同但修改时间或状态变化时间有变也要重读。
+func (cache *Cache) needsRead(path string, now fileTimes) bool {
+	old, seen := cache.paths[path]
+	return seen && old != now && old.modified.Sec == now.modified.Sec && old.modified.Sec < cache.scanned
 }

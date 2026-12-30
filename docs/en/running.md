@@ -251,6 +251,12 @@ stays available for you to resolve. The task worktree remains on disk. Nothing
 is pushed by a local merge. Git uses repository-local identity settings or
 the local Flywheel identity and creates an unsigned commit.
 
+During polling, Flywheel uses file timestamps to find changes. If an edit keeps
+both the length and the modification time, Flywheel rereads the file when its
+status change time (ctime) changes. On file systems with coarse timestamps, the
+panel can lag behind. Flywheel checks file contents before freezing a candidate,
+accepting check or review results, preparing a delivery or merging.
+
 ## Change an agreement
 
 Press `b` in the development panel's additional actions to propose a change.

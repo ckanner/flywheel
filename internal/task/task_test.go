@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 )
 
 func TestReplayTornTail(t *testing.T) {
@@ -164,5 +165,70 @@ func TestIgnoredTrackedFileAndDirectoryReplacement(t *testing.T) {
 		if b, e := os.ReadFile(dst + "/" + test.path); e != nil || string(b) != test.want {
 			t.Fatalf("%s 得到 %q, %v", test.path, b, e)
 		}
+	}
+}
+
+// 两次写入的长度和修改时间都一样，且修改时间早于私有索引。
+// 同时核对跟踪和未跟踪的文件，不能靠让每次轮询都重读整棵树来通过。
+func TestPollNoticesRewritesWithOldTimes(t *testing.T) {
+	t.Setenv("FW_HOME", t.TempDir())
+	Init("judge", "T1")
+	Mk(Dir)
+	root := t.TempDir()
+	Config.Tree = root
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "core.hooksPath=/dev/null"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-q")
+	log := t.TempDir() + "/reads"
+	t.Setenv("FW_TEST_READS", log)
+	run("config", "filter.count.clean", `echo read >> "$FW_TEST_READS"; cat`)
+	Put(root+"/.git/info/attributes", []byte("untouched filter=count\n"), 0600)
+	old := time.Unix(1700000000, 0)
+	write := func(name, text string) {
+		p := root + "/" + name
+		Must(os.WriteFile(p, []byte(text), 0600))
+		Must(os.Chtimes(p, old, old))
+	}
+	names := []string{"tracked", "new\nfile"}
+	for _, p := range names {
+		write(p, "A")
+	}
+	write("untouched", "keep")
+	run("add", "tracked", "untouched")
+	index, err := os.ReadFile(root + "/.git/index")
+	Must(err)
+	var c Cache
+	first := c.Tree()
+	for _, text := range []string{"B", "A"} {
+		// 上轮完整读取确实经过了过滤器。
+		Must(os.Remove(log))
+		for _, p := range names {
+			write(p, text)
+		}
+		next := c.Tree()
+		if (next == first) != (text == "A") || c.Tree() != next {
+			t.Fatalf("等长改写为 %q 后指纹不符或不稳定", text)
+		}
+		if _, err := os.Stat(log); !os.IsNotExist(err) {
+			t.Fatalf("轮询重读了未改动文件，stat 返回 %v", err)
+		}
+		if c.Content() != next {
+			t.Fatalf("等长改写为 %q 后轮询和完整核对不一致", text)
+		}
+		dst := t.TempDir() + "/copy"
+		Must(next.FreezeForCheck(dst))
+		for _, p := range names {
+			if data, err := os.ReadFile(dst + "/" + p); err != nil || string(data) != text {
+				t.Fatalf("冻结的 %q 得到 %q，期望 %q，错误 %v", p, data, text, err)
+			}
+		}
+	}
+	if got, err := os.ReadFile(root + "/.git/index"); err != nil || !bytes.Equal(index, got) {
+		t.Fatal("用户的暂存区变了")
 	}
 }
