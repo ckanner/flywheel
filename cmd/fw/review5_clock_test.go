@@ -16,7 +16,7 @@ import (
 // 拿墙上的钟做加减、比大小的，只许在这几处：比的是别的进程写下的时刻，本进程的单调时钟帮不上忙；或者是认人，不是等时间。
 // 要往里加，先写清为什么换不掉、钟跳了会怎样。挪了地方、改了函数名，跟着改这张表就行。
 var wallClockAllowed = map[string]string{
-	"internal/task/tree.go tree":             "拿文件时间和 Git 的索引哨兵值比，早于第二秒就重加。和等多久无关",
+	"internal/task/tree.go tree":             "比较文件和私有索引的时间，完整核对用固定的第一秒，轮询用上次写给索引的值。跳钟不改变已写的值，只决定哪些文件需重读，不计等待时间",
 	"internal/task/proc.go bootTime":         "算开机的时刻，和进程的出生时间比，用来认人",
 	"internal/task/proc.go drainChecked":     "进程的出生时间和开机的时刻比，用来认人",
 	"internal/host/pane.go stoppedPanes":     "上一回告诉过你格号没确认，这一回停止是不是在那以后按的。两回是两个进程。钟往回拨过，那句话多说一回，再按一次停止就好；不影响收谁、关哪一格",
@@ -85,6 +85,7 @@ func TestWallClockIsSeenThroughDisguise(t *testing.T) {
 		{`func f(s *state) bool { s.Next = task.Now(); return s.Next < s.End }`, true},
 		{`func now() int64 { return time.Now().UnixMilli() }; func f(s int64) bool { return now() > s }`, true},
 		{`func g(at int64) bool { return at > 5 }; func f() bool { return g(task.Now()) }`, true},
+		{`func set(c *cache) { c.scanned = time.Now().Unix() }; func wait(c *cache, end int64) bool { return end < c.scanned }`, true},
 		{`func f(e event, s *state) bool { return e.At - s.Sent > 5 }`, true},
 		{`func f(sent time.Time) bool { return time.Since(sent) > 5 }`, false},
 		{`func f(end time.Time) bool { return time.Now().Before(end) }`, false},

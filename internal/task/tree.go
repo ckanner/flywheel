@@ -126,8 +126,8 @@ func (cache *Cache) tree(content bool) Snapshot {
 		Must(err)
 		stat := st.Sys().(*syscall.Stat_t)
 		times := fileTimes{stat.Mtimespec, stat.Ctimespec}
-		// 完整核对把索引调到第一秒。更早的文件和轮询时仅凭整秒分不清的文件都要重加。
-		if content && times.modified.Sec <= 1 || !content && cache.needsRead(p, times) {
+		// 完整核对把索引调到第一秒，轮询沿用上次索引时间。只给 Git 不会重读的文件补查。
+		if content && times.modified.Sec <= 1 || !content && times.modified.Sec < cache.scanned && cache.sameSecondEdit(p, times) {
 			gone.WriteString(p + "\x00")
 		}
 		paths[p] = times
@@ -301,9 +301,8 @@ func compareCopy(dir, p string, a, b []byte, check func()) error {
 
 type fileTimes struct{ modified, changed syscall.Timespec }
 
-// 有的 Git 只比较整秒。上次扫描开始后修改的文件，Git 自己会比内容。
-// 更早的修改时间可能被保留或还原，整秒相同但修改时间或状态变化时间有变也要重读。
-func (cache *Cache) needsRead(path string, now fileTimes) bool {
+// 有的 Git 只比较整秒。即使恢复原修改时间，状态变化时间也可能暴露这次改写。
+func (cache *Cache) sameSecondEdit(path string, now fileTimes) bool {
 	old, seen := cache.paths[path]
-	return seen && old != now && old.modified.Sec == now.modified.Sec && old.modified.Sec < cache.scanned
+	return seen && old != now && old.modified.Sec == now.modified.Sec
 }

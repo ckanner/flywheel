@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -560,12 +561,15 @@ func discussProject(t *testing.T, auto, amend, art, split, blocks bool) {
 `
 	l.write(l.home+"/config.toml", fmt.Sprintf("[clients.claude]\nprogram = %q\n[clients.codex]\nprogram = %q\n", exe, exe))
 	l.write(l.dir+"/project.toml", "[git]\nfrom='main'\ninto='main'\n[check.all]\nrun='"+command+"'\n[paths]\ntests=['test_*.py']\n")
-	invoke := func(ok bool, args ...string) []byte {
-		t.Helper()
+	run := func(args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(t.Context(), l.fw, args...)
 		cmd.Dir = l.tree
 		cmd.Env = append(l.env(), "HOME="+l.dir+"/user")
-		b, e := cmd.CombinedOutput()
+		return cmd.CombinedOutput()
+	}
+	invoke := func(ok bool, args ...string) []byte {
+		t.Helper()
+		b, e := run(args...)
 		if ok != (e == nil) {
 			t.Fatalf("%v: %v %s", args, e, b)
 		}
@@ -674,9 +678,48 @@ func discussProject(t *testing.T, auto, amend, art, split, blocks bool) {
 		if read(root+"/code.txt") != "开工" || read(l.tree+"/label.txt") != "complete" {
 			t.Fatal("incorrect candidate")
 		}
+		if v.Gate.Wait == nil || v.Gate.Wait.ID != n || v.Gate.Wait.Key == nil {
+			l.fail("分段交付缺少原页")
+		}
+		page := task.Num(n)
+		candidate, before := v.Gate.Wait.Key.Code, git("rev-parse", "main")
 		l.killJudge()
-		invoke(true, "ctl", "merge", l.task, task.Num(n))
-		l.until("whole", func(v status) bool { return v.Gate.Done })
+		started := time.Now()
+		out, err := run("ctl", "merge", l.task, page)
+		if err != nil {
+			exit, ok := err.(*exec.ExitError)
+			if !ok || exit.ExitCode() != 5 || time.Since(started) < 10*time.Second || !bytes.Contains(out, []byte("正在核对工作目录内容")) {
+				l.fail("分段合并：%v %s", err, out)
+			}
+			l.checkMergeTimeout(string(out))
+		}
+		// A timeout leaves the same request in flight. Never send it twice.
+		// Require the late reply and the committed tree before accepting it.
+		l.until("whole", func(v status) bool {
+			if !v.Gate.Done {
+				return false
+			}
+			if err == nil {
+				return true
+			}
+			d := get().Delivery
+			if d == nil || d.Request == "" {
+				l.fail("分段交付缺少原请求")
+			}
+			_, e := os.Stat(l.taskDir() + "/in/" + d.Request)
+			return os.IsNotExist(e) && strings.TrimSpace(read(l.taskDir()+"/out/"+d.Request)) == `""`
+		})
+		done := get()
+		d := done.Delivery
+		if d == nil || d.Status != task.Applied || d.Page != n || d.Request == "" || l.s5Events("ctl.merge") != 1 || !l.mergesTaken(page)[d.Request] {
+			l.fail("分段交付没有只办理一次原页合并：%+v", d)
+		}
+		if d.Head != before || d.End != git("rev-parse", "main") || git("show", "-s", "--format=%P", d.End) != before {
+			l.fail("分段交付没有在原分支上生成唯一提交：%+v", d)
+		}
+		if d.Code != candidate || d.Tree != candidate || done.Delivered != candidate || git("rev-parse", "main^{tree}") != candidate {
+			l.fail("分段交付的版本与原页或分支不符：%+v", d)
+		}
 		if read(root+"/code.txt") != "correct" || read(root+"/label.txt") != "complete" {
 			t.Fatal("missing segment after restart")
 		}
