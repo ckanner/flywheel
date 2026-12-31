@@ -84,10 +84,22 @@ def verify(events, packages, selected, allowed):
     return len(ended), sorted(skipped)
 
 
+def command(job, packages, selected):
+    args = GO + ["-json"]
+    # Independent labs launch many race-instrumented processes. Match the
+    # regular suite's two slots without changing concurrency inside a lab.
+    if job in ("race-a", "race-b", "race-busy"):
+        args += ["-parallel", "2"]
+    if job != "race":
+        args += ["-run", "^(" + "|".join(map(re.escape, selected)) + ")$"]
+    return args + packages
+
+
 def check(job, path, sha):
     data = json.loads((path / "race-plan.json").read_text())
     require(data["sha"] == sha and data["job"] == job and data["exit"] == 0, "wrong run or command failed")
     selected = expected(job, data)
+    require(data.get("command") == command(job, data["packages"], selected), "wrong race command")
     with (path / "race.jsonl").open() as f:
         total, skipped = verify(map(json.loads, f), data["packages"], selected, skips())
     print(job, len(selected), "tests,", total, "including subtests, skipped:", skipped)
@@ -97,11 +109,11 @@ def check(job, path, sha):
 def run(job, path, sha):
     data = plan(job)
     selected = expected(job, data)
-    pattern = [] if job == "race" else ["-run", "^(" + "|".join(map(re.escape, selected)) + ")$"]
+    args = command(job, data["packages"], selected)
     print(job, len(selected), "top-level tests", flush=True)
     with (path / "race.jsonl").open("w") as f:
-        rc = subprocess.run(GO + ["-json"] + pattern + data["packages"], stdout=f).returncode
-    data.update(job=job, sha=sha, exit=rc)
+        rc = subprocess.run(args, stdout=f).returncode
+    data.update(job=job, sha=sha, command=args, exit=rc)
     (path / "race-plan.json").write_text(json.dumps(data, indent=2) + "\n")
     check(job, path, sha)
 
