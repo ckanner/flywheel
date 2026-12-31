@@ -473,10 +473,20 @@ class Client:
             w.back(note)
     def back(w, note):
             j, r, old = w.j, w.r, w.last
-            for _ in range(5):                          # 停着的时候程序不重开：等你按了继续才开。模型那头当场就换代
-                if (j.gen, j.launch) != old or j.done: break
-                w.busy = False; note("没重开，按继续"); w.torn and w.mend(); w.press(); w.guard(j.tick, "tick", True)
-            else: raise Hit("拦着：客户端没了，按了五次继续还是没重开")
+            attempts = 0
+            while (j.gen, j.launch) == old and not j.done:
+                if attempts == 5:
+                    raise Hit("拦着：客户端没了，按了五次继续还是没重开")
+                attempts += 1
+                w.busy = False
+                note("没重开，按继续")
+                if w.torn: w.mend()
+                # 前几次可以还在路上。最后一次要送到，检查的是程序收到以后有没有重开。
+                waiting = len(w.slowkeys)
+                w.press()
+                if attempts == 5 and len(w.slowkeys) > waiting:
+                    w.knock(-1)
+                w.guard(j.tick, "tick", True)
             w.calm(); w.gen = j.gen; w.seat = j.gen, j.launch
             w.sid = j.sid; w.known = None; w.ids = {w.sid: max(0, w.ever.get(w.sid, 0) - r.choice([0, 0, 1, 2]))}; j.moved(w.sid)     # 新的一代可能从头数，用上一代用过的号
             if r.random() < .5: note("报续接"); w.post("session", src="resume")
@@ -680,6 +690,14 @@ def _busy(j): return j.session, j.turn
 def _owed(j):
     """安静满了，结束的凭据还是凑不齐：没放，停着问了；你看过、按了继续。答的是问没问、按完还问不问。"""
     before = j.launch, j.acts; j.calm(); was = j.asked and (j.launch, j.acts) == before; j.resume(j.seen); j.look(); return was, j.asked
+
+
+def _late_resume(model):
+    # 退出或重启时正停着。前四次继续都在路上，第五次也可能被延迟。
+    flags = set("resume,expired,rough,flip,ask,long,swap,chat".split(","))
+    for seed in (1377, 1943):
+        _, _, hit = play(model, seed, flags)
+        yield "迟到的继续，种子 %d" % seed, hit, None
 
 
 def _lastkey(model):
@@ -1040,7 +1058,7 @@ def _gate(model):
     _say(j, "start", 5, born=born, alive=False, now=True); j.act("merge"); j.tick(); j.calm(); j.look(); yield "你看过的那条开始，又来一份一模一样的：不再问", (j.done, j.asked), (True, False)
 CASES = {"最后一道关自己的账": _gate, "开始早半拍起来": _halfbeat, "裁判重起要留下的": _kept, "压缩是在忙的凭据": _squeeze, "停了以后同一个号又来": _reclosed, "忙时又打一句": _queued, "闲着时代码变了": _codeidle, "额度迟到": _moneylate, "没看过就按的继续": _unseen, "换过内容以后停没停看不出来": _hint, "写在消息看见的长度以后": _after, "上一轮停了，那一行才写": _bybirth, "各等各的一秒": _each, "旧客户端还在写": _oldwrite, "题和申诉都写了": _both, "没写几时出生": _nostamp,
          "合并、返工最后按的作数": _asks, "先停下": _hold, "别处写过的": _elsewhere, "往回翻到头": _far, "没带长度": _nosize, "两条点头都留着": _acks, "换了启动号还没换代": _gap, "自己换启动号": _autolaunch, "坏开始以后别的一轮停了": _doubt, "行夹在两条钩子中间": _between, "行先读到、开始还没到": _peek, "电脑重启": _reboot, "按键迟到": _latekey, "裁判重起该留下的": _restart, "记录换了内容": _rewrite, "接回来换了记录、停下没来": _resumepath, "交付页摆着时写的题": _unread, "上限落在一行中间": _halfline,
-         "合着盖子": _sleep, "干到一半裁判重起": _midway, "早先的切换迟到": _latemove, "回来以后点名的一轮": _named, "分界那里正干着的": _ownone,
+         "合着盖子": _sleep, "干到一半裁判重起": _midway, "早先的切换迟到": _latemove, "回来以后点名的一轮": _named, "分界那里正干着的": _ownone, "继续晚到": _late_resume,
          "最后按的作数": _lastkey, "两条钩子倒了半拍": _flip, "旧启动号的话": _oldseat, "换了记录文件": _path, "接回来换了记录": _reopen, "旧记录里有同名的": _wrongfile, "两代同一个号": _reused, "切回来的都晚到": _missed, "头一句才知道换了记录": _stale, "只有记录的一轮": _lineat, "放掉也算办过": _released, "退出以前先收完": _exitlast,
          "合并先留着": _keepreq, "压缩": _compact, "早生的后到": _older, "额度也排队": _order, "只从记录看见的随切走结": _unborn, "重起以后的第一眼": _view}
 

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"slices"
@@ -136,7 +137,17 @@ type fuzzJudge struct {
 	holds   []string // 你按过的“先停下”
 }
 
+// The pipe process is reused, but different sequences share no boot
+// history. Reset both the sender and the task.Stamp overlay before the
+// first event so late messages still retain their boot within a sequence.
+func resetFuzzClock() {
+	stampLast, stampZero, stampBoots = 0, 0, 0
+	task.Must(os.Unsetenv("FW_OUTER_ZERO"))
+	task.Must(os.Unsetenv("FW_OUTER_BOOTS"))
+}
+
 func fuzzNew(t *testing.T, begin string) *fuzzJudge {
+	resetFuzzClock()
 	os.Unsetenv("FW_OUTER_BACK") // 上一串改过的上限、拨过的钟都不留给这一串
 	os.Unsetenv("FW_OUTER_AWAKE")
 	j := outerJudge(t)
@@ -305,7 +316,14 @@ func (f *fuzzJudge) number() {
 }
 
 // now 是 fuzz.py 看见的钟，stampOf 把它拆回那时的钟和那次开机的编号。
-func (f *fuzzJudge) now() int64 { return int64(stampBoots)*fuzzBoot + stampNow() }
+func (f *fuzzJudge) now() int64 {
+	tick := stampNow()
+	boots := int64(stampBoots)
+	if tick <= 0 || tick >= fuzzBoot || boots < 0 || boots > (math.MaxInt64-tick)/fuzzBoot {
+		panic("模拟开机编号和时间超出了随机客户端的时间戳范围")
+	}
+	return boots*fuzzBoot + tick
+}
 
 func stampOf(at int64) (int64, string) {
 	was := stampBoots
@@ -661,10 +679,47 @@ func fuzzTry(fn func()) (why string) {
 	return ""
 }
 
+// Each pipe request for a new case starts an unrelated task. The 93rd
+// simulated reboot used to overflow the timestamp sent to the client.
+func checkFuzzClock(t *testing.T) {
+	t.Helper()
+	for range 93 {
+		stampReboot()
+	}
+	// A prior case can also advance stampLast while the machine sleeps.
+	stampLast = stampZero + 3_600_000_000_000
+	f := fuzzNew(t, "page")
+	before := f.now()
+	born, boot := stampOf(before)
+	at, live := task.Stamp()
+	if before <= 0 || born <= 0 || boot != live || at < born || stampBoots != 0 || stampZero != 0 {
+		t.Fatal("上一串的开机次数或钟带进了新任务")
+	}
+	f.do(fuzzAsk{Do: "pause", Born: before})
+	if !f.j.Gate.Paused {
+		t.Fatal("新任务没有收下暂停")
+	}
+	f.do(fuzzAsk{Do: "resume", Born: f.now()})
+	if f.j.Gate.Paused {
+		t.Fatal("新任务没有收下继续")
+	}
+	f.do(fuzzAsk{Do: "reboot"})
+	after := f.now()
+	next, current := stampOf(after)
+	old, previous := stampOf(before)
+	at, live = task.Stamp()
+	if after <= before || next <= 0 || current == previous || previous != boot || old != born || current != live || at < next {
+		t.Fatal("同一串重启前后的请求失去了原时间或开机编号")
+	}
+}
+
 func TestFuzzPart(t *testing.T) {
 	runs, flags, ok := strings.Cut(os.Getenv("FW_FUZZ_PART"), " ")
 	if !ok {
 		t.Skip("由 TestSessionFuzzesTheProgram 来叫")
+	}
+	if flags == "cases" {
+		checkFuzzClock(t)
 	}
 	c := exec.Command("python3", "-B", "testdata/fuzz.py", "0", runs, flags, "pipe")
 	var said strings.Builder

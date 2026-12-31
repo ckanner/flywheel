@@ -69,13 +69,31 @@ jobs:
         run: sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; go version; git --version; python3 --version; df -h /
       - name: Run this shard, then rerun each unexpected failure alone
         run: python3 ci/.github/fw-full/suite.py run src "$RUNNER_TEMP/fw/out" ${{ matrix.shard }} "$SHARDS"
-      - uses: actions/upload-artifact@v4
+      # Retry only a failed transfer, keeping the original files and test result.
+      - id: store
+        uses: actions/upload-artifact@v4
         if: always()
-        with:
+        continue-on-error: true
+        with: &raw
           name: raw-${{ matrix.shard }}
           path: ${{ runner.temp }}/fw/out
           retention-days: 14
-          if-no-files-found: warn
+          if-no-files-found: error
+      - id: resend
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.store.outcome == 'failure' }}
+        with: *raw
+      - &receipt
+        name: Require an upload receipt
+        if: ${{ !cancelled() }}
+        env:
+          REPORT_ID: ${{ (steps.store.outcome == 'success' && steps.store.outputs.artifact-id) || (steps.resend.outcome == 'success' && steps.resend.outputs.artifact-id) }}
+        run: |
+          if ! [[ "$REPORT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Missing artifact ID" >&2
+            exit 1
+          fi
+          echo "Stored report $REPORT_ID"
 
   report:
     name: Verify all shard reports
@@ -100,10 +118,17 @@ jobs:
         run: |
           python3 ci/.github/fw-full/test_suite.py
           python3 ci/.github/fw-full/suite.py sum src raw summary "$(git -C src rev-parse HEAD)" "$SHARDS"
-      - uses: actions/upload-artifact@v4
+      - id: store
+        uses: actions/upload-artifact@v4
         if: always()
-        with:
+        continue-on-error: true
+        with: &summary
           name: summary
           path: summary
           retention-days: 30
           if-no-files-found: error
+      - id: resend
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.store.outcome == 'failure' }}
+        with: *summary
+      - *receipt
