@@ -261,6 +261,10 @@ func codeOf(inst, place string) string {
 // 还有记 healthy 的那几步，和问“在不在”、答话的那几步（probe.go）。写索引、写树、取副本、关格都是真的动作，按原位置杀。
 func (p point) probing() bool { return strings.Contains(p.place, "<probe.go:") }
 
+func (p point) treeCommand() bool {
+	return strings.Contains(p.place, "<tree.go:") && (p.name == "git" || p.name == "query" || p.name == "query-go")
+}
+
 func (p point) polling() bool {
 	switch p.name {
 	case "git":
@@ -792,15 +796,22 @@ func (l *lab) pacePoll(steps []point, try int, long bool, timing *replyTiming) {
 		(progress || strings.Contains(p.place, "<content.go:")) {
 		l.waitOnPoll(kind, jobs[kind])
 	}
-	// A progress update while waiting for a reply must be reached on
-	// the correct page. Time spent answering the question cannot stand
-	// in for time deciding a later dispute, even at the same call site.
-	if long && previous == "step" && progress {
+	// The next poll may scan the tree before reporting progress. Both
+	// need the original page to stay open. A pin operation during the
+	// transition to that page is not a poll.
+	scan := p.treeCommand() && strings.Contains(p.place, "<content.go:") && !strings.Contains(p.place, "<pins.go:")
+	if long && previous == "step" && (progress || scan) {
 		switch origin {
 		case "gate.ask":
 			timing.question = 6300 * time.Millisecond // 5s startup and one report
 		case "appeal.result":
 			timing.dispute = 2200 * time.Millisecond // two successive reports
+			// A transcript can precede its start hook on Codex. Let
+			// unmatched starts settle on the ordinal retry. Slowing
+			// the appeal worker itself moves the step before its reply.
+			if scan && l.door == "codex" && try == 6 {
+				l.write(l.home+"/observe", "")
+			}
 		}
 	}
 	if !long && (previous == "step" && origin == "check.result" || p.name == "event" && strings.HasSuffix(p.place, "<check.result")) {
@@ -842,6 +853,11 @@ func TestPollDuringTurnAndJob(t *testing.T) {
 	expiry := at("event<task.go:5<judge.go:2<check.result")
 	step := at("write<task.go:1<judge.go:2<step")
 	progress := at("write<task.go:1<supervisor.go:7<judge.go:2<step")
+	scan := at("git<tree.go:45<ls-files<tree.go:60<content.go:64<judge.go:2<step")
+	lookup := at("query<query.go:44<command.go:1<tree.go:47<content.go:64<judge.go:2<step")
+	launch := at("query-go<query.go:54<command.go:1<tree.go:47<content.go:64<judge.go:2<step")
+	pin := at("git<tree.go:45<pins.go:25<content.go:118<judge.go:2<step")
+	decided := at("write<task.go:1<judge.go:2<ctl.decide")
 	question := at("event<task.go:5<judge.go:2<gate.ask")
 	appeal := at("event<task.go:5<judge.go:2<appeal.result")
 	quiet := at("write<task.go:1<supervisor.go:7<judge.go:2<review.result")
@@ -881,6 +897,22 @@ func TestPollDuringTurnAndJob(t *testing.T) {
 		{[]point{check, expiry, step, progress}, "", 0, "job"},
 		{[]point{question, step, healthy, progress}, "", 0, "question"},
 		{[]point{question, step, appeal, step, progress}, "", 0, "dispute"},
+		{[]point{appeal, step, healthy, scan}, "", 0, "dispute-scan"},
+		{[]point{question, step, appeal, step, scan, lookup}, "", 0, "dispute-scan"},
+		{[]point{appeal, step, pin, lookup, healthy, launch}, "", 0, "dispute-scan"},
+		{[]point{appeal, step, question, step, scan}, "", 0, "question"},
+		{[]point{question, step, lookup}, "", 0, "question"},
+		{[]point{question, step, scan, lookup, launch}, "", 0, "question"},
+		{[]point{appeal, step, pin}, "", 0, ""},
+		{[]point{lookup}, "", 0, ""},
+		{[]point{appeal, step, decided, lookup}, "", 0, ""},
+		{[]point{check, step, scan}, "", 0, ""},
+		{[]point{appeal, step, query}, "", 0, ""},
+		{[]point{appeal, query}, "", 0, ""},
+		{[]point{question, query}, "", 0, ""},
+		{[]point{question, step, at("query<query.go:44<content.go:64<step")}, "", 0, ""},
+		{[]point{appeal, step, at("query-go<query.go:54<tree.go:47<step")}, "", 0, ""},
+		{[]point{appeal, step, at("write<tree.go:47<content.go:64<step")}, "", 0, ""},
 		{[]point{appeal, question, progress}, "", 0, "question"},
 		{[]point{check, step, progress}, "", 0, ""},
 		{[]point{check, review, quiet}, "", 0, "quiet"},
@@ -901,7 +933,7 @@ func TestPollDuringTurnAndJob(t *testing.T) {
 				}
 				if once && long {
 					switch c.wait {
-					case "dispute":
+					case "dispute", "dispute-scan":
 						want.dispute = 2200 * time.Millisecond
 					case "question":
 						want.question = 6300 * time.Millisecond
@@ -911,7 +943,8 @@ func TestPollDuringTurnAndJob(t *testing.T) {
 					t.Fatalf("答复时机不对，%v 长路=%t 重试=%d 得到 %v 要 %v", c.points, long, try, timing, want)
 				}
 				if !once || c.actor == "" {
-					if has("observe") || has("observe.json") {
+					matchStarts := long && try == 6 && c.wait == "dispute-scan"
+					if has("observe") != matchStarts || has("observe.json") {
 						t.Fatalf("不该改变时序，%v 重试=%d", c.points, try)
 					}
 					continue
@@ -939,6 +972,21 @@ func TestPollDuringTurnAndJob(t *testing.T) {
 			}
 		}
 	}
+	// Only the reply is delayed on Claude. Check the judge's marker
+	// and the worker's script in their separate directories.
+	for _, try := range []int{3, 6} {
+		l := &lab{T: t, home: t.TempDir(), dev: t.TempDir(), door: "claude"}
+		var timing replyTiming
+		l.pacePoll([]point{appeal, step, lookup}, try, true, &timing)
+		if timing != (replyTiming{dispute: 2200 * time.Millisecond}) {
+			t.Fatalf("Claude 申诉答复时机不对，重试=%d %v", try, timing)
+		}
+		for _, path := range []string{l.home + "/observe", l.dev + "/observe.json"} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("Claude 不该等待额外通知，重试=%d", try)
+			}
+		}
+	}
 	// Claude posts the start hook before its first line.
 	// It cannot wait for a poll after that line to send the hook.
 	for _, try := range []int{3, 6} {
@@ -961,7 +1009,7 @@ func (l *lab) paceTranscript(steps []point, try int) {
 		return
 	}
 	session := strings.HasSuffix(p.place, "<hook.session")
-	inScan := session && strings.Contains(p.place, "<tree.go:") && (p.name == "git" || p.name == "query" || p.name == "query-go")
+	inScan := session && p.treeCommand()
 	firstLine := (session || strings.HasSuffix(p.place, "<transcript.start")) && strings.Contains(p.place, "<turn.go:")
 	if !inScan && !firstLine {
 		return
