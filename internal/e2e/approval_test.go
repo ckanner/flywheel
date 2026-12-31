@@ -513,20 +513,85 @@ func approvedLoop(t *testing.T, mode string) {
 	}
 }
 
-func TestDiscussAndApprove(t *testing.T)     { discuss(t, false, false) }
-func TestDiscussAutomatic(t *testing.T)      { discuss(t, true, false) }
-func TestDiscussAmend(t *testing.T)          { discuss(t, true, true) }
-func TestDiscussSignDesign(t *testing.T)     { discussDeliverable(t, false, false, true) }
-func discuss(t *testing.T, auto, amend bool) { discussDeliverable(t, auto, amend, false) }
-func TestDiscussSegments(t *testing.T)       { discussScenario(t, false, false, false, true) }
-func discussDeliverable(t *testing.T, auto, amend, art bool) {
-	discussScenario(t, auto, amend, art, false)
+type discussion struct {
+	auto, amend, art, split, blocks bool
+	pauseBeforeApply                bool
 }
-func TestDiscussProject(t *testing.T) { discussProject(t, false, false, false, false, true) }
-func discussScenario(t *testing.T, auto, amend, art, split bool) {
-	discussProject(t, auto, amend, art, split, false)
+
+func TestDiscussAndApprove(t *testing.T) { discussProject(t, discussion{}) }
+func TestDiscussAutomatic(t *testing.T)  { discussProject(t, discussion{auto: true}) }
+func TestDiscussAmend(t *testing.T)      { discussProject(t, discussion{auto: true, amend: true}) }
+func TestDiscussSignDesign(t *testing.T) { discussProject(t, discussion{art: true}) }
+func TestDiscussProject(t *testing.T)    { discussProject(t, discussion{blocks: true}) }
+func TestDiscussSegments(t *testing.T) {
+	t.Run("restart", func(t *testing.T) { discussProject(t, discussion{split: true}) })
+	t.Run("late-reply", func(t *testing.T) { discussProject(t, discussion{split: true, pauseBeforeApply: true}) })
 }
-func discussProject(t *testing.T, auto, amend, art, split, blocks bool) {
+
+// A slow merge can be in the content scan or already processing the
+// request. Capture its identity now, independently of the eventual reply.
+func (l *lab) pendingSegmentMerge(page, out string) string {
+	l.Helper()
+	l.checkMergeTimeout(out)
+	_, detail, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	if detail != "正在核对工作目录内容" {
+		age, ok := strings.CutPrefix(detail, "尚未收到答复，裁判在处理请求，这一步已用 ")
+		// The reported phase can predate this client. Its wall clock
+		// is independent of the monotonic ten-second wait below.
+		d, err := time.ParseDuration(age)
+		if !ok || err != nil || d < 0 || d%time.Millisecond != 0 || d.String() != age {
+			l.fail("分段合并进度不符：%s", out)
+		}
+	}
+	files, err := filepath.Glob(l.taskDir() + "/in/*.json")
+	l.ok(err)
+	var id string
+	for _, file := range files {
+		var m task.Message
+		if err := task.ReadJSON(file, &m); os.IsNotExist(err) {
+			continue
+		} else if err != nil {
+			l.fail("读合并请求：%v", err)
+		}
+		if m.Op == "merge" {
+			if id != "" || !slices.Equal(m.Args, []string{page}) {
+				l.fail("分段合并请求重复或错页：%s %v", id, m.Args)
+			}
+			id = filepath.Base(file)
+		}
+	}
+	if id != "" {
+		return id
+	}
+	// It may have been answered between the timeout and the inbox read.
+	var v task.State
+	l.ok(task.ReadJSON(l.taskDir()+"/state.json", &v))
+	d := v.Delivery
+	if d == nil || d.Status != task.Applied || task.Num(d.Page) != page || d.Request == "" || !l.mergesTaken(page)[d.Request] {
+		l.fail("超时的分段合并既不在收件箱，也没有受理记录")
+	}
+	return d.Request
+}
+
+// The control client has already returned. The plan is durable but the
+// branch must still point at its original head. Only resume our own judge.
+func (l *lab) resumeSegmentMerge(before, current, request string, out []byte) {
+	l.Helper()
+	var v victim
+	l.ok(task.ReadJSON(l.home+"/stopped", &v))
+	plans, merges := l.s5Events("delivery.plan"), l.s5Events("ctl.merge")
+	_, judge := l.runs()
+	if v.Pid <= 1 || v.Pid != judge || !strings.HasPrefix(v.Inst, "judge#") || v.Name != "delivery-before-apply" || v.Born == 0 || born(v.Pid) != v.Born {
+		l.fail("找不到停在交付前的裁判：%+v", v)
+	}
+	l.ok(unix.Kill(v.Pid, unix.SIGCONT))
+	if request == "" || plans != 1 || merges != 0 || current != before || !bytes.Contains(out, []byte("尚未收到答复，裁判在处理请求，")) {
+		l.fail("分段合并超时时计划 %d 份、合并 %d 次、原分支 %s、当前 %s：%s", plans, merges, before, current, out)
+	}
+}
+
+func discussProject(t *testing.T, scenario discussion) {
+	auto, amend, art, split, blocks := scenario.auto, scenario.amend, scenario.art, scenario.split, scenario.blocks
 	l := newLab(t, "claude", host())
 	script, err := os.ReadFile("testdata/approval_client.py")
 	l.ok(err)
@@ -683,15 +748,24 @@ func discussProject(t *testing.T, auto, amend, art, split, blocks bool) {
 		}
 		page := task.Num(n)
 		candidate, before := v.Gate.Wait.Key.Code, git("rev-parse", "main")
-		l.killJudge()
+		if scenario.pauseBeforeApply {
+			l.write(l.home+"/kill.next", `{"role":"judge","name":"delivery-before-apply","n":1,"do":"stop"}`)
+			l.ok(os.Rename(l.home+"/kill.next", l.home+"/kill.json"))
+		} else {
+			l.killJudge()
+		}
 		started := time.Now()
+		var pending string
 		out, err := run("ctl", "merge", l.task, page)
 		if err != nil {
 			exit, ok := err.(*exec.ExitError)
-			if !ok || exit.ExitCode() != 5 || time.Since(started) < 10*time.Second || !bytes.Contains(out, []byte("正在核对工作目录内容")) {
+			if !ok || exit.ExitCode() != 5 || time.Since(started) < 10*time.Second {
 				l.fail("分段合并：%v %s", err, out)
 			}
-			l.checkMergeTimeout(string(out))
+			pending = l.pendingSegmentMerge(page, string(out))
+		}
+		if scenario.pauseBeforeApply {
+			l.resumeSegmentMerge(before, git("rev-parse", "main"), pending, out)
 		}
 		// A timeout leaves the same request in flight. Never send it twice.
 		// Require the late reply and the committed tree before accepting it.
@@ -703,15 +777,17 @@ func discussProject(t *testing.T, auto, amend, art, split, blocks bool) {
 				return true
 			}
 			d := get().Delivery
-			if d == nil || d.Request == "" {
-				l.fail("分段交付缺少原请求")
+			if d == nil || d.Request == "" || d.Request != pending {
+				l.fail("分段交付缺少原请求 %s：%+v", pending, d)
 			}
 			_, e := os.Stat(l.taskDir() + "/in/" + d.Request)
 			return os.IsNotExist(e) && strings.TrimSpace(read(l.taskDir()+"/out/"+d.Request)) == `""`
 		})
 		done := get()
 		d := done.Delivery
-		if d == nil || d.Status != task.Applied || d.Page != n || d.Request == "" || l.s5Events("ctl.merge") != 1 || !l.mergesTaken(page)[d.Request] {
+		if d == nil || d.Status != task.Applied || d.Page != n || d.Request == "" ||
+			(err != nil && d.Request != pending) || l.s5Events("delivery.plan") != 1 ||
+			l.s5Events("ctl.merge") != 1 || !l.mergesTaken(page)[d.Request] {
 			l.fail("分段交付没有只办理一次原页合并：%+v", d)
 		}
 		if d.Head != before || d.End != git("rev-parse", "main") || git("show", "-s", "--format=%P", d.End) != before {

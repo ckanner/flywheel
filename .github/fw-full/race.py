@@ -1,11 +1,14 @@
 """Run every compiled race test once, with separate clocks for the long E2E groups."""
 from collections import Counter
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 
+from check_parts import reference
 import suite
 
 E2E = "github.com/ckanner/flywheel/internal/e2e"
@@ -15,6 +18,7 @@ LONG = {
     "race-long": ["TestKillLongWay"],
 }
 JOBS = ["race", "race-a", "race-b", *LONG]
+SAMPLES = {"race-short": 9, "race-long": 31}
 GO = ["go", "test", "-race", "-count=1", "-timeout", "180m"]
 
 
@@ -59,11 +63,38 @@ def skips():
     }
 
 
-def verify(events, packages, selected, allowed):
+def recordings(path):
+    return {f.name: sha256(f.read_bytes()).hexdigest() for f in (path / "reference").glob("*.json")}
+
+
+def sampled_tests(job, path, sha, digests):
+    # The long route records its own short reference to identify shared probes.
+    routes = [False, True] if job == "race-long" else [False]
+    doors = ("claude", "codex")
+    files = {f"{door}-{str(long).lower()}.json" for door in doors for long in routes}
+    require(isinstance(digests, dict) and digests.keys() == files and digests == recordings(path),
+            "missing or changed race reference")
+    root = LONG[job][0]
+    tests = {root}
+    for door in doors:
+        covered = set()
+        if job == "race-long":
+            reference(path, sha, door, False, covered)
+        _, names = reference(path, sha, door, job == "race-long", covered, sample_interval=SAMPLES[job])
+        base = f"{root}/{door}"
+        require(names and len(set(names)) == len(names), "invalid race sample")
+        tests.add(base)
+        tests.update(f"{base}/{name}" for name in names)
+    return tests
+
+
+def verify(events, packages, selected, allowed, sample=None):
     began, ended, passed, skipped = Counter(), Counter(), Counter(), set()
     for event in events:
         action, test, pkg = event["Action"], event.get("Test"), event.get("Package")
         require(action != "fail", f"race failure in {pkg} {test}")
+        if sample is not None:
+            require(action != "skip", f"skipped interruption {test}")
         if not test:
             if action == "pass":
                 passed[pkg] += 1
@@ -77,6 +108,8 @@ def verify(events, packages, selected, allowed):
     require(passed == Counter(packages), ("package results", passed))
     require(began == ended and all(v == 1 and p in passed for (p, _), v in began.items()),
             "unmatched or duplicate race subtest")
+    if sample is not None:
+        require(ended == Counter((E2E, test) for test in sample), "wrong interruption sample")
     actual = Counter(test for _, test in ended if "/" not in test)
     require(actual == Counter(selected), ("missing or extra race tests", Counter(selected)-actual,
                                           actual-Counter(selected)))
@@ -86,11 +119,11 @@ def verify(events, packages, selected, allowed):
 
 def command(job, packages, selected):
     args = GO + ["-json"]
-    # Independent labs launch many race-instrumented processes. Match the
-    # regular suite's two slots without changing concurrency inside a lab.
-    if job in ("race-a", "race-b", "race-busy"):
-        args += ["-parallel", "2"]
+    # Replay a sampled interruption with the same number of active labs as
+    # its recording. Other E2E jobs use the regular suite's two lab slots.
+    # The judge, clients and workers inside a lab still run concurrently.
     if job != "race":
+        args += ["-parallel", "1" if job in SAMPLES else "2"]
         args += ["-run", "^(" + "|".join(map(re.escape, selected)) + ")$"]
     return args + packages
 
@@ -100,8 +133,9 @@ def check(job, path, sha):
     require(data["sha"] == sha and data["job"] == job and data["exit"] == 0, "wrong run or command failed")
     selected = expected(job, data)
     require(data.get("command") == command(job, data["packages"], selected), "wrong race command")
+    sample = sampled_tests(job, path, sha, data.get("references")) if job in SAMPLES else None
     with (path / "race.jsonl").open() as f:
-        total, skipped = verify(map(json.loads, f), data["packages"], selected, skips())
+        total, skipped = verify(map(json.loads, f), data["packages"], selected, skips(), sample)
     print(job, len(selected), "tests,", total, "including subtests, skipped:", skipped)
     return data["inventory"], selected, skipped
 
@@ -111,8 +145,15 @@ def run(job, path, sha):
     selected = expected(job, data)
     args = command(job, data["packages"], selected)
     print(job, len(selected), "top-level tests", flush=True)
+    env = None
+    if job in SAMPLES:
+        directory = (path / "reference").resolve()
+        directory.mkdir()
+        env = dict(os.environ, FW_KILL_EXPORT=str(directory), FW_KILL_REV=sha)
     with (path / "race.jsonl").open("w") as f:
-        rc = subprocess.run(args, stdout=f).returncode
+        rc = subprocess.run(args, stdout=f, env=env).returncode
+    if job in SAMPLES:
+        data["references"] = recordings(path)
     data.update(job=job, sha=sha, command=args, exit=rc)
     (path / "race-plan.json").write_text(json.dumps(data, indent=2) + "\n")
     check(job, path, sha)

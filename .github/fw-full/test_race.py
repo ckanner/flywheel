@@ -1,4 +1,5 @@
 """A passing process is insufficient if a race partition lost a test."""
+from hashlib import sha256
 import json
 import unittest
 from collections import Counter
@@ -52,15 +53,30 @@ class RaceTests(unittest.TestCase):
                 data = dict(packages=packages, inventory=inventory)
                 selected = race.expected(job, data)
                 want = ["go", "test", "-race", "-count=1", "-timeout", "180m", "-json"]
-                if job in ("race-a", "race-b", "race-busy"):
-                    want.extend(["-parallel", "2"])
                 if not unit:
+                    workers = "1" if job in ("race-short", "race-long") else "2"
+                    want.extend(["-parallel", workers])
                     want.extend(["-run", "^(" + "|".join(selected) + ")$"])
                 want.extend(packages)
 
-                def execute(args, *, stdout):
+                samples = job in ("race-short", "race-long")
+
+                def execute(args, *, stdout, env=None):
                     self.assertEqual(args, want)
-                    for name in selected:
+                    names = selected.copy()
+                    if samples:
+                        self.assertEqual(env["FW_KILL_REV"], "commit")
+                        self.assertEqual(Path(env["FW_KILL_EXPORT"]), (path / "reference").resolve())
+                        for door in ("claude", "codex"):
+                            self.record(path, door, False)
+                            if job == "race-long":
+                                self.record(path, door, True)
+                            base = selected[0] + "/" + door
+                            names.append(base)
+                            cases = ["1-write_1", "10-write_10", "13-query", "15-write"] if job == "race-short" else [
+                                "1-write_1", "15-write"]
+                            names.extend(base + "/judge#1-" + case for case in cases)
+                    for name in names:
                         for action in ("run", "pass"):
                             print(json.dumps(dict(Package=packages[0], Action=action, Test=name)), file=stdout)
                     print(json.dumps(dict(Package=packages[0], Action="pass")), file=stdout)
@@ -73,11 +89,81 @@ class RaceTests(unittest.TestCase):
                     manifest = path / "race-plan.json"
                     saved = json.loads(manifest.read_text())
                     self.assertEqual(saved.get("command"), want)
+                    if samples:
+                        self.check_samples(path, job)
                     for wrong in (want + ["-parallel", "4"], want[1:], None):
                         saved["command"] = wrong
                         manifest.write_text(json.dumps(saved))
                         with self.assertRaisesRegex(ValueError, "race command"):
                             race.check(job, path, "commit")
+
+    def record(self, path, door, long):
+        points = [[f"write/{i}", "store"] for i in range(1, 13)]
+        points += [["query", "read<probe.go:17<restart"], ["query", "read<probe.go:17<step"],
+                   ["write", "out<probe.go:" + ("19" if long else "18") + "<step"]]
+        data = dict(Revision="commit", Host="none", Door=door, Long=long, Happened="ok",
+                    Points=[["judge", "judge#1", "53", action, place] for action, place in points])
+        (path / "reference" / f"{door}-{str(long).lower()}.json").write_text(json.dumps(data))
+
+    def check_samples(self, path, job):
+        def reject():
+            with self.assertRaises(ValueError):
+                race.check(job, path, "commit")
+
+        log = path / "race.jsonl"
+        original = log.read_text()
+        for wrong in ("judge#1-2-write_1", "judge#1-1-other", "judge#2-1-write_1"):
+            log.write_text(original.replace("judge#1-1-write_1", wrong))
+            reject()
+        rows = [json.loads(line) for line in original.splitlines()]
+        rows[-2]["Action"] = "skip"
+        log.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        reject()
+        log.write_text(original)
+        folder = path / "reference"
+        source = folder / "claude-false.json"
+        raw = source.read_bytes()
+        source.unlink()
+        reject()
+        source.write_bytes(raw.replace(b"restart", b"end"))
+        reject()
+        source.write_bytes(raw)
+        (folder / "unexpected.json").write_bytes(raw)
+        reject()
+        (folder / "unexpected.json").unlink()
+        race.check(job, path, "commit")
+
+    def test_malformed_recording(self):
+        for job in ("race-short", "race-long"):
+            with self.subTest(job=job), TemporaryDirectory() as directory:
+                path = Path(directory)
+                folder = path / "reference"
+                folder.mkdir()
+                for door in ("claude", "codex"):
+                    self.record(path, door, False)
+                    if job == "race-long":
+                        self.record(path, door, True)
+
+                def check():
+                    hashes = {p.name: sha256(p.read_bytes()).hexdigest() for p in folder.iterdir()}
+                    race.sampled_tests(job, path, "commit", hashes)
+
+                check()
+                for digests in (None, [], ["codex"], True, {}, {"claude-false.json": "old"}):
+                    with self.assertRaises(ValueError):
+                        race.sampled_tests(job, path, "commit", digests)
+                for source in folder.iterdir():
+                    original = json.loads(source.read_text())
+                    for key, value in dict(Revision="other", Host="rex", Door="other", Long=int(original["Long"]),
+                                           Happened="", Points=[]).items():
+                        with self.subTest(file=source.name, field=key), self.assertRaises(ValueError):
+                            source.write_text(json.dumps(dict(original, **{key: value})))
+                            check()
+                    source.write_text(json.dumps(original))
+                check()
+        for bad in (True, 0, "9", -1):
+            with self.assertRaisesRegex(ValueError, "invalid sample interval"):
+                race.reference(".", "abc", "codex", True, set(), sample_interval=bad)
 
     def test_distinct_inventories(self):
         def read(job, path, revision):

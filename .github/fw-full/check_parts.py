@@ -7,7 +7,10 @@ from pathlib import Path
 import sys
 
 
-def reference(root, revision, door, long, covered):
+def reference(root, revision, door, long, covered, *, sample_interval=None):
+    """Use instance/index for full campaigns and Go subtest names for the race sample."""
+    if sample_interval is not None and (type(sample_interval) is not int or sample_interval < 1):
+        raise ValueError("invalid sample interval")
     raw = json.loads((Path(root) / "reference" / f"{door}-{str(long).lower()}.json").read_text())
     if (raw["Revision"], raw["Door"], raw["Host"]) != (revision, door, "none") or raw["Long"] is not long:
         raise ValueError("wrong reference")
@@ -19,14 +22,16 @@ def reference(root, revision, door, long, covered):
         if len(point) != 5 or any(not isinstance(v, str) or not v for v in point):
             raise ValueError("invalid reference point")
         fingerprint.update((" ".join(point) + "\n").encode())
-        by_instance[point[1]].append(point[4])
+        by_instance[point[1]].append((point[3], point[4]))
 
     targets, probes = [], []
     # Keep repeated actions. Probe polling alone is deduplicated by program
     # location within a role, first on the short path and then on the long one.
     for instance, places in sorted(by_instance.items()):
-        for index, place in enumerate(places, 1):
+        for index, (action, place) in enumerate(places, 1):
             target = f"{instance}/{index}"
+            if sample_interval is not None:
+                target = f"{instance}-{index}-{action.replace('/', '_')}"
             if "<probe.go:" not in place:
                 targets.append(target)
                 continue
@@ -35,6 +40,9 @@ def reference(root, revision, door, long, covered):
             if key not in covered:
                 probes.append(target)
                 covered.add(key)
+    # Only ordinary points are sampled. Every distinct probe is mandatory.
+    if sample_interval is not None:
+        targets = targets[::sample_interval]
     return fingerprint.hexdigest(), targets + probes
 
 
