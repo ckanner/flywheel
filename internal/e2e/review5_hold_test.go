@@ -978,8 +978,22 @@ func TestOrphanDeadlineIgnoresTheWallClock(t *testing.T) {
 	std, err := exec.Command("go", "env", "GOROOT").Output()
 	l.ok(err)
 	src := strings.TrimSpace(string(std)) + "/src/time/"
+	// Use one UPTIME_RAW origin across the judge and its callers.
+	// Scaling a whole boot by 6000 can move the wall clock past 2157,
+	// where Go can no longer store a monotonic reading in time.Time.
+	var origin unix.Timespec
+	l.ok(unix.ClockGettime(unix.CLOCK_UPTIME_RAW, &origin))
+	epoch := strconv.FormatInt(origin.Nano(), 10)
 	lid := []edit{
-		{src + "time.go", "\tsec, nsec, mono := runtimeNow()\n", "\tsec, nsec, mono := runtimeNow()\n\tsec += lid(mono)\n"},
+		{"../../cmd/fw/main.go", "func main() {", `func main() {
+	if len(os.Args) == 2 && os.Args[1] == "sample-clock" {
+		a := time.Now()
+		time.Sleep(220 * time.Millisecond)
+		b := time.Now()
+		fmt.Println(int64(b.Sub(a)), int64(b.Round(0).Sub(a.Round(0))))
+		return
+	}`},
+		{src + "time.go", "\tsec, nsec, mono := runtimeNow()\n", "\tsec, nsec, mono := runtimeNow()\n\tsec += lid(mono - " + epoch + ")\n"},
 		{src + "sys_unix.go", "\t\"runtime\"\n", "\t\"runtime\"\n\t\"sync/atomic\"\n"},
 		{src + "sys_unix.go", "func closefd(fd uintptr) {", `// lid 是合盖睡过去的那些秒：FW_HOME/lid 在，就一直在长。另开一条去看文件：Now 有时在系统栈上叫，那里开不了文件。
 func lid(mono int64) int64 {
@@ -1016,17 +1030,41 @@ func closefd(fd uintptr) {`},
 	judge, jb, _, _ := l.r5Orphan(6000, lid...)
 	start := time.Now()
 	l.write(l.home+"/lid", "")
+	// Check both clocks in the instrumented process. Sub falls back to
+	// wall time if either reading has lost its monotonic component.
+	clock := exec.Command(l.fw, "sample-clock")
+	clock.Env, clock.Dir = l.env(), l.dir
+	output, err := clock.CombinedOutput()
+	if err != nil {
+		l.fail("核对拨钟：%v %s", err, output)
+	}
+	var elapsed, wall int64
+	_, err = fmt.Sscan(string(output), &elapsed, &wall)
+	l.ok(err)
+	ticks := time.Duration(elapsed) / (100 * time.Millisecond)
+	extra := time.Duration(wall - elapsed)
+	// The two reads can straddle one additional 100 ms boundary.
+	// The wall clock and uptime are sampled separately.
+	const step = 10 * time.Minute
+	if ticks < 2 || (extra-ticks*step).Abs() > time.Second && (extra-(ticks+1)*step).Abs() > time.Second {
+		l.fail("拨钟没有保留单调时间和跳动幅度：实际读数 %s，墙上时间 %s", time.Duration(elapsed), time.Duration(wall))
+	}
+	t.Logf("单调时间 %s，墙上时间 %s", time.Duration(elapsed), time.Duration(wall))
 	if out, err := exec.Command("env", append(l.env(), l.fw, "ctl", "state", l.task)...).CombinedOutput(); err != nil && len(out) == 0 {
 		l.unset("拨了钟，程序连现状都答不出：%v", err)
 	}
+	requested := time.Now()
 	l.later("find", l.task)
 	for born(judge) == jb && time.Since(start) < 60*time.Second {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if took := time.Since(start); born(judge) == jb {
 		l.fail("期限是六秒，%v 了旧裁判还没被收", took)
-	} else if took < 5*time.Second {
-		l.fail("真的才过了 %v 就收了：墙上的钟跳过去的也算了", took)
+	} else if waited := time.Since(requested); waited < 5*time.Second {
+		// Keep the failure and let find and the stop check finish cleaning up.
+		t.Errorf("真的才过了 %v 就收了：墙上的钟跳过去的也算了", waited)
+	} else {
+		t.Logf("找回后等了 %s 才收回旧裁判", waited)
 	}
 	l.ok(os.Remove(l.home + "/lid"))
 	os.Remove(l.home + "/stuck-close")
