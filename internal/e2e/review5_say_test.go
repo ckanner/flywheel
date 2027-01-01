@@ -39,8 +39,8 @@ func (l *lab) r5Places() map[string][]string {
 	}
 }
 
-// r5Follow 站在 l.place 那里，把话里的命令原样敲一遍，每一条都要成，返回敲了哪几条（自己这个数据目录的，不写 FW_HOME 那一段）。
-func (l *lab) r5Follow(said string) (typed []string) {
+// r5Shell 让现状里的命令在 l.place 的环境中原样执行。
+func (l *lab) r5Shell() func(string) *exec.Cmd {
 	l.Helper()
 	bin := l.dir + "/typed"
 	l.ok(os.MkdirAll(bin, 0o700))
@@ -51,6 +51,18 @@ func (l *lab) r5Follow(said string) (typed []string) {
 	if !ok && l.place != "" {
 		l.fail("没有这个地方：%s", l.place)
 	}
+	return func(line string) *exec.Cmd {
+		c := exec.Command("/bin/sh", "-c", line)
+		c.Dir = l.dir
+		c.Env = append([]string{"PATH=" + bin + ":" + l.path(), "HOME=" + l.dir + "/user", "TMPDIR=" + os.TempDir(), "USER=" + os.Getenv("USER")}, place...)
+		return c
+	}
+}
+
+// r5Follow 站在 l.place 那里，把话里的命令原样敲一遍，每一条都要成，返回敲了哪几条（自己这个数据目录的，不写 FW_HOME 那一段）。
+func (l *lab) r5Follow(said string) (typed []string) {
+	l.Helper()
+	shell := l.r5Shell()
 	if all, whole := strings.Count(said, "fw ctl "), len(r5Command.FindAllString(said, -1)); all != whole {
 		l.fail("话里有 %d 条命令，写明数据目录的只有 %d 条：%s", all, whole, said)
 	}
@@ -65,9 +77,7 @@ func (l *lab) r5Follow(said string) (typed []string) {
 			continue
 		}
 		typed = append(typed, short)
-		c := exec.Command("/bin/sh", "-c", line)
-		c.Dir = l.dir
-		c.Env = append([]string{"PATH=" + bin + ":" + l.path(), "HOME=" + l.dir + "/user", "TMPDIR=" + os.TempDir(), "USER=" + os.Getenv("USER")}, place...)
+		c := shell(line)
 		if out, err := c.CombinedOutput(); err != nil {
 			l.fail("站在%s，照话敲 %q，敲不成（%v）：%s\n那句话是：%s", l.place, line, err, out, said)
 		}

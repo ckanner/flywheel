@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/ckanner/flywheel/internal/task"
 )
 
 // 原则四续：重来有总数（客户端那一侧、往前走的凭据）、裁判不在的时候钟跳了、写不进去的原因和重试。
@@ -741,10 +743,17 @@ func TestFinishedCheckIsWrittenAgain(t *testing.T) {
 // 这件事不能只在父进程脑子里：它也没了，现状照旧这么说；客户端说句话、钩子来叫，都不白得三次。
 func TestHeldIsSaidWhenItCannotBeRecorded(t *testing.T) {
 	t.Parallel()
-	for _, door := range []string{"claude", "codex"} {
-		t.Run(door, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, door string
+		slow       bool
+	}{
+		{"claude", "claude", false},
+		{"codex", "codex", false},
+		{"late-reply", "claude", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			l := fullLab(t, door, blind{"run", `/写/建.*/failure\.json$`, ``, 0, 0, 0}, watch("run", `/in$`))
+			l := fullLab(t, tc.door, blind{"run", `/写/建.*/failure\.json$`, ``, 0, 0, 0}, watch("run", `/in$`))
 			l.book("turn", rule{"when": "start 1", "code": "甲", "hold": "干着"})
 			l.open()
 			l.untilLog("正干着", 1, holding("干着"))
@@ -765,11 +774,94 @@ func TestHeldIsSaidWhenItCannotBeRecorded(t *testing.T) {
 			says("父进程也没了", l.state())
 			l.r5NobodyWakesIt()
 			says("钩子来叫过了", l.state())
-			l.blind()
-			l.r5Go("fw ctl find T1")
+			id := l.r5HeldFind(tc.slow)
 			l.merge(expect{})
+			var done task.State
+			l.ok(task.ReadJSON(l.taskDir()+"/state.json", &done))
+			if n := l.s5Events("user.retry"); n != 1 || done.LastRetry != id {
+				l.fail("找回 %s 应只记一次，记了 %d 次，最后是 %s", id, n, done.LastRetry)
+			}
 		})
 	}
+}
+
+// 按现状只找回一次。十秒仍在核对可以迟答，但不能换号、丢信或答错。
+// 慢的那一场让裁判停在已经公布核对进度、还没核对完的时候。
+func (l *lab) r5HeldFind(slow bool) string {
+	l.Helper()
+	const post = `/写/改名后.*/in/[^/]+\.json$`
+	const progress = `/写/改名后.*/state\.json$`
+	// 父进程不在时由唤醒进程代投。只数直接投给裁判的信，探针另有子目录。
+	rules := []blind{watch("ctl", post), watch("wake", post)}
+	if slow {
+		rules = append(rules, blind{Role: "judge", File: progress, In: "readContent", Times: -1, Wait: 60000})
+	}
+	l.blind(rules...)
+	code, said := l.ctl("state")
+	lines := r5Command.FindAllString(said, -1)
+	if code != 0 || strings.Count(said, "fw ctl ") != 1 || len(lines) != 1 || lines[0] != task.Ctl("find", l.task, l.home) {
+		l.fail("还没按找回，现状应只提示这件事的找回命令，退出 %d：%s", code, said)
+	}
+	if n := l.s5Events("user.retry"); n != 0 {
+		l.fail("还没按找回就记了 %d 次", n)
+	}
+	shell := l.r5Shell()
+	cmd := shell(lines[0])
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	elapsed := time.Since(start)
+	posts := append(l.glances("ctl", post), l.glances("wake", post)...)
+	if len(posts) != 1 {
+		l.fail("找回应只投一次，看到 %v，命令结果 %v %s", posts, err, out)
+	}
+	id := filepath.Base(posts[0].path)
+	if err == nil {
+		if slow {
+			l.unset("安排了慢核对，找回却直接收到了答复")
+		}
+		return id
+	}
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 5 || elapsed < 10*time.Second || string(out) != "正在核对工作目录内容\n" {
+		l.fail("照话敲 %q，过了 %v，找回不成（%v）：%s", lines[0], elapsed, err, out)
+	}
+	l.r5FindReply(id, slow, progress)
+	l.Logf("找回 %s 等了 %v，核对后收到成功答复，原件已撤", id, elapsed)
+	return id
+}
+
+func (l *lab) r5FindReply(id string, slow bool, progress string) {
+	l.Helper()
+	in, reply := l.taskDir()+"/in/"+id, l.taskDir()+"/out/"+id
+	var m task.Message
+	if err := task.ReadJSON(in, &m); err == nil {
+		if m.Op != "find" || len(m.Args) != 0 || m.NoteOnly || m.Launch != 0 {
+			l.fail("找回的原件不对：%+v", m)
+		}
+	} else if slow || !os.IsNotExist(err) || strings.TrimSpace(read(reply)) != `""` {
+		l.fail("找回 %s 等满十秒，无法确认原件：%v", id, err)
+	}
+	if slow {
+		if _, err := os.Lstat(reply); !os.IsNotExist(err) || len(l.glances("judge", progress)) != 1 {
+			l.unset("该在核对中，尚未答复 %s：%v", id, err)
+		}
+	}
+	l.blind()
+	l.poll("原来的找回 "+id+" 收到成功答复并撤掉原件", func() bool {
+		b, err := os.ReadFile(reply)
+		if os.IsNotExist(err) {
+			return false
+		}
+		l.ok(err)
+		if strings.TrimSpace(string(b)) != `""` {
+			l.fail("找回 %s 的答复应为成功，得到 %s", id, b)
+		}
+		_, err = os.Lstat(in)
+		if os.IsNotExist(err) {
+			return true
+		}
+		l.ok(err)
+		return false
+	})
 }
 
 // r5NobodyWakesIt 放开手上那一轮，让客户端再说一句，把钩子都用上，看没有人把裁判带起来。父进程要是回来了，得让它看上三十眼：场地要 watch 着它。
