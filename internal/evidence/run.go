@@ -70,6 +70,10 @@ type Lab struct {
 	Hidden          []string
 }
 
+// ErrReplaced indicates that two regular files were observed at the
+// same path. Immutable inputs still fail on the first such observation.
+var ErrReplaced = errors.New("在读取时发生变化")
+
 // Read only a bounded regular file, never a pipe, device, or symlink
 // outside the candidate. Re-check the open descriptor before reading it.
 func Read(tree, name string, limit int64) ([]byte, error) {
@@ -98,6 +102,9 @@ func Read(tree, name string, limit int64) ([]byte, error) {
 		return nil, e
 	}
 	if !st2.Mode().IsRegular() || !os.SameFile(st, st2) {
+		if st2.Mode().IsRegular() && st2.Size() <= limit {
+			return nil, fmt.Errorf("%s %w", name, ErrReplaced)
+		}
 		return nil, fmt.Errorf("%s 在读取时发生变化", name)
 	}
 	b, e := io.ReadAll(io.LimitReader(f, limit+1))

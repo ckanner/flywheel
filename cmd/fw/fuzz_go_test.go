@@ -246,7 +246,14 @@ func (f *fuzzJudge) hook(op string, no int, sid, path string, seat []int, lack, 
 	if id == "" {
 		id = "own" + task.Num(no) + op
 	}
-	task.Save(task.Dir+"in/"+id+".json", all) // 不走 saveIn：它会把故意少写的那一样补上
+	// 重投模拟的是没删掉、又读到的同一份原件。还没收时，不能用
+	// 已退出的副本改写原件的进程号。收走后再出现，仍交给裁判去重。
+	in := task.Dir + "in/" + id + ".json"
+	if _, err := os.Stat(in); !os.IsNotExist(err) {
+		task.Must(err)
+		return
+	}
+	task.Save(in, all) // 不走 saveIn：它会把故意少写的那一样补上
 }
 
 func (f *fuzzJudge) checking() bool { return f.j.Stage == "check" || f.j.Stage == "review" }

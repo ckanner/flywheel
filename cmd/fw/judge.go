@@ -474,6 +474,7 @@ func (j *runner) input(paths []string) {
 							j.pendingPath = nil
 						}
 						task.Remove(it.path)
+						paceAfterSubmit(it.msg.Op)
 					}
 				})
 				j.result(it.path, err)
@@ -729,6 +730,12 @@ func (j *runner) receiveHookItem(it inboxItem, remaining []inboxItem) bool {
 				ev.PreOwn = own
 				ev.Dim = ev.Dim || dim
 			}
+		}
+		// Verifying describes the file used by the hook. A damaged or
+		// unfinished prefix on the old path must not suppress readable
+		// rows on the new one. Keep the read hold and shared byte budget.
+		if m.Path != here {
+			obs.Verifying = false
 		}
 		// 2) 同会话换了一份记录。
 		if m.Session == j.Thread && m.Path != "" && m.Path != here && compareMoment(born, j.PathAt, j.Boots) > 0 && !(m.Op == "session" && m.Source == "resume") {

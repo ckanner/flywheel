@@ -1,13 +1,65 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ckanner/flywheel/internal/evidence"
 	"github.com/ckanner/flywheel/internal/gate"
 	"github.com/ckanner/flywheel/internal/task"
 )
+
+func TestPaletteRetriesOnlyReplacedState(t *testing.T) {
+	for _, tc := range []struct {
+		file string
+		err  error
+		data string
+		try  int
+		want bool
+	}{
+		{"state.json", nil, `"one"`, 1, true},
+		{"state.json", evidence.ErrReplaced, "", 2, true},
+		{"state.json", fmt.Errorf("state.json %w", evidence.ErrReplaced), "", 3, true},
+		{"state.json", evidence.ErrReplaced, "", 3, false},
+		{"spec.json", evidence.ErrReplaced, "", 1, false},
+		{"mailbox.json", evidence.ErrReplaced, "", 1, false},
+		{"state.json", os.ErrNotExist, "", 1, false},
+		{"state.json", os.ErrPermission, "", 1, false},
+		{"state.json", errors.New(evidence.ErrReplaced.Error()), "", 1, false},
+		{"state.json", nil, `{"unfinished":`, 1, false},
+	} {
+		calls := 0
+		read := func(dir, file string, limit int64) ([]byte, error) {
+			if dir != "dir" || file != tc.file || limit != task.JSONLimit {
+				t.Fatalf("changed bounds for %s", tc.file)
+			}
+			calls++
+			if tc.err == nil {
+				return []byte(tc.data), nil
+			}
+			if calls < tc.try || !tc.want {
+				return nil, tc.err
+			}
+			return []byte(`"new"`), nil
+		}
+		var got string
+		err := readPaletteFile("dir", tc.file, &got, read)
+		want := ""
+		if tc.want {
+			want = "new"
+			if tc.err == nil {
+				want = "one"
+			}
+		}
+		if (err == nil) != tc.want || got != want || calls != tc.try || !tc.want && tc.err != nil && !errors.Is(err, tc.err) {
+			t.Errorf("%+v: read %d times, result %q, error %v", tc, calls, got, err)
+		}
+	}
+}
 
 func TestPaletteUsesSameDecisionAndChangesKeys(t *testing.T) {
 	s := &task.State{Gate: gate.New(0), Needs: true, Line: "待处理"}

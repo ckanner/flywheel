@@ -158,6 +158,23 @@ func (s *faultSchedule) afterRead(j *runner, next int64) {
 	s.awaitTick(next)
 }
 
+// A synchronous client can write only after the inbox file is gone.
+// The next real input interrupts the wait. Never delay recovery.
+func paceAfterSubmit(op string) {
+	var s faultSchedule
+	if s.waitForSubmit(op) {
+		s.awaitInput(700 * time.Millisecond)
+	}
+}
+
+func (s *faultSchedule) waitForSubmit(op string) bool {
+	if op != "start" {
+		return false
+	}
+	_, err := os.Stat(task.Home + "/read-after-submit")
+	return err == nil && s.enabled() && s.slow
+}
+
 // Let the real "open" request reach the existing readiness responder before
 // the first poll. The responder still has to check the actual generation.
 func (s *faultSchedule) readyWait() time.Duration {

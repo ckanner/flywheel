@@ -170,7 +170,17 @@ func paletteRow(id, inst, scope string, c task.Spec, s *task.State, missing bool
 	return r
 }
 func paletteRead(dir, file string, v any) error {
-	b, err := evidence.Read(dir, file, task.JSONLimit)
+	return readPaletteFile(dir, file, v, evidence.Read)
+}
+
+func readPaletteFile(dir, file string, v any, read func(string, string, int64) ([]byte, error)) error {
+	// The child publishes its live projection by rename. A concurrent
+	// replacement is not an identity mismatch. Reopen within the same
+	// bounds, keeping mailbox, spec and caller identity checks strict.
+	b, err := read(dir, file, task.JSONLimit)
+	for retry := 0; file == "state.json" && errors.Is(err, evidence.ErrReplaced) && retry < 2; retry++ {
+		b, err = read(dir, file, task.JSONLimit)
+	}
 	if err != nil {
 		return err
 	}

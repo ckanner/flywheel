@@ -533,6 +533,9 @@ class Outer:
         for x in list(asks):
             if x[1]["page"] != o.j.wait or not x[1]["adds"] and x not in last and BREAK != "firstkey": asks.remove(x); answer(x, False); x[1]["page"] == o.j.wait and o.notes.append("replaced")
         if not asks: return
+        if o.j.paused:      # docs/files.md：停着时当场拒绝，不留到继续后再办
+            for x in asks: answer(x, False)
+            return
         no = o.session() != "idle" or o.held_back()
         if BREAK == "g-ack" and no and o.session() == "idle" and not (o.asked or o.unheard): asks, no = [x for x in asks if x[1]["adds"]], False
         if no and o.session() == "idle" and not o.asked and BREAK != "keepreq": return

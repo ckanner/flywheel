@@ -12,6 +12,7 @@ import (
 
 func TestLateResultsLeaveTimeForProgress(t *testing.T) {
 	t.Run("pending", checkObservationOrder)
+	t.Run("submit", checkSubmitPacing)
 	old := task.Home
 	task.Home = t.TempDir()
 	t.Cleanup(func() { task.Home = old })
@@ -58,6 +59,46 @@ func TestLateResultsLeaveTimeForProgress(t *testing.T) {
 	j.Stopped = false
 	marker("killed")
 	unchanged(&s)
+}
+
+func checkSubmitPacing(t *testing.T) {
+	oldHome, oldDir := task.Home, task.Dir
+	task.Home = t.TempDir()
+	task.Dir = task.Home + "/"
+	t.Cleanup(func() { task.Home, task.Dir = oldHome, oldDir })
+	add := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(task.Dir+name, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("read-after-submit")
+	add("slow-rescan")
+	if new(faultSchedule).waitForSubmit("start") {
+		t.Fatal("waited outside a scripted replay")
+	}
+	add("pace-interruptions")
+	var s faultSchedule
+	if !s.waitForSubmit("start") || s.waitForSubmit("stop") || s.waitForSubmit("session") {
+		t.Fatal("only the submit notification can start a wait")
+	}
+	start := task.Awake()
+	paceAfterSubmit("start")
+	if task.Awake()-start < 699 {
+		t.Fatal("did not wait for the next notification")
+	}
+	if err := os.Mkdir(task.Dir+"in", 0700); err != nil {
+		t.Fatal(err)
+	}
+	add("in/stop.json")
+	paceAfterSubmit("start")
+	if !pendingInput() {
+		t.Fatal("pacing consumed the next notification")
+	}
+	add("killed")
+	if s.waitForSubmit("start") || new(faultSchedule).waitForSubmit("start") {
+		t.Fatal("paced recovery after interruption")
+	}
 }
 
 func checkObservationOrder(t *testing.T) {

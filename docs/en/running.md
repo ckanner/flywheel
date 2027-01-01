@@ -195,6 +195,12 @@ a pause caused by that cleanup, even if the judge restarted. It waits for
 the judge to acknowledge this request after a successful sweep. A manual
 pause or an earlier check failure that paused the task stays in effect.
 
+A client can switch transcript files within a session. If Flywheel has
+paused because earlier text changed, check the session in Rex before
+resuming. A new turn can still appear as busy during that pause. Flywheel
+rejects delivery actions while paused. Submit them again after resuming
+and reviewing the current page.
+
 The usage summary counts observed planning and development turns once and includes replies
 recorded in accepted stage receipts. It cannot measure retries internal to a
 provider. Time is elapsed wall time split by task state, with quota waits
@@ -596,6 +602,12 @@ Confirm every exclusion individually. The first part may start from the initial 
 * Press `a` to approve a single part or accept a design. Use `r` to return a pending agreement. An observation period starts when Flywheel sees the merge receipt. Each day means 24 hours. Adjusting the system clock can shift the reminder. Use `w` once it expires and you have actually checked the outcome. The program cannot verify production health on your behalf.
 * Use `n` under More to revise the map and approve it again. Affected work pauses. Once dependencies land, Flywheel keeps the old task, transfers its changes onto the new base and requests a fresh review. Release your own manual pauses in the child. A repository mismatch, scope change or conflict blocks the transfer. Unrelated work can continue.
 * When splitting work in progress, assign every changed file to a part. Deferred files stay in the original snapshot. Include cross-repository integration checks in the final part's operations. A final review compares the combined deliveries with the entire map. Assign a gap to a new part or explicitly exclude it.
+
+While a part is running, the map can catch a status update in progress.
+Flywheel reopens a replaced status file up to twice. If the map still
+cannot confirm the task, check the task number and its current state
+in Rex before acting. A replacement never approves a part or changes
+the task it belongs to.
 
 When you revise an approved map, the reviewer gets a fresh copy of the committed files from each starting branch and, where different, each delivery branch. If a branch moves before approval, resubmit for review.
 

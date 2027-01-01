@@ -116,6 +116,48 @@ func TestAHookWaitsForTheLinesBeforeIt(t *testing.T) {
 	}
 }
 
+// A changed prefix on one path cannot discard the rows before a live
+// start on a different path. Read those rows in order, even across polls.
+func TestAChangedTranscriptDoesNotReorderTheNextFile(t *testing.T) {
+	for _, chunks := range []int{0, 1} {
+		t.Run(task.Num(chunks), func(t *testing.T) {
+			j := v5Seated(t)
+			path := j.Transcript
+			t3Chat(j, `{"type":"start","turn":"first","prompt":"begin"}`)
+			j.transcript(j.view)
+			t3Hook(j, task.Message{Op: "stop", Turn: "first", Session: "s1"})
+			if j.Turn != "" || j.First || j.Chats[path].Offset == 0 {
+				t.Fatalf("did not establish a prior turn on the old path: %s", v5Show(j))
+			}
+			task.Put(path, nil, 0o600)
+			next := task.Dir + "replacement"
+			task.Put(next, nil, 0o600)
+			bnBacklog(&runner{State: &task.State{Transcript: next}}, chunks,
+				`{"type":"start","turn":"previous","prompt":"earlier"}`,
+				`{"type":"end","turn":"previous","how":"interrupted"}`)
+			v6Post(j, task.Message{Op: "start", Turn: "live", Session: "s1", Prompt: "next"}, next, 1, true)
+			if chunks != 0 && (len(task.Files("in")) != 1 || j.Turn != "" || j.Transcript != path) {
+				t.Fatal("advanced past unread rows")
+			}
+			for range 4 {
+				j.soon()
+				j.input(task.Files("in"))
+				if len(task.Files("in")) == 0 {
+					break
+				}
+			}
+			if len(task.Files("in")) != 0 || j.Chats[next].Offset != r7Size(next) || j.Chats[next].Digest == "" {
+				t.Fatalf("start and its preceding rows must commit together, got %+v", j.Chats[next])
+			}
+			j.transcript(j.view)
+			if j.Session != "busy" || j.Turn != "live" || j.Transcript != next {
+				t.Fatalf("preceding rows displaced the live turn: %s", v5Show(j))
+			}
+			s4Same(t, j)
+		})
+	}
+}
+
 // “按键放开的，只是按下那一刻已经停着的”，找回是例外：没收完的那几个进程引起的停，按得再早，这一回真收成了就撤，停着的原因已经不在了；收不成，停和原因都留着。
 func TestFindLiftsTheLeftoverStopOnlyWhenItIsGone(t *testing.T) {
 	for _, late := range []bool{true, false} {

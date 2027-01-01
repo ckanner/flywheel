@@ -749,6 +749,53 @@ def _wrongfile(model):
 def _lineat(model):
     j = _begin(model); born, seen = j.now(), j.length("s1"); j.line("s1", "start", 8, None); j.look(); yield "摆成了：第 8 轮只有记录", _busy(j), ("busy", ("s1", 8))
     _say(j, "start", 7, born=born, length=seen, now=True); _say(j, "stop", 7, now=True); yield "第 7 轮的开始迟到：第 8 轮还在忙", _busy(j), ("busy", ("s1", 8))
+def _pending_copy(model):
+    # 同一份开始在收件前又出现。副本没有等待的进程，原件仍然在等。
+    j = _begin(model)
+    m = dict(born=j.now(), length=j.length("s1"), id="pending")
+    j.gone(True)
+    _say(j, "start", 6, alive=True, **m)
+    _say(j, "start", 6, alive=False, **m)
+    j.gone(False)
+    j.look()
+    yield "同一条开始还在等，重投不能让它变成已退出", _busy(j), ("busy", ("s1", 6))
+    _, _, hit = play(model, 1883, {"long", "expired", "rough"})
+    yield "离开期间回到原会话，种子 1883", hit, None
+
+
+def _damaged_path(model):
+    j = _begin(model)
+    j.rewrite("s1", [])
+    j.look()
+    path = "s1'"
+    j.line(path, "start", 5, None)
+    j.line(path, "end", 5, "interrupted")
+    _say(j, "start", 6, path=path, now=True)
+    busy = ("busy", ("s1", 6))
+    yield "旧记录变短，先读新记录里已经停的上一轮", (_busy(j), j.reading, j.odd, j.act("merge")), (busy, path, True, False)
+    j.reborn(True)
+    j.look()
+    yield "重启仍暂停，不丢手上的一轮", (_busy(j), j.paused), (busy, True)
+    j.resume([])
+    j.look()
+    yield "继续后新的一轮还没结束", (_busy(j), j.paused), (busy, False)
+    _, _, hit = play(model, 667, {"resume", "rough", "flip", "swap"})
+    yield "换路径时上一条开始没带问题，种子 667", hit, None
+
+
+def _paused_action(model):
+    for action in ("merge", "rework", "ack"):
+        j = _begin(model)
+        if action == "ack":
+            j.act("rework")
+            j.look()
+            _round(j, 2)
+        j.rewrite("s1", [])
+        j.look()
+        _say(j, "start", 6, path="s1'", alive=False, now=True)
+        yield "记录变短停着，不把%s留到继续以后" % action, (j.paused, j.act(action), j.done), (True, False, False)
+
+
 def _released(model):
     j = _begin(model); m = dict(born=j.now(), length=j.length("s1"), alive=False, id="same"); _say(j, "start", 5, now=True, **m); j.tick(); yield "没影：问人", (j.act("merge"),) + _owed(j), (None, True, False)
     _say(j, "start", 5, now=True, **m); yield "放掉了、你也看过了，原件又收到：不重新等，也不算动静", j.act("merge"), True
@@ -1059,7 +1106,7 @@ def _gate(model):
 CASES = {"最后一道关自己的账": _gate, "开始早半拍起来": _halfbeat, "裁判重起要留下的": _kept, "压缩是在忙的凭据": _squeeze, "停了以后同一个号又来": _reclosed, "忙时又打一句": _queued, "闲着时代码变了": _codeidle, "额度迟到": _moneylate, "没看过就按的继续": _unseen, "换过内容以后停没停看不出来": _hint, "写在消息看见的长度以后": _after, "上一轮停了，那一行才写": _bybirth, "各等各的一秒": _each, "旧客户端还在写": _oldwrite, "题和申诉都写了": _both, "没写几时出生": _nostamp,
          "合并、返工最后按的作数": _asks, "先停下": _hold, "别处写过的": _elsewhere, "往回翻到头": _far, "没带长度": _nosize, "两条点头都留着": _acks, "换了启动号还没换代": _gap, "自己换启动号": _autolaunch, "坏开始以后别的一轮停了": _doubt, "行夹在两条钩子中间": _between, "行先读到、开始还没到": _peek, "电脑重启": _reboot, "按键迟到": _latekey, "裁判重起该留下的": _restart, "记录换了内容": _rewrite, "接回来换了记录、停下没来": _resumepath, "交付页摆着时写的题": _unread, "上限落在一行中间": _halfline,
          "合着盖子": _sleep, "干到一半裁判重起": _midway, "早先的切换迟到": _latemove, "回来以后点名的一轮": _named, "分界那里正干着的": _ownone, "继续晚到": _late_resume,
-         "最后按的作数": _lastkey, "两条钩子倒了半拍": _flip, "旧启动号的话": _oldseat, "换了记录文件": _path, "接回来换了记录": _reopen, "旧记录里有同名的": _wrongfile, "两代同一个号": _reused, "切回来的都晚到": _missed, "头一句才知道换了记录": _stale, "只有记录的一轮": _lineat, "放掉也算办过": _released, "退出以前先收完": _exitlast,
+         "最后按的作数": _lastkey, "两条钩子倒了半拍": _flip, "旧启动号的话": _oldseat, "换了记录文件": _path, "接回来换了记录": _reopen, "旧记录里有同名的": _wrongfile, "两代同一个号": _reused, "切回来的都晚到": _missed, "头一句才知道换了记录": _stale, "只有记录的一轮": _lineat, "收件前重投": _pending_copy, "旧记录变了又换路径": _damaged_path, "暂停时按交付页": _paused_action, "放掉也算办过": _released, "退出以前先收完": _exitlast,
          "合并先留着": _keepreq, "压缩": _compact, "早生的后到": _older, "额度也排队": _order, "只从记录看见的随切走结": _unborn, "重起以后的第一眼": _view}
 
 

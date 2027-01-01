@@ -1001,11 +1001,52 @@ func TestPollDuringTurnAndJob(t *testing.T) {
 	}
 }
 
+// A synchronous submit can finish writing its turn between the removal
+// of the inbox file and the next transcript scan. Match that sequence
+// through the target, allowing intervening liveness probes.
+func readAfterSubmit(steps []point) bool {
+	sawLine := false
+	for i := len(steps) - 1; i >= 0; i-- {
+		p := steps[i]
+		if p.inst != "judge#1" {
+			return false
+		}
+		if p.probing() {
+			if i == len(steps)-1 {
+				return false
+			}
+			continue
+		}
+		event := p.place[strings.LastIndexByte(p.place, '<')+1:]
+		if p.name == "remove" {
+			return sawLine && event == "hook.start" && strings.Contains(p.place, "<judge.go:")
+		}
+		if p.name != "event" && p.name != "write" && p.name != "rename" {
+			return false
+		}
+		if event == "end" && strings.Contains(p.place, "<supervisor.go:") && !strings.Contains(p.place, "<jobrun.go:") {
+			continue
+		}
+		if !strings.Contains(p.place, "<turn.go:") || (event != "hook.start" && event != "transcript.start" && event != "end") {
+			return false
+		}
+		sawLine = true
+	}
+	return false
+}
+
 // 第一行记录可能在裁判查树之前或之后到达。若参照先查树，
 // 重放这次查树本身和紧随其后的记录时，都要给它同样的机会。
 func (l *lab) paceTranscript(steps []point, try int) {
 	p := steps[len(steps)-1]
-	if l.door != "codex" || p.inst != "judge#1" || (try != 4 && try != 7) {
+	if p.inst != "judge#1" || (try != 4 && try != 7) {
+		return
+	}
+	if (l.door == "claude" || l.door == "codex") && readAfterSubmit(steps) {
+		l.write(l.home+"/read-after-submit", "")
+		return
+	}
+	if l.door != "codex" {
 		return
 	}
 	session := strings.HasSuffix(p.place, "<hook.session")
@@ -1019,6 +1060,54 @@ func (l *lab) paceTranscript(steps []point, try int) {
 		if step.inst == p.inst && strings.HasPrefix(step.place, "git<tree.go:") && strings.HasSuffix(step.place, "<hook.session") {
 			l.book("turn-hooks", rule{"times": 1, "scan": l.home + "/writes.log"})
 			return
+		}
+	}
+}
+
+func TestReadAfterSubmit(t *testing.T) {
+	dir := t.TempDir()
+	flag := dir + "/read-after-submit"
+	at := func(site string) point {
+		name, _, _ := strings.Cut(site, "<")
+		return point{inst: "judge#1", name: name, place: site}
+	}
+	removed := at("remove<task.go:381<judge.go:476<hook.start")
+	first := at("event<events.go:262<turn.go:225<judge.go:514<hook.start")
+	wrote := at("write<visible.go:125<turn.go:225<judge.go:514<transcript.start")
+	last := at("rename<visible.go:125<turn.go:225<judge.go:514<end")
+	report := at("write<supervisor.go:172<judge.go:298<end")
+	probe := at("remove<probe.go:242<hook.start")
+	for _, tc := range []struct {
+		steps []point
+		wait  bool
+	}{
+		{[]point{removed, first}, true},
+		{[]point{removed, probe, first, wrote}, true},
+		{[]point{removed, first, last}, true},
+		{[]point{removed, first, last, report}, true},
+		{[]point{removed, first, last, report, at("rename<supervisor.go:172<judge.go:298<end")}, true},
+		{[]point{removed, first, at("write<jobrun.go:12<supervisor.go:5<jobrun.go:14<end")}, false},
+		{[]point{removed, first, probe}, false},
+		{[]point{probe, first}, false},
+		{[]point{removed, report}, false},
+		{[]point{at("remove<judge.go:476<hook.stop"), first}, false},
+		{[]point{removed, at("git<tree.go:45<hook.start"), first}, false},
+		{[]point{removed, at("write<visible.go:125<judge.go:379<hook.start")}, false},
+		{[]point{removed, at("write<turn.go:225<judge.go:514<hook.session")}, false},
+	} {
+		for _, door := range []string{"claude", "codex", "other"} {
+			for _, inst := range []string{"judge#1", "judge#2", "guard#1"} {
+				for try := range 12 {
+					l := &lab{T: t, home: dir, dev: dir, door: door}
+					steps := slices.Clone(tc.steps)
+					steps[0].inst = inst
+					l.paceTranscript(steps, try)
+					want := tc.wait && door != "other" && inst == "judge#1" && (try == 4 || try == 7)
+					if err := os.Remove(flag); want && err != nil || !want && !os.IsNotExist(err) {
+						t.Fatalf("%s %s attempt %d %v: want wait=%v, remove=%v", door, inst, try+1, steps, want, err)
+					}
+				}
+			}
 		}
 	}
 }
@@ -1058,7 +1147,7 @@ func TestFirstScanBeforeTranscript(t *testing.T) {
 	} {
 		for _, door := range []string{"claude", "codex"} {
 			for try := range 12 {
-				l := &lab{T: t, home: "home", dev: dir, door: door}
+				l := &lab{T: t, home: dir, dev: dir, door: door}
 				l.write(path, existing)
 				l.paceTranscript(c.path, try)
 				text := read(path)
@@ -1072,7 +1161,7 @@ func TestFirstScanBeforeTranscript(t *testing.T) {
 					Scan  string
 					Times int
 				}
-				if json.Unmarshal([]byte(text), &rules) != nil || len(rules) != 1 || rules[0].Scan != "home/writes.log" || rules[0].Times != 1 {
+				if json.Unmarshal([]byte(text), &rules) != nil || len(rules) != 1 || rules[0].Scan != dir+"/writes.log" || rules[0].Times != 1 {
 					t.Fatalf("第 %d 遍，%v：应该只让第一条记录等查树，收到 %q", try+1, c.path, text)
 				}
 			}
