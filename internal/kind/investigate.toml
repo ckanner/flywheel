@@ -1,0 +1,6 @@
+name = "弄清楚"
+when = "查原因、评估可行性、弄清现状或分析问题单，先给有据可查的结论"
+gives = ["report"]
+start = "investigator"
+steps = ["facts", "report", "report-review", "deliver"]
+gate = []

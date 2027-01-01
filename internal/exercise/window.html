@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>飞轮 · 操作验收</title>
+<style>
+*{box-sizing:border-box}body{margin:0;height:100svh;background:#f3f5f8;color:#18243b;font:14px/1.55 system-ui,sans-serif;display:flex;flex-direction:column}#tag{display:grid;grid-template-columns:repeat(32,1fr);flex:none;height:10px;background:#f9fbff}
+header,section{display:flex;align-items:center;gap:12px;padding:10px 18px}header{background:#15233b;color:white;min-height:55px}header b,header span{flex:none}header span{color:#a2bfff;font:600 13px ui-monospace,monospace}#step{margin:0;overflow:auto;max-height:84px;font-weight:500}iframe{width:100%;flex:1;border:0;background:#fff}main{flex:1;padding:36px;text-align:center}
+section{background:#fff;border-top:1px solid #cdd5df;align-items:end}label{color:#41516b;font-weight:550;display:block;min-width:0;flex:1}input,button{font:inherit;padding:8px 11px;border-radius:6px;width:100%;margin-top:3px}input{background:#f8fafc;color:#17243a;border:1px solid #c9d2df}button{color:#fff;background:#175fd0;border:1px solid #165bbe;cursor:pointer;width:auto;min-width:86px}button:disabled{opacity:.5}#photo{font-size:12px}#photo input{font-size:14px}footer{display:flex;justify-content:space-between;gap:12px;background:white;padding:1px 18px 10px;font-size:12px;color:#5a657a}output{color:#91360e;font-weight:600}
+@media(max-width:680px){section{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:5px 9px}header,footer{padding:6px 9px}header{gap:8px}header b{display:none}footer{font-size:11px}}
+#size{display:flex;align-items:center;gap:7px;background:#e9eff7;padding:6px 18px;color:#324864;font-size:12px}
+#size[hidden]{display:none}#size input{width:74px;padding:3px 6px;font-size:13px;margin:0;background:white}
+#size span{margin-left:auto}body.fixed{height:auto;min-height:100svh}body.fixed iframe{flex:none;align-self:center}
+@media(max-width:680px){header{flex-wrap:wrap;gap:5px 15px}#size{padding:5px 9px}#size span{display:none}}
+</style>
+<div id="tag" aria-hidden="true"></div>
+<header><b>飞轮 / 验收</b><span id="count"></span><p id="step"></p></header>
+<div id="size" hidden>应用视口<input aria-label="应用宽度" type="number" min="240" max="3840" placeholder="自动">×<input aria-label="应用高度" type="number" min="160" max="2160" placeholder="自动"><span>指定宽高后，截取包含顶部标记的完整滚动页面</span></div>
+<iframe sandbox="allow-forms allow-scripts" referrerpolicy="no-referrer" title="待验应用"></iframe>
+<main hidden>请在本次启动的练习应用中操作。只截取练习窗口，不要包含其他应用或个人信息。</main>
+<section>
+<label>实际操作<input id="action" autocomplete="off" maxlength="4096"></label>
+<label>看到的结果<input id="seen" autocomplete="off" maxlength="4096"></label>
+<label id="photo">本步截图（Base64）<input id="picture" type="password" autocomplete="off"></label>
+<button type="button">提交本步</button>
+</section>
+<footer><div>仅限 Codex 桌面端操作。先截取完整标签页，再填本步记录。登录身份无法自动核实。</div><output aria-live="polite"></output></footer>
+<script nonce="NONCE">
+const el=s=>document.querySelector(s),app='GUEST',button=el('button')
+let cursor=STATE
+const frame=el('iframe'),size=el('#size')
+if(app){
+ size.hidden=false
+ const [width,height]=size.querySelectorAll('input')
+ const resize=()=>{
+  const fixed=width.value&&height.value&&width.checkValidity()&&height.checkValidity()
+  document.body.classList.toggle('fixed',!!fixed)
+  document.body.style.minWidth=fixed?width.valueAsNumber+'px':''
+  frame.style.width=fixed?width.valueAsNumber+'px':''
+  frame.style.height=fixed?height.valueAsNumber+'px':''
+ }
+ size.addEventListener('input',resize)
+ resize()
+ frame.src=app+'/'
+}else{frame.hidden=true;el('main').hidden=false}
+function paint(){
+ const complete=!cursor.ID
+ button.disabled=complete
+ el('#count').textContent=complete?'已收齐':cursor.Index+' / '+cursor.Count+' · '+cursor.ID
+ el('#step').textContent=complete?'记录已交给独立判读会话，可以关掉这个窗口。':cursor.Do+'　预期 '+cursor.Expected
+ const bar=el('#tag')
+ bar.replaceChildren()
+ if(complete){size.hidden=true;el('section').style.display='none';frame.remove();return}
+ for(let i=0;i<32;i++){
+  const mark=document.createElement('div')
+  mark.style.background=cursor.Tag.charCodeAt(Math.floor(i/4))&(1<<(i%4))?'#eff9ff':'#173350'
+  bar.append(mark)
+ }
+}
+paint()
+button.onclick=async()=>{
+ const inputs=[el('#action'),el('#seen'),el('#picture')]
+ const [Action,Seen,Picture]=inputs.map(x=>x.value.trim())
+ if(!Action||!Seen||!Picture){el('output').textContent='请填写操作、所见和截图';return}
+ button.disabled=true
+ try{
+  const res=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json','X-Flywheel-Step':cursor.Tag},body:JSON.stringify({ID:cursor.ID,Source:'codex-desktop',Action,Seen,Picture})})
+  if(!res.ok)throw new Error(await res.text())
+  cursor=await res.json()
+  inputs.forEach(x=>x.value='')
+  el('output').textContent='已记录'
+  paint()
+ }catch(e){el('output').textContent=e.message;button.disabled=false}
+}
+</script>
+</html>

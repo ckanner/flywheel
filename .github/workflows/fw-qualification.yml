@@ -1,0 +1,247 @@
+name: fw qualification
+
+# 长时间验收只在维护者点名时启动。分支进入主线后可在 Actions 直接选择要跑的组。
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: Verification group
+        type: choice
+        options: [all, failure, repeat, race, models, features, busy]
+        default: all
+      arch:
+        description: macOS architecture for the entire group
+        type: choice
+        options: [arm64, intel]
+        default: arm64
+  push:
+    branches: [flywheel-rex, flywheel-rex-ci]
+
+permissions:
+  contents: read
+
+env:
+  FW_E2E_HOST: none
+  FW_HOST: none
+  FW_SHORT_PARTS: "2"
+  FW_LONG_PARTS: "5"
+
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[fw-failure]') || contains(github.event.head_commit.message, '[fw-models]') || contains(github.event.head_commit.message, '[fw-race]') || contains(github.event.head_commit.message, '[fw-repeat]') || contains(github.event.head_commit.message, '[fw-features]') || contains(github.event.head_commit.message, '[fw-busy]')
+    runs-on: ubuntu-latest
+    outputs:
+      # Always record and replay an interruption path on the same platform.
+      machine: ${{ (inputs.arch == 'intel' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[fw-intel]'))) && 'macos-26-intel' || 'macos-latest' }}
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: select
+        working-directory: .github/fw-full
+        env:
+          GROUP: ${{ inputs.group }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from race import JOBS as race_jobs
+          groups = {
+              "failure": [
+                  f"kill-{route}-{door}-{i}"
+                  for route in ("short", "long")
+                  for door in ("claude","codex")
+                  for i in range(1, int(os.environ[f"FW_{route.upper()}_PARTS"]) + 1)
+              ] + ["busy", "recovery"],
+              "repeat": [f"repeat-{i}" for i in range(1,6)],
+              "models": ["mutants", "sessions"],
+              "race": race_jobs,
+              "features": ["features"],
+          }
+          group, msg = os.getenv("GROUP"), os.getenv("MESSAGE", "")
+          selected = [job for name, jobs in groups.items() if group in ("all",name) or not group and f"[fw-{name}]" in msg for job in jobs]
+          if (group == "busy" or not group and "[fw-busy]" in msg) and "busy" not in selected:
+              selected.append("busy")
+          if not selected:
+              raise SystemExit("Choose failure, repeat, models, race, features or busy")
+          # The full session exercise takes several hours. Start it early
+          # so a failed seed is visible while the other groups are running.
+          # Reserve shorter jobs for the tail of the five-runner queue.
+          # Sort the existing selection without changing membership.
+          def priority(job):
+              if job == "sessions":
+                  return -1
+              if job in ("race", "repeat-1", "mutants") or (job.startswith("kill-long-") and job.endswith("-1")):
+                  return 0
+              for rank, prefix in enumerate(("repeat-", "kill-long-", "race-", "kill-short-"), 1):
+                  if job.startswith(prefix):
+                      return rank
+              return 5
+          selected.sort(key=priority)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              print("matrix="+json.dumps(selected),file=out)
+          PY
+
+  reference:
+    needs: plan
+    if: contains(needs.plan.outputs.matrix, 'kill-long-')
+    runs-on: ${{ needs.plan.outputs.machine }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Record the two reference paths
+        run: bash .github/fw-full/qualification.sh reference "$RUNNER_TEMP/reference"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference
+          path: ${{ runner.temp }}/reference
+          retention-days: 14
+          if-no-files-found: error
+
+  # Keep kernel identity and client recovery independent of the long fault matrix.
+  boot-source:
+    needs: plan
+    if: contains(needs.plan.outputs.matrix, '"recovery"')
+    runs-on: ${{ needs.plan.outputs.machine }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Capture a task during review
+        run: |
+          go build -o "$RUNNER_TEMP/" ./cmd/fw ./internal/e2e/fake
+          python3 -B .github/fw-full/boot.py snapshot "/private/tmp/fw-boot-$GITHUB_RUN_ID" \
+            "$RUNNER_TEMP/task.tgz" "$RUNNER_TEMP/fw" "$RUNNER_TEMP/fake"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: review-snapshot
+          path: ${{ runner.temp }}/task.tgz
+          if-no-files-found: error
+          retention-days: 2
+
+  boot-resume:
+    needs: [plan, boot-source]
+    runs-on: ${{ needs.plan.outputs.machine }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/download-artifact@v4
+        with:
+          name: review-snapshot
+          path: ${{ runner.temp }}
+      - name: Resume on a different boot and verify the delivery
+        run: |
+          go build -o "$RUNNER_TEMP/" ./cmd/fw ./internal/e2e/fake
+          python3 -B .github/fw-full/boot.py resume "/private/tmp/fw-boot-$GITHUB_RUN_ID" \
+            "$RUNNER_TEMP/task.tgz" "$RUNNER_TEMP/fw" "$RUNNER_TEMP/fake"
+
+  verify:
+    needs: [plan, reference]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.reference.result == 'success' || needs.reference.result == 'skipped') }}
+    name: ${{ matrix.job }}
+    runs-on: ${{ needs.plan.outputs.machine }}
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      # Leave excess shards in the matrix until a slot is available.
+      # A long queue for hosted macOS can otherwise lose unassigned jobs.
+      max-parallel: 5
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/download-artifact@v4
+        if: startsWith(matrix.job, 'kill-')
+        with:
+          name: reference
+          path: ${{ runner.temp }}/reference
+      - name: Check the selected group
+        run: |
+          set -eo pipefail
+          mkdir -p "$RUNNER_TEMP/qualification"
+          bash .github/fw-full/qualification.sh "${{ matrix.job }}" "$RUNNER_TEMP/qualification" 2>&1 | tee "$RUNNER_TEMP/qualification/run.log"
+      # A multi-hour check can finish successfully and still time out when
+      # creating its report. Retry the upload only, using the same files.
+      - id: store
+        uses: actions/upload-artifact@v4
+        if: always()
+        continue-on-error: true
+        with: &report
+          name: ${{ matrix.job }}
+          path: |
+            ${{ runner.temp }}/qualification
+            !${{ runner.temp }}/qualification/parts/bins/**
+          retention-days: 14
+          if-no-files-found: error
+      - id: resend
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.store.outcome == 'failure' }}
+        with: *report
+      - name: Require an upload receipt
+        if: ${{ !cancelled() }}
+        env:
+          REPORT_ID: ${{ (steps.store.outcome == 'success' && steps.store.outputs.artifact-id) || (steps.resend.outcome == 'success' && steps.resend.outputs.artifact-id) }}
+        run: |
+          if ! [[ "$REPORT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Missing qualification artifact ID" >&2
+            exit 1
+          fi
+          echo "Stored qualification report $REPORT_ID"
+
+  race-report:
+    needs: [plan, verify]
+    if: ${{ !cancelled() && contains(needs.plan.outputs.matrix, '"race"') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: race*
+          path: ${{ runner.temp }}/race
+      - run: python3 -B .github/fw-full/race.py check "$RUNNER_TEMP/race" "$GITHUB_SHA"
+
+  coverage:
+    needs: [reference, verify]
+    if: ${{ !cancelled() && needs.reference.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: reference
+          path: ${{ runner.temp }}/parts/reference
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kill-*
+          path: ${{ runner.temp }}/parts
+      - run: |
+          python3 -B .github/fw-full/test_parts.py
+          python3 -B .github/fw-full/check_parts.py "$RUNNER_TEMP/parts" "$GITHUB_SHA"

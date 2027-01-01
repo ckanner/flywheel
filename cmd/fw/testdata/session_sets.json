@@ -1,0 +1,15 @@
+[
+  "",
+  "resume",
+  "expired",
+  "rough",
+  "resume,expired,rough",
+  "flip,expired",
+  "resume,ask,rough",
+  "long,expired,rough",
+  "resume,rough,flip,swap",
+  "chat",
+  "resume,expired,rough,flip,ask,long,swap,chat",
+  "split",
+  "cases"
+]

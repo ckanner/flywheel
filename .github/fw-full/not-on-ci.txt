@@ -1,0 +1,26 @@
+# CI 上不跑的。每一条写原因。格式：<e2e|unit> <测试名>   # 原因
+# 不用写在这里的：要真 Rex 的、要开关才跑的，它们自己会跳过，在 expected.txt 里记 skip。
+
+e2e TestBusyBothKilled   # 忙着起子进程时反复强杀，时间长；本机平常那一趟也不跑
+e2e TestBusyCheck   # 忙着起子进程时反复强杀，时间长；本机平常那一趟也不跑
+e2e TestBusyClientKilled   # 忙着起子进程时反复强杀，时间长；本机平常那一趟也不跑
+e2e TestBusyStop   # 忙着起子进程时反复强杀，时间长；本机平常那一趟也不跑
+e2e TestKillEverywhere   # 强杀类；本机平常那一趟也不跑
+e2e TestKillLongWay   # 强杀类；本机平常那一趟也不跑
+e2e TestKillMustHitTheListedSpot   # 强杀类；本机平常那一趟也不跑
+e2e TestKillWhileLaterStopHookReadsEnd   # 强杀类；本机平常那一趟也不跑
+e2e TestKillWhileRecordingHealthy   # 强杀类；本机平常那一趟也不跑
+e2e TestKillWhileStopHookReadsEnd   # 强杀类；本机平常那一趟也不跑
+e2e TestKillWhileTurnStartsDuringScan   # 强杀类；本机平常那一趟也不跑
+e2e TestKilledBeforeExclusiveRename   # 强杀类；本机平常那一趟也不跑
+e2e TestKilledJudgeLeavesNoQuery   # 强杀类；本机平常那一趟也不跑
+e2e TestKilledJudgeLeavesNoRexQuery   # 强杀类；本机平常那一趟也不跑
+e2e TestKilledPairLeavesNoQuery   # 强杀类；本机平常那一趟也不跑
+e2e TestKilledWaiterLeavesNoSlip   # 强杀类；本机平常那一趟也不跑
+e2e TestKilledWakeLeavesNoQuery   # 强杀类；本机平常那一趟也不跑
+e2e TestKilledWhileClaimingTheMailbox   # 强杀类；本机平常那一趟也不跑
+e2e TestKilledWhileWaking   # 强杀类；本机平常那一趟也不跑
+e2e TestListEntryCoversOnePlace   # 强杀放过名单的核对；本机平常那一趟也不跑
+e2e TestReferenceIsNotSmaller   # 逐点强杀的计划核对，要先走几遍基准；本机平常那一趟也不跑
+e2e TestRuntimeMutants   # 整张改坏表；本机平常那一趟也不跑
+unit TestSessionChecksCatchMistakes   # 会话模型的整张改坏表；本机平常那一趟也不跑

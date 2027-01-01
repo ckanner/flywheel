@@ -1,4 +1,0 @@
-=== RUN   TestDSHNodeWorkerOfflineBridge
---- PASS: TestDSHNodeWorkerOfflineBridge (0.14s)
-PASS
-ok  	github.com/ckanner/flywheel/internal/drivers	0.145s

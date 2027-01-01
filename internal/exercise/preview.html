@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} · 飞轮</title>
+<style>
+:root{font:16px/1.55 system-ui;color:#1e2b34;background:#f3f5f6;overflow-wrap:anywhere}
+body{max-width:1420px;margin:auto;padding:22px 3vw 42px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;gap:1rem}
+header span{color:#0c6c60;font-weight:600} h1{font-size:1.35rem;margin:0} h2{font-size:1rem;margin:0 0 .5em}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,29%);gap:20px;align-items:start}
+section,aside{background:white;border:1px solid #d7dde1;padding:16px;border-radius:10px}
+section.app{padding:0;overflow:hidden} iframe{display:block;border:0;width:100%;height:76vh}
+figure{margin:0 0 20px}img{display:block;width:100%;height:auto;object-fit:contain;border:1px solid #e5e9eb}
+figcaption,small{color:#536675}figcaption{margin-bottom:5px}aside{position:sticky;top:12px;max-height:84vh;overflow:auto}
+pre{font:13px/1.5 ui-monospace,monospace;background:#f4f6f7;white-space:pre-wrap;padding:9px;border-radius:4px;user-select:all}
+ol{padding-left:1.25em}li{margin-bottom:8px}
+@media(max-width:780px){main{display:flex;flex-direction:column}section,aside{width:100%;box-sizing:border-box}aside{position:static;max-height:none}}
+</style>
+<header><h1>{{.Title}}</h1><span>飞轮 · 本地预览</span></header>
+{{if .Entry}}<details {{if not .Guest}}open{{end}}><summary>交互设计稿</summary><section class="app"><iframe title="交互设计稿" sandbox="allow-scripts" src="{{.Path}}/mock/{{.Entry}}"></iframe></section></details>{{end}}
+<main>
+{{if .Guest}}<section class="app"><iframe title="本次验收的应用" sandbox="allow-scripts allow-forms" src="{{.Guest}}/"></iframe></section>
+{{else}}<section>
+{{if .Pictures}}<h2>设计稿和验收记录</h2>
+{{range $i,$x:=.Pictures}}<figure><figcaption>{{$x.Caption}}</figcaption><img alt="{{$x.Caption}}" src="{{$.Path}}/{{$i}}"></figure>{{end}}
+{{else}}<h2>查看本地运行结果</h2><p>按约定中的步骤，在本机核对结果。</p>{{end}}
+</section>{{end}}
+<aside>
+{{if .Checks}}<h2>需要你看</h2><ol>{{range .Checks}}<li>{{.}}</li>{{end}}</ol>{{end}}
+{{if .Code}}<small>本次版本</small><pre>{{.Code}}</pre>{{end}}
+{{if .Directory}}<small>目录</small><pre>{{.Directory}}</pre>{{end}}
+{{if .Command}}<small>启动命令</small><pre>{{.Command}}</pre>{{end}}
+{{if and .Guest .Pictures}}<h2>设计稿和验收记录</h2>
+{{range $i,$x:=.Pictures}}<figure><figcaption>{{$x.Caption}}</figcaption><img alt="{{$x.Caption}}" src="{{$.Path}}/{{$i}}"></figure>{{end}}{{end}}
+<small>回 Rex 关闭预览并作决定。这里不会合并、发送或修改任务。</small>
+</aside>
+</main>
+</html>

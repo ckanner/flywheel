@@ -1,0 +1,6 @@
+name = "审一下"
+when = "已有代码、分支或方案，要分级的意见"
+gives = ["findings"]
+start = "reviewer"
+steps = ["review"]
+gate = []
